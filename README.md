@@ -1,37 +1,80 @@
-# InfiniBot — the AI OS
+# InfiniBot: the AI operating system (your own Jarvis)
 
 <p align="center">
-  <a href="https://fsl.software/"><img src="https://img.shields.io/badge/License-FSL--1.1--ALv2-blue.svg?style=for-the-badge" alt="License: FSL-1.1-ALv2"></a>
-  <a href="https://infinibotos.com/download"><img src="https://img.shields.io/badge/Desktop-v2026.11.1-gold?style=for-the-badge" alt="Desktop v2026.10.18"></a>
-  <img src="https://img.shields.io/badge/Node-22.12%2B-brightgreen?style=for-the-badge" alt="Node 22.12+">
+  <a href="https://cloud.infinibotos.com/pricing"><img src="https://img.shields.io/badge/Start_on-InfiniBot_Cloud-gold?style=for-the-badge" alt="Start on InfiniBot Cloud"></a>
+  <a href="https://github.com/MrYungCEO/infinibot-desktop-releases/releases/latest"><img src="https://img.shields.io/github/v/release/MrYungCEO/infinibot-desktop-releases?style=for-the-badge&label=Desktop" alt="Latest InfiniBot Desktop release"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-FSL--1.1--ALv2-blue.svg?style=for-the-badge" alt="License: FSL-1.1-ALv2 (source-available)"></a>
+  <img src="https://img.shields.io/badge/Node-22.12%2B-brightgreen?style=for-the-badge" alt="Requires Node.js 22.12 or newer">
 </p>
 
-> **A personal AI control room, hosted for you on InfiniBot Cloud or run on your own computer.** Chat and voice
-> with your agents, projects and kanban, files, a knowledge graph, a business
-> CRM, plugins and a mobile companion app, all behind one local gateway. Your
-> keys, your data, your hardware.
+## What is InfiniBot?
 
-InfiniBot answers you in the app and on the channels you already use
-(Telegram, WhatsApp, Discord, Slack, Signal and more). It runs agents and
-coding agents in the background, keeps your work in local projects, and can
-keep sensitive chats on local models only with **Secure Mode**.
+**InfiniBot is an AI operating system: your own Jarvis — a team of AI agents that runs on your computer or in InfiniBot Cloud and does real work across your apps.**
+Its agents research, write, code and answer your messages, and anything risky waits for your approval.
 
-- InfiniBot Cloud (in your browser, Free plan, no card): <https://cloud.infinibotos.com/app/>
-- Website: <https://infinibotos.com>
-- Docs: <https://infinibotos.com/docs/>
-- Run it yourself, free (desktop app): <https://infinibotos.com/download>
+**Start here: [InfiniBot Cloud](https://cloud.infinibotos.com/pricing)** gives your AI team its own private cloud machine, with nothing to
+install. See [plans and pricing](https://cloud.infinibotos.com/pricing).
 
-> **Fastest way to start: [InfiniBot Cloud](https://cloud.infinibotos.com/app/).** Your own private InfiniBot machine in the browser, with nothing to install or update. The Free plan gives you 30 active minutes a day with no card; Starter is $19/mo and Pro ($49/mo) stays on 24/7. See [Cloud plans](https://cloud.infinibotos.com/pricing).
->
-> Prefer to run it yourself? Use the free [desktop app](https://infinibotos.com/download) (Windows, Linux) or the npm install below.
+Prefer to run it yourself? The [desktop app](https://infinibotos.com/download) (Windows, Linux) and the [npm package](#how-do-i-install-it)
+are free.
+
+| | |
+| --- | --- |
+| Website | <https://infinibotos.com> |
+| InfiniBot Cloud | <https://cloud.infinibotos.com/pricing> |
+| Docs | <https://infinibotos.com/docs/> |
+| Download (desktop app) | <https://infinibotos.com/download> |
+| Learn (courses) | <https://cloud.infinibotos.com/learn> |
+| Compare with other agents | <https://cloud.infinibotos.com/compare> |
 
 ---
 
-## Getting started
+## What can InfiniBot do?
 
-The fastest way is [InfiniBot Cloud](https://cloud.infinibotos.com/app/): nothing
-to install. Prefer to run it yourself? The desktop app below is free, and you
-don't need an account, a credit card or a terminal.
+InfiniBot runs a team of agents that work in the background and report back to one chat. A main agent hands parts of a
+job to specialist agents (for example a researcher, a writer and a coder). Typical jobs:
+
+- **Find leads and research.** Research a niche, compare suppliers or competitors, and write a short summary with sources.
+- **Make content.** Draft posts, captions and video scripts for you to review and schedule.
+- **Answer messages.** Reply on Telegram, WhatsApp, Discord, Slack, Signal and more from your own business info, and pass the tricky ones to you.
+- **Write and fix code.** Run coding agents (Claude Code, Codex, OpenCode, Gemini CLI) on your projects and repos.
+- **Run on a schedule.** Scheduled tasks, verified goal runs, a work queue, and approval gates (for example on Telegram).
+- **Keep your work organized.** Projects with a kanban board, files, notes, memory and a knowledge graph that links them.
+
+| Area | What it does |
+| --- | --- |
+| **Chat, Grid and Voice** | Chat with any agent, run many sessions side by side, and talk out loud. Local voice is the default, with a built-in engine (no Docker); Cloud voice (Robovoice) is optional |
+| **Use your subscription** | Run your agents on the Claude, ChatGPT, Google (Gemini) or Grok plan you already have, through the provider's official CLI (Claude Code, Codex CLI, Gemini CLI, Grok Build; also OpenCode). No API key. Desktop app and self-host |
+| **Group chat** | Several agents in one conversation with shared context |
+| **Agents** | Your agent roster, sub-agents and coding agents (Claude Code, Codex, OpenCode), with a live agent map |
+| **Secure Mode** | A key-based secure lane (desktop and self-host): local models only, an allowlist of tools, an encrypted vault in your OS keyring, sealed secure files, and secure local web research with an approval card |
+| **Files** | Grid, gallery and list views with a rich viewer. Files you add are OCR'd on your machine (self-host), and local video analysis feeds the same file context |
+| **Knowledge graph** | Projects, tasks, files, CRM records and memory linked in one graph, plus a graph for each project |
+| **Projects** | Local kanban with agent-runnable tasks. Attach a git repo to a project to see repo badges |
+| **Repos & deploy** | Attach repos to projects, set a deploy branch, check branch health, and clean up safely with a restore option |
+| **Browser agent** | An agent browser with named profiles that keep saved logins per site |
+| **Local runtime manager** | Swaps the GPU between vLLM and Ollama, with a GPU widget (self-host) |
+| **Plugins** | A Plugins page to browse, buy and turn plugins on (see [Plugins](#plugins)) |
+| **Multi-user workspaces** | Optional, off by default: invite people, deny-by-default permissions, an Access page |
+| **Mobile app** | Pair your phone with a QR code: chat, sessions, kanban, notes and voice |
+| **Federation** | Link several machines into one InfiniBot (optionally over Tailscale) |
+| **Skills and MCP** | Bundled skills, saved workflows, and an MCP server that gives coding agents InfiniBot's tools |
+| **Learn** | Interactive courses for each area, plus a certificate ([cloud.infinibotos.com/learn](https://cloud.infinibotos.com/learn)) |
+
+### Plugins
+
+Free plugins are included: Business & Agency, Canvas Library, Content Studio, Discipline, Whiteboard and Robovoice.
+Paid plugins (Infinitrade, Solatrix, OmniClinic, Droid Swarm, InfiniCode, Products, FlyPic) unlock on the Plugins page
+(**Home › Plugins**); Pro plans include every Pro plugin. Current prices: [pricing page](https://cloud.infinibotos.com/pricing).
+
+---
+
+## How do I install it?
+
+**Fastest: [InfiniBot Cloud](https://cloud.infinibotos.com/pricing).** Pick a plan, sign in with an email code, and your private
+cloud machine is set up for you. It works in any modern browser, including on a phone or a Mac.
+
+**Run it yourself (free):**
 
 ### 1. Download
 
@@ -41,13 +84,12 @@ Go to **<https://infinibotos.com/download>** and pick your system:
 | --- | --- |
 | Windows 10/11 (64-bit) | `InfiniBot-Setup-x64.exe` |
 | Linux (x86_64) | `InfiniBot-x86_64.AppImage`, or `infinibot_amd64.deb` for Debian/Ubuntu |
-| macOS | Coming soon. Use [InfiniBot Cloud](https://cloud.infinibotos.com) or the [npm install](#install-with-npm-windows-macos-linux) for now |
+| macOS | Coming soon. Use [InfiniBot Cloud](https://cloud.infinibotos.com/pricing) or the [npm install](#install-with-npm-windows-macos-linux) for now |
 
-The current desktop release is **v2026.10.18**. Installed apps update
-themselves. On Windows, 2026.10.17 and earlier download the update but can't
-install it on their own: run the new installer from the download page once
-(your data is kept). From 2026.10.18 on, Windows updates install
-automatically.
+Installers and `SHA256SUMS` are also on the
+[desktop releases page](https://github.com/MrYungCEO/infinibot-desktop-releases/releases/latest). Installed apps update
+themselves. On Windows, 2026.10.17 and earlier download the update but can't install it on their own: run the new
+installer from the download page once (your data is kept).
 
 ### 2. Install
 
@@ -63,9 +105,6 @@ automatically.
 
 - **Linux:** make the AppImage executable (`chmod +x InfiniBot-x86_64.AppImage`)
   and run it, or install the package with `sudo apt install ./infinibot_amd64.deb`.
-
-Prefer not to install anything? Try InfiniBot Cloud in your browser:
-<https://cloud.infinibotos.com> (the Free plan, no card).
 
 ### 3. Set it up (8 short steps)
 
@@ -92,14 +131,8 @@ any time from **Settings › Setup › Get started**.
 ### 4. Send your first message
 
 Open **Chat & Voice › Chat**, type "Hi, what can you do?" and press Enter.
-Your first chat greets you with the account your agent runs on.
-
-### 5. Learn as you go
-
-After onboarding, your **personal learning path** walks you through the app
-step by step, based on the goals you picked. Open **Home › Learn** any time
-for the short, interactive courses. Each one walks you through a real page
-of the app, and you can earn an InfiniBot certificate.
+After onboarding, your **personal learning path** walks you through the app; open **Home › Learn** any time for the
+short, interactive courses.
 
 ### Install with npm (Windows, macOS, Linux)
 
@@ -119,89 +152,87 @@ package can lag behind the desktop app by a release. More options:
 
 ---
 
-## FAQ
+## Does it need an API key?
 
-**Is it safe?**
-The Windows installer isn't code-signed yet (see the SmartScreen note above),
-and you can check its SHA-256 checksum before you run it. InfiniBot runs on
-your own computer, and Secure Mode keeps chats on local models only. The
-source is available under the FSL license.
+**No.** In the desktop app you can sign in with the Claude, ChatGPT, Google or Grok plan you already have (InfiniBot drives
+the provider's official CLI), run a free local model with Ollama or vLLM, or use a provider's free tier (Google Gemini,
+Groq). You can also bring your own key for Anthropic, OpenAI, OpenRouter, DeepSeek and others. Model usage is billed by
+your own provider; InfiniBot does not resell or mark up tokens.
 
-**Do I need an API key?**
-No. Sign in with the Claude, ChatGPT, Google or Grok plan you already have
-(desktop app), run a free local model (Ollama), or use a provider's free tier
-(Google Gemini, Groq).
+## Can I run Claude Code / Codex agents 24/7?
 
-**What does it cost?**
-The desktop app and self-hosting are free. Cloud plans run from Free ($0) to
-$199/mo. Some plugins are a one-time purchase ($19 to $49). Your own AI
-provider bills you separately, or a local model costs $0.
+**Yes.** InfiniBot runs Claude Code, Codex, OpenCode and Gemini CLI as coding agents next to its own agents, and hands them
+tasks from projects, schedules and chat. On your own computer they run as long as the computer is on. On
+[InfiniBot Cloud](https://cloud.infinibotos.com/pricing), the Pro and Agency plans keep your private cloud machine
+always on, so agents keep working while your computer is off; the Cloud plan sleeps when idle and wakes when you message
+it or a schedule runs. Each plan has a limit on how many coding agents run at once (see the
+[pricing page](https://cloud.infinibotos.com/pricing)).
 
-**Is my data private?**
-Self-hosted data stays on your machine (in `~/.infinibot` by default). Secure
-Mode keeps sensitive chats and files on local models, with an encrypted
-vault. See [`PRIVACY.md`](./PRIVACY.md) for every outbound call.
+## How is it different from Manus, Devin, Lindy?
 
-**Is there a Mac app?**
-Coming soon. For now, use [InfiniBot Cloud](https://cloud.infinibotos.com) in
-your browser, or `npm i -g infinibot` (Node 22.12+) on a Mac.
+- **Scope.** Devin focuses on autonomous coding, Manus is a general-purpose agent, and Lindy focuses on business
+  automation. InfiniBot is one system for coding terminals, CRM, projects and memory, a real browser, Telegram and
+  WhatsApp, and voice.
+- **Billing.** Devin and Manus bill by usage (ACUs or credits). InfiniBot Cloud is a flat monthly plan and you bring your
+  own AI keys or subscription, or use a local model.
+- **Where it runs.** InfiniBot runs on your own computer for free, or on a private cloud machine. The others are hosted
+  services.
+- **Source.** InfiniBot's source is available under FSL-1.1-ALv2; Devin, Manus and Lindy are closed source.
+- **Where others go deeper.** Devin has a much bigger brand and goes deeper on fully autonomous software engineering.
 
-More answers: <https://infinibotos.com/docs/faq/>
+Sourced, side-by-side comparisons: <https://cloud.infinibotos.com/compare> (also
+[vs Devin](https://cloud.infinibotos.com/compare/vs-devin), [vs Manus](https://cloud.infinibotos.com/compare/vs-manus),
+[vs Lindy](https://cloud.infinibotos.com/compare/vs-lindy)).
+
+## Is it open source?
+
+**InfiniBot is source-available, not OSI open source.** The [`LICENSE`](./LICENSE) file is the
+**Functional Source License, Version 1.1, ALv2 Future License (`FSL-1.1-ALv2`)**. You can read, use, modify and self-host
+the code for free, including inside your company. You may not offer it, or a product that competes with it, to others as a
+commercial service. Each release becomes Apache-2.0 two years after it ships. See [License](#license).
 
 ---
 
-## What's inside
+## FAQ
 
-| Area | What it does |
-| --- | --- |
-| **Chat, Grid and Voice** | Chat with any agent, run many sessions side by side, and talk out loud. Local voice is the default, with a built-in engine (no Docker); Cloud voice (Robovoice) is an optional, free choice |
-| **Use your subscription** | Run your agents on the Claude, ChatGPT, Google (Gemini) or Grok plan you already have, through the provider's official CLI (Claude Code, Codex CLI, Gemini CLI, Grok Build; also OpenCode). No API key. Desktop app and self-host |
-| **Group chat** | Several agents in one conversation with shared context |
-| **Agents** | Your agent roster, sub-agents and coding agents (Claude Code, Codex, OpenCode), with a live agent map |
-| **Secure Mode** | A key-based secure lane (desktop and self-host): local models only, an allowlist of tools, an encrypted vault in your OS keyring, sealed secure files with collections and tags, and secure local web research with an approval card |
-| **Files** | Grid, gallery and list views with a rich viewer. Files you add are OCR'd on your machine (self-host), and local video analysis feeds the same file context |
-| **Knowledge graph** | Projects, tasks, files, CRM records and memory linked in one graph, plus a graph for each project (the Knowledge Graph button on a project page) |
-| **Projects** | Local kanban with agent-runnable tasks. Attach a git repo to a project to see repo badges |
-| **Repos & deploy** | Attach repos to projects, set a deploy branch, check branch health, and clean up safely with a restore option |
-| **Browser agent** | An agent browser with named profiles that keep saved logins per site |
-| **Local runtime manager** | Swaps the GPU between vLLM and Ollama, with a GPU widget (self-host) |
-| **Plugins** | A Plugins page to browse, buy and turn plugins on (see below) |
-| **Multi-user workspaces** | Optional, off by default: invite people, deny-by-default permissions, an Access page |
-| **Autonomy** | Scheduled tasks, verified goal runs, a work queue and approval gates (for example on Telegram) |
-| **Mobile app** | Pair your phone with a QR code: chat, sessions, kanban, notes and voice |
-| **Federation** | Link several machines into one InfiniBot (optionally over Tailscale) |
-| **Skills and MCP** | Bundled skills, saved workflows, and an MCP server that gives coding agents InfiniBot's tools |
-| **Learn** | Interactive courses for each area, plus a certificate |
+**What is InfiniBot, in one sentence?**
+InfiniBot is an AI operating system: your own Jarvis — a team of AI agents that runs on your computer or in InfiniBot Cloud and does real work across your apps.
 
-### Plugins
+**Who makes InfiniBot?**
+Kingly Intelligence Systems, LLC.
 
-Free plugins are included. Paid plugins are a one-time purchase that unlocks
-on the Plugins page (**Home › Plugins**).
+**What does it cost?**
+The desktop app and self-hosting are free. InfiniBot Cloud plans and Pro plugins are listed on the
+[pricing page](https://cloud.infinibotos.com/pricing). Your AI provider bills model usage separately, and a local model
+costs nothing.
 
-| Free | Paid (one-time, USD) |
-| --- | --- |
-| Business & Agency, Canvas Library, Content Studio, Discipline, Whiteboard, Robovoice | Infinitrade $49, Solatrix $49, OmniClinic $49, Droid Swarm $49, InfiniCode $29, Products $29, FlyPic $19 |
+**Is it safe?**
+Anything that spends money or sends a message waits for your approval, and agents can't approve themselves. Each Cloud
+workspace runs on its own isolated machine behind sign-in. The Windows installer isn't code-signed yet (see the
+SmartScreen note above), and you can check its SHA-256 checksum before you run it.
 
-Voice: **Local voice (default)** runs on your computer. **Cloud voice
-(Robovoice)** is optional and free. Usage is measured to keep cloud voice
-fair. If it's ever busy, switch to local voice in one click.
+**Is my data private?**
+Self-hosted data stays on your machine (in `~/.infinibot` by default). Secure Mode keeps sensitive chats and files on
+local models, with an encrypted vault. See [`PRIVACY.md`](./PRIVACY.md) for every outbound call.
 
-### InfiniBot Cloud
+**Is there a Mac app?**
+Coming soon. On a Mac, use [InfiniBot Cloud](https://cloud.infinibotos.com/pricing) in your browser, or
+`npm i -g infinibot` (Node 22.12+).
 
-Don't want to run anything yourself? <https://cloud.infinibotos.com> runs
-InfiniBot for you. Plans are flat prices, and AI is bring-your-own-key or a
-local model:
+**Can I use it from my phone?**
+Yes. InfiniBot Cloud works in a phone browser, the mobile app pairs with your InfiniBot by QR code, and you can message
+your agents on Telegram.
 
-| Self-host | Free | Starter | Pro | Business | Scale |
-| --- | --- | --- | --- | --- | --- |
-| $0, your hardware | $0, hosted, 30 active min/day, no Telegram/Slack | $19/mo, wakes on use, ~150 active h/mo fair use | $49/mo, always on | $99/mo | $199/mo |
+**Which AI models does it work with?**
+Claude, ChatGPT/OpenAI, Google Gemini, Grok, OpenRouter, Groq, DeepSeek and local models through Ollama or vLLM.
 
-Secure Mode, local OCR and the local runtime manager need local hardware, so
-they're on the desktop app and self-host, not the cloud.
+**Does it support MCP?**
+Yes. InfiniBot ships an MCP server that gives coding agents such as Claude Code its tools, and it can connect MCP servers.
 
-The cloud runs release 2026.10.16. The features new in desktop 2026.10.18
-(the built-in voice engine, the learning path, using your subscription,
-Repos & deploy and project knowledge graphs) are coming to Cloud.
+**Where can I learn to use it?**
+Short interactive courses at <https://cloud.infinibotos.com/learn> and in the app under **Home › Learn**.
+
+More answers: <https://infinibotos.com/docs/faq/>
 
 ---
 
@@ -293,7 +324,7 @@ The project is a TypeScript monorepo (gateway in `src/`, dashboard UI in
 ## License
 
 InfiniBot is source-available under the
-[Functional Source License 1.1, Apache-2.0 future license](https://fsl.software/)
+[Functional Source License, Version 1.1, ALv2 Future License](https://fsl.software/)
 (`FSL-1.1-ALv2`); the full text is in [`LICENSE`](./LICENSE). You can use,
 modify and self-host it for free, including inside your company. You may not
 offer it, or a product that competes with it, to others as a commercial
@@ -302,13 +333,13 @@ hosted service. Every release becomes Apache-2.0 two years after it ships.
 © 2026 Kingly Intelligence Systems, LLC
 
 - Plain-English FAQ: [`LICENSING.md`](./LICENSING.md)
-- **Can I use InfiniBot commercially?** Yes, inside your own business, for free. Selling a hosted, resale, white-label or OEM product built on it needs a commercial license: **[Commercial licenses](https://cloud.infinibotos.com/licenses/)** (Indie $299/yr, Team / Business $1,499/yr, Agency / Reseller $2,499 per 6 months, Enterprise / OEM by quote)
+- **Can I use InfiniBot commercially?** Yes, inside your own business, for free. Selling a hosted, resale, white-label or OEM product built on it needs a commercial license: **[Commercial licenses](https://cloud.infinibotos.com/licenses/)**
 - Commercial, hosted, reseller, white-label and OEM options: [`COMMERCIAL.md`](./COMMERCIAL.md)
 - Commercial agreement and tiers: [`docs/licensing/COMMERCIAL-LICENSE-AGREEMENT.md`](./docs/licensing/COMMERCIAL-LICENSE-AGREEMENT.md) · [`docs/licensing/COMMERCIAL-LICENSE-TIERS.md`](./docs/licensing/COMMERCIAL-LICENSE-TIERS.md)
 - Name and logo use: [`TRADEMARKS.md`](./TRADEMARKS.md)
 - Upstream and third-party credits: [`NOTICE`](./NOTICE)
 
-Claude, Anthropic, OpenAI, Codex, Gemini, Google, OpenCode and other
+Claude, Anthropic, OpenAI, Codex, Gemini, Google, OpenCode, Manus, Devin, Lindy and other
 third-party names and logos are trademarks of their respective owners, used
-only to identify compatibility. They are not covered by InfiniBot's license
+only to identify compatibility or for comparison. They are not covered by InfiniBot's license
 and do not imply endorsement, sponsorship or affiliation.
