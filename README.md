@@ -1,4 +1,4 @@
-# InfiniBot: the AI operating system (your own Jarvis)
+# InfiniBot: your own personal AI operating system
 
 <p align="center">
   <a href="https://cloud.infinibotos.com/pricing"><img src="https://img.shields.io/badge/Start_on-InfiniBot_Cloud-gold?style=for-the-badge" alt="Start on InfiniBot Cloud"></a>
@@ -9,7 +9,7 @@
 
 ## What is InfiniBot?
 
-**InfiniBot is an AI operating system: your own Jarvis — a team of AI agents that runs on your computer or in InfiniBot Cloud and does real work across your apps.**
+**InfiniBot is your own personal AI operating system: a team of AI agents that runs on your computer or in InfiniBot Cloud and does real work across your apps.**
 Its agents research, write, code and answer your messages, and anything risky waits for your approval.
 
 **Start here: [InfiniBot Cloud](https://cloud.infinibotos.com/pricing)** gives your AI team its own private cloud machine, with nothing to
@@ -196,7 +196,7 @@ commercial service. Each release becomes Apache-2.0 two years after it ships. Se
 ## FAQ
 
 **What is InfiniBot, in one sentence?**
-InfiniBot is an AI operating system: your own Jarvis — a team of AI agents that runs on your computer or in InfiniBot Cloud and does real work across your apps.
+InfiniBot is your own personal AI operating system: a team of AI agents that runs on your computer or in InfiniBot Cloud and does real work across your apps.
 
 **Who makes InfiniBot?**
 Kingly Intelligence Systems, LLC.
