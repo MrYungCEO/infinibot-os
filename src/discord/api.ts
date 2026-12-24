@@ -1,7 +1,10 @@
+import { discordApiBase } from "../vault/discord.js";
 import { resolveFetch } from "../infra/fetch.js";
 import { resolveRetryConfig, retryAsync, type RetryConfig } from "../infra/retry.js";
 
-const DISCORD_API_BASE = "https://discord.com/api/v10";
+// INFINIBOT_DISCORD_API_BASE (loopback only) points this at a local fake Discord
+// for e2e runs, same rule as src/vault/discord.ts.
+const DISCORD_API_BASE = discordApiBase();
 const DISCORD_API_RETRY_DEFAULTS = {
   attempts: 3,
   minDelayMs: 500,

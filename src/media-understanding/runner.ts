@@ -3,6 +3,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { finishTranscript, prepareSttAudio } from "../gateway/voice/stt-guard.js";
+
 import type { InfinibotConfig } from "../config/config.js";
 import {
   findModelInCatalog,
@@ -14,6 +16,7 @@ import { applyTemplate } from "../auto-reply/templating.js";
 import { requireApiKey, resolveApiKeyForProvider } from "../agents/model-auth.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { runExec } from "../process/exec.js";
+import { serverWhisperConfig, transcribeFileOnServer } from "../gateway/voice/server-whisper.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
@@ -244,6 +247,16 @@ async function probeGeminiCli(): Promise<boolean> {
 }
 
 async function resolveLocalWhisperCppEntry(): Promise<MediaUnderstandingModelConfig | null> {
+  // The gateway's server speech-to-text (WHISPER_CPP_BIN/MODEL, e.g. the cloud image's
+  // /opt/whisper): runCliEntry hands "whisper-cli" entries to its queued runner.
+  const server = serverWhisperConfig();
+  if (server) {
+    return {
+      type: "cli",
+      command: "whisper-cli",
+      args: ["-m", server.model, "-otxt", "-of", "{{OutputBase}}", "-np", "-nt", "{{MediaPath}}"],
+    };
+  }
   if (!(await hasBinary("whisper-cli"))) return null;
   const envModel = process.env.WHISPER_CPP_MODEL?.trim();
   const defaultModel = "/opt/homebrew/share/whisper-cpp/for-tests-ggml-tiny.bin";
@@ -777,23 +790,43 @@ async function runProviderEntry(params: {
       entry,
     });
     const model = entry.model?.trim() || DEFAULT_AUDIO_MODELS[providerId] || entry.model;
-    const result = await provider.transcribeAudio({
-      buffer: media.buffer,
-      fileName: media.fileName,
-      mime: media.mime,
-      apiKey,
-      baseUrl,
-      headers,
-      model,
-      language: entry.language ?? params.config?.language ?? cfg.tools?.media?.audio?.language,
-      prompt,
-      query: providerQuery,
-      timeoutMs,
+    // Anti-loop guard: trim long silences + split at pauses (≤ 28 s) before the
+    // provider decodes, then collapse repeat loops / caption hallucinations.
+    const prepared = await prepareSttAudio(media.buffer, "ogg").catch(() => null);
+    const pieces =
+      prepared?.decoded &&
+      (prepared.chunks.length > 1 || prepared.chunks[0]?.bytes !== media.buffer)
+        ? prepared.chunks.map((c, i) => ({
+            buffer: c.bytes,
+            fileName: `${path.parse(media.fileName || "voice").name}-${i}.wav`,
+            mime: "audio/wav",
+          }))
+        : [{ buffer: media.buffer, fileName: media.fileName, mime: media.mime }];
+    const texts: string[] = [];
+    let result: { text: string; model?: string } = { text: "" };
+    for (const piece of pieces) {
+      result = await provider.transcribeAudio({
+        ...piece,
+        apiKey,
+        baseUrl,
+        headers,
+        model,
+        language: entry.language ?? params.config?.language ?? cfg.tools?.media?.audio?.language,
+        prompt,
+        query: providerQuery,
+        timeoutMs,
+      });
+      texts.push(result.text);
+    }
+    const guardedText = finishTranscript(texts.join(" "), {
+      where: `media-understanding ${providerId}`,
+      nearSilent: prepared?.nearSilent,
+      extra: { trim: prepared?.trim, chunks: pieces.length },
     });
     return {
       kind: "audio.transcription",
       attachmentIndex: params.attachmentIndex,
-      text: trimOutput(result.text, maxChars),
+      text: trimOutput(guardedText, maxChars),
       provider: providerId,
       model: result.model ?? model,
     };
@@ -897,6 +930,20 @@ async function runCliEntry(params: {
     if (shouldLogVerbose()) {
       logVerbose(`Media understanding via CLI: ${argv.join(" ")}`);
     }
+    // whisper.cpp voice notes (Telegram/WhatsApp/Discord OGG, uploads) go through the
+    // gateway's server speech-to-text: ffmpeg → 16 kHz WAV, ONE job at a time, bounded
+    // queue — a burst of voice notes can't starve a 2 GB cloud Machine.
+    if (capability === "audio" && commandBase(command) === "whisper-cli" && serverWhisperConfig()) {
+      const text = trimOutput(await transcribeFileOnServer(mediaPath, { timeoutMs }), maxChars);
+      if (!text) return null;
+      return {
+        kind: "audio.transcription",
+        attachmentIndex: params.attachmentIndex,
+        text,
+        provider: "cli",
+        model: "whisper.cpp",
+      };
+    }
     const { stdout } = await runExec(argv[0], argv.slice(1), {
       timeoutMs,
       maxBuffer: CLI_OUTPUT_MAX_BUFFER,
@@ -907,7 +954,12 @@ async function runCliEntry(params: {
       stdout,
       mediaPath,
     });
-    const text = trimOutput(resolved, maxChars);
+    const text = trimOutput(
+      capability === "audio"
+        ? finishTranscript(resolved, { where: `media-understanding cli ${command}` })
+        : resolved,
+      maxChars,
+    );
     if (!text) return null;
     return {
       kind: capability === "audio" ? "audio.transcription" : `${capability}.description`,

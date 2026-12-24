@@ -9,6 +9,7 @@ import type { PluginServicesHandle } from "../plugins/services.js";
 import type { FederationHub } from "../federation/hub.js";
 import { interruptAllSubagentRuns } from "../agents/subagent-registry.js";
 import { markGatewayStopping } from "../verification/lifecycle.js";
+import { flushVerificationStore } from "../verification/store.js";
 import { stopQueueOrchestrator } from "../queue/boot.js";
 
 export function createGatewayCloseHandler(params: {
@@ -52,6 +53,14 @@ export function createGatewayCloseHandler(params: {
     // Attempts that die from here on were interrupted by the restart, not failed.
     markGatewayStopping();
     try {
+      // A side/test gateway must never leave desktop hotkey binds behind
+      // (primary gateways keep theirs across restarts).
+      const orb = await import("../desktop/orb/controller.js");
+      await orb.stopDesktopOrb();
+    } catch {
+      /* never block shutdown */
+    }
+    try {
       // Stop dispatching + release the queue lease; phase agents keep running in tmux.
       stopQueueOrchestrator();
     } catch {
@@ -61,6 +70,13 @@ export function createGatewayCloseHandler(params: {
       interruptAllSubagentRuns();
     } catch {
       // Never let registry errors block the shutdown sequence.
+    }
+    try {
+      // Completion records are written debounced; land them before anything
+      // slow (the watchdog SIGKILLs a gateway that takes >15 s to exit).
+      flushVerificationStore();
+    } catch {
+      /* never block shutdown */
     }
 
     if (params.bonjourStop) {
@@ -166,13 +182,29 @@ export function createGatewayCloseHandler(params: {
     for (const server of servers) {
       const httpServer = server as HttpServer & {
         closeIdleConnections?: () => void;
+        closeAllConnections?: () => void;
       };
       if (typeof httpServer.closeIdleConnections === "function") {
         httpServer.closeIdleConnections();
       }
-      await new Promise<void>((resolve, reject) =>
-        httpServer.close((err) => (err ? reject(err) : resolve())),
-      );
+      // A request still in flight (a long poll, a proxied keep-alive from the
+      // fleet edge) would hold close() open until the restart timeout; give
+      // them a moment, then drop them so the port is released.
+      const dropLingering = setTimeout(() => {
+        try {
+          httpServer.closeAllConnections?.();
+        } catch {
+          /* ignore */
+        }
+      }, 2000);
+      dropLingering.unref?.();
+      try {
+        await new Promise<void>((resolve, reject) =>
+          httpServer.close((err) => (err ? reject(err) : resolve())),
+        );
+      } finally {
+        clearTimeout(dropLingering);
+      }
     }
   };
 }

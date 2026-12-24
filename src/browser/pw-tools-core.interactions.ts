@@ -1,4 +1,6 @@
 import type { BrowserFormField } from "./client-actions-core.js";
+import { clickAnyTab } from "./background-click.js";
+import { captureBackgroundSafeScreenshot } from "./page-screenshot.js";
 import {
   ensurePageState,
   getPageForTargetId,
@@ -42,19 +44,14 @@ export async function clickViaPlaywright(opts: {
   const locator = refLocator(page, ref);
   const timeout = Math.max(500, Math.min(60_000, Math.floor(opts.timeoutMs ?? 8000)));
   try {
-    if (opts.doubleClick) {
-      await locator.dblclick({
-        timeout,
-        button: opts.button,
-        modifiers: opts.modifiers,
-      });
-    } else {
-      await locator.click({
-        timeout,
-        button: opts.button,
-        modifiers: opts.modifiers,
-      });
-    }
+    // Hidden (background) tabs: Playwright's frame-based viewport check never
+    // passes there, so use the hit-tested background click.
+    await clickAnyTab(page, locator, {
+      timeout,
+      button: opts.button,
+      modifiers: opts.modifiers,
+      doubleClick: opts.doubleClick,
+    });
   } catch (err) {
     throw toAIFriendlyError(err, ref);
   }
@@ -155,7 +152,7 @@ export async function typeViaPlaywright(opts: {
   const timeout = Math.max(500, Math.min(60_000, opts.timeoutMs ?? 8000));
   try {
     if (opts.slowly) {
-      await locator.click({ timeout });
+      await clickAnyTab(page, locator, { timeout });
       await locator.type(text, { timeout, delay: 75 });
     } else {
       await locator.fill(text, { timeout });
@@ -355,9 +352,11 @@ export async function takeScreenshotViaPlaywright(opts: {
     const buffer = await locator.screenshot({ type });
     return { buffer };
   }
-  const buffer = await page.screenshot({
+  // Background-safe: CDP capture first (no fonts/rAF wait on hidden tabs).
+  const { buffer } = await captureBackgroundSafeScreenshot(page, {
     type,
     fullPage: Boolean(opts.fullPage),
+    timeoutMs: 10_000,
   });
   return { buffer };
 }

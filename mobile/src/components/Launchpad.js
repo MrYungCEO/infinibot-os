@@ -23,7 +23,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   View,
   Text,
-  Modal,
+
   Pressable,
   ScrollView,
   TextInput,
@@ -33,6 +33,7 @@ import {
   KeyboardAvoidingView,
   useWindowDimensions,
 } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -51,19 +52,22 @@ import {
 } from '../ui-kit';
 import { withAlpha } from '../theme/color-utils';
 import {
+  SCREEN_SECTIONS,
   filterScreens,
   navigateToScreen,
   isRoutable,
 } from '../navigation/screen-registry';
-import { useScreenSections } from '../plugins/plugin-store';
+import { useSearchableSections } from '../plugins/plugin-store';
 import { launchpadStore, useLaunchpad } from '../services/launchpadStore';
+import { themedStyles } from '../theme/themed-styles';
 
 // Two columns on a phone, three once there is room (large phone landscape /
 // tablet). Derived from width rather than a Platform check so it follows a
 // rotation.
 function columnsFor(width) {
   if (width >= 900) return 4;
-  if (width >= 640) return 3;
+  if (width >= 700) return 4;
+  if (width >= 560) return 3;
   return 2;
 }
 
@@ -185,9 +189,10 @@ export function Launchpad({ navigationRef, gateway, notifications }) {
     return () => clearTimeout(t);
   }, [open, openCount]);
 
-  // Core catalogue + one section per enabled plugin (live: follows
-  // plugins.list on every reconnect / plugin toggle).
-  const catalogue = useScreenSections();
+  // Empty field: the core pages + Full InfiniBot. Typing also finds the web
+  // pages that open in the in-app browser.
+  const searchable = useSearchableSections();
+  const catalogue = query.trim() ? searchable : SCREEN_SECTIONS;
   const { sections, flat } = useMemo(
     () => filterScreens(query, catalogue),
     [query, catalogue],
@@ -205,10 +210,12 @@ export function Launchpad({ navigationRef, gateway, notifications }) {
     [navigationRef, gateway, notifications],
   );
 
-  const cols = columnsFor(width);
+  const usable = width - insets.left - insets.right;
+  const cols = columnsFor(usable);
+  const compact = height < 500; // a phone on its side
   // Gutter on both sides + (cols - 1) inter-card gaps.
   const cardWidth =
-    (width - SPACE.lg * 2 - SPACE.md * (cols - 1)) / cols;
+    (usable - SPACE.lg * 2 - SPACE.md * (cols - 1)) / cols;
 
   // Running index across all sections so the stagger reads as one sweep
   // rather than restarting per group.
@@ -237,7 +244,7 @@ export function Launchpad({ navigationRef, gateway, notifications }) {
           <View
             style={[
               StyleSheet.absoluteFill,
-              { backgroundColor: withAlpha(colors.background, 0.82) },
+              { backgroundColor: withAlpha(colors.background, Platform.OS === 'android' ? 0.9 : 0.5) },
             ]}
           />
         </Pressable>
@@ -247,7 +254,9 @@ export function Launchpad({ navigationRef, gateway, notifications }) {
           style={[
             styles.panel,
             {
-              paddingTop: insets.top + SPACE.md,
+              paddingTop: insets.top + (compact ? SPACE.sm : SPACE.md),
+              paddingLeft: insets.left,
+              paddingRight: insets.right,
               paddingBottom: Math.max(insets.bottom, SPACE.sm),
               maxHeight: height,
             },
@@ -271,7 +280,7 @@ export function Launchpad({ navigationRef, gateway, notifications }) {
               ref={inputRef}
               value={query}
               onChangeText={setQuery}
-              placeholder="Search screens…"
+              placeholder="Search pages"
               placeholderTextColor={colors.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
@@ -281,7 +290,7 @@ export function Launchpad({ navigationRef, gateway, notifications }) {
                 if (flat.length) handleSelect(flat[0]);
               }}
               style={[styles.searchInput, type.h2, { color: colors.text }]}
-              accessibilityLabel="Search screens"
+              accessibilityLabel="Search pages"
               accessibilityHint="Type to filter, then tap a card to open that screen"
             />
             {query ? (
@@ -309,15 +318,15 @@ export function Launchpad({ navigationRef, gateway, notifications }) {
             <View style={styles.emptyWrap}>
               <EmptyState
                 icon="search-outline"
-                title="No screens match"
-                message={`Nothing in the app is called “${query.trim()}”. Try a shorter query — the search also matches a screen's description and route.`}
+                title="No pages match"
+                message={`Nothing in the app is called “${query.trim()}”. Try a shorter word.`}
                 actionLabel="Clear search"
                 onAction={() => setQuery('')}
               />
             </View>
           ) : (
             <ScrollView
-              style={styles.scroll}
+              style={[styles.scroll, compact && { marginTop: SPACE.md }]}
               contentContainerStyle={styles.scrollContent}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
@@ -354,19 +363,19 @@ export function Launchpad({ navigationRef, gateway, notifications }) {
           )}
 
           {/* ── Footer count ───────────────────────────────────── */}
-          <View style={styles.foot}>
+          {compact ? null : <View style={styles.foot}>
             <Text style={[type.monoSmall, { color: colors.textMuted }]}>
-              {flat.length} {flat.length === 1 ? 'screen' : 'screens'}
+              {flat.length} {flat.length === 1 ? 'page' : 'pages'}
               {query.trim() ? ` matching “${query.trim()}”` : ''}
             </Text>
-          </View>
+          </View>}
         </KeyboardAvoidingView>
       </View>
     </Modal>
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   panel: { flex: 1 },
 
@@ -387,7 +396,8 @@ const styles = StyleSheet.create({
     paddingVertical: SPACE.md,
   },
   searchAction: {
-    minWidth: HIT.min - SPACE.md,
+    minWidth: HIT.min,
+    minHeight: HIT.min,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -433,6 +443,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: SPACE.sm,
   },
-});
+}));
 
 export default Launchpad;

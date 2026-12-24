@@ -5,9 +5,11 @@
  * check shortly after boot, then every `plugins.updates.intervalHours`
  * (default 12). The result is cached for the Plugins page badge. It installs
  * nothing unless a plugin has auto-update on — and then only versions that
- * ask for no new permissions. An auto-updated plugin that is currently
- * running keeps running its old code until the next gateway restart (the
- * checker never restarts the gateway by itself); the Plugins page says so.
+ * ask for no new permissions. An auto-updated plugin that is running is
+ * swapped in place (hot-reload.ts) — no gateway restart; if the new version
+ * doesn't start, the old one is put back. Plugins that can't be swapped in
+ * place (channels, model providers) wait for the next restart; the Plugins
+ * page says so. The checker never restarts the gateway by itself.
  *
  * Off when `plugins.updates.check` is false, plugins are disabled, or
  * INFINIBOT_SKIP_PLUGIN_UPDATE_CHECK is set (side gateways, tests).
@@ -18,6 +20,7 @@ import { isTruthyEnvValue } from "../infra/env.js";
 import { appendPluginLog } from "../plugins/plugin-logs.js";
 import { isFleetTenantMachine } from "../saas/fleet-plugins.js";
 import { readUpdateState, sweepStaleStaging, writeUpdateState } from "../plugins/packages/store.js";
+import { hotReloadPlugin } from "../plugins/hot-reload.js";
 import { checkPluginUpdates, runAutoUpdates } from "../plugins/packages/updates.js";
 import {
   installedPluginRefs,
@@ -78,16 +81,53 @@ export async function runPluginUpdateCycle(log: Log): Promise<void> {
     return;
   }
   const next = readUpdateState();
+  let config = validated.config;
   for (const c of auto.commits) {
     delete next.plugins[c.id];
     const running = refs.find((r) => r.id === c.id)?.loaded;
-    if (running) next.pendingRestart = { ...next.pendingRestart, [c.id]: c.version };
-    else refreshPluginRecordFromDisk(c.id, validated.config);
-    appendPluginLog(
-      c.id,
-      "info",
-      `auto-updated ${c.previousVersion ?? "?"} → ${c.version}${running ? " (takes effect at the next gateway restart)" : ""}`,
-    );
+    if (!running) {
+      refreshPluginRecordFromDisk(c.id, config);
+      appendPluginLog(c.id, "info", `auto-updated ${c.previousVersion ?? "?"} → ${c.version}`);
+      continue;
+    }
+    // Running: swap it in place (no gateway restart); back out if it won't start.
+    const hot = await hotReloadPlugin(c.id, config);
+    if (hot.mode === "hot") {
+      appendPluginLog(
+        c.id,
+        "info",
+        `auto-updated ${c.previousVersion ?? "?"} → ${c.version}, reloaded in place in ${hot.tookMs} ms`,
+      );
+    } else if (hot.mode === "restart") {
+      next.pendingRestart = { ...next.pendingRestart, [c.id]: c.version };
+      appendPluginLog(
+        c.id,
+        "info",
+        `auto-updated ${c.previousVersion ?? "?"} → ${c.version} (takes effect at the next gateway restart: ${hot.reason})`,
+      );
+    } else {
+      c.undo();
+      const prev = snapshot.config.plugins?.installs?.[c.id];
+      const installs = { ...config.plugins?.installs };
+      if (prev) installs[c.id] = prev;
+      else delete installs[c.id];
+      config = { ...config, plugins: { ...config.plugins, installs } };
+      try {
+        await writeConfigFile(config);
+      } catch (err) {
+        log.warn(`plugin auto-update: could not restore config for ${c.id} (${String(err)})`);
+      }
+      next.plugins[c.id] = {
+        id: c.id,
+        currentVersion: c.previousVersion,
+        latestVersion: c.version,
+        updateAvailable: false,
+        blocked: `${c.version} didn't start, so it was rolled back automatically: ${hot.error}`,
+        changelog: [],
+        registryUrl: next.registryUrl ?? "",
+      };
+      appendPluginLog(c.id, "warn", `auto-update to ${c.version} rolled back: ${hot.error}`);
+    }
   }
   writeUpdateState(next);
   for (const o of auto.outcomes) {

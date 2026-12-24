@@ -16,11 +16,12 @@
  */
 
 import { execFile } from "node:child_process";
+import os from "node:os";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
-import { resolveBin } from "../coder-backend/bin-detect.js";
+import { describeBinSearch, resolveBin } from "../coder-backend/bin-detect.js";
 import { spawnCli } from "../../process/win-spawn.js";
 import {
   CODER_CATALOG,
@@ -420,7 +421,12 @@ async function writeShim(
 
 // ── Jobs ───────────────────────────────────────────────────────────────────
 
-export type JobAction = "install" | "update" | "uninstall";
+/**
+ * install / update: (re)install the managed copy. repair: remove the managed
+ * copy, then install it fresh. self-update: run the CLI's own updater on a
+ * system install (catalog selfUpdateArgs).
+ */
+export type JobAction = "install" | "update" | "uninstall" | "repair" | "self-update";
 export type JobPhase =
   | "queued"
   | "checking"
@@ -773,6 +779,14 @@ async function installNpm(
     return manifest;
   } finally {
     if (fs.existsSync(staging)) await rmrfInside(root, staging).catch(() => {});
+    // Hosted workspace: its volume is small (Free: 1 GB). npm's download cache
+    // for one CLI (OpenCode: ~380 MB) filled a Free volume after the install,
+    // and a full volume stops the gateway from opening sessions (the workspace
+    // can't wake). It is only a cache: drop it once the install is done.
+    if (env.FLEET_TENANT_ID?.trim()) {
+      const cache = npmCacheDir(env);
+      if (fs.existsSync(cache)) await rmrfInside(root, cache).catch(() => {});
+    }
   }
 }
 
@@ -950,6 +964,24 @@ async function uninstallCoder(entry: CoderCatalogEntry, job: CoderJob, env: Node
   pushLog(job, `removed ${entry.name}`);
 }
 
+/** `<bin> <selfUpdateArgs>` on the system install, output streamed to the job log. */
+async function selfUpdateCoder(entry: CoderCatalogEntry, job: CoderJob, env: NodeJS.ProcessEnv) {
+  const bin = describeBinSearch(entry.bin).resolved;
+  if (!bin) throw new Error(`${entry.name} is not installed.`);
+  job.phase = "downloading";
+  pushLog(job, `$ ${path.basename(bin)} ${entry.selfUpdateArgs!.join(" ")}`);
+  const res = await runProcess(bin, entry.selfUpdateArgs!, {
+    env: scrubbedEnv(undefined, env),
+    timeoutMs: 10 * 60_000,
+    onLine: (l) => pushLog(job, l),
+  });
+  if (res.code !== 0) {
+    throw new Error(`${entry.name} updater exited with code ${res.code}`);
+  }
+  job.phase = "verifying";
+  job.version = await probeVersion(bin, entry.versionArgs).catch(() => undefined);
+}
+
 /**
  * Start an install/update/uninstall job. Returns immediately with the job; the
  * job object is updated in place and `listener` is called on each change.
@@ -975,7 +1007,13 @@ export function startJob(
   }
   const host = opts.host ?? detectHostTools();
   let plan: InstallPlan | null = null;
-  if (action !== "uninstall") {
+  if (action === "self-update") {
+    const policy = coderInstallPolicy(env);
+    if (!policy.allowed) return { ok: false, code: "POLICY", message: policy.reason };
+    if (!entry.selfUpdateArgs?.length) {
+      return { ok: false, code: "UNSUPPORTED", message: `${entry.name} has no built-in updater.` };
+    }
+  } else if (action !== "uninstall") {
     plan = planInstall(entry, host, env);
     if (!plan.ok) return { ok: false, code: plan.code, message: plan.message, url: plan.url };
   } else {
@@ -1005,7 +1043,16 @@ export function startJob(
       notify();
       if (action === "uninstall") {
         await uninstallCoder(entry, job, env);
+      } else if (action === "self-update") {
+        await selfUpdateCoder(entry, job, env);
       } else {
+        if (action === "repair" && readManifest(entry.id, env)) {
+          // A broken managed copy (half-written prefix, deleted shim, wrong
+          // node) is removed first so the install starts from nothing.
+          await uninstallCoder(entry, job, env);
+          job.phase = "checking";
+          notify();
+        }
         const diskErr = await checkDisk(entry, env);
         if (diskErr) throw new Error(diskErr);
         const tick = setInterval(notify, 1500);
@@ -1071,7 +1118,10 @@ export async function latestNpmVersion(
       {
         env: scrubbedEnv({ npm_config_cache: npmCacheDir(), npm_config_update_notifier: "false" }),
         timeout: 15_000,
-        cwd: codersRoot(),
+        // The coders root only exists after the first managed install; a
+        // missing cwd made execFile fail (ENOENT) so fresh installs and new
+        // cloud tenants never saw an update badge.
+        cwd: fs.existsSync(codersRoot()) ? codersRoot() : os.tmpdir(),
       },
       (err, stdout) =>
         resolve(err ? null : String(stdout).trim().split("\n").pop()?.trim() || null),

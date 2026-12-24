@@ -1,3 +1,4 @@
+import { ensureLocal } from "../../saas/storage/tiering.js";
 import fs from "node:fs/promises";
 import { checkSecureModelAsync } from "../../secure-mode/policy.js";
 import { isSecureSessionKey } from "../../secure-mode/session-key.js";
@@ -31,6 +32,7 @@ import { resolveInfiniBotDocsPath } from "../docs-path.js";
 import type { ExecElevatedDefaults } from "../bash-tools.js";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../defaults.js";
 import { getApiKeyForModel, resolveModelAuthMode } from "../model-auth.js";
+import { localCompactionBudget, localContextOverride } from "../../local-runtimes/runtime.js";
 import { ensureInfiniBotModelsJson } from "../models-config.js";
 import {
   ensureSessionHeader,
@@ -131,6 +133,8 @@ export async function compactEmbeddedPiSessionDirect(
       reason: error ?? `Unknown model: ${provider}/${modelId}`,
     };
   }
+  const localContext = localContextOverride(params.config, provider, modelId);
+  if (localContext) model.contextWindow = localContext;
   if (isSecureSessionKey(params.sessionKey)) {
     const verdict = await checkSecureModelAsync({
       provider,
@@ -378,6 +382,8 @@ export async function compactEmbeddedPiSessionDirect(
         provider,
         modelId,
       });
+      // Archived to cloud storage? Bring it back before the session opens.
+      await ensureLocal(params.sessionFile);
       const sessionManager = guardSessionManager(SessionManager.open(params.sessionFile), {
         agentId: sessionAgentId,
         sessionKey: params.sessionKey,
@@ -389,6 +395,8 @@ export async function compactEmbeddedPiSessionDirect(
         settingsManager,
         minReserveTokens: resolveCompactionReserveTokensFloor(params.config),
       });
+      const localBudget = localCompactionBudget(params.config, model);
+      if (localBudget) settingsManager.applyOverrides({ compaction: localBudget });
       const additionalExtensionPaths = buildEmbeddedExtensionPaths({
         cfg: params.config,
         sessionManager,

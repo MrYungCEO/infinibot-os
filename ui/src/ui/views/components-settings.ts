@@ -11,7 +11,7 @@ import "../components/upgrade-chip";
 
 /**
  * Optional download packs map to gateable license features. None is premium
- * today (voice is free: local voice by default, Cloud voice optional). Add
+ * today (voice is free: local voice by default, cloud voices with your own keys). Add
  * entries here as packs become paid unlocks.
  */
 const PACK_FEATURE: Record<string, string> = {};

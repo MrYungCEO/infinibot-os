@@ -7,7 +7,7 @@
  *   - the next turn of the call (voice-fast-turn.ts): due lines are handed to
  *     the model to weave into its reply, first, in a sentence — merged with
  *     what the caller just said;
- *   - the voice provider's update poll (Robovoice polls while the caller and
+ *   - the voice provider's update poll (a provider polls while the caller and
  *     the agent are quiet and speaks what comes back), so long work is
  *     narrated without the caller having to ask.
  *
@@ -23,7 +23,21 @@
  *     `callIdleMs`) nothing more is queued for speech: the chat has it.
  */
 
+import type { VoicePersonaTone } from "./persona/persona-types.js";
 import { cleanInline, normalizeSentence, splitSentences, OVERFLOW_NOTE } from "./voice-speech.js";
+import {
+  callComposer,
+  dropCallComposer,
+  isComposed,
+  VoiceUpdateComposer,
+  type UpdateFacts,
+  type UpdatePersona,
+} from "./voice-update-composer.js";
+
+/** A structured update from a producer (the hub adds timing and known facts). */
+export type VoiceUpdateEvent = Omit<UpdateFacts, "elapsedMs" | "stepElapsedMs"> & {
+  elapsedMs?: number;
+};
 
 export type VoiceTaskState = "running" | "done" | "failed" | "cancelled";
 
@@ -39,10 +53,21 @@ export type VoiceTask = {
   lastProgressAt?: number;
   /** Final summary as spoken (empty while running). */
   summary?: string;
+  /** What the caller asked for: updates never speak it back. */
+  request?: string;
   abort?: () => void;
+  /** Latest known facts of the work (who, current step), merged into every update. */
+  known: Partial<UpdateFacts>;
+  /** When the current step started. */
+  stepSince: number;
 };
 
-type Pending = { taskId: string; kind: "progress" | "final"; text: string; at: number };
+type Pending = {
+  taskId: string;
+  kind: "progress" | "final";
+  facts: UpdateFacts;
+  at: number;
+};
 
 type CallState = {
   key: string;
@@ -56,6 +81,8 @@ type CallState = {
   chatSessionKey?: string;
   intervalMs: number;
   idleMs: number;
+  /** Voice persona of the call's agent (update wording). */
+  persona?: UpdatePersona;
 };
 
 export type VoiceProgressDeps = {
@@ -94,8 +121,14 @@ export class VoiceProgressHub {
   private readonly byTask = new Map<string, VoiceTask>();
   private readonly now: () => number;
 
-  constructor(private readonly deps: VoiceProgressDeps = {}) {
+  private readonly composers: Map<string, VoiceUpdateComposer> | null;
+
+  constructor(
+    private readonly deps: VoiceProgressDeps = {},
+    opts: { sharedComposers?: boolean } = {},
+  ) {
     this.now = deps.now ?? Date.now;
+    this.composers = opts.sharedComposers ? null : new Map();
   }
 
   /** Swap the chat sink / clock (gateway wiring, tests). */
@@ -115,7 +148,7 @@ export class VoiceProgressHub {
         tasks: new Map(),
         spoken: new Map(),
         ended: false,
-        intervalMs: 18_000,
+        intervalMs: 45_000,
         idleMs: 120_000,
       };
       this.calls.set(key, c);
@@ -132,6 +165,23 @@ export class VoiceProgressHub {
     if (!c) return;
     for (const id of c.tasks.keys()) this.byTask.delete(id);
     this.calls.delete(key);
+    if (this.composers) this.composers.delete(key);
+    else dropCallComposer(key);
+  }
+
+  /** The call's update composer (shared with every producer of the call). */
+  composer(callKey: string): VoiceUpdateComposer {
+    const c = this.call(callKey);
+    const opts = { now: this.now, minGapMs: c.intervalMs };
+    // The gateway hub shares the process registry (every producer of a call,
+    // hub or not, then remembers the same lines); test hubs keep their own.
+    let comp = this.composers?.get(callKey);
+    if (!comp) {
+      comp = this.composers ? new VoiceUpdateComposer(opts) : callComposer(callKey, opts);
+      this.composers?.set(callKey, comp);
+    }
+    comp.minGapMs = c.intervalMs;
+    return comp;
   }
 
   /**
@@ -148,6 +198,9 @@ export class VoiceProgressHub {
       idleMs?: number;
       /** false = an update poll: it keeps a live call alive but never reopens one that ended. */
       revive?: boolean;
+      /** Voice persona tone of the agent on the call. */
+      tone?: VoicePersonaTone;
+      persona?: UpdatePersona;
     } = {},
   ): void {
     const c = this.call(callKey);
@@ -159,12 +212,24 @@ export class VoiceProgressHub {
     if (opts.chatSessionKey) c.chatSessionKey = opts.chatSessionKey;
     if (opts.intervalMs) c.intervalMs = opts.intervalMs;
     if (opts.idleMs) c.idleMs = opts.idleMs;
+    if (opts.persona) c.persona = opts.persona;
+    else if (opts.tone) c.persona = { ...c.persona, tone: opts.tone };
   }
 
   startTask(
     callKey: string,
     label: string,
-    opts: { abort?: () => void; chatSessionKey?: string; spoke?: boolean } = {},
+    opts: {
+      abort?: () => void;
+      chatSessionKey?: string;
+      spoke?: boolean;
+      /** The caller's request (kept out of spoken updates). */
+      request?: string;
+      tone?: VoicePersonaTone;
+      persona?: UpdatePersona;
+      /** Who does the work, spoken ("Claude Code"). */
+      who?: string;
+    } = {},
   ): VoiceTask {
     const c = this.call(callKey);
     if (opts.chatSessionKey) c.chatSessionKey = opts.chatSessionKey;
@@ -175,7 +240,12 @@ export class VoiceProgressHub {
       startedAt: this.now(),
       state: "running",
       abort: opts.abort,
+      ...(opts.request ? { request: opts.request.slice(0, 400) } : {}),
+      known: opts.who ? { who: opts.who } : {},
+      stepSince: this.now(),
     };
+    if (opts.persona) c.persona = opts.persona;
+    else if (opts.tone) c.persona = { ...c.persona, tone: opts.tone };
     c.tasks.set(task.id, task);
     this.byTask.set(task.id, task);
     // The confirmation is spoken as the task starts: the first progress waits a full interval.
@@ -213,30 +283,105 @@ export class VoiceProgressHub {
   }
 
   /**
-   * Queue a progress line for a running task. Returns false when it was
-   * dropped (task over, call ended, or the same line was already said).
+   * Queue the run's own words as a progress note (composed into a fresh,
+   * concrete line when it is due). False when dropped (task over, call
+   * ended, empty, or the same note as the last one).
    */
   progress(taskId: string, text: string): boolean {
-    const task = this.byTask.get(taskId);
     const line = text.trim();
-    if (!task || task.state !== "running" || !line) return false;
+    if (!line) return false;
+    const task = this.byTask.get(taskId);
+    if (task && task.known.note && normalizeSentence(task.known.note) === normalizeSentence(line))
+      return false;
+    return this.progressEvent(taskId, { situation: "progress", note: line });
+  }
+
+  /**
+   * Queue a structured update. Only the newest pending update of a task
+   * waits; it is composed (voice-update-composer.ts) when it is due, from the
+   * newest facts, so nothing stale or repeated is ever spoken.
+   */
+  progressEvent(taskId: string, ev: VoiceUpdateEvent): boolean {
+    const task = this.byTask.get(taskId);
+    if (!task || task.state !== "running") return false;
     const c = this.calls.get(task.callKey);
     if (!c || c.ended) return false;
-    const key = normalizeSentence(line);
-    if (!key || this.spokenSet(c, taskId).has(key)) return false;
-    if (task.lastProgress && normalizeSentence(task.lastProgress) === key) return false;
-    // Only the newest progress of a task waits.
-    c.pending = c.pending.filter((p) => !(p.taskId === taskId && p.kind === "progress"));
-    c.pending.push({ taskId, kind: "progress", text: line, at: this.now() });
-    task.lastProgress = line;
-    task.lastProgressAt = this.now();
+    const t = this.now();
+    const k = task.known;
+    const stepChanged =
+      (ev.activity && ev.activity !== k.activity) || (ev.target && ev.target !== k.target);
+    if (stepChanged) task.stepSince = t;
+    if (ev.who) k.who = ev.who;
+    if (ev.worker) k.worker = ev.worker;
+    if (ev.activity) {
+      k.activity = ev.activity;
+      k.target = ev.target;
+    }
+    if (ev.note) k.note = ev.note;
+    if (ev.running !== undefined) k.running = ev.running;
+    // The newest few updates of a task wait (newest first when composed: an
+    // older one is the fallback when the newest has nothing concrete).
+    const mine = c.pending.filter((p) => p.taskId === taskId && p.kind === "progress");
+    if (mine.length >= 3) c.pending = c.pending.filter((p) => p !== mine[0]);
+    c.pending.push({ taskId, kind: "progress", facts: { ...ev }, at: t });
+    task.lastProgressAt = t;
     return true;
+  }
+
+  /** Facts of a pending update, completed with what is known about the task now. */
+  private factsFor(task: VoiceTask, f: UpdateFacts): UpdateFacts {
+    const t = this.now();
+    const k = task.known;
+    const base: UpdateFacts = {
+      ...f,
+      who: f.who ?? k.who,
+      worker: f.worker ?? k.worker,
+      elapsedMs: f.elapsedMs ?? (task.doneAt ?? t) - task.startedAt,
+    };
+    if (f.situation === "progress" || f.situation === "long-wait" || f.situation === "blocked") {
+      base.activity = f.activity ?? k.activity;
+      base.target = f.activity ? f.target : (f.target ?? k.target);
+      base.stepElapsedMs = t - task.stepSince;
+      if (f.situation === "long-wait") {
+        base.running = f.running ?? k.running;
+        base.note = undefined;
+      }
+    }
+    return base;
+  }
+
+  /** The call's agent persona tone (set on every turn; lifecycle untouched). */
+  setTone(callKey: string, tone: VoicePersonaTone | undefined): void {
+    this.setPersona(callKey, tone ? { tone } : undefined);
+  }
+
+  /** The call's agent persona (tone, never-say list, private gate). Lifecycle untouched. */
+  setPersona(callKey: string, persona: UpdatePersona | undefined): void {
+    const existing = this.calls.get(callKey);
+    if (!persona && !existing) return;
+    (existing ?? this.call(callKey)).persona = persona;
+  }
+
+  /** The persona tone of a call (tests, diagnostics). */
+  toneOf(callKey: string): VoicePersonaTone | undefined {
+    return this.calls.get(callKey)?.persona?.tone;
+  }
+
+  personaOf(callKey: string): UpdatePersona | undefined {
+    return this.calls.get(callKey)?.persona;
   }
 
   /** The task is over: speak a summary (if the call is live), put the full text in the chat. */
   finish(
     taskId: string,
-    result: { text: string; failed?: boolean; cancelled?: boolean; chatText?: string },
+    result: {
+      text: string;
+      failed?: boolean;
+      cancelled?: boolean;
+      chatText?: string;
+      /** The work stopped on a question for the owner (an approval prompt). */
+      needInput?: boolean;
+    },
   ): void {
     const task = this.byTask.get(taskId);
     if (!task || task.state !== "running") return;
@@ -259,7 +404,19 @@ export class VoiceProgressHub {
       );
     }
     if (!c.ended && summary) {
-      c.pending.push({ taskId, kind: "final", text: summary, at: this.now() });
+      const situation = result.needInput ? "need-input" : result.failed ? "failed" : "finished";
+      const body = summary.replace(/^(?:done|finished|result)\s*[:,.-]\s*/i, "");
+      c.pending.push({
+        taskId,
+        kind: "final",
+        facts:
+          situation === "need-input"
+            ? { situation, question: body }
+            : situation === "failed"
+              ? { situation, reason: body, result: body }
+              : { situation, result: body },
+        at: this.now(),
+      });
     }
   }
 
@@ -273,6 +430,7 @@ export class VoiceProgressHub {
     const c = this.calls.get(callKey);
     if (!c || c.ended || !c.pending.length) return [];
     const t = this.now();
+    const composer = this.composer(callKey);
     const finals = c.pending.filter((p) => p.kind === "final");
     const progressDue = opts.inTurn || t - c.lastSpokeAt >= c.intervalMs;
     const progress = progressDue
@@ -282,21 +440,42 @@ export class VoiceProgressHub {
           .filter((p) => !finals.some((f) => f.taskId === p.taskId))
       : [];
     const out: string[] = [];
+    const compose = (p: Pending, ignoreGap: boolean): string => {
+      const task = this.byTask.get(p.taskId);
+      if (!task) return "";
+      const u = composer.compose(this.factsFor(task, p.facts), {
+        persona: c.persona,
+        request: task.request ?? task.label,
+        stream: p.taskId,
+        ignoreGap,
+      });
+      return isComposed(u) ? u.text : "";
+    };
     for (const f of finals) {
-      const set = this.spokenSet(c, f.taskId);
-      const key = normalizeSentence(f.text);
-      if (set.has(key)) continue;
-      set.add(key);
-      out.push(f.text);
+      const text = compose(f, true);
+      if (!text) continue;
+      const task = this.byTask.get(f.taskId);
+      if (task) task.summary = text;
+      out.push(text);
     }
-    if (progress.length) {
-      // Several tasks: one merged line, newest first, at most two.
-      const lines = progress
-        .slice(-2)
-        .reverse()
-        .map((p) => p.text.replace(/[.!?…]+$/, ""));
-      for (const p of progress) this.spokenSet(c, p.taskId).add(normalizeSentence(p.text));
-      out.push(`${lines.join("; ")}.`);
+    const finalsSpoken = out.length;
+    // Several tasks: the newest two get a line each (a task's newest update
+    // first, its older pending ones as the fallback).
+    const taskIds = [...new Set(progress.map((p) => p.taskId).reverse())].slice(0, 2);
+    for (const id of taskIds) {
+      let text = "";
+      for (const p of progress.filter((x) => x.taskId === id).reverse()) {
+        // One update moment: a second task's line rides along with the first.
+        text = compose(p, !!opts.inTurn || out.length > finalsSpoken);
+        if (text) break;
+      }
+      if (!text) continue;
+      const task = this.byTask.get(id);
+      if (task) {
+        task.lastProgress = text;
+        this.spokenSet(c, id).add(normalizeSentence(text));
+      }
+      out.push(text);
     }
     const takenIds = new Set([...finals, ...progress]);
     c.pending = c.pending.filter(
@@ -359,7 +538,7 @@ export class VoiceProgressHub {
     if (!running.length) return "";
     const t = this.now();
     return [
-      "Work you started for the caller that is still running (answer status questions from this; the voice system speaks updates by itself):",
+      "Work you started for the caller that is still running (answer status questions from this with its concrete step and time; the voice system speaks progress by itself, so never add filler about it):",
       ...running.map((x) => {
         const mins = Math.max(0, Math.round((t - x.startedAt) / 60_000));
         const age = mins < 1 ? "under a minute ago" : `${mins} minute${mins === 1 ? "" : "s"} ago`;
@@ -369,13 +548,15 @@ export class VoiceProgressHub {
   }
 
   resetForTests(): void {
+    for (const key of this.calls.keys()) dropCallComposer(key);
+    this.composers?.clear();
     this.calls.clear();
     this.byTask.clear();
   }
 }
 
 /** The gateway's hub (one per process). */
-export const voiceProgress = new VoiceProgressHub();
+export const voiceProgress = new VoiceProgressHub({}, { sharedComposers: true });
 
 let sweeper: ReturnType<typeof setInterval> | null = null;
 

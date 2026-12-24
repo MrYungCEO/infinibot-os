@@ -21,6 +21,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { sanitizeNotionPageWrite } from "../databases/notion-option-map.js";
 import {
   getNotionConfig as getWizardNotionConfig,
+  getNotionApiKeyForImport,
   getNotionApiKeyOrNull as getWizardNotionApiKey,
   resolveNotionDbId,
 } from "../databases/notion-config.js";
@@ -87,9 +88,10 @@ export function getNotionApiKey(): string | null {
   // already enforces "syncMode !== off", so on `mirror`/`import-once` we
   // get the saved key, otherwise null. Falls back to the legacy env var
   // for older installs that haven't run the wizard yet.
+  // Then the one resolver (saved key first; the env var only off SaaS).
   const wizardKey = getWizardNotionApiKey();
   if (wizardKey) return wizardKey;
-  return process.env.NOTION_API_KEY || null;
+  return getNotionApiKeyForImport();
 }
 
 // ── Schema cache (delegated) ─────────────────────────────

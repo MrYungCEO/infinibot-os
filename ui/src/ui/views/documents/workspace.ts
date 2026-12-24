@@ -26,6 +26,7 @@ import "../../components/doc-agent-panel.js";
 import { icons } from "../../icons";
 import "../../components/people-chips";
 import { withAppBase } from "../../app-base";
+import { NOTION_RECONNECT_COPY, notionKeyProblem, reconnectNotion, type NotionKeyProblem } from "../../lib/notion-reconnect";
 import {
   TYPE_COLOR_CHOICES,
   TYPE_ICON_CHOICES,
@@ -172,6 +173,10 @@ export class DocumentsWorkspace extends LitElement {
   @state() private folderMode: "list" | "table" | "grid" | null = null;
   // Import dialog state
   @state() private notionConnected: boolean | null = null;
+  /** The saved Notion key is missing or rejected by Notion → show Reconnect. */
+  @state() private notionKeyIssue: NotionKeyProblem = null;
+  @state() private notionReconnecting = false;
+  @state() private notionReconnectError: string | null = null;
   @state() private notionToken = "";
   @state() private notionQuery = "";
   @state() private notionResults: NotionSearchResult[] = [];
@@ -428,6 +433,34 @@ export class DocumentsWorkspace extends LitElement {
     } finally {
       this.detailLoading = false;
     }
+  }
+
+  /**
+   * Agent / deep-link entry point: open a document by id and make it visible
+   * in the tree. A doc created moments ago (notes create_doc) may not be in
+   * the loaded tree yet — reload it first so the row shows and is selected.
+   */
+  async openDocument(id: string): Promise<{ id: string; title: string; kind: string } | null> {
+    const ready = Date.now() + 5000;
+    while (!this.api && Date.now() < ready) await new Promise((r) => setTimeout(r, 50));
+    if (!this.api) return null;
+    if (!this.index.byId.has(id)) await this.loadTree();
+    if (this.trash) this.trash = null;
+    await this.open(id);
+    if (this.selectedId !== id || !this.detail) return null;
+    await this.updateComplete;
+    this.renderRoot.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView?.({ block: "nearest" });
+    return { id: this.detail.node.id, title: this.detail.node.title, kind: this.detail.node.kind };
+  }
+
+  /** Read-only snapshot for the agent's notes get_state. */
+  agentState(): { ready: boolean; documentCount: number; selected: { id: string; title: string; kind: string } | null; saveState: string } {
+    return {
+      ready: this.treeLoaded,
+      documentCount: this.nodes.filter((n) => n.kind !== "folder").length,
+      selected: this.detail ? { id: this.detail.node.id, title: this.detail.node.title, kind: this.detail.node.kind } : null,
+      saveState: this.saveState,
+    };
   }
 
   private flash(msg: string): void {
@@ -850,8 +883,15 @@ export class DocumentsWorkspace extends LitElement {
     this.importResult = null;
     if (this.notionConnected === null && this.api) {
       try {
-        const st = (await this.api.notionStatus()) as { connected: boolean; limits?: unknown };
+        const st = await this.api.notionStatus();
         this.notionConnected = st.connected;
+        this.notionKeyIssue = st.connected
+          ? null
+          : st.needsReconnect && st.configured
+            ? "invalid"
+            : st.configured === false
+              ? "missing"
+              : notionKeyProblem(st, st.code);
         this.hostedImports = !!st.limits;
         if (this.hostedImports) this.obsidianSource = "zip";
       } catch {
@@ -869,10 +909,50 @@ export class DocumentsWorkspace extends LitElement {
       this.notionResults = (await this.api.notionSearch(this.notionQuery, this.notionToken)).results;
       if (this.notionToken) this.notionConnected = true;
     } catch (err) {
-      this.importResult = `Notion search failed: ${(err as Error).message}`;
+      const problem = this.notionToken ? null : notionKeyProblem(err);
+      if (problem) {
+        this.notionKeyIssue = problem;
+        this.notionConnected = false;
+      } else {
+        this.importResult = `Notion search failed: ${(err as Error).message}`;
+      }
     } finally {
       this.notionBusy = false;
     }
+  }
+
+  /** One click: the existing Notion connect flow (secure key modal + live check). */
+  private async reconnectNotion(): Promise<void> {
+    if (!this.client || this.notionReconnecting) return;
+    this.notionReconnecting = true;
+    this.notionReconnectError = null;
+    try {
+      const r = await reconnectNotion(this.client as never);
+      if (r.ok) {
+        this.notionKeyIssue = null;
+        this.notionConnected = true;
+        this.notionToken = "";
+        void this.searchNotion();
+      } else {
+        this.notionReconnectError = r.error;
+      }
+    } finally {
+      this.notionReconnecting = false;
+    }
+  }
+
+  private renderNotionReconnect(problem: "invalid" | "missing"): TemplateResult {
+    const copy = NOTION_RECONNECT_COPY[problem];
+    return html`<div class="notion-reconnect" role="alert" data-notion-key-state=${problem}>
+      <div class="notion-reconnect-text">
+        <b>${copy.title}</b>
+        <span class="dim small">${copy.body}</span>
+        ${this.notionReconnectError ? html`<span class="err small">${this.notionReconnectError}</span>` : nothing}
+      </div>
+      <button class="btn" data-learn-id="documents-notion-reconnect" ?disabled=${this.notionReconnecting} @click=${() => this.reconnectNotion()}>
+        ${this.notionReconnecting ? "Waiting for the key…" : copy.cta}
+      </button>
+    </div>`;
   }
 
   /** Notion ids of the picked results that were imported before (→ "Full re-sync" / "Sync changes"). */
@@ -1183,6 +1263,9 @@ export class DocumentsWorkspace extends LitElement {
       ${active && limited ? html`<div class="job-note small">Notion rate limit hit — pausing briefly and retrying automatically (${p.rateLimited}× so far).</div>` : nothing}
       ${active ? html`<div class="dim small">Runs on the gateway — you can close this dialog, leave the page or reload; progress picks up where it is.</div>` : nothing}
       ${job.status === "failed" && job.error ? html`<div class="job-note err small">${job.error}</div>` : nothing}
+      ${job.status === "failed" && notionKeyProblem(job.error, job.errorCode)
+        ? this.renderNotionReconnect(notionKeyProblem(job.error, job.errorCode)!)
+        : nothing}
       ${errors.length
         ? html`<button class="linkish small" @click=${() => (this.importErrorsOpen = !this.importErrorsOpen)}>
               ${this.importErrorsOpen ? "Hide" : "Show"} ${job.errorCount} page error${job.errorCount === 1 ? "" : "s"} (the rest imported fine)
@@ -2210,6 +2293,7 @@ export class DocumentsWorkspace extends LitElement {
         ${this.importJob && dlg.tab !== "url" ? this.renderImportJob(this.importJob) : nothing}
         ${dlg.tab === "notion"
           ? html`
+              ${this.notionKeyIssue ? this.renderNotionReconnect(this.notionKeyIssue) : nothing}
               ${this.notionConnected === false
                 ? html`<div class="field">
                     <label>Notion integration token</label>
@@ -3958,6 +4042,24 @@ export class DocumentsWorkspace extends LitElement {
     }
     .job-note {
       color: var(--gold);
+    }
+    .notion-reconnect {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+      background: color-mix(in srgb, var(--danger) 9%, transparent);
+    }
+    .notion-reconnect-text {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      flex: 1 1 220px;
     }
     .err,
     .job-note.err {

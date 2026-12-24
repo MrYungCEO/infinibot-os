@@ -96,54 +96,56 @@ describe("voice provider registry", () => {
     }
   });
 
-  it("auto stays on local voice even when a configured cloud plugin (Robovoice) is loaded", () => {
+  it("auto stays on local voice even when a configured cloud plugin  is loaded", () => {
     const reg = pluginRegistryWith([
-      { pluginId: "robovoice", provider: fakeProvider("robovoice", ["realtime"]) },
+      { pluginId: "cloud-voice", provider: fakeProvider("cloud-voice", ["realtime"]) },
     ]);
     setActivePluginRegistry(reg.registry);
     for (const cap of ["realtime", "stt", "tts", "wakeWord"] as const) {
       expect(resolveVoiceProvider(cap, "auto").provider?.id).toBe("local");
     }
     // Cloud voice is opt-in: only an explicit selection uses it.
-    expect(resolveVoiceProvider("realtime", "robovoice").provider?.id).toBe("robovoice");
-    expect(resolveVoiceProvider("realtime", "robovoice").source).toEqual({ pluginId: "robovoice" });
+    expect(resolveVoiceProvider("realtime", "cloud-voice").provider?.id).toBe("cloud-voice");
+    expect(resolveVoiceProvider("realtime", "cloud-voice").source).toEqual({
+      pluginId: "cloud-voice",
+    });
   });
 
-  it("auto never routes to Robovoice automatically, even when local voice is missing", () => {
+  it("auto never routes to a cloud plugin automatically, even when local voice is missing", () => {
     clearBuiltinVoiceProvidersForTests();
     setActivePluginRegistry(
       pluginRegistryWith([
-        { pluginId: "robovoice", provider: fakeProvider("robovoice", ["realtime"]) },
+        { pluginId: "cloud-voice", provider: fakeProvider("cloud-voice", ["realtime"]) },
       ]).registry,
     );
     // No silent cloud fallback: the UI shows the local fix ("Set up voice for me").
     expect(resolveVoiceProvider("realtime", "auto").provider).toBeNull();
     expect(resolveVoiceProvider("realtime", "local").provider).toBeNull();
     // An explicit choice still works.
-    expect(resolveVoiceProvider("realtime", "robovoice").provider?.id).toBe("robovoice");
+    expect(resolveVoiceProvider("realtime", "cloud-voice").provider?.id).toBe("cloud-voice");
   });
 
   it("auto skips a loaded plugin provider that isn't configured yet", () => {
-    const unconfigured = { ...fakeProvider("robovoice", ["realtime"]), configured: () => false };
+    const unconfigured = { ...fakeProvider("cloud-voice", ["realtime"]), configured: () => false };
     setActivePluginRegistry(
-      pluginRegistryWith([{ pluginId: "robovoice", provider: unconfigured }]).registry,
+      pluginRegistryWith([{ pluginId: "cloud-voice", provider: unconfigured }]).registry,
     );
     expect(resolveVoiceProvider("realtime", "auto").provider?.id).toBe("local");
     // Explicit selection still honours it (so the user sees its setup error).
-    expect(resolveVoiceProvider("realtime", "robovoice").provider?.id).toBe("robovoice");
+    expect(resolveVoiceProvider("realtime", "cloud-voice").provider?.id).toBe("cloud-voice");
   });
 
   it("explicit local wins over a loaded plugin", () => {
     setActivePluginRegistry(
       pluginRegistryWith([
-        { pluginId: "robovoice", provider: fakeProvider("robovoice", ["realtime"]) },
+        { pluginId: "cloud-voice", provider: fakeProvider("cloud-voice", ["realtime"]) },
       ]).registry,
     );
     expect(resolveVoiceProvider("realtime", "local").provider?.id).toBe("local");
   });
 
   it("falls back to local (and says so) when the selected plugin provider is not loaded", () => {
-    const r = resolveVoiceProvider("realtime", "robovoice");
+    const r = resolveVoiceProvider("realtime", "cloud-voice");
     expect(r.provider?.id).toBe("local");
     expect(r.fellBack).toBe(true);
     expect(r.reason).toMatch(/not available/);
@@ -152,10 +154,10 @@ describe("voice provider registry", () => {
   it("uses local for a capability the selected provider lacks without flagging a fallback", () => {
     setActivePluginRegistry(
       pluginRegistryWith([
-        { pluginId: "robovoice", provider: fakeProvider("robovoice", ["realtime"]) },
+        { pluginId: "cloud-voice", provider: fakeProvider("cloud-voice", ["realtime"]) },
       ]).registry,
     );
-    const r = resolveVoiceProvider("stt", "robovoice");
+    const r = resolveVoiceProvider("stt", "cloud-voice");
     expect(r.provider?.id).toBe("local");
     expect(r.fellBack).toBe(false);
   });
@@ -168,10 +170,10 @@ describe("voice provider registry", () => {
 
   it("lists built-ins first and never lets a plugin shadow a built-in id", () => {
     const reg = pluginRegistryWith([
-      { pluginId: "robovoice", provider: fakeProvider("robovoice", ["realtime"]) },
+      { pluginId: "cloud-voice", provider: fakeProvider("cloud-voice", ["realtime"]) },
     ]);
     setActivePluginRegistry(reg.registry);
-    expect(listVoiceProviders().map((r) => r.provider.id)).toEqual(["local", "robovoice"]);
+    expect(listVoiceProviders().map((r) => r.provider.id)).toEqual(["local", "cloud-voice"]);
   });
 
   it("reads voice.backend from config, defaulting to auto", () => {
@@ -213,14 +215,20 @@ describe("plugin registerVoiceProvider", () => {
   });
 });
 
-describe("hostedVoiceBackend (InfiniBot Cloud)", () => {
-  it("maps auto/local to Robovoice only on a fleet tenant Machine", async () => {
-    const { hostedVoiceBackend } = await import("./provider-registry.js");
-    const fleet = { FLEET_TENANT_ID: "t_1" } as NodeJS.ProcessEnv;
-    expect(hostedVoiceBackend("auto", fleet)).toBe("robovoice");
-    expect(hostedVoiceBackend("local", fleet)).toBe("robovoice");
-    expect(hostedVoiceBackend("other", fleet)).toBe("other");
-    expect(hostedVoiceBackend("auto", {} as NodeJS.ProcessEnv)).toBe("auto");
-    expect(hostedVoiceBackend("local", {} as NodeJS.ProcessEnv)).toBe("local");
+describe("no cloud-voice mandate", () => {
+  it("auto never resolves to a cloud plugin, on any machine", () => {
+    setActivePluginRegistry(
+      pluginRegistryWith([
+        { pluginId: "cloud-voice", provider: fakeProvider("cloud-voice", ["realtime"]) },
+      ]).registry,
+    );
+    const prev = process.env.FLEET_TENANT_ID;
+    process.env.FLEET_TENANT_ID = "t_1";
+    try {
+      expect(resolveVoiceProvider("realtime", "auto").provider?.id).toBe("local");
+    } finally {
+      if (prev === undefined) delete process.env.FLEET_TENANT_ID;
+      else process.env.FLEET_TENANT_ID = prev;
+    }
   });
 });

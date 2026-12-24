@@ -72,7 +72,7 @@ function setup(runTurn: AgentTurnRunner, extra: Partial<GroupChatServiceDeps> = 
 }
 
 describe("GroupChatService conversation", () => {
-  it("everyone mode: each member replies in order through its own member session, seeing prior replies", async () => {
+  it("everyone mode: each member replies through its own member session; a wave starts together", async () => {
     const prompts: Array<{ agentId: string; sessionKey: string; message: string }> = [];
     const { svc, textOf, memberLabels, events } = setup(async (p) => {
       prompts.push({ agentId: p.agentId, sessionKey: p.sessionKey, message: p.message });
@@ -96,9 +96,9 @@ describe("GroupChatService conversation", () => {
       `agent:main:gcmember-${gid}`,
       `agent:coder:gcmember-${gid}`,
     ]);
-    // Coder's turn sees the user message AND Infini's reply as group context.
+    // Same-wave members start together: coder sees the user message, not Infini's reply.
     expect(prompts[1].message).toContain("User: hello team");
-    expect(prompts[1].message).toContain("Infini (@main): main says hi");
+    expect(prompts[1].message).not.toContain("main says hi");
     expect(memberLabels.get(`agent:coder:gcmember-${gid}`)).toBe("Room · Coder");
     expect(
       events.filter((e) => e.type === "turn.start").map((e) => (e as { agentId: string }).agentId),
@@ -124,9 +124,13 @@ describe("GroupChatService conversation", () => {
   });
 
   it("@mention directs the turn; an agent's @mention hands off to another member", async () => {
-    const { svc, textOf } = setup(async (p) => ({
-      text: p.agentId === "coder" ? "Done. @qa please verify" : `${p.agentId} verified`,
-    }));
+    const prompts: Record<string, string> = {};
+    const { svc, textOf } = setup(async (p) => {
+      prompts[p.agentId] = p.message;
+      return {
+        text: p.agentId === "coder" ? "Done. @qa please verify" : `${p.agentId} verified`,
+      };
+    });
     const g = await svc.createGroup({ ownerAgentId: "main", members: ["main", "coder", "qa"] });
     const res = await svc.postUserMessage(g.key, "@coder build it");
     expect(res.agents).toEqual(["coder"]);
@@ -136,9 +140,36 @@ describe("GroupChatService conversation", () => {
       "coder: Done. @qa please verify",
       "qa: qa verified",
     ]);
+    // The handoff wave runs after the previous wave settled and sees its reply text.
+    expect(prompts.qa).toContain("Coder (@coder): Done. @qa please verify");
+    expect(prompts.qa).toContain("handed you the floor");
   });
 
-  it("round-robin rotates and moderator mode asks only the lead; NO_REPLY is silent", async () => {
+  it("a slow member does not block the others: B and C start before A's gate opens", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const started: string[] = [];
+    const { svc, textOf } = setup(async (p) => {
+      started.push(p.agentId);
+      if (p.agentId === "main") await gate;
+      return { text: `${p.agentId} done` };
+    });
+    const g = await svc.createGroup({ ownerAgentId: "main", members: ["main", "coder", "qa"] });
+    await svc.postUserMessage(g.key, "status update please");
+    await vi.waitFor(() => expect(started).toEqual(["main", "coder", "qa"]));
+    await vi.waitFor(() =>
+      expect(textOf(g.key)).toEqual([
+        "user: status update please",
+        "coder: coder done",
+        "qa: qa done",
+      ]),
+    );
+    release();
+    await svc.idle(g.key);
+    expect(textOf(g.key).at(-1)).toBe("main: main done");
+  });
+
+  it("round-robin rotates and moderator mode asks only the lead; a pass on a user question is visible", async () => {
     const { svc, textOf } = setup(async (p) => ({
       text: p.agentId === "qa" ? "NO_REPLY" : `${p.agentId}!`,
     }));
@@ -150,7 +181,12 @@ describe("GroupChatService conversation", () => {
     await svc.postUserMessage(rr.key, "a");
     await svc.postUserMessage(rr.key, "b");
     await svc.idle(rr.key);
-    expect(textOf(rr.key)).toEqual(["user: a", "user: b", "main: main!", "coder: coder!"]);
+    expect([...textOf(rr.key)].sort()).toEqual([
+      "coder: coder!",
+      "main: main!",
+      "user: a",
+      "user: b",
+    ]);
     const mod = await svc.createGroup({
       ownerAgentId: "main",
       members: ["main", "qa", "coder"],
@@ -159,31 +195,124 @@ describe("GroupChatService conversation", () => {
     });
     await svc.postUserMessage(mod.key, "anyone?");
     await svc.idle(mod.key);
-    expect(textOf(mod.key)).toEqual(["user: anyone?"]);
+    expect(textOf(mod.key)).toEqual(["user: anyone?", "status: QA passed."]);
   });
 
-  it("the user can interject while agents are replying; later turns see it", async () => {
+  it("NO_REPLY stays silent when the user did not ask anything", async () => {
+    const { svc, textOf } = setup(async () => ({ text: "NO_REPLY" }));
+    const g = await svc.createGroup({ ownerAgentId: "main", members: ["main"] });
+    await svc.postUserMessage(g.key, "fyi the build is green");
+    await svc.idle(g.key);
+    expect(textOf(g.key)).toEqual(["user: fyi the build is green"]);
+  });
+
+  it("a pass on a user question is retried once with an answer cue; a second pass is visible", async () => {
+    const calls: Record<string, string[]> = {};
+    const { svc, textOf, transcripts } = setup(async (p) => {
+      const mine = (calls[p.agentId] ??= []);
+      mine.push(p.message);
+      if (p.agentId === "main")
+        return { text: mine.length === 1 ? "NO_REPLY" : "no invoice on file" };
+      return { text: "NO_REPLY" };
+    });
+    const g = await svc.createGroup({ ownerAgentId: "main", members: ["main", "coder"] });
+    await svc.postUserMessage(g.key, "why is cost missing?");
+    await svc.idle(g.key);
+    expect(calls.main).toHaveLength(2);
+    expect(calls.main[1]).toContain("Do not reply NO_REPLY.");
+    expect(calls.coder).toHaveLength(2);
+    expect(textOf(g.key)).toContain("main: no invoice on file");
+    const passed = transcripts.get(g.key)!.find((m) => m.groupChat?.kind === "status");
+    expect(passed?.content[0].text).toContain("passed");
+    expect(passed?.groupChat?.agentId).toBe("coder");
+  });
+
+  it("errors are not retried as passes", async () => {
+    const run = vi.fn(async () => ({ text: "", error: "model down" }));
+    const { svc, textOf } = setup(run);
+    const g = await svc.createGroup({ ownerAgentId: "main", members: ["main"] });
+    await svc.postUserMessage(g.key, "why is cost missing?");
+    await svc.idle(g.key);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(textOf(g.key)).toEqual([
+      "user: why is cost missing?",
+      "main: Could not reply: model down",
+    ]);
+  });
+
+  it("a hung member times out on its own deadline; the other member still replies", async () => {
+    let hungSignal: AbortSignal | undefined;
+    const run = vi.fn<AgentTurnRunner>(async (p) => {
+      if (p.agentId === "main") {
+        hungSignal = p.signal;
+        return await new Promise(() => {});
+      }
+      return { text: "coder answered" };
+    });
+    const { svc, textOf } = setup(run, { turnDeadlineMs: 30 });
+    const g = await svc.createGroup({ ownerAgentId: "main", members: ["main", "coder"] });
+    await svc.postUserMessage(g.key, "why is cost missing?");
+    await svc.idle(g.key);
+    const log = textOf(g.key);
+    expect(log).toContain("main: Could not reply: timed out");
+    expect(log).toContain("coder: coder answered");
+    expect(hungSignal?.aborted).toBe(true);
+    // a timeout is not retried as a pass
+    expect(run.mock.calls.filter(([p]) => p.agentId === "main")).toHaveLength(1);
+    expect(svc.describe(g.key).busy).toBe(false);
+  });
+
+  it("the user can interject while agents are replying; the new round starts at once", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const prompts: string[] = [];
     const { svc, textOf } = setup(async (p) => {
       prompts.push(`${p.agentId}|${p.message}`);
-      if (p.agentId === "main" && prompts.length === 1) await gate;
+      if (p.agentId === "main" && prompts.filter((x) => x.startsWith("main|")).length === 1)
+        await gate;
       return { text: `${p.agentId} ok` };
     });
     const g = await svc.createGroup({ ownerAgentId: "main", members: ["main", "coder"] });
     await svc.postUserMessage(g.key, "start");
-    await vi.waitFor(() => expect(prompts.length).toBe(1));
+    await vi.waitFor(() => expect(textOf(g.key)).toContain("coder: coder ok"));
     await svc.postUserMessage(g.key, "wait, also add tests");
+    // Coder answers the interjection while main's first turn is still running.
+    await vi.waitFor(() =>
+      expect(textOf(g.key).filter((l) => l.startsWith("coder:")).length).toBe(2),
+    );
+    expect(prompts.filter((x) => x.startsWith("main|"))).toHaveLength(1);
     release();
     await svc.idle(g.key);
     const log = textOf(g.key);
     expect(log[0]).toBe("user: start");
-    expect(log[1]).toBe("user: wait, also add tests");
-    // Coder's first turn (still in round 1) already sees the interjection.
-    expect(prompts[1]).toMatch(/^coder\|[\s\S]*wait, also add tests/);
-    // Round 2 answers the interjection too.
+    // Main's in-flight turn still posted, then its next turn saw the interjection.
     expect(log.filter((l) => l.startsWith("main:")).length).toBe(2);
+    const mainPrompts = prompts.filter((x) => x.startsWith("main|"));
+    expect(mainPrompts[0]).not.toContain("wait, also add tests");
+    expect(mainPrompts[1]).toContain("wait, also add tests");
+  });
+
+  it("a newer user round drops not-yet-started members of the older round", async () => {
+    const gates: Array<() => void> = [];
+    const started: string[] = [];
+    const { svc, textOf } = setup(async (p) => {
+      started.push(p.agentId);
+      if (started.length <= 3) await new Promise<void>((r) => gates.push(r));
+      return { text: `${p.agentId} ok` };
+    });
+    const g = await svc.createGroup({
+      ownerAgentId: "main",
+      members: ["main", "coder", "qa", "ops"],
+    });
+    await svc.postUserMessage(g.key, "first");
+    await vi.waitFor(() => expect(started).toEqual(["main", "coder", "qa"]));
+    await svc.postUserMessage(g.key, "second");
+    // ops (not started in round 1) runs once, in round 2, without waiting for round 1.
+    await vi.waitFor(() => expect(started).toContain("ops"));
+    for (const r of gates) r();
+    await svc.idle(g.key);
+    expect(started.filter((a) => a === "ops")).toHaveLength(1);
+    expect(textOf(g.key).filter((l) => l.startsWith("main:"))).toHaveLength(2);
   });
 
   it("abort stops the running turn and drops queued work", async () => {
@@ -193,13 +322,21 @@ describe("GroupChatService conversation", () => {
           p.signal.addEventListener("abort", () => resolve({ text: "", error: "aborted" }));
         }),
     );
-    const g = await svc.createGroup({ ownerAgentId: "main", members: ["main", "coder"] });
+    const g = await svc.createGroup({
+      ownerAgentId: "main",
+      members: ["main", "coder", "qa", "ops"],
+    });
     await svc.postUserMessage(g.key, "go");
-    await vi.waitFor(() => expect(svc.describe(g.key).activeTurns.length).toBe(1));
-    expect(svc.abort(g.key).aborted).toBe(1);
+    await vi.waitFor(() => expect(svc.describe(g.key).activeTurns.length).toBe(3));
+    expect(svc.abort(g.key).aborted).toBe(3);
     await svc.idle(g.key);
-    // The stopped turn reports, coder never runs.
-    expect(textOf(g.key)).toEqual(["user: go", "main: Could not reply: stopped"]);
+    // The stopped turns report (not retried as passes); the queued 4th member never runs.
+    expect([...textOf(g.key)].sort()).toEqual([
+      "coder: Could not reply: stopped",
+      "main: Could not reply: stopped",
+      "qa: Could not reply: stopped",
+      "user: go",
+    ]);
     expect(svc.describe(g.key).busy).toBe(false);
   });
 
@@ -512,5 +649,24 @@ describe("GroupChatService composer parity (model, thinking, images, panels, com
       { agentId: "main", settings: { model: "mock/fast-1" } },
       { agentId: "coder", settings: { model: "mock/smart-2", thinkingLevel: "high" } },
     ]);
+  });
+});
+
+describe("GroupChatService photo", () => {
+  it("records and clears the photo version, emits meta + sessions.changed so every client resyncs", async () => {
+    const changed: string[] = [];
+    const { svc, events } = setup(async () => ({ text: "ok" }) as never, {
+      onSessionsChanged: (key, reason) => changed.push(`${reason}:${key}`),
+    });
+    const g = await svc.createGroup({ ownerAgentId: "main", members: ["main", "coder"] });
+    expect(svc.describe(g.key).photo).toBeNull();
+    events.length = 0;
+    await svc.setPhotoVersion(g.key, 1234);
+    expect(svc.describe(g.key).photo).toBe(1234);
+    expect(events).toContainEqual({ type: "meta", groupKey: g.key });
+    expect(changed).toContain(`patch:${g.key}`);
+    await svc.setPhotoVersion(g.key, null);
+    expect(svc.describe(g.key).photo).toBeNull();
+    await expect(svc.setPhotoVersion("agent:main:groupchat-missing", 1)).rejects.toThrow();
   });
 });

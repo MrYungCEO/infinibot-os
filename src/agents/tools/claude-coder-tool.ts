@@ -53,6 +53,24 @@ import {
 } from "../coder-backend/spawn-with-fallback.js";
 import { resolveAgentCoderBackends } from "../agent-integration-config.js";
 import { gateAgentSpawn } from "../agent-concurrency-gate.js";
+import { checkSpawnLimits } from "../spawn-limits.js";
+import {
+  acceptSpawn,
+  countLaunchingSpawns,
+  findDuplicateSpawn,
+  getPendingSpawn,
+  markSpawnFailed,
+  markSpawnLaunched,
+  spawnRequestKey,
+  updatePendingSpawn,
+} from "../spawn-accept.js";
+import { chooseCoderLaunch as chooseCoderLaunchForAccept } from "../coder-install/readiness.js";
+import { durableRunDir } from "../coder-backend/durable-spawn.js";
+import { eventLoopLagSnapshot } from "../../infra/event-loop-lag.js";
+import { mkdir as mkdirAsync, writeFile as writeFileAsync } from "node:fs/promises";
+import nodePath from "node:path";
+import { admitAgentSpawn, toolQueueReporter } from "../memory-admission.js";
+import { admitDiskSpawn, diskQueueReporter } from "../../infra/disk/disk-guard.js";
 import type { BackgroundSession, SessionInfo } from "../claude-code/launcher.js";
 import type { CLIAgentConfig } from "../types/agent-types.js";
 import { broadcastSubagentToolEvent } from "../coder-runtime/subagent-broadcast.js";
@@ -87,6 +105,13 @@ import {
 } from "../subagent-registry.js";
 import { buildActiveProfileContextBlock } from "../../users/profile-context.js";
 import { appendSpawnEvent } from "../spawn-ledger.js";
+import {
+  chooseCoderLaunch,
+  CODER_LOGIN_EXPIRED_REASON,
+  isCoderAuthFailure,
+} from "../coder-install/readiness.js";
+import type { GatewayMessageChannel } from "../../utils/message-channel.js";
+import { runEmbeddedCoderFallback } from "./coder-embedded-fallback.js";
 
 const log = createSubsystemLogger("claude-coder-tool");
 
@@ -168,6 +193,12 @@ const coderSchemaProps = {
         "Set by `subagents.respawn`; surfaces as a 'Respawn of …' badge in the UI.",
     }),
   ),
+  requestId: Type.Optional(
+    Type.String({
+      description:
+        "Optional idempotency key. A retry with the same requestId (e.g. after a client timeout) returns the first run instead of starting a duplicate. Without it, the same label+task from the same session within 2 minutes is treated as a retry.",
+    }),
+  ),
   requireCheckpointApproval: Type.Optional(
     Type.Boolean({
       description:
@@ -178,6 +209,12 @@ const coderSchemaProps = {
     Type.Array(Type.String(), {
       description:
         "Path fragments the agent must not touch. Used for soft drift detection: a check-in mentioning one of these is flagged 'Drift suspected' in the UI. Does not block on its own.",
+    }),
+  ),
+  node: Type.Optional(
+    Type.String({
+      description:
+        'Where to run (multi-device federation). Omit to let the offload setting decide (default: a paired satellite takes the run only while this machine is busy). "auto" = best healthy satellite that has this CLI, else here. "local" = always here. A device name/id pins the run to that satellite. Remote runs work in their own git worktree cloned from the workdir\'s remote at the pushed HEAD and push the result to branch fed/<runId>/<device>, which is fetched back into the workdir when done; await with subagents_wait like any run.',
     }),
   ),
 } as const;
@@ -209,6 +246,14 @@ type CoderToolOptions = {
    * Undefined → operator surface (MCP / RPC / autonomy), historical behavior.
    */
   trustedOrigin?: boolean;
+  /** Requester delivery context, passed to sessions_spawn on the embedded fallback. */
+  agentChannel?: GatewayMessageChannel;
+  agentAccountId?: string;
+  agentTo?: string;
+  agentThreadId?: string | number;
+  agentGroupId?: string | null;
+  agentGroupChannel?: string | null;
+  agentGroupSpace?: string | null;
 };
 
 /**
@@ -227,12 +272,21 @@ function createCoderToolForBackend(
   identity: { name: string; label: string; description: string; schema: any },
   options?: CoderToolOptions,
 ): AnyAgentTool {
-  return {
-    label: identity.label,
-    name: identity.name,
-    description: identity.description,
-    parameters: identity.schema,
-    execute: async (_toolCallId, args) => {
+  /**
+   * The full spawn: admission gates, project + kanban card, verification
+   * record, CLI launch. In detach mode this now runs in the BACKGROUND after
+   * {@link acceptCoderSpawn} has answered the caller (`pre` carries the ids it
+   * handed out); sync mode and the embedded fallback still run it inline.
+   */
+  const runCoderSpawn = async (
+    _toolCallId: string,
+    args: unknown,
+    signal: AbortSignal | undefined,
+    onUpdate: unknown,
+    pre?: { runId: string; childSessionKey: string; acceptedAt: number },
+  ) => {
+    const steps = createStepTimer(pre?.acceptedAt);
+    {
       const params = args as Record<string, unknown>;
       const task = readStringParam(params, "task", { required: true });
       // PLAN GATE (SaaS/hosted only — a no-op locally): refuse the spawn before
@@ -240,6 +294,21 @@ function createCoderToolForBackend(
       // concurrent-coder cap. See src/agents/agent-concurrency-gate.ts.
       const planLimit = await gateAgentSpawn({ kind: "coder" });
       if (planLimit) return jsonResult({ status: "error", error: planLimit.message, ...planLimit });
+      // DISK GATE: below the pause floor (15 GB) the spawn waits for the disk
+      // janitor ("waiting for disk space"), refused after the max wait.
+      const diskLimit = await admitDiskSpawn({
+        signal,
+        onQueued: diskQueueReporter(onUpdate as Parameters<typeof diskQueueReporter>[0]),
+      });
+      if (diskLimit) return jsonResult({ status: "error", error: diskLimit.message, ...diskLimit });
+      // MEMORY GATE (Linux): reap finished sessions under pressure; refuse
+      // below the hard floor instead of freezing the machine.
+      const memLimit = await admitAgentSpawn("coder", {
+        signal,
+        onQueued: toolQueueReporter(onUpdate as Parameters<typeof toolQueueReporter>[0]),
+      });
+      if (memLimit) return jsonResult({ status: "error", error: memLimit.message, ...memLimit });
+      steps.mark("gates");
       // Workdir precedence: explicit param → caller-supplied workspaceDir →
       // resolved repo root (env / package.json walk) → process.cwd(). The
       // repo-root step is what makes voice-spawned terminals land in the
@@ -305,27 +374,86 @@ function createCoderToolForBackend(
         return isCoderBackendId(raw) ? raw : null;
       })();
       const defaultTimeout = mode === "sync" ? 15 : 30;
-      const timeoutMinutes = readNumberParam(params, "timeoutMinutes") || defaultTimeout;
+      const agentTimeout = (() => {
+        const id = normalizeAgentId(options?.agentId);
+        const entry = (loadConfig().agents?.list ?? []).find(
+          (a) => a?.id && normalizeAgentId(a.id) === id,
+        ) as { limits?: { timeoutMinutes?: unknown } } | undefined;
+        const v = entry?.limits?.timeoutMinutes;
+        return typeof v === "number" && v >= 1 ? Math.min(240, Math.floor(v)) : undefined;
+      })();
+      const timeoutMinutes =
+        readNumberParam(params, "timeoutMinutes") || agentTimeout || defaultTimeout;
 
-      const runId = makeCoderRunId(labelInput, task, hasProgressRun);
+      const runId = pre?.runId ?? makeCoderRunId(labelInput, task, hasProgressRun);
       const requesterAgentId = normalizeAgentId(options?.agentId);
-      const childSessionKey = `agent:${requesterAgentId}:subagent:${crypto.randomUUID()}`;
+      const childSessionKey =
+        pre?.childSessionKey ?? `agent:${requesterAgentId}:subagent:${crypto.randomUUID()}`;
       const labelText = (labelInput || task).slice(0, 120);
       const cfg = loadConfig();
       const storePath = resolveStorePath(cfg.session?.store, { agentId: requesterAgentId });
       const startedAt = Date.now();
       const requesterSessionKey = options?.agentSessionKey || `agent:${requesterAgentId}:main`;
+      // Spawn-tree caps (depth + concurrent runs per session): agents can spawn
+      // each other by default, so stop loops here (src/agents/spawn-limits.ts).
+      // (A fast-accepted spawn was already checked when it was accepted.)
+      const spawnLimit = pre
+        ? null
+        : checkSpawnLimits({ cfg, requesterSessionKey, requesterAgentId });
+      if (spawnLimit) return jsonResult(spawnLimit);
 
       // Resolve the primary backend (explicit arg → agent default → global) and
       // an optional fallback (agent.fallbackCoderBackend). These start as the
       // primary; if a fallback launch is needed in detach mode, the *actual*
       // backend used is reassigned below so labels/records reflect reality.
-      const { primary: primaryBackendId, fallback: fallbackBackendId } = resolveAgentCoderBackends(
-        cfg,
-        requesterAgentId,
-        explicitBackendId,
+      const resolvedBackends = resolveAgentCoderBackends(cfg, requesterAgentId, explicitBackendId);
+      // READINESS PRE-FLIGHT: can this workspace run the requested CLI (binary
+      // + login / key)? Usable primary → unchanged. Otherwise switch to the
+      // fallback / another usable CLI, or — when none can run (cloud tenant
+      // with no Claude Code / Codex login) — run the task on the embedded
+      // agent and show a "Connect Claude Code / Codex" card.
+      const launchChoice = chooseCoderLaunch({
+        primary: resolvedBackends.primary,
+        fallback: resolvedBackends.fallback,
+      });
+      if (launchChoice.kind === "embedded") {
+        return runEmbeddedCoderFallback({
+          toolCallId: _toolCallId,
+          task,
+          label: labelInput,
+          mode,
+          timeoutMinutes,
+          requestedBackend: resolvedBackends.primary,
+          reason: launchChoice.reason,
+          checked: launchChoice.checked,
+          signal,
+          requester: {
+            agentId: requesterAgentId,
+            agentSessionKey: requesterSessionKey,
+            agentChannel: options?.agentChannel,
+            agentAccountId: options?.agentAccountId,
+            agentTo: options?.agentTo,
+            agentThreadId: options?.agentThreadId,
+            agentGroupId: options?.agentGroupId,
+            agentGroupChannel: options?.agentGroupChannel,
+            agentGroupSpace: options?.agentGroupSpace,
+          },
+        });
+      }
+      if (launchChoice.switchedFrom) {
+        log.warn("Requested coder backend can't run here; switching", {
+          from: launchChoice.switchedFrom,
+          to: launchChoice.primary,
+          reason: launchChoice.checked[0]?.reason,
+        });
+      }
+      const primaryBackendId = launchChoice.primary;
+      const fallbackBackendId = launchChoice.fallback;
+      // A model picked for the requested CLI means nothing to the one we switched to.
+      const normalizedModel = normalizeCoderModelOverride(
+        launchChoice.switchedFrom ? undefined : rawModel,
+        primaryBackendId,
       );
-      const normalizedModel = normalizeCoderModelOverride(rawModel, primaryBackendId);
       const model = normalizedModel.model;
       const modelWarning = normalizedModel.warning;
       if (modelWarning) {
@@ -455,16 +583,20 @@ function createCoderToolForBackend(
             parentHintFromWorkdir = stripped;
           }
         }
-        const resolved = await findOrCreateProject(projectHint, {
-          description: `Auto-created from claude_coder run for: ${labelText}`,
-          parentProjectHint: parentHintFromWorkdir,
-        });
+        const resolved = await boundedStep("project", runId, 8000, () =>
+          findOrCreateProject(projectHint, {
+            description: `Auto-created from claude_coder run for: ${labelText}`,
+            parentProjectHint: parentHintFromWorkdir,
+          }),
+        );
         if (resolved) {
           projectId = resolved.projectId;
           projectMatched = resolved.matched;
         }
       }
 
+      steps.mark("project");
+      log.info("coder spawn step", { runId, step: "project", ms: steps.total() });
       // ── GitHub context injection ──────────────────────────
       // If the linked project has a GitHub repo, surface it in the system prompt
       // so the spawned agent knows where to push code and can use git commands.
@@ -520,19 +652,38 @@ function createCoderToolForBackend(
       // When the workdir or project belongs to a repo with a deploy branch
       // (Repos › Deploy branch), tell the agent exactly where it deploys from.
       try {
-        const { deployContextForSpawn } = await import("../../projects/repos/service.js");
-        const deployBlock = deployContextForSpawn({ workdir, projectId });
+        const deployBlock = await boundedStep("deploy-context", runId, 5000, async () => {
+          const { deployContextForSpawn } = await import("../../projects/repos/service.js");
+          return deployContextForSpawn({ workdir, projectId });
+        });
         if (deployBlock) systemPrompt = systemPrompt + "\n\n---\n\n" + deployBlock;
       } catch (e) {
         log.debug("Deploy target injection failed (non-fatal)", { error: (e as Error)?.message });
       }
 
+      // A respawn/resume of a run whose worktree the disk janitor removed gets
+      // it back from the pushed branch before the agent starts.
+      if (respawnOfRunId) {
+        try {
+          const { recreateRunWorktrees, formatRecreateNote } =
+            await import("../../infra/disk/worktree-lifecycle.js");
+          const note = formatRecreateNote(recreateRunWorktrees(respawnOfRunId));
+          if (note) systemPrompt = systemPrompt + "\n\n---\n\n" + note;
+        } catch (e) {
+          log.debug("worktree recreate failed (non-fatal)", { error: (e as Error)?.message });
+        }
+      }
+
+      steps.mark("context");
+      log.info("coder spawn step", { runId, step: "context", ms: steps.total() });
       let kanbanTaskId: string | undefined;
       // A respawn continues the original run's card (no duplicate task).
       if (respawnOfRunId) {
         try {
           const { claimRespawnTask } = await import("../../verification/kanban-reconcile.js");
-          kanbanTaskId = await claimRespawnTask(respawnOfRunId, runId);
+          kanbanTaskId = await boundedStep("kanban-claim", runId, 5000, () =>
+            claimRespawnTask(respawnOfRunId, runId),
+          );
         } catch (err) {
           log.debug("respawn kanban claim failed (creating a new task)", {
             error: (err as Error)?.message,
@@ -542,13 +693,15 @@ function createCoderToolForBackend(
       try {
         const created = kanbanTaskId
           ? { id: kanbanTaskId }
-          : await mcpCreateTask({
-              title: labelText,
-              projectId,
-              status: "in_progress",
-              priority: "medium",
-              assignee: requesterAgentId,
-            });
+          : await boundedStep("kanban", runId, 8000, () =>
+              mcpCreateTask({
+                title: labelText,
+                projectId,
+                status: "in_progress",
+                priority: "medium",
+                assignee: requesterAgentId,
+              }),
+            );
         if (created?.id) {
           kanbanTaskId = created.id;
           // FIX C: embed recovery footer so boot-time reconciliation can rebuild
@@ -574,6 +727,8 @@ function createCoderToolForBackend(
         log.warn("kanban task create failed (continuing)", { error: (err as Error)?.message });
       }
 
+      steps.mark("kanban");
+      log.info("coder spawn step", { runId, step: "kanban", ms: steps.total() });
       // Make the run visible to subagents_list / subagent_progress.
       initProgressTracking({
         runId,
@@ -603,6 +758,8 @@ function createCoderToolForBackend(
           log.warn("verification record create failed", { runId, error: (err as Error)?.message });
         }
       }
+      steps.mark("verification");
+      log.info("coder spawn step", { runId, step: "verification", ms: steps.total() });
       const rawOut = new RawOutputBuffer();
       const rawErr = new RawOutputBuffer();
 
@@ -1025,6 +1182,15 @@ function createCoderToolForBackend(
         if (bg.pid) {
           appendSpawnEvent({ v: 1, ts: Date.now(), event: "spawn.pid", runId, pid: bg.pid });
         }
+        steps.mark("launch");
+        log.info("coder spawn timings", {
+          runId,
+          backend: backendId,
+          background: Boolean(pre),
+          totalMs: steps.total(),
+          steps: steps.list(),
+          eventLoop: eventLoopLagSnapshot(),
+        });
 
         // Emit a boot activity so the Activity card flips out of the bare
         // "starting 0%" state before the first stream event lands. Matters
@@ -1310,6 +1476,47 @@ function createCoderToolForBackend(
           }
         }
 
+        // Expired / invalid CLI sign-in (e.g. "OAuth session expired and could not
+        // be refreshed", 401 Invalid API key): the CLI ran but can't work on this
+        // workspace. Hand the task to the embedded agent and show the sign-in card
+        // instead of returning a bare failure.
+        if (session.exitCode !== 0 && !session.killed && isCoderAuthFailure(session.output)) {
+          log.warn("Coder CLI sign-in failed; running on the embedded agent", {
+            backend: backendId,
+          });
+          await finishKanban(session, new Error("coder sign-in failed"));
+          return runEmbeddedCoderFallback({
+            toolCallId: _toolCallId,
+            task,
+            label: labelInput,
+            mode,
+            timeoutMinutes,
+            requestedBackend: backendId,
+            reason: CODER_LOGIN_EXPIRED_REASON,
+            checked: [
+              {
+                backend: backendId,
+                installed: true,
+                usable: false,
+                auth: "none",
+                reason: CODER_LOGIN_EXPIRED_REASON,
+              },
+            ],
+            signal,
+            requester: {
+              agentId: requesterAgentId,
+              agentSessionKey: requesterSessionKey,
+              agentChannel: options?.agentChannel,
+              agentAccountId: options?.agentAccountId,
+              agentTo: options?.agentTo,
+              agentThreadId: options?.agentThreadId,
+              agentGroupId: options?.agentGroupId,
+              agentGroupChannel: options?.agentGroupChannel,
+              agentGroupSpace: options?.agentGroupSpace,
+            },
+          });
+        }
+
         const syncV = await superviseCoderRun(session, { durable: false }).catch(() => ({
           info: session,
           verified: null as boolean | null,
@@ -1349,6 +1556,324 @@ function createCoderToolForBackend(
           ...(syncAttempts.length > 1 ? { backendAttempts: syncAttempts } : {}),
         });
       }
+    }
+  };
+
+  /**
+   * FAST ACCEPT (detach mode): answer `{status:"accepted", runId}` in
+   * milliseconds and launch in the background. Everything that can be slow —
+   * the disk guard (it holds a spawn up to 30 min below the floor), memory
+   * admission, Notion project lookup + kanban card, `gh` context, verification
+   * baseline, the CLI launch — used to run inside this tool call, so MCP
+   * callers timed out at 60 s with no run to wait on. Failures now settle the
+   * run as `failed` (subagents_wait / subagents_events show the reason).
+   */
+  const acceptCoderSpawn = async (
+    toolCallId: string,
+    args: unknown,
+    signal: AbortSignal | undefined,
+    onUpdate: unknown,
+  ) => {
+    const t0 = Date.now();
+    const params = args as Record<string, unknown>;
+    const task = readStringParam(params, "task", { required: true });
+    const labelInput = readStringParam(params, "label");
+    const requestId = readStringParam(params, "requestId");
+    const requesterAgentId = normalizeAgentId(options?.agentId);
+    const requesterSessionKey = options?.agentSessionKey || `agent:${requesterAgentId}:main`;
+    const cfg = loadConfig();
+
+    // Idempotency: an MCP retry after a timeout must not start a second run.
+    const requestKey = spawnRequestKey({
+      tool: identity.name,
+      requesterSessionKey,
+      requestId,
+      label: labelInput,
+      task,
+    });
+    const dup = findDuplicateSpawn(requestKey);
+    if (dup) {
+      log.info("coder spawn deduplicated (retry of an accepted spawn)", {
+        runId: dup.runId,
+        phase: dup.phase,
+      });
+      return jsonResult({
+        status: "accepted",
+        mode: "detach",
+        deduplicated: true,
+        runId: dup.runId,
+        childSessionKey: dup.childSessionKey,
+        phase: dup.phase,
+        ...dup.acceptedPayload,
+        hint: "This repeats a spawn that was already accepted, so no second run was started. Await it with subagents_wait({runIds:[runId]}).",
+      });
+    }
+
+    // Cheap refusals stay synchronous: depth / fan-out (counting spawns that
+    // are still launching) and "no CLI can run here" (the embedded fallback
+    // hands out its own run id, so it keeps the inline path).
+    const spawnLimit = checkSpawnLimits({
+      cfg,
+      requesterSessionKey,
+      requesterAgentId,
+      extraActive: countLaunchingSpawns(requesterSessionKey),
+    });
+    if (spawnLimit) return jsonResult(spawnLimit);
+    const explicitBackendId: CoderBackendId | null = pinnedBackendId
+      ? pinnedBackendId
+      : (() => {
+          const raw = readStringParam(params, "backend");
+          return isCoderBackendId(raw) ? raw : null;
+        })();
+    const backends = resolveAgentCoderBackends(cfg, requesterAgentId, explicitBackendId);
+    const choice = chooseCoderLaunchForAccept({
+      primary: backends.primary,
+      fallback: backends.fallback,
+    });
+    if (choice.kind === "embedded") {
+      return runCoderSpawn(toolCallId, args, signal, onUpdate);
+    }
+
+    const runId = makeCoderRunId(
+      labelInput,
+      task,
+      (id) => hasProgressRun(id) || Boolean(getPendingSpawn(id)),
+    );
+    const childSessionKey = `agent:${requesterAgentId}:subagent:${crypto.randomUUID()}`;
+    const labelText = (labelInput || task).slice(0, 120);
+    const acceptedAt = Date.now();
+    acceptSpawn({
+      runId,
+      kind: "coder",
+      tool: identity.name,
+      label: labelText,
+      task,
+      requesterSessionKey,
+      childSessionKey,
+      requestKey: requestKey.key,
+      backend: choice.primary,
+      workdir: readStringParam(params, "workdir") || options?.workspaceDir || null,
+      acceptedAt,
+    });
+    // Durable marker in the run dir (the CLI's own files land here at launch).
+    void (async () => {
+      const dir = durableRunDir(runId);
+      await mkdirAsync(dir, { recursive: true });
+      await writeFileAsync(
+        nodePath.join(dir, "accept.json"),
+        JSON.stringify(
+          {
+            runId,
+            tool: identity.name,
+            childSessionKey,
+            requesterSessionKey,
+            label: labelText,
+            acceptedAt,
+            gatewayPid: process.pid,
+          },
+          null,
+          2,
+        ),
+      );
+    })().catch((err) => log.warn("accept marker write failed", { runId, error: String(err) }));
+
+    // Background launch. Queue status (disk / memory) is mirrored onto the
+    // pending run so subagents_wait shows "waiting_for_disk" etc.
+    const reportQueue = (partial: { content?: Array<{ text?: string }>; details?: unknown }) => {
+      const d = (partial?.details ?? {}) as { status?: unknown };
+      const text = partial?.content?.[0]?.text;
+      const status = typeof d.status === "string" ? d.status : "";
+      updatePendingSpawn(runId, {
+        phase: status.includes("disk")
+          ? "waiting_for_disk"
+          : status.includes("memory") || /memory/i.test(text ?? "")
+            ? "waiting_for_memory"
+            : "launching",
+        message: text,
+      });
+    };
+    void runCoderSpawn(toolCallId, args, undefined, reportQueue, {
+      runId,
+      childSessionKey,
+      acceptedAt,
+    }).then(
+      (res) => {
+        const d = (res?.details ?? {}) as Record<string, unknown>;
+        if (d.status === "accepted" && typeof d.runId === "string" && d.runId !== runId) {
+          // Readiness flipped between accept and launch: the task went to the
+          // embedded agent under its own run id. Point the waiter at it.
+          markSpawnFailed(
+            runId,
+            `no coding CLI could start, so the task runs on the embedded agent as run ${d.runId} — wait on that run instead`,
+          );
+          return;
+        }
+        if (d.status === "accepted") {
+          const entry = getPendingSpawn(runId);
+          if (entry) {
+            entry.acceptedPayload = {
+              kanbanTaskId: d.kanbanTaskId,
+              projectId: d.projectId,
+              pid: d.pid,
+            };
+          }
+          markSpawnLaunched(runId);
+          return;
+        }
+        const error =
+          typeof d.error === "string" && d.error
+            ? d.error
+            : `launch did not start (status ${String(d.status ?? "unknown")})`;
+        markSpawnFailed(runId, error);
+      },
+      (err) => markSpawnFailed(runId, err instanceof Error ? err.message : String(err)),
+    );
+
+    log.info("coder spawn accepted", {
+      runId,
+      tool: identity.name,
+      acceptMs: Date.now() - t0,
+      eventLoop: eventLoopLagSnapshot(),
+    });
+    return jsonResult({
+      status: "accepted",
+      mode: "detach",
+      runId,
+      childSessionKey,
+      phase: "launching",
+      backend: choice.primary,
+      ...(choice.switchedFrom ? { switchedFrom: choice.switchedFrom } : {}),
+      hint: "Accepted; the launch (admission checks, kanban card, CLI start) continues in the background. Await completion with subagents_wait({runIds:[runId]}) (or subagents_events with a cursor) — do not poll PIDs/tmux/logs. Until it starts, subagents_wait lists it as launching / waiting_for_disk / waiting_for_memory; a launch failure settles the run as failed with the reason. The run is verified on exit (RESULT block + evidence review); relay work as done only when the verdict is VERIFIED.",
+    });
+  };
+
+  /**
+   * Federation placement (src/federation/coder-offload.ts). Returns a tool
+   * result when the run went to a satellite (or an explicit node refused),
+   * null to run here as before. Any internal error → run here.
+   */
+  const maybePlaceOnSatellite = async (params: Record<string, unknown>) => {
+    const node = readStringParam(params, "node");
+    const explicit = Boolean(node && node !== "local");
+    if (params.mode === "sync") {
+      if (explicit)
+        return jsonResult({
+          status: "error",
+          error: `node "${node}" needs mode "detach" (satellite runs are asynchronous)`,
+        });
+      return null;
+    }
+    try {
+      const cfg = loadConfig();
+      const requesterAgentId = normalizeAgentId(options?.agentId);
+      const requesterSessionKey = options?.agentSessionKey || `agent:${requesterAgentId}:main`;
+      const explicitBackendId: CoderBackendId | null = pinnedBackendId
+        ? pinnedBackendId
+        : (() => {
+            const raw = readStringParam(params, "backend");
+            return isCoderBackendId(raw) ? raw : null;
+          })();
+      const backends = resolveAgentCoderBackends(cfg, requesterAgentId, explicitBackendId);
+      const workdir =
+        readStringParam(params, "workdir") || options?.workspaceDir || resolveRepoRoot();
+      if (!workdir) return null;
+      const fed = await import("../../gateway/server-methods/federation-work.js");
+      const placement = await fed.placeCoderRun({
+        task: readStringParam(params, "task", { required: true }),
+        backend: backends.primary,
+        workdir,
+        node: node || undefined,
+        label: readStringParam(params, "label") || undefined,
+        model: readStringParam(params, "model") || undefined,
+        requesterSessionKey,
+        activeLocalCoders: await fed.countActiveLocalCoders(),
+        allowLocalRemote: process.env.INFINIBOT_FED_ALLOW_LOCAL_REMOTE === "1",
+      });
+      if (placement.placed) {
+        log.info("coder run placed on satellite", {
+          taskId: placement.task.id,
+          node: placement.nodeName,
+          reason: placement.reason,
+        });
+        return jsonResult({
+          status: "accepted",
+          mode: "detach",
+          placement: "satellite",
+          runId: placement.task.id,
+          federationTaskId: placement.task.id,
+          node: placement.nodeName,
+          nodeId: placement.nodeId,
+          backend: backends.primary,
+          workdir,
+          baseSha: placement.task.spec.baseSha,
+          resultBranch: `${placement.branchPrefix}<device>`,
+          reason: placement.reason,
+          hint: "Running on a satellite device. Await with subagents_wait({runIds:[runId]}) — it reports the device, result branch and sha when done; the branch is fetched back into the workdir (git fetch only, nothing is merged or checked out). Inspect with `infinibot federation work get <runId>`.",
+        });
+      }
+      if (placement.explicit)
+        return jsonResult({
+          status: "error",
+          error: `Could not place this run on ${node === "auto" ? "a satellite" : `"${node}"`}: ${placement.reason}`,
+          hint: node === "auto" ? undefined : 'Use node:"auto" to fall back to this machine.',
+        });
+      if (node === "auto")
+        log.info("coder run stays local (auto placement)", { reason: placement.reason });
+      return null;
+    } catch (err) {
+      log.warn("coder satellite placement failed; running locally", {
+        err: err instanceof Error ? err.message : String(err),
+      });
+      if (explicit && node !== "auto")
+        return jsonResult({
+          status: "error",
+          error: `Satellite placement failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      return null;
+    }
+  };
+
+  return {
+    label: identity.label,
+    name: identity.name,
+    description: identity.description,
+    parameters: identity.schema,
+    execute: async (toolCallId, args, signal, onUpdate) => {
+      const params = args as Record<string, unknown>;
+      const remote = await maybePlaceOnSatellite(params);
+      if (remote) return remote;
+      if (params.mode === "sync" || !isFastAcceptEnabled()) {
+        return runCoderSpawn(toolCallId, args, signal, onUpdate);
+      }
+      return acceptCoderSpawn(toolCallId, args, signal, onUpdate);
+    },
+  };
+}
+
+/** INFINIBOT_SPAWN_FAST_ACCEPT=0 restores the inline (blocking) detach launch. */
+function isFastAcceptEnabled(): boolean {
+  return !["0", "false", "off"].includes(
+    (process.env.INFINIBOT_SPAWN_FAST_ACCEPT ?? "").trim().toLowerCase(),
+  );
+}
+
+/** Per-step spawn timings for the "coder spawn timings" log line. */
+function createStepTimer(since?: number) {
+  const start = since ?? Date.now();
+  let last = Date.now();
+  const marks: Array<[string, number]> = [];
+  if (since !== undefined && last - since > 0) marks.push(["queued", last - since]);
+  return {
+    mark(name: string) {
+      const now = Date.now();
+      marks.push([name, now - last]);
+      last = now;
+    },
+    list() {
+      return Object.fromEntries(marks);
+    },
+    total() {
+      return Date.now() - start;
     },
   };
 }
@@ -1369,6 +1894,32 @@ const CODEX_CODER_DESCRIPTION = `Spawn a Codex CLI sub-agent for engineering wor
  * `coder.backend` config. Kept for back-compat — do not remove the `backend`
  * param from the schema.
  */
+
+/**
+ * Best-effort spawn steps (project lookup, kanban card, context) must never
+ * block the launch: a hung Notion / SQLite / import promise used to leave runs
+ * "accepted" forever with no process. Resolves to `undefined` after `ms`.
+ */
+async function boundedStep<T>(
+  label: string,
+  runId: string,
+  ms: number,
+  work: () => Promise<T>,
+): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => {
+      log.warn("coder spawn step timed out — continuing without it", { runId, step: label, ms });
+      resolve(undefined);
+    }, ms);
+  });
+  try {
+    return await Promise.race([work(), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function createClaudeCoderTool(options?: CoderToolOptions): AnyAgentTool {
   return createCoderToolForBackend(
     null,

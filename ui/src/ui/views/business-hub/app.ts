@@ -28,15 +28,18 @@ import { renderOffers } from "./sections/offers";
 import { renderAutopilot } from "./sections/autopilot";
 import { renderAutopilotInbox } from "./sections/autopilot-inbox";
 import { renderBookings } from "./sections/bookings";
+import { renderScheduling } from "./sections/scheduling";
+import { schedulingStyles } from "./sections/scheduling.styles";
 import { renderDetail, type DetailRef } from "./sections/detail";
 
-export type SectionId = "overview" | "offers" | "autopilot" | "autopilot-inbox" | "bookings" | "leads" | "pipeline" | "contacts" | "clients" | "campaigns" | "tracking" | "imports" | "revenue";
+export type SectionId = "overview" | "offers" | "autopilot" | "autopilot-inbox" | "scheduling" | "bookings" | "leads" | "pipeline" | "contacts" | "clients" | "campaigns" | "tracking" | "imports" | "revenue";
 
 export const SECTIONS: Array<{ id: SectionId; label: string; icon: keyof typeof icons; blurb: string }> = [
   { id: "overview", label: "Overview", icon: "overview", blurb: "Revenue, pipeline and campaigns at a glance." },
   { id: "offers", label: "Offers", icon: "offers", blurb: "Products, ICPs and pitch playbooks the AI can sell." },
   { id: "autopilot", label: "Autopilot", icon: "autopilot", blurb: "Source, qualify and move leads into personalised sequences." },
   { id: "autopilot-inbox", label: "Inbox", icon: "inbox", blurb: "Classified replies and approval-first response drafts." },
+  { id: "scheduling", label: "Scheduling", icon: "scheduling", blurb: "Event types, availability, appointments, calendars and public booking links." },
   { id: "bookings", label: "Bookings", icon: "bookings", blurb: "Offer-linked availability, public pages and appointments." },
   { id: "leads", label: "Leads", icon: "leads", blurb: "Find, verify and score new prospects." },
   { id: "pipeline", label: "Pipeline", icon: "pipeline", blurb: "Every deal from first touch to won." },
@@ -63,7 +66,7 @@ export const PERIODS: Array<{ id: Period; label: string; days: number | null }> 
 type Cache = Record<string, { at: number; data: unknown; error?: string; loading?: boolean }>;
 
 export class BusinessHubApp extends LitElement {
-  static styles = hubStyles;
+  static styles = [hubStyles, schedulingStyles];
 
   static properties = {
     client: { attribute: false },
@@ -276,6 +279,7 @@ export class BusinessHubApp extends LitElement {
       case "offers": return renderOffers(this);
       case "autopilot": return renderAutopilot(this);
       case "autopilot-inbox": return renderAutopilotInbox(this);
+      case "scheduling": return renderScheduling(this);
       case "bookings": return renderBookings(this);
       case "leads": return renderLeads(this);
       case "pipeline": return renderPipeline(this);

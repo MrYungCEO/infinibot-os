@@ -176,7 +176,7 @@ export async function refreshFirstRunChecks(
     }
   };
   try {
-    const [cfg, auth, sessions, voice, providers] = await Promise.all([
+    const [cfg, auth, sessions, voice] = await Promise.all([
       safe(client.request("config.get", {}) as Promise<{ config?: Record<string, unknown> }>),
       safe(
         client.request("auth.profiles.list", {}) as Promise<{
@@ -184,14 +184,9 @@ export async function refreshFirstRunChecks(
         }>,
       ),
       safe(client.request("sessions.list", { limit: 200 }) as Promise<{ sessions?: Array<{ key?: string }> }>),
-      // Voice is "done" when local voice is ready (the default), or cloud voice (Robovoice) is linked.
-      safe(client.request("robovoice.link.status", { remote: false }) as Promise<{ linked?: boolean; unlinkedAt?: string | null }>),
-      safe(
-        client.request("voice.providers.list", {}) as Promise<{
-          backend?: string;
-          providers?: Array<{ source?: string; status?: { ready?: boolean } }>;
-        }>,
-      ),
+      // Voice is "done" when speech-to-text and text-to-speech both answer
+      // (local engines or provider keys set in Setup › Voice).
+      safe(client.request("voice.runtime.status", {}) as Promise<{ ok?: boolean }>),
     ]);
 
     const config = (cfg?.config ?? {}) as {
@@ -217,10 +212,7 @@ export async function refreshFirstRunChecks(
         typeof v === "object" &&
         (v as { enabled?: unknown }).enabled !== false,
     );
-    const localReady = Boolean(
-      providers?.backend !== "robovoice" && providers?.providers?.some((p) => p.source === "builtin" && p.status?.ready),
-    );
-    next.voice = localReady || Boolean(voice?.linked && !voice.unlinkedAt);
+    next.voice = voice?.ok === true;
 
     _checks = next;
     _checksAt = Date.now();

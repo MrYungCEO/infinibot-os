@@ -1,4 +1,6 @@
+import { queryDeepLink } from "./deep-link-query";
 import { isBusinessAgencyOn, isBusinessAgencyTab } from "./business-agency-gate.js";
+import { noteNavigation } from "./chunk-recovery";
 import { loadConfig, loadConfigSchema } from "./controllers/config";
 import { isCloudBuild } from "./cloud/cloud-env";
 import { loadChannels } from "./controllers/channels";
@@ -12,7 +14,7 @@ import { loadAgentsList } from "./controllers/agents-management";
 import { contentTabOf, inferBasePathFromPathname, matchRoute, normalizeBasePath, normalizePath, pathForEntity, pathForTab, resolveSubView, resolveTabRedirect, subViewRouteForTab, subViewsForHost, tabFromPath, type Tab } from "./navigation";
 import { resolveSlug, type EntityKind, type EntityRef } from "./lib/slugs";
 import { saveSettings, type UiSettings } from "./storage";
-import { setCurrentLocale } from "./i18n";
+import { isAppLocale, setCurrentLocale } from "./i18n";
 import { resolveTheme, type ResolvedTheme, type ThemeMode } from "./theme";
 import { startThemeTransition, type ThemeTransitionContext } from "./theme-transition";
 import { scheduleChatScroll, scheduleLogsScroll } from "./app-scroll";
@@ -36,7 +38,7 @@ type SettingsHost = {
   basePath: string;
   themeMedia: MediaQueryList | null;
   themeMediaHandler: ((event: MediaQueryListEvent) => void) | null;
-  deepLink?: { kind: EntityKind; slug: string; pending: boolean } | null;
+  deepLink?: { kind: EntityKind; slug: string; pending: boolean; section?: string } | null;
   /** Active sub-view per merged host page (see navigation HOST_SUBVIEWS). */
   hostView?: Partial<Record<Tab, string>>;
   requestUpdate?: () => void;
@@ -103,6 +105,17 @@ export function applySettingsFromUrl(host: SettingsHost) {
     }
   }
 
+  // ?lang=es (or auto): open the app in a language — shareable links, tests.
+  const langRaw = params.get("lang");
+  if (langRaw != null) {
+    const lang = langRaw.trim();
+    if (isAppLocale(lang) && lang !== host.settings.locale) {
+      applySettings(host, { ...host.settings, locale: lang, localeChosen: lang !== "auto" });
+    }
+    params.delete("lang");
+    shouldCleanUrl = true;
+  }
+
   if (gatewayUrlRaw != null) {
     const gatewayUrl = gatewayUrlRaw.trim();
     // Cloud build: never repoint the workspace (and the Clerk token) via a link.
@@ -130,6 +143,7 @@ export function setTab(host: SettingsHost, next: Tab) {
   syncTabPolling(host);
   void refreshActiveTab(host);
   syncUrlWithTab(host, next, false);
+  noteNavigation();
 }
 
 /** The tab whose content is on screen: a merged host's active sub-view, or the tab. */
@@ -549,10 +563,31 @@ export function detachThemeListener(host: SettingsHost) {
   host.themeMediaHandler = null;
 }
 
+/**
+ * `?doc=` / `?project=&tab=` item links (deep-link-query.ts). Consumed params
+ * are dropped from the URL so a later reload or Back doesn't re-open them.
+ */
+function detailFromQuery(
+  tab: Tab,
+  detail: { kind: EntityKind; slug: string } | undefined,
+): { kind: EntityKind; slug: string; section?: string } | undefined {
+  if (detail) return detail;
+  const q = queryDeepLink(tab, window.location.search);
+  if (!q) return undefined;
+  try {
+    const url = new URL(window.location.href);
+    for (const k of q.consumed) url.searchParams.delete(k);
+    window.history.replaceState(window.history.state, "", url.toString());
+  } catch {
+    /* non-fatal */
+  }
+  return { kind: q.kind, slug: q.slug, ...(q.section ? { section: q.section } : {}) };
+}
+
 export function syncTabWithLocation(host: SettingsHost, replace: boolean) {
   if (typeof window === "undefined") return;
   const match = matchRoute(window.location.pathname, host.basePath);
-  applyDeepLink(host, match.detail);
+  applyDeepLink(host, detailFromQuery(match.tab, match.detail));
   setTabFromRoute(host, match.tab, match.view ?? viewParam());
   // Preserve the detail path on initial load so a pasted /projects/:slug URL
   // is not rewritten back to /projects before the list page can consume it.
@@ -578,17 +613,17 @@ export function onPopState(host: SettingsHost) {
     });
   }
 
-  applyDeepLink(host, match.detail);
+  applyDeepLink(host, detailFromQuery(match.tab, match.detail));
   setTabFromRoute(host, match.tab, match.view ?? viewParam());
 }
 
 /** Store (or clear) the pending deep-link descriptor for list pages to consume. */
 function applyDeepLink(
   host: SettingsHost,
-  detail: { kind: EntityKind; slug: string } | undefined,
+  detail: { kind: EntityKind; slug: string; section?: string } | undefined,
 ) {
   if (detail) {
-    host.deepLink = { kind: detail.kind, slug: detail.slug, pending: true };
+    host.deepLink = { kind: detail.kind, slug: detail.slug, pending: true, ...(detail.section ? { section: detail.section } : {}) };
   } else {
     host.deepLink = null;
   }
@@ -655,6 +690,7 @@ export function setTabFromRoute(host: SettingsHost, next: Tab, view?: string | n
   if (next === "chat") host.chatHasAutoScrolled = false;
   syncTabPolling(host);
   if (host.connected) void refreshActiveTab(host);
+  noteNavigation();
 }
 
 /** `?view=` of the current URL (a merged host's sub-tab). */

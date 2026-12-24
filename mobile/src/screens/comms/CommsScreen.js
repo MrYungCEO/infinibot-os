@@ -15,8 +15,10 @@
  *   view: 'inbox'     → Inbox (channel pre-filters when it is an inbox channel)
  *   channel           → Channels with that channel's sheet open
  */
+import { legible, pillPlate } from '../../ui-kit/contrast';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, RefreshControl, Pressable, useWindowDimensions } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, RefreshControl, Pressable } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 
 import {
@@ -43,10 +45,11 @@ import {
 } from './comms-model';
 import { ChannelDetailSheet } from './ChannelDetailSheet';
 import { InboxPane } from './InboxPane';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function CommsScreen({ navigation, route, gateway }) {
   const { colors, type } = useUIKit();
-  const { width, height } = useWindowDimensions();
+  const { width, height } = useSceneDimensions();
   const wide = width >= 700 || width > height;
   const compact = height < 500; // landscape phone: trim header + composer chrome
   const sendReq = gateway?.sendReq;
@@ -187,14 +190,14 @@ export function CommsScreen({ navigation, route, gateway }) {
           wide && st.cardWide,
           {
             borderColor: state === 'connected' ? withAlpha(brand.color, 0.5) : state === 'error' ? withAlpha(colors.error, 0.5) : colors.border,
-            backgroundColor: colors.surface,
+            backgroundColor: colors.glassPanel,
             opacity: pressed ? 0.88 : enabled || state !== 'unconfigured' ? 1 : 0.82,
           },
         ]}
       >
         <View style={st.cardHead}>
-          <View style={[st.logo, { borderColor: withAlpha(brand.color, 0.5), backgroundColor: withAlpha(brand.color, 0.14) }]}>
-            <Ionicons name={brand.icon} size={22} color={brand.color} />
+          <View style={[st.logo, { borderColor: withAlpha(brand.color, 0.5), backgroundColor: pillPlate(colors) }]}>
+            <Ionicons name={brand.icon} size={22} color={legible(colors, brand.color, 4)} />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={[type.bodyStrong, { color: colors.text }]} numberOfLines={1}>{label}</Text>
@@ -252,7 +255,7 @@ export function CommsScreen({ navigation, route, gateway }) {
         <Button title={showHealth ? 'Hide snapshot' : 'Show snapshot'} icon="code-slash-outline" variant="ghost" size="sm" onPress={() => setShowHealth(!showHealth)} />
       </View>
       {showHealth ? (
-        <View style={[st.raw, { borderColor: colors.border, backgroundColor: colors.surfaceDeep || colors.inputBg }]}>
+        <View style={[st.raw, { borderColor: colors.border, backgroundColor: colors.glassThin }]}>
           <Text selectable style={{ fontFamily: MONO_FAMILY, fontSize: 12, color: colors.textSecondary }}>
             {snapshot ? JSON.stringify(snapshot, null, 2) : 'No snapshot yet.'}
           </Text>
@@ -285,7 +288,7 @@ export function CommsScreen({ navigation, route, gateway }) {
   );
 
   return (
-    <Screen scroll={false} padded={false} edges={['bottom', 'left', 'right']} opaque keyboardAvoiding header={header}>
+    <Screen scroll={false} padded={false} edges={['bottom', 'left', 'right']} keyboardAvoiding header={header}>
       {!connected && !snapshot && tab === 'channels' ? (
         <View style={{ padding: SPACE.lg }}>
           <EmptyState icon="cloud-offline-outline" title="Not connected" message="Channels load once the app reconnects to your InfiniBot gateway." />
@@ -321,7 +324,7 @@ export function CommsScreen({ navigation, route, gateway }) {
       {toast ? (
         <View pointerEvents="none" style={[st.toast, {
           borderColor: toast.kind === 'error' ? withAlpha(colors.error, 0.6) : toast.kind === 'ok' ? withAlpha(colors.success, 0.6) : colors.border,
-          backgroundColor: colors.surfaceDeep || colors.surface,
+          backgroundColor: colors.glassSheet,
         }]}>
           <Ionicons name={toast.kind === 'error' ? 'alert-circle' : toast.kind === 'ok' ? 'checkmark-circle' : 'information-circle'} size={16}
             color={toast.kind === 'error' ? colors.error : toast.kind === 'ok' ? colors.success : colors.primary} />
@@ -332,7 +335,7 @@ export function CommsScreen({ navigation, route, gateway }) {
   );
 }
 
-const st = StyleSheet.create({
+const st = themedStyles(() => ({
   stats: { flexDirection: 'row', gap: SPACE.sm },
   grid: { gap: SPACE.sm },
   gridWide: { flexDirection: 'row', flexWrap: 'wrap' },
@@ -349,6 +352,6 @@ const st = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', gap: SPACE.sm,
     padding: SPACE.md, borderRadius: RADIUS.md, borderWidth: 1,
   },
-});
+}));
 
 export default CommsScreen;

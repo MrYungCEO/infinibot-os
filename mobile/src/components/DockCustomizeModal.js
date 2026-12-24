@@ -20,24 +20,25 @@ import React from 'react';
 import {
   View,
   Text,
-  Modal,
+
   Pressable,
   StyleSheet,
   TouchableOpacity,
   ScrollView,
   Platform,
+  useWindowDimensions,
 } from 'react-native';
-import { BlurView } from 'expo-blur';
-import { LinearGradient } from 'expo-linear-gradient';
+import { Modal } from '../lib/layout/use-layout';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { COLORS } from '../constants/theme';
 import { useTheme } from '../theme/ThemeProvider';
+import { themedStyles } from '../theme/themed-styles';
+import { ModalGlass } from '../ui-kit/Glass';
 
-// Human labels for dock routes whose route name isn't user-facing. The
-// 'VoiceCall' route name is kept so saved dock layouts still resolve; it opens
-// the InfiniBot call page (local voice; Robovoice is its cloud option).
-const TAB_LABELS = { VoiceCall: 'InfiniBot (voice)' };
+// Labels for tab routes whose route name isn't user-facing (the names stay
+// because links and pushes use them).
+const TAB_LABELS = { VoiceCall: 'Voice', Board: 'Tasks' };
 export function tabLabel(routeName) {
   return TAB_LABELS[routeName] || routeName;
 }
@@ -78,6 +79,7 @@ export function DockCustomizeModal({
   iconForRoute,
 }) {
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const { colors } = useTheme();
   const primary = colors?.primary || COLORS.primary;
 
@@ -110,7 +112,7 @@ export function DockCustomizeModal({
   };
 
   const remove = (name) => {
-    if (selectedNames.length <= 1) return; // keep at least 1
+    if (selectedNames.length <= 1 || name === 'More') return; // More leads to every other page
     onChange(selectedNames.filter((n) => n !== name));
   };
 
@@ -137,21 +139,7 @@ export function DockCustomizeModal({
           {/* Glass body */}
           <View style={styles.shadowWrap}>
             <View style={styles.clipWrap}>
-              <BlurView intensity={blurIntensity} tint="dark" style={StyleSheet.absoluteFill} />
-              <View style={[StyleSheet.absoluteFill, styles.tint]} />
-              <LinearGradient
-                colors={[withAlpha(primary, 0.16), withAlpha(primary, 0.03), 'rgba(0,0,0,0.55)']}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 0, y: 1 }}
-                style={StyleSheet.absoluteFill}
-              />
-              <LinearGradient
-                colors={['rgba(255,255,255,0.08)', 'rgba(255,255,255,0)']}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 0, y: 0.45 }}
-                style={StyleSheet.absoluteFill}
-              />
-              <View style={[StyleSheet.absoluteFill, styles.border]} />
+              <ModalGlass radius={SHEET_RADIUS} />
 
               {/* Grab handle */}
               <View style={styles.grabWrap}>
@@ -172,7 +160,7 @@ export function DockCustomizeModal({
               </View>
 
               <ScrollView
-                style={{ maxHeight: 460 }}
+                style={{ maxHeight: Math.min(460, windowHeight - 130) }}
                 contentContainerStyle={{ paddingBottom: 4 }}
                 showsVerticalScrollIndicator={false}
               >
@@ -214,15 +202,15 @@ export function DockCustomizeModal({
 
                       <TouchableOpacity
                         onPress={() => remove(route.name)}
-                        disabled={selectedNames.length <= 1}
-                        style={[styles.removeBtn, selectedNames.length <= 1 && styles.arrowBtnDisabled]}
+                        disabled={selectedNames.length <= 1 || route.name === 'More'}
+                        style={[styles.removeBtn, (selectedNames.length <= 1 || route.name === 'More') && styles.arrowBtnDisabled]}
                         activeOpacity={0.7}
                         accessibilityLabel={`Remove ${tabLabel(route.name)} from dock`}
                       >
                         <Ionicons
                           name="remove-circle"
                           size={20}
-                          color={selectedNames.length <= 1 ? 'rgba(255,255,255,0.22)' : '#ef4444'}
+                          color={selectedNames.length <= 1 || route.name === 'More' ? 'rgba(255,255,255,0.22)' : '#ef4444'}
                         />
                       </TouchableOpacity>
                     </View>
@@ -246,7 +234,7 @@ export function DockCustomizeModal({
                         <View style={styles.iconChipMuted}>
                           <RouteIcon cfg={iconForRoute(route.name)} color={'rgba(255,255,255,0.65)'} />
                         </View>
-                        <Text style={[styles.rowLabel, { color: 'rgba(255,255,255,0.65)' }]} numberOfLines={1}>
+                        <Text style={[styles.rowLabel, { color: COLORS.textMuted }]} numberOfLines={1}>
                           {tabLabel(route.name)}
                         </Text>
 
@@ -262,7 +250,7 @@ export function DockCustomizeModal({
                           accessibilityLabel={`Add ${tabLabel(route.name)} to dock`}
                         >
                           <Ionicons name="add" size={16} color={atCap ? 'rgba(255,255,255,0.32)' : primary} />
-                          <Text style={[styles.addBtnText, { color: atCap ? 'rgba(255,255,255,0.32)' : primary }]}>
+                          <Text style={[styles.addBtnText, { color: atCap ? COLORS.textMuted : primary }]}>
                             Add
                           </Text>
                         </TouchableOpacity>
@@ -297,7 +285,7 @@ export function DockCustomizeModal({
 
 const SHEET_RADIUS = 24;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   overlay: {
     flex: 1,
     justifyContent: 'flex-end',
@@ -308,6 +296,9 @@ const styles = StyleSheet.create({
   },
 
   sheetWrap: {
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
     paddingHorizontal: 14,
     paddingTop: 0,
   },
@@ -324,19 +315,18 @@ const styles = StyleSheet.create({
   clipWrap: {
     borderRadius: SHEET_RADIUS,
     overflow: 'hidden',
-    backgroundColor: Platform.OS === 'android' ? 'rgba(10,10,16,0.9)' : 'transparent',
   },
 
   tint: {
-    backgroundColor: 'rgba(10,10,18,0.55)',
+    backgroundColor: COLORS.glassPanel,
   },
 
   border: {
     borderWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.14)',
-    borderLeftColor: 'rgba(255,255,255,0.06)',
-    borderRightColor: 'rgba(255,255,255,0.06)',
-    borderBottomColor: 'rgba(255,255,255,0.03)',
+    borderTopColor: COLORS.borderStrong,
+    borderLeftColor: COLORS.border,
+    borderRightColor: COLORS.border,
+    borderBottomColor: COLORS.border,
     borderRadius: SHEET_RADIUS,
   },
 
@@ -363,19 +353,19 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 17,
     fontWeight: '700',
-    color: '#fff',
+    color: COLORS.text,
     letterSpacing: -0.2,
   },
   subtitle: {
     marginTop: 2,
     fontSize: 12,
-    color: 'rgba(255,255,255,0.55)',
+    color: COLORS.textMuted,
   },
   closeBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: COLORS.glassThin,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -391,7 +381,7 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 11,
     fontWeight: '700',
-    color: 'rgba(255,255,255,0.55)',
+    color: COLORS.textMuted,
     letterSpacing: 1.4,
     textTransform: 'uppercase',
   },
@@ -404,7 +394,7 @@ const styles = StyleSheet.create({
 
   emptyHint: {
     fontSize: 12,
-    color: 'rgba(255,255,255,0.4)',
+    color: COLORS.textMuted,
     paddingHorizontal: 18,
     paddingVertical: 8,
     fontStyle: 'italic',
@@ -418,9 +408,9 @@ const styles = StyleSheet.create({
     marginHorizontal: 10,
     marginBottom: 4,
     borderRadius: 12,
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.04)',
+    borderColor: COLORS.border,
     gap: 8,
   },
 
@@ -438,37 +428,37 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
+    borderColor: COLORS.border,
   },
 
   rowLabel: {
     flex: 1,
     fontSize: 14,
     fontWeight: '600',
-    color: 'rgba(255,255,255,0.92)',
+    color: COLORS.text,
     letterSpacing: 0.1,
   },
 
   arrowBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
+    width: 44,
+    height: 44,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.04)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
+    borderColor: COLORS.border,
   },
   arrowBtnDisabled: {
     opacity: 0.4,
   },
 
   removeBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: 2,
@@ -477,8 +467,8 @@ const styles = StyleSheet.create({
   addBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 14,
+    minHeight: 44,
     borderRadius: 10,
     borderWidth: 1,
     gap: 4,
@@ -497,7 +487,7 @@ const styles = StyleSheet.create({
     paddingBottom: 14,
     gap: 10,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.06)',
+    borderTopColor: COLORS.border,
   },
   resetBtn: {
     flexDirection: 'row',
@@ -505,9 +495,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 9,
     borderRadius: 10,
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
+    borderColor: COLORS.border,
     gap: 6,
   },
   resetBtnText: {
@@ -530,6 +520,6 @@ const styles = StyleSheet.create({
     letterSpacing: 0.8,
     textTransform: 'uppercase',
   },
-});
+}));
 
 export default DockCustomizeModal;

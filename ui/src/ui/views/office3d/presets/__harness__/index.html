@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Office 3D presets harness</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #07070a; color: #f5efe2; font-family: Inter, system-ui, sans-serif; overflow: hidden; }
+      #stage { position: fixed; inset: 0; display: flex; }
+      #view { position: relative; flex: 1; min-width: 0; }
+      #view canvas { width: 100%; height: 100%; display: block; }
+      #label { position: absolute; left: 20px; top: 16px; padding: 10px 16px; border-radius: 14px; background: rgba(10,10,14,.72); border: 1px solid rgba(201,162,74,.45); backdrop-filter: blur(10px); }
+      #label b { display: block; font-size: 18px; color: #e7c27a; letter-spacing: .02em; }
+      #label span { font-size: 12px; opacity: .8; }
+      office-editor { flex: 0 0 auto; }
+      @media (max-width: 700px) { #stage { flex-direction: column; } #view { flex: 0 0 38vh; } office-editor { flex: 1; min-height: 0; } }
+    </style>
+  </head>
+  <body>
+    <div id="stage"><div id="view"><canvas id="c"></canvas><div id="label"></div></div></div>
+    <script type="module" src="./harness.ts"></script>
+  </body>
+</html>

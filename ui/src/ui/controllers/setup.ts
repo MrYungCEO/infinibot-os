@@ -46,7 +46,7 @@ export interface SetupState {
   wizardStep: number;
   
   // Active section
-  activeSection: "quickstart" | "overview" | "mcp" | "docker" | "wizard" | "wizard-advanced" | "instance" | "install" | "remote" | "network" | "coder-backend" | "coders" | "kinglyvault" | "voice" | "components"; // COORDINATION: opencode-swap
+  activeSection: "quickstart" | "overview" | "mcp" | "docker" | "wizard" | "wizard-advanced" | "instance" | "install" | "remote" | "network" | "coder-backend" | "coders" | "kinglyvault" | "voice" | "components" | "desktop-orb" | "backups"; // COORDINATION: opencode-swap
   
   // Quick start state
   quickstartPlatform: "windows" | "macos" | "linux" | "docker" | null;

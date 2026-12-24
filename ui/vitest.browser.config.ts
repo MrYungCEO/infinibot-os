@@ -12,6 +12,7 @@ export default defineConfig({
       "src/ui/components/subagent-detail-modal.test.ts",
       "src/ui/components/subagent-history-feed.test.ts",
       "src/ui/views/chat.test.ts",
+      "src/ui/chat/brand-avatar.test.ts",
     ],
     browser: {
       enabled: true,

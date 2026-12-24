@@ -19,8 +19,9 @@ import { z } from "zod";
 export const VoiceCloudTtsProviderSchema = z.enum(["openai", "elevenlabs", "edge"]);
 export type VoiceCloudTtsProvider = z.infer<typeof VoiceCloudTtsProviderSchema>;
 
-/** Local (native) TTS engines. Both run as local containers/binaries. */
-export const VoiceNativeTtsProviderSchema = z.enum(["kokoro", "piper"]);
+/** Local (native) TTS engines. All run as local containers/binaries/services.
+ *  "chatterbox" = Resemble AI Chatterbox server (GPU); falls back to Kokoro. */
+export const VoiceNativeTtsProviderSchema = z.enum(["kokoro", "piper", "chatterbox"]);
 export type VoiceNativeTtsProvider = z.infer<typeof VoiceNativeTtsProviderSchema>;
 
 /** Known local Whisper STT model sizes. Free-form string accepted too so a
@@ -107,6 +108,6 @@ export const VoiceSetupFieldsSchema = z.object({
 /** Default native Whisper model when none is chosen. */
 export const DEFAULT_NATIVE_STT_MODEL = "whisper-base";
 /** Default Kokoro voice (matches the legacy voice-settings.json default). */
-export const DEFAULT_KOKORO_VOICE = "bm_george";
+export const DEFAULT_KOKORO_VOICE = "af_heart";
 /** Default Piper voice. */
 export const DEFAULT_PIPER_VOICE = "en_US-kristin-medium";

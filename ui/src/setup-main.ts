@@ -5,7 +5,9 @@
  * (ui/onboarding/*) but none of the app shell, so it stays small.
  */
 import "./styles/low-power.css";
+import "./styles/gpu-mode.css";
 import { html, render } from "lit";
+import { MISSING_TOKEN_DETAIL, resolveSetupEntry } from "./setup-entry";
 import { applyLowPowerClass } from "./ui/perf";
 import { renderSaasBootScreen, renderSaasSetupNotice } from "./ui/saas-terminal-ambient";
 import {
@@ -34,6 +36,23 @@ function readToken(): string {
   }
 }
 
+const REDIRECT_KEY = "infinibot.setup.cloudRedirectAt";
+function lastCloudRedirect(): number | null {
+  try {
+    const v = Number(sessionStorage.getItem(REDIRECT_KEY));
+    return Number.isFinite(v) && v > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
+function markCloudRedirect(): void {
+  try {
+    sessionStorage.setItem(REDIRECT_KEY, String(Date.now()));
+  } catch {
+    /* private mode: the path rule alone prevents a loop */
+  }
+}
+
 function storage(): Storage | null {
   try {
     return window.localStorage;
@@ -51,21 +70,41 @@ document.head.appendChild(fontLink);
 
 async function boot(): Promise<void> {
   render(renderSaasBootScreen(["Setup server reached", "Reading this machine's config", "Preparing the console"]), root);
-  const token = readToken();
   const retry = () => location.reload();
-  if (!token) {
+  const entry = resolveSetupEntry({
+    token: readToken(),
+    pathname: location.pathname,
+    search: location.search,
+    hostname: location.hostname,
+    cloudBuild: import.meta.env.VITE_INFINIBOT_CLOUD === "1",
+    lastRedirectAt: lastCloudRedirect(),
+  });
+  if (entry.kind === "cloud-redirect") {
+    // A cloud member never has a terminal token: open the signed-in app instead.
+    markCloudRedirect();
+    location.replace(entry.href);
+    return;
+  }
+  if (entry.kind === "missing-token") {
     render(
       renderSaasSetupNotice({
         title: "Setup link incomplete",
-        detail:
-          "Open the full link printed by `infinibot quickstart` in your terminal (it ends with #token=…). Run it again for a fresh link.",
+        detail: MISSING_TOKEN_DETAIL,
         testid: "ls-missing-token",
-        actions: [{ label: "Reload", onClick: retry, primary: true }],
+        actions: [
+          { label: "Reload", onClick: retry, primary: true },
+          {
+            label: "Open InfiniBot Cloud",
+            onClick: () => location.assign("https://cloud.infinibotos.com/app/"),
+            testid: "ls-open-cloud",
+          },
+        ],
       }),
       root,
     );
     return;
   }
+  const token = entry.token;
   const send = createHttpTransport(token);
   let status: LocalSetupStatus;
   try {

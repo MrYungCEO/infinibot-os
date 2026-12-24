@@ -33,6 +33,8 @@ export type BrainCliProvider = {
   model: string;
   version?: string;
   installUrl: string;
+  /** This CLI's models (gateway cli-model-catalog); refs are `<id>/<model>`. */
+  models?: BrainModel[];
 };
 
 export type BrainCatalog = {
@@ -105,6 +107,11 @@ export function cliModelRef(cli: Pick<BrainCliProvider, "id" | "model">): string
 }
 
 export const CLI_MODEL_PROVIDER = /^(claude|codex|gemini|grok|opencode)-cli$/;
+
+/** True when the voice brain `current` runs on this CLI (any of its models). */
+export function isCliCurrent(cli: Pick<BrainCliProvider, "id">, current: string | null | undefined): boolean {
+  return Boolean(current) && splitRef(current!).provider === cli.id;
+}
 
 /** Plain-language state of a subscription CLI. */
 export function cliState(c: BrainCliProvider): { tone: "ok" | "warn" | "off"; text: string; usable: boolean } {

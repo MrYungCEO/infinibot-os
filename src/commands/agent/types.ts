@@ -77,6 +77,11 @@ export type AgentCommandOpts = {
    * (the Voice page's brain picker). Wins over a stored session override.
    */
   primaryModel?: string;
+  /**
+   * With primaryModel: the user pinned it, so the run uses that model only
+   * (no fallbacks, no safety net, no all-traffic rewrite). A failure throws.
+   */
+  strictModel?: boolean;
   /** Per-call stream param overrides (best-effort). */
   streamParams?: AgentStreamParams;
 };

@@ -11,7 +11,6 @@ import {
   AGENTS_CONSTELLATION,
   MESH_PLUGIN_DISTRICT,
   PROJECTS_REPOS_DEPLOY,
-  VOICE_ROBOVOICE_PIPELINE,
 } from "./r9-surfaces.js";
 import { track as gettingStarted } from "./getting-started.js";
 import { track as chatModels } from "./chat-models.js";
@@ -40,7 +39,6 @@ function withExtras(track: LearnTrack | null, extras: LearnWalkthrough[]): Learn
 const EXTRAS: Record<string, LearnWalkthrough[]> = {
   agents: [AGENTS_CONSTELLATION],
   "plugins-marketplace": [MESH_PLUGIN_DISTRICT],
-  voice: [VOICE_ROBOVOICE_PIPELINE],
   projects: [PROJECTS_REPOS_DEPLOY],
 };
 

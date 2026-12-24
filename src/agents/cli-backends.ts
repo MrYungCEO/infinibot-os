@@ -10,6 +10,16 @@ export type ResolvedCliBackend = {
 
 const CLAUDE_MODEL_ALIASES: Record<string, string> = {
   opus: "opus",
+  "opus-5.6": "claude-opus-5-6",
+  "claude-opus-5-6": "claude-opus-5-6",
+  "sonnet-5.6": "claude-sonnet-5-6",
+  "claude-sonnet-5-6": "claude-sonnet-5-6",
+  "opus-5.5": "claude-opus-5-5",
+  "claude-opus-5-5": "claude-opus-5-5",
+  "sonnet-5.5": "claude-sonnet-5-5",
+  "claude-sonnet-5-5": "claude-sonnet-5-5",
+  "haiku-5.5": "claude-haiku-5-5",
+  "claude-haiku-5-5": "claude-haiku-5-5",
   "opus-4.5": "opus",
   "opus-4": "opus",
   "claude-opus-4-5": "opus",
@@ -64,18 +74,39 @@ const DEFAULT_CLAUDE_BACKEND: CliBackendConfig = {
   vendor: "Anthropic",
 };
 
-// Read-only sandbox: a chat turn may read files and run read-only commands but
-// never edits the workspace. Coding work goes through codex_coder instead.
+// Chat turns run under a Codex permission profile that keeps the filesystem
+// read-only (a chat turn never edits the workspace; coding work goes through
+// codex_coder) but allows outbound network. `--sandbox read-only` cut the
+// sandboxed commands off the network entirely, so every lookup the model ran
+// (curl / node fetch to a provider API, discord.com, any site) failed with
+// EAI_AGAIN on InfiniBot Cloud tenants and read as "the gateway has no network".
+// Codex refuses `sandbox_mode` and `default_permissions` together, so the
+// profile replaces the --sandbox flag on both new and resumed turns.
+export const CODEX_CHAT_PERMISSION_PROFILE = "infinibot-chat";
+export const CODEX_CHAT_PERMISSION_ARGS = [
+  "-c",
+  `default_permissions="${CODEX_CHAT_PERMISSION_PROFILE}"`,
+  "-c",
+  `permissions.${CODEX_CHAT_PERMISSION_PROFILE}.filesystem={":root"="read"}`,
+  "-c",
+  `permissions.${CODEX_CHAT_PERMISSION_PROFILE}.network.enabled=true`,
+];
 const DEFAULT_CODEX_BACKEND: CliBackendConfig = {
   command: "codex",
-  args: ["exec", "--json", "--color", "never", "--sandbox", "read-only", "--skip-git-repo-check"],
+  args: [
+    "exec",
+    "--json",
+    "--color",
+    "never",
+    ...CODEX_CHAT_PERMISSION_ARGS,
+    "--skip-git-repo-check",
+  ],
   resumeArgs: [
     "exec",
     "resume",
     "--json",
     "--skip-git-repo-check",
-    "-c",
-    'sandbox_mode="read-only"',
+    ...CODEX_CHAT_PERMISSION_ARGS,
     "{sessionId}",
   ],
   output: "jsonl",
@@ -187,6 +218,15 @@ function mergeBackendConfig(base: CliBackendConfig, override?: CliBackendConfig)
     sessionArgs: override.sessionArgs ?? base.sessionArgs,
     resumeArgs: override.resumeArgs ?? base.resumeArgs,
   };
+}
+
+/** True when the operator replaced a backend's argv (their args are kept verbatim). */
+export function cliBackendHasCustomArgs(provider: string, cfg?: InfinibotConfig): boolean {
+  const override = pickBackendConfig(
+    cfg?.agents?.defaults?.cliBackends ?? {},
+    normalizeBackendKey(provider),
+  );
+  return Boolean(override?.args || override?.resumeArgs);
 }
 
 export function resolveCliBackendIds(cfg?: InfinibotConfig): Set<string> {

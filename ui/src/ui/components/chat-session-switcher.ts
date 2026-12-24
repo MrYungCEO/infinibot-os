@@ -528,7 +528,7 @@ export class ChatSessionSwitcher extends LitElement {
           />`
         : html`<button class="sl-main" @click=${() => this.select(row)} title=${sessionTitle(row)}>
             <span class="sl-line">
-              <span class="sl-title">${sessionTitle(row)}</span>
+              <span class="sl-title" data-user-content>${sessionTitle(row)}</span>
               <span class="sl-time">${relTime(row.updatedAt)}</span>
             </span>
             ${preview ? html`<span class="sl-preview">${preview}</span>` : nothing}

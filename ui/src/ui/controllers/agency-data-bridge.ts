@@ -14,7 +14,7 @@
  */
 
 import type { GatewayBrowserClient, GatewayEventFrame } from "../gateway";
-import type { MeshAgent, MeshNode } from "../views/agent-ops/activity-map";
+import type { MeshAgent, MeshNode, MeshNodeFed } from "../views/agent-ops/activity-map";
 import {
   RestingRing,
   restingAgentOf,
@@ -268,6 +268,52 @@ function toolOf(p: any): { kind: string; label: string } | null {
 // BRIDGE
 // ════════════════════════════════════════════════════════════════
 
+/** Cheap change signature so load/capability/task changes re-emit the node. */
+function fedSig(n: MeshNode): string {
+  const f = n.fed;
+  if (!f) return "";
+  return `${f.cpuPct}|${f.ramPct}|${f.runningTasks}|${f.ready.length}|${f.stale}`;
+}
+
+/**
+ * Attach the federation device registry to map nodes and keep devices the
+ * master remembers but cannot reach as OFFLINE islands (instead of vanishing).
+ */
+export function mergeDeviceRegistry(nodes: MeshNode[], regRes: any): void {
+  const rows: any[] = Array.isArray(regRes?.rows) ? regRes.rows : [];
+  for (const row of rows) {
+    const rep = row?.report;
+    const fed: MeshNodeFed = {
+      cpuPct: rep?.cpu?.loadPct,
+      ramPct: rep?.memory?.usedPct,
+      diskFreeGB: rep?.disk?.freeGB,
+      gpu: rep?.gpus?.[0]?.name,
+      ready: Array.isArray(rep?.ready) ? rep.ready.map((id: string) => id.split(".").pop() ?? id) : [],
+      needsSetup: Array.isArray(rep?.entries) ? rep.entries.filter((e: any) => e?.status !== "ready").length : 0,
+      runningTasks: Number(row?.runningTasks) || 0,
+      stale: !!row?.stale,
+      lastSeen: Number(row?.receivedAt) || 0,
+    };
+    const node = row?.isLocal
+      ? nodes.find((n) => n.role === "hub")
+      : nodes.find((n) => n.id === row?.nodeId || n.name === row?.nodeName);
+    if (node) {
+      node.fed = fed;
+      node.capabilities = fed.ready;
+    } else if (!row?.isLocal && row?.nodeId && row?.online === false) {
+      nodes.push({
+        id: String(row.nodeId),
+        name: String(row.nodeName ?? row.nodeId),
+        role: "satellite",
+        status: "offline",
+        agentCount: 0,
+        capabilities: fed.ready,
+        fed,
+      });
+    }
+  }
+}
+
 export class AgencyDataBridge {
   private client: GatewayBrowserClient;
   private unsub: (() => void) | null = null;
@@ -360,8 +406,9 @@ export class AgencyDataBridge {
     let fedRes: any = {};
     let sessRes: any = {};
     let subRes: any = {};
+    let regRes: any = {};
     try {
-      [fedRes, sessRes, subRes] = await Promise.all([
+      [fedRes, sessRes, subRes, regRes] = await Promise.all([
         this.client.request("federation.status", {}).catch(() => ({})),
         this.client
           .request("sessions.list", {
@@ -378,6 +425,9 @@ export class AgencyDataBridge {
             limit: 100,
           })
           .catch(() => ({})),
+        // Device capabilities/load/tasks (federation-work.ts). Older gateways
+        // lack the method → {} and the map renders exactly as before.
+        this.client.request("federation.capabilities.registry", {}).catch(() => ({})),
       ]);
     } catch {
       return { nodes: [], agents: [] };
@@ -433,6 +483,8 @@ export class AgencyDataBridge {
         agentCount: 0,
       });
     }
+
+    mergeDeviceRegistry(nodes, regRes);
 
     // ── Agents ──
     const subs: any[] = Array.isArray(subRes?.subagents)
@@ -571,7 +623,7 @@ export class AgencyDataBridge {
     for (const node of nodes) {
       nodeIds.add(node.id);
       const prev = this.knownNodes.get(node.id);
-      if (!prev || prev.status !== node.status || prev.name !== node.name) {
+      if (!prev || prev.status !== node.status || prev.name !== node.name || fedSig(prev) !== fedSig(node)) {
         this.knownNodes.set(node.id, node);
         events.push({ kind: "node.upsert", node });
       } else {

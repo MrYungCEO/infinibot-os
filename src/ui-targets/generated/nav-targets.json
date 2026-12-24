@@ -93,6 +93,19 @@
       "aliases": ["page:databases"]
     },
     {
+      "id": "page:projects/repos",
+      "kind": "page",
+      "title": "Projects › Repos & deploy",
+      "description": "Where each repo deploys from, which branches and worktrees are merged and safe to delete, and one-click safe cleanup with restore.",
+      "keywords": ["Repos & deploy", "repos"],
+      "route": "/projects?view=repos",
+      "selectors": [".host-subtabs[data-host-subtabs=\"projects\"] [data-host-view=\"repos\"]"],
+      "tab": "repos",
+      "parent": "page:projects",
+      "source": "host-subview",
+      "aliases": ["page:repos"]
+    },
+    {
       "id": "page:agents",
       "kind": "page",
       "title": "Agents",
@@ -182,6 +195,16 @@
       "aliases": ["page:prompt-templates"]
     },
     {
+      "id": "page:launch-panel",
+      "kind": "page",
+      "title": "Launch Panel",
+      "description": "Customer-avatar agents test real website flows and produce screenshot-backed launch decisions.",
+      "keywords": ["Launch Panel", "Agents"],
+      "route": "/launch-panel",
+      "tab": "launch-panel",
+      "source": "navigation"
+    },
+    {
       "id": "page:skills",
       "kind": "page",
       "title": "Skills",
@@ -228,16 +251,18 @@
       "id": "page:voice",
       "kind": "page",
       "title": "Voice",
-      "description": "Talk to your agents or straight to a CLI agent. Voice runs locally by default; cloud voice (Robovoice) is optional.",
+      "description": "Talk to your agents or straight to a CLI agent. Voice runs locally by default; cloud voices on your own API keys are optional.",
       "keywords": [
         "Voice",
         "voice page",
         "voice chat",
         "Chat & Voice",
+        "robovoice",
+        "Control",
         "voicecommands",
         "Voice Commands"
       ],
-      "aliases": ["page:voicecommands"],
+      "aliases": ["page:robovoice", "page:voicecommands"],
       "route": "/voice",
       "tab": "voice",
       "source": "navigation"
@@ -339,6 +364,16 @@
       "keywords": ["Issues", "Agents"],
       "route": "/issues",
       "tab": "issues",
+      "source": "navigation"
+    },
+    {
+      "id": "page:cdo",
+      "kind": "page",
+      "title": "Chief Dev Officer",
+      "description": "Your senior head developer: takes requests, proves them done with evidence, monitors sites and fixes issues itself.",
+      "keywords": ["Chief Dev Officer", "Agents"],
+      "route": "/cdo",
+      "tab": "cdo",
       "source": "navigation"
     },
     {
@@ -474,6 +509,35 @@
       "aliases": ["page:coders"]
     },
     {
+      "id": "page:setup/kinglyvault",
+      "kind": "section",
+      "title": "Setup › Connect KinglyVault",
+      "keywords": ["Connect KinglyVault", "kinglyvault"],
+      "route": "/setup?view=kinglyvault",
+      "tab": "setup",
+      "parent": "page:setup",
+      "source": "host-subview",
+      "aliases": ["page:kinglyvault"]
+    },
+    {
+      "id": "page:setup/vectorgames",
+      "kind": "section",
+      "title": "Setup › Connect Vector Games",
+      "keywords": [
+        "Connect Vector Games",
+        "vector games",
+        "vg mcp",
+        "trading account",
+        "paper trading",
+        "vectorgames"
+      ],
+      "route": "/setup?view=vectorgames",
+      "tab": "setup",
+      "parent": "page:setup",
+      "source": "host-subview",
+      "aliases": ["page:vectorgames"]
+    },
+    {
       "id": "page:federation",
       "kind": "page",
       "title": "Federation",
@@ -511,6 +575,21 @@
       "parent": "page:federation",
       "source": "host-subview",
       "aliases": ["page:ollama"]
+    },
+    {
+      "id": "page:federation/local-models",
+      "kind": "page",
+      "title": "Federation › Local Models",
+      "description": "Run AI models on your own graphics card: best picks for your GPU, published speeds, one-click download and set up for llama.cpp, Strata, Basalt, Ollama and LM Studio.",
+      "keywords": ["Local Models", "local-models"],
+      "route": "/federation?view=local-models",
+      "selectors": [
+        ".host-subtabs[data-host-subtabs=\"federation\"] [data-host-view=\"local-models\"]"
+      ],
+      "tab": "local-models",
+      "parent": "page:federation",
+      "source": "host-subview",
+      "aliases": ["page:local-models"]
     },
     {
       "id": "page:storyboard",
@@ -601,6 +680,17 @@
       "source": "navigation"
     },
     {
+      "id": "page:backup-transfer",
+      "kind": "page",
+      "title": "Backup & Transfer",
+      "description": "Export, import or send this whole instance to another InfiniBot (desktop, cloud or another computer), plus automatic backups.",
+      "keywords": ["Backup & Transfer", "Settings"],
+      "aliases": ["page:transfer"],
+      "route": "/backup-transfer",
+      "tab": "transfer",
+      "source": "navigation"
+    },
+    {
       "id": "page:profiles",
       "kind": "page",
       "title": "Profiles",
@@ -650,6 +740,16 @@
       "keywords": ["Learn", "tutorials", "lessons", "Home"],
       "route": "/learn",
       "tab": "learn",
+      "source": "navigation"
+    },
+    {
+      "id": "page:daily-review",
+      "kind": "page",
+      "title": "Daily Review",
+      "description": "What got done today, where the work went, and how the day compares.",
+      "keywords": ["Daily Review", "Home"],
+      "route": "/daily-review",
+      "tab": "daily-review",
       "source": "navigation"
     },
     {
@@ -719,6 +819,28 @@
       "availability": {
         "note": "Not in the sidebar — reachable by link, launchpad and ⌘K."
       }
+    },
+    {
+      "id": "page:demo-director",
+      "kind": "page",
+      "title": "Demo Director",
+      "description": "Run and rehearse scripted 4-monitor demos with demo agents on the mesh map (no real work).",
+      "keywords": [
+        "Demo Director",
+        "demo",
+        "director",
+        "demo agents",
+        "script",
+        "rehearse",
+        "4 monitor",
+        "four monitor",
+        "video demo",
+        "showcase",
+        "Agents"
+      ],
+      "route": "/demo-director",
+      "tab": "demo-director",
+      "source": "navigation"
     },
     {
       "id": "page:dashboard",
@@ -807,6 +929,32 @@
       }
     },
     {
+      "id": "page:modules",
+      "kind": "page",
+      "title": "Apps",
+      "description": "Your apps in the sidebar, plus every other feature InfiniBot has.",
+      "keywords": ["Apps", "Home"],
+      "route": "/modules",
+      "tab": "modules",
+      "source": "navigation",
+      "availability": {
+        "note": "Not in the sidebar — reachable by link, launchpad and ⌘K."
+      }
+    },
+    {
+      "id": "page:settings",
+      "kind": "page",
+      "title": "Settings",
+      "description": "Account & plan, AI & models, connections, and data & backup.",
+      "keywords": ["Settings"],
+      "route": "/settings",
+      "tab": "settings",
+      "source": "navigation",
+      "availability": {
+        "note": "Not in the sidebar — reachable by link, launchpad and ⌘K."
+      }
+    },
+    {
       "id": "nav:sidebar/dashboard",
       "kind": "nav",
       "title": "Sidebar › Home › Dashboard",
@@ -821,6 +969,23 @@
       "selectors": [".nav-item[data-tab-pill=\"dashboard\"]"],
       "tab": "dashboard",
       "parent": "page:dashboard",
+      "source": "navigation"
+    },
+    {
+      "id": "nav:sidebar/daily-review",
+      "kind": "nav",
+      "title": "Sidebar › Home › Daily Review",
+      "description": "The \"Daily Review\" entry in the Home group of the left sidebar.",
+      "keywords": ["Daily Review"],
+      "reveal": [
+        {
+          "kind": "sidebar",
+          "tab": "daily-review"
+        }
+      ],
+      "selectors": [".nav-item[data-tab-pill=\"daily-review\"]"],
+      "tab": "daily-review",
+      "parent": "page:daily-review",
       "source": "navigation"
     },
     {
@@ -1011,6 +1176,23 @@
       "source": "navigation"
     },
     {
+      "id": "nav:sidebar/cdo",
+      "kind": "nav",
+      "title": "Sidebar › Agents › Chief Dev Officer",
+      "description": "The \"Chief Dev Officer\" entry in the Agents group of the left sidebar.",
+      "keywords": ["Chief Dev Officer"],
+      "reveal": [
+        {
+          "kind": "sidebar",
+          "tab": "cdo"
+        }
+      ],
+      "selectors": [".nav-item[data-tab-pill=\"cdo\"]"],
+      "tab": "cdo",
+      "parent": "page:cdo",
+      "source": "navigation"
+    },
+    {
       "id": "nav:sidebar/activity",
       "kind": "nav",
       "title": "Sidebar › Agents › Activity",
@@ -1045,6 +1227,23 @@
       "source": "navigation"
     },
     {
+      "id": "nav:sidebar/demo-director",
+      "kind": "nav",
+      "title": "Sidebar › Agents › Demo Director",
+      "description": "The \"Demo Director\" entry in the Agents group of the left sidebar.",
+      "keywords": ["Demo Director"],
+      "reveal": [
+        {
+          "kind": "sidebar",
+          "tab": "demo-director"
+        }
+      ],
+      "selectors": [".nav-item[data-tab-pill=\"demo-director\"]"],
+      "tab": "demo-director",
+      "parent": "page:demo-director",
+      "source": "navigation"
+    },
+    {
       "id": "nav:sidebar/reviews",
       "kind": "nav",
       "title": "Sidebar › Agents › Reviews",
@@ -1059,6 +1258,23 @@
       "selectors": [".nav-item[data-tab-pill=\"reviews\"]"],
       "tab": "reviews",
       "parent": "page:reviews",
+      "source": "navigation"
+    },
+    {
+      "id": "nav:sidebar/launch-panel",
+      "kind": "nav",
+      "title": "Sidebar › Agents › Launch Panel",
+      "description": "The \"Launch Panel\" entry in the Agents group of the left sidebar.",
+      "keywords": ["Launch Panel"],
+      "reveal": [
+        {
+          "kind": "sidebar",
+          "tab": "launch-panel"
+        }
+      ],
+      "selectors": [".nav-item[data-tab-pill=\"launch-panel\"]"],
+      "tab": "launch-panel",
+      "parent": "page:launch-panel",
       "source": "navigation"
     },
     {
@@ -1351,6 +1567,23 @@
       "source": "navigation"
     },
     {
+      "id": "nav:sidebar/transfer",
+      "kind": "nav",
+      "title": "Sidebar › Settings › Backup & Transfer",
+      "description": "The \"Backup & Transfer\" entry in the Settings group of the left sidebar.",
+      "keywords": ["Backup & Transfer"],
+      "reveal": [
+        {
+          "kind": "sidebar",
+          "tab": "transfer"
+        }
+      ],
+      "selectors": [".nav-item[data-tab-pill=\"transfer\"]"],
+      "tab": "transfer",
+      "parent": "page:backup-transfer",
+      "source": "navigation"
+    },
+    {
       "id": "nav:sidebar/appearance",
       "kind": "nav",
       "title": "Sidebar › Settings › Appearance",
@@ -1422,7 +1655,7 @@
       "id": "nav:sidebar-group/home",
       "kind": "nav",
       "title": "Sidebar group › Home",
-      "description": "The Home group of the left sidebar (Dashboard, Learn, Plugins).",
+      "description": "The Home group of the left sidebar (Dashboard, Daily Review, Learn, Plugins).",
       "keywords": ["sidebar group"],
       "selectors": [".nav-group[data-section-id=\"default-home\"] .nav-category-header"],
       "source": "navigation"
@@ -1449,7 +1682,7 @@
       "id": "nav:sidebar-group/agents",
       "kind": "nav",
       "title": "Sidebar group › Agents",
-      "description": "The Agents group of the left sidebar (Agents, Activity, Agent Mesh, Reviews, Reports, Autonomy, Workflows, Memory, Issues, Terminals, Workspace, Files, Browser, Federation).",
+      "description": "The Agents group of the left sidebar (Agents, Chief Dev Officer, Activity, Agent Mesh, Demo Director, Reviews, Launch Panel, Reports, Autonomy, Workflows, Memory, Issues, Terminals, Workspace, Files, Browser, Federation).",
       "keywords": ["sidebar group"],
       "selectors": [".nav-group[data-section-id=\"default-agents\"] .nav-category-header"],
       "source": "navigation"
@@ -1458,7 +1691,7 @@
       "id": "nav:sidebar-group/settings",
       "kind": "nav",
       "title": "Sidebar group › Settings",
-      "description": "The Settings group of the left sidebar (Setup, Channels, API Keys, MCP, Skills, Profiles, Team & Access, Appearance, Mobile, Docs, Logs).",
+      "description": "The Settings group of the left sidebar (Setup, Channels, API Keys, MCP, Skills, Profiles, Team & Access, Backup & Transfer, Appearance, Mobile, Docs, Logs).",
       "keywords": ["sidebar group"],
       "selectors": [".nav-group[data-section-id=\"default-settings\"] .nav-category-header"],
       "source": "navigation"
@@ -1666,6 +1899,16 @@
       "source": "control-bar"
     },
     {
+      "id": "control:topbar/jet",
+      "kind": "control",
+      "title": "Topbar › Jet guide",
+      "keywords": ["topbar", "top bar", "Jet guide"],
+      "selectors": ["[data-cb] [data-cb-item=\"jet\"]"],
+      "fallbackSelectors": ["[data-cb] [data-cb-more] .cb-more__btn", "[data-cb] [data-cb-more]"],
+      "fallbackHint": "It's tucked into this ⋯ menu at this window width.",
+      "source": "control-bar"
+    },
+    {
       "id": "control:topbar/live",
       "kind": "control",
       "title": "Topbar › Live Action",
@@ -1699,41 +1942,98 @@
       "source": "control-bar"
     },
     {
+      "id": "control:topbar/mega-nav",
+      "kind": "control",
+      "title": "Topbar › Panels & modes",
+      "description": "One menu for the agent sidebar, activity feed, approvals, notifications, Hand control and Holo mode.",
+      "keywords": [
+        "topbar",
+        "top bar",
+        "panels",
+        "modes",
+        "panels menu",
+        "hand control",
+        "hand gesture",
+        "holo mode",
+        "holographic hud"
+      ],
+      "selectors": ["[data-cb] ib-topbar-mega-nav", "ib-mobile-nav ib-topbar-mega-nav"],
+      "source": "control-bar"
+    },
+    {
       "id": "control:topbar/agent",
       "kind": "control",
-      "title": "Topbar › Agent sidebar",
-      "description": "Show or hide the agent sidebar.",
-      "keywords": ["topbar", "top bar", "Agent sidebar", "agent panel"],
-      "selectors": ["[data-cb] [data-cb-item=\"agent\"]"],
-      "fallbackSelectors": ["[data-cb] [data-cb-more] .cb-more__btn", "[data-cb] [data-cb-more]"],
-      "fallbackHint": "It's tucked into this ⋯ menu at this window width.",
+      "title": "Topbar › Panels & modes › Agent sidebar",
+      "description": "Show or hide the agent sidebar. In the top bar's Panels & modes menu.",
+      "keywords": ["topbar", "top bar", "panels", "agent panel", "agent sidebar"],
+      "selectors": ["[data-cb] ib-topbar-mega-nav", "ib-mobile-nav ib-topbar-mega-nav"],
+      "fallbackHint": "Open the Panels & modes menu in the top bar.",
       "source": "control-bar"
     },
     {
       "id": "control:topbar/activity",
       "kind": "control",
-      "title": "Topbar › Agent activity",
-      "description": "Live agent activity feed.",
-      "keywords": ["topbar", "top bar", "Agent activity", "activity feed", "what agents are doing"],
-      "selectors": ["[data-cb] [data-cb-item=\"activity\"]"],
-      "fallbackSelectors": ["[data-cb] [data-cb-more] .cb-more__btn", "[data-cb] [data-cb-more]"],
-      "fallbackHint": "It's tucked into this ⋯ menu at this window width.",
+      "title": "Topbar › Panels & modes › Activity feed",
+      "description": "Live agent activity feed. In the top bar's Panels & modes menu.",
+      "keywords": ["topbar", "top bar", "panels", "activity feed", "what agents are doing"],
+      "selectors": ["[data-cb] ib-topbar-mega-nav", "ib-mobile-nav ib-topbar-mega-nav"],
+      "fallbackHint": "Open the Panels & modes menu in the top bar.",
       "source": "control-bar"
     },
     {
       "id": "control:topbar/approvals",
       "kind": "control",
-      "title": "Topbar › Approvals",
-      "description": "Pending approvals from agents (exec, trades, messages).",
+      "title": "Topbar › Panels & modes › Approvals",
+      "description": "Pending approvals from agents (exec, trades, messages). In the top bar's Panels & modes menu.",
+      "keywords": ["topbar", "top bar", "panels", "approve", "pending approvals", "approval inbox"],
+      "selectors": ["[data-cb] ib-topbar-mega-nav", "ib-mobile-nav ib-topbar-mega-nav"],
+      "fallbackHint": "Open the Panels & modes menu in the top bar.",
+      "source": "control-bar"
+    },
+    {
+      "id": "control:topbar/notifications",
+      "kind": "control",
+      "title": "Topbar › Panels & modes › Notifications",
+      "description": "Notification history and alerts. In the top bar's Panels & modes menu.",
+      "keywords": ["topbar", "top bar", "panels", "notifications", "bell", "alerts"],
+      "selectors": ["[data-cb] ib-topbar-mega-nav", "ib-mobile-nav ib-topbar-mega-nav"],
+      "fallbackHint": "Open the Panels & modes menu in the top bar.",
+      "source": "control-bar"
+    },
+    {
+      "id": "control:topbar/hand",
+      "kind": "control",
+      "title": "Topbar › Panels & modes › Hand control",
+      "description": "Control InfiniBot with your hand (webcam). Ctrl+Alt+H. In the top bar's Panels & modes menu.",
       "keywords": [
         "topbar",
         "top bar",
-        "Approvals",
-        "approve",
-        "pending approvals",
-        "approval inbox"
+        "panels",
+        "hand control",
+        "hand gesture",
+        "gesture control",
+        "webcam mouse"
       ],
-      "selectors": ["[data-cb] [data-cb-item=\"approvals\"]"],
+      "selectors": ["[data-cb] ib-topbar-mega-nav", "ib-mobile-nav ib-topbar-mega-nav"],
+      "fallbackHint": "Open the Panels & modes menu in the top bar.",
+      "source": "control-bar"
+    },
+    {
+      "id": "control:topbar/holo",
+      "kind": "control",
+      "title": "Topbar › Panels & modes › Holo mode",
+      "description": "Holographic HUD: camera AR view of your data. Ctrl+Alt+G. In the top bar's Panels & modes menu.",
+      "keywords": [
+        "topbar",
+        "top bar",
+        "panels",
+        "holo mode",
+        "holo hud",
+        "holographic",
+        "ar view"
+      ],
+      "selectors": ["[data-cb] ib-topbar-mega-nav", "ib-mobile-nav ib-topbar-mega-nav"],
+      "fallbackHint": "Open the Panels & modes menu in the top bar.",
       "source": "control-bar"
     },
     {

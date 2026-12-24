@@ -3,9 +3,8 @@
 A React Native / Expo client for the InfiniBot gateway: chat, sessions, kanban,
 notes and terminals. Voice is local by default: the Voice page (More › Voice,
 the dock mic, `infinibot://voice`) is the InfiniBot call page, which talks to
-your gateway's local voice (Whisper → the selected agent → Kokoro). The
-Robovoice console is the optional cloud voice (Voice engine › Cloud on that
-page, or `infinibot://robovoice`).
+your gateway's voice (local engines, or your own provider keys set in
+Setup › Voice).
 
 Built on **Expo SDK 58** (React Native 0.88, React 19.3, New Architecture only).
 

@@ -31,6 +31,7 @@ export class PackageError extends Error {
       | "manifest"
       | "checksum"
       | "collision"
+      | "backup"
       | "policy"
       | "host"
       | "permissions"

@@ -59,6 +59,8 @@ export interface NavSidebarState {
   sectionParents: Record<string, string>;
   /** Cross-kind page moves, including core pages inside plugin sections. */
   tabSectionOverrides: Record<string, string>;
+  /** One-time anchor placements already applied (see TAB_ANCHORS); a later manual drag sticks. */
+  anchoredTabs?: string[];
   dragState: NavDragState | null;
   editState: NavEditState | null;
   contextMenu: NavContextMenuState | null;
@@ -116,7 +118,7 @@ let gatewayHydrationComplete = false;
 // 2026.09.28: the core "Business" group left for the business-agency plugin's
 // own section (Inbox → Chat & Voice, Research → Work, Business settings → the
 // plugin section).
-export const NAV_LAYOUT_VERSION = '2026.09.30-favorites-hierarchy';
+export const NAV_LAYOUT_VERSION = '2026.12.17-condensed-groups';
 
 export const pluginSectionId = (pluginId: string): string => `plugin:${pluginId}`;
 export const pluginIdFromSectionId = (sectionId: string): string | null =>
@@ -136,7 +138,8 @@ export async function loadNavSidebarStateAsync(): Promise<NavSidebarState> {
       if (
         storedTabCount !== mergedTabCount ||
         storedCatCount !== merged.categories.length ||
-        res.state.layoutVersion !== merged.layoutVersion
+        res.state.layoutVersion !== merged.layoutVersion ||
+        (res.state.anchoredTabs || []).length !== (merged.anchoredTabs || []).length
       ) {
         console.log('[nav-sidebar] Pruned stale tabs/categories, syncing cleaned state to gateway');
         debouncedGatewaySave(merged);
@@ -342,6 +345,9 @@ function getDefaultState(): NavSidebarState {
 
 // A category the user made themselves (vs. one of the built-in TAB_GROUPS).
 // Older states predate the isCustom flag, so fall back to the id prefix.
+/** New pages that must sit right after a sibling in saved layouts (applied once). */
+export const TAB_ANCHORS: Readonly<Record<string, string>> = {};
+
 export function isCustomCategory(c: { id?: string; isCustom?: boolean }): boolean {
   return c.isCustom === true || String(c.id || "").startsWith("custom-");
 }
@@ -421,7 +427,16 @@ function sanitizeSectionLayout(
 ): { sectionOrder: string[]; sectionParents: Record<string, string> } {
   const categoryIds = categories.map((category) => category.id);
   const order = uniqueStrings(rawOrder);
-  const sectionOrder = [...order, ...categoryIds.filter((id) => !order.includes(id))];
+  // A category new to this user (e.g. a regrouped TAB_GROUPS) goes right
+  // before the next category it precedes by default, not to the very end.
+  const sectionOrder = [...order];
+  categoryIds.forEach((id, i) => {
+    if (sectionOrder.includes(id)) return;
+    const next = categoryIds.slice(i + 1).find((later) => sectionOrder.includes(later));
+    const at = next ? sectionOrder.indexOf(next) : -1;
+    if (at >= 0) sectionOrder.splice(at, 0, id);
+    else sectionOrder.push(id);
+  });
   const parents = stringRecord(rawParents);
   const sectionParents: Record<string, string> = {};
   for (const [child, parent] of Object.entries(parents)) {
@@ -497,7 +512,13 @@ function mergeWithDefaults(stored: Partial<NavSidebarState>): NavSidebarState {
         const categoryId = `default-${defaultGroup.label.toLowerCase().replace(/\s+/g, '-')}`;
         const category = categories.find(c => c.id === categoryId);
         if (category && !category.tabs.includes(tab)) {
-          category.tabs.push(tab);
+          // Land next to its default neighbour (the closest earlier tab of the
+          // group that is in this category), not at the end of the category.
+          const order = defaultGroup.tabs as readonly Tab[];
+          let at = -1;
+          for (let j = order.indexOf(tab) - 1; j >= 0 && at < 0; j--) at = category.tabs.indexOf(order[j]!);
+          if (at >= 0) category.tabs.splice(at + 1, 0, tab);
+          else category.tabs.push(tab);
         } else if (!category) {
           // Category doesn't exist, add the default group
           const defaultCat = defaults.categories.find(c => c.id === categoryId);
@@ -508,6 +529,22 @@ function mergeWithDefaults(stored: Partial<NavSidebarState>): NavSidebarState {
           }
         }
       }
+    }
+  }
+
+  // One-time anchors: a tab that was already appended at the end of a saved
+  // layout is moved once to sit right after its anchor; afterwards the user's
+  // own drag wins (the tab is remembered in anchoredTabs).
+  const anchoredTabs = uniqueStrings(stored.anchoredTabs);
+  for (const [tab, anchor] of Object.entries(TAB_ANCHORS)) {
+    if (anchoredTabs.includes(tab)) continue;
+    const cat = categories.find((c) => c.tabs.includes(tab as Tab) && c.tabs.includes(anchor as Tab));
+    if (cat) {
+      cat.tabs = cat.tabs.filter((t) => t !== tab);
+      cat.tabs.splice(cat.tabs.indexOf(anchor as Tab) + 1, 0, tab as Tab);
+      anchoredTabs.push(tab);
+    } else if (categories.some((c) => c.tabs.includes(tab as Tab))) {
+      anchoredTabs.push(tab); // the user moved it elsewhere: leave it there
     }
   }
 
@@ -536,6 +573,7 @@ function mergeWithDefaults(stored: Partial<NavSidebarState>): NavSidebarState {
     sectionOrder,
     sectionParents,
     tabSectionOverrides: stringRecord(stored.tabSectionOverrides),
+    anchoredTabs,
     dragState: null,
     editState: null,
     contextMenu: null,

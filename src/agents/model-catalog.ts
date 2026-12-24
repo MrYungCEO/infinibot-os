@@ -39,11 +39,27 @@ let hasLoggedModelCatalogError = false;
 const defaultImportPiSdk = () => import("@mariozechner/pi-coding-agent");
 let importPiSdk = defaultImportPiSdk;
 
+/**
+ * Hard ceiling on one catalog build. The build is cached (one promise per agent
+ * dir), so a single step that never settles — a credential lookup, a provider
+ * list call, models.json discovery — used to leave that cached promise pending
+ * for the whole process lifetime, and every caller awaiting it (chat.history,
+ * models.list, sessions.patch …) hung with it. Past the deadline we answer with
+ * what was collected so far and drop the cache entry so the next call retries.
+ */
+const DEFAULT_CATALOG_DEADLINE_MS = 30_000;
+let catalogDeadlineMs = DEFAULT_CATALOG_DEADLINE_MS;
+
 export function resetModelCatalogCacheForTest() {
   modelCatalogPromises.clear();
   modelCatalogLoadedAt.clear();
   hasLoggedModelCatalogError = false;
   importPiSdk = defaultImportPiSdk;
+  catalogDeadlineMs = DEFAULT_CATALOG_DEADLINE_MS;
+}
+
+export function __setModelCatalogDeadlineForTest(ms?: number) {
+  catalogDeadlineMs = ms ?? DEFAULT_CATALOG_DEADLINE_MS;
 }
 
 // Test-only escape hatch: allow mocking the dynamic import to simulate transient failures.
@@ -67,14 +83,14 @@ export async function loadModelCatalog(params?: {
   if (cached) return cached;
 
   modelCatalogLoadedAt.set(cacheKey, Date.now());
-  const modelCatalogPromise = (async () => {
-    const models: ModelCatalogEntry[] = [];
-    const sortModels = (entries: ModelCatalogEntry[]) =>
-      entries.sort((a, b) => {
-        const p = a.provider.localeCompare(b.provider);
-        if (p !== 0) return p;
-        return a.name.localeCompare(b.name);
-      });
+  const models: ModelCatalogEntry[] = [];
+  const sortModels = (entries: ModelCatalogEntry[]) =>
+    entries.sort((a, b) => {
+      const p = a.provider.localeCompare(b.provider);
+      if (p !== 0) return p;
+      return a.name.localeCompare(b.name);
+    });
+  const build = (async () => {
     try {
       const cfg = params?.config ?? loadConfig();
       await ensureInfiniBotModelsJson(cfg);
@@ -153,6 +169,22 @@ export async function loadModelCatalog(params?: {
       return [];
     }
   })();
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<ModelCatalogEntry[]>((resolve) => {
+    deadlineTimer = setTimeout(() => {
+      console.warn(
+        `[model-catalog] build still pending after ${catalogDeadlineMs}ms — answering with ${models.length} collected models and retrying on the next call`,
+      );
+      if (modelCatalogPromises.get(cacheKey) === modelCatalogPromise) {
+        modelCatalogPromises.delete(cacheKey);
+      }
+      resolve(sortModels([...models]));
+    }, catalogDeadlineMs);
+    deadlineTimer.unref?.();
+  });
+  const modelCatalogPromise: Promise<ModelCatalogEntry[]> = Promise.race([build, deadline]).finally(
+    () => clearTimeout(deadlineTimer),
+  );
   modelCatalogPromises.set(cacheKey, modelCatalogPromise);
 
   return modelCatalogPromise;

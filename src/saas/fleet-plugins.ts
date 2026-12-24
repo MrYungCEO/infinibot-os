@@ -80,3 +80,7 @@ export function cloudSelfHostOnlyHttp(
 ): CloudSelfHostFeature | null {
   return null;
 }
+
+export function fleetPluginPolicy(_env: NodeJS.ProcessEnv = process.env): any {
+  return null;
+}

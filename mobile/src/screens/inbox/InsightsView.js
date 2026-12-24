@@ -9,7 +9,9 @@
  * 1-day window and say so rather than showing a dead error.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, ScrollView, RefreshControl, StyleSheet, Switch, useWindowDimensions } from 'react-native';
+import { View, Text, ScrollView, RefreshControl } from 'react-native';
+import { Switch } from '../../ui-kit/Switch';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useUIKit, SPACE, HIT, Card, Chip, Button, Field, StatCard, EmptyState, SectionTitle } from '../../ui-kit';
@@ -25,10 +27,11 @@ import {
   isTimeout,
   isUnknownMethod,
 } from './inbox-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function InsightsView({ gateway, accountId, active }) {
   const { colors, type } = useUIKit();
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const sendReq = gateway?.sendReq;
   const connected = gateway?.status === 'connected';
 
@@ -280,13 +283,13 @@ export function InsightsView({ gateway, accountId, active }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   wrap: { padding: SPACE.lg, gap: SPACE.md, paddingBottom: SPACE.xxl * 2 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: SPACE.sm },
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   addRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   toggleRow: { flexDirection: 'row', alignItems: 'center', minHeight: HIT.min, marginTop: SPACE.sm, borderBottomWidth: 1 },
   saved: { flexDirection: 'row', alignItems: 'center', gap: SPACE.xs },
-});
+}));
 
 export default InsightsView;

@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from "lit";
+import { mountThisDevicePill } from "./federation-this-device";
 import { SECURE_MODE_EVENT, ensureSecureGlobalStyles } from "./secure-mode";
 import { customElement, state } from "lit/decorators.js";
 
@@ -7,7 +8,7 @@ import { resolveInjectedAssistantIdentity } from "./assistant-identity";
 import { pickupAuthFromHash } from "./auth-hash";
 import { isSaasMode } from "./saas-clerk";
 import { loadSettings, type UiSettings } from "./storage";
-import { setCurrentLocale } from "./i18n";
+import { isAppLocale, setCurrentLocale } from "./i18n";
 import { renderApp } from "./app-render";
 import { matchRoute, tabFromPath, type Tab } from "./navigation";
 import { deepLinkToWebRoute, withBasePath } from "./deep-link-route.js";
@@ -108,8 +109,24 @@ function resolveOnboardingMode(): boolean {
   const raw = params.get("onboarding");
   if (!raw) return false;
   const normalized = raw.trim().toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on";
+  // The original "first meeting" flow stays reachable as ?onboarding=classic.
+  if (normalized === "classic") return true;
+  if (normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on") {
+    // Chat-first: `infinibot ui open --onboarding` opens the setup
+    // conversation in the chat instead of a separate screen.
+    requestChatSetup();
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("onboarding");
+      window.history.replaceState(window.history.state, "", url.toString());
+    } catch {
+      /* keep the param; harmless */
+    }
+  }
+  return false;
 }
+
+import { requestChatSetup } from "./onboarding/chat-setup";
 
 @customElement("infinibot-app")
 export class InfiniBotApp extends LitElement {
@@ -119,7 +136,7 @@ export class InfiniBotApp extends LitElement {
     return loaded;
   })();
   @state() password = "";
-  @state() tab: Tab = "dashboard";
+  @state() tab: Tab = "webchat";
   /** Active sub-tab per merged host page (navigation HOST_SUBVIEWS). */
   @state() hostView: Partial<Record<Tab, string>> = {};
   @state() onboarding = resolveOnboardingMode();
@@ -231,7 +248,7 @@ export class InfiniBotApp extends LitElement {
   @state() whatsappPairingCode: string | null = null;
   // Deep-link detail descriptor parsed from the URL (see navigation.matchRoute).
   @state() deepLink:
-    | { kind: import("./lib/slugs").EntityKind; slug: string; pending: boolean }
+    | { kind: import("./lib/slugs").EntityKind; slug: string; pending: boolean; section?: string }
     | null = null;
   @state() nostrProfileFormState: NostrProfileFormState | null = null;
   @state() nostrProfileAccountId: string | null = null;
@@ -321,7 +338,8 @@ export class InfiniBotApp extends LitElement {
   @state() leadQualifierFormsState: import("./controllers/lead-qualifier-forms").LeadQualifierFormsState | undefined = undefined;
   // Cron jobs / workflow scheduling — initialised lazily when /schedule loads.
   @state() cronState: import("./controllers/cron").CronState | undefined = undefined;
-  @state() scheduleTab: "calendar" | "cron" | "workflows" = "calendar";
+  @state() schedulesState: import("./controllers/schedules").SchedulesState | undefined = undefined;
+  @state() scheduleTab: "calendar" | "all" | "recurring" | "cron" | "workflows" = "calendar";
 
   // Notifications
   @state() notifications: import("./controllers/notifications").AppNotification[] = [];
@@ -391,8 +409,22 @@ export class InfiniBotApp extends LitElement {
   // provider's models appear without a full page reload.
   private _onModelsRefresh = () => { void this.loadAvailableModels(); };
 
+  /** <ib-language-picker> (onboarding) → same path as the topbar picker. */
+  private _onSetLocale = (e: Event) => {
+    const locale = (e as CustomEvent<{ locale?: unknown }>).detail?.locale;
+    if (!isAppLocale(locale) || locale === this.settings.locale) return;
+    this.applySettings({ ...this.settings, locale, localeChosen: locale !== "auto" });
+  };
+
   connectedCallback() {
     super.connectedCallback();
+    // Federation: a satellite's window says which device it is and whose data it shows.
+    try {
+      mountThisDevicePill();
+    } catch {
+      /* cosmetic */
+    }
+    window.addEventListener("infinibot:set-locale", this._onSetLocale);
 
     window.addEventListener("models:refresh", this._onModelsRefresh);
     // Secure Mode toggled anywhere (this tab, another tab, the agent) → the
@@ -570,6 +602,7 @@ export class InfiniBotApp extends LitElement {
   private _onSecureModeChange = () => { this.requestUpdate(); };
 
   disconnectedCallback() {
+    window.removeEventListener("infinibot:set-locale", this._onSetLocale);
     window.removeEventListener("models:refresh", this._onModelsRefresh);
     window.removeEventListener(SECURE_MODE_EVENT, this._onSecureModeChange);
     // Cleanup clock interval
@@ -585,6 +618,9 @@ export class InfiniBotApp extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>) {
+    // Free nudges never interrupt real work (free-to-starter-1128): a reply streaming = busy.
+    if (changed.has("chatRunId") || changed.has("chatSending")) {
+    }
     handleUpdated(
       this as unknown as Parameters<typeof handleUpdated>[0],
       changed,

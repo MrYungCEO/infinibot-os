@@ -4,7 +4,7 @@
  * Pure presentational: the parent owns the form object and the save call.
  */
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text } from 'react-native';
 import { Field, Chip, useUIKit, SPACE } from '../../ui-kit';
 import {
   visibleEditFields,
@@ -16,6 +16,7 @@ import {
   typeTone,
 } from './catalog-model';
 import { statusChipTone } from './ProductVisuals';
+import { themedStyles } from '../../theme/themed-styles';
 
 function SelectChips({ label, value, options, onChange, render }) {
   const { colors, type } = useUIKit();
@@ -135,9 +136,9 @@ function NumField({ f, form, set, errors }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   form: { gap: SPACE.md },
   pair: { flexDirection: 'row', gap: SPACE.sm },
   selectWrap: { gap: SPACE.xs },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
-});
+}));

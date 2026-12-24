@@ -44,6 +44,7 @@ import {
   typeIcon,
 } from './catalog-model';
 import { ProductMedia, StatusBadge, TypePill, statusChipTone } from './ProductVisuals';
+import { themedStyles } from '../../theme/themed-styles';
 
 const PROPERTY_ROWS = [
   { key: 'sku', label: 'SKU', icon: 'barcode-outline', mono: true },
@@ -440,7 +441,7 @@ function FilePreview({ item, onBack }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   hero: { borderRadius: RADIUS.lg, overflow: 'hidden', borderWidth: 1 },
   heroTags: { position: 'absolute', left: SPACE.sm, bottom: SPACE.sm, right: SPACE.sm, flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.xs },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md },
@@ -462,4 +463,4 @@ const styles = StyleSheet.create({
   previewImg: { width: '100%', height: 320 },
   previewText: { maxHeight: 360, borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.md },
   fallback: { alignItems: 'center', gap: SPACE.sm, paddingVertical: SPACE.xl },
-});
+}));

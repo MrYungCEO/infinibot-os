@@ -13,8 +13,9 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet, Switch, Alert, Image, RefreshControl, ActivityIndicator,
+  View, Text, ScrollView, TouchableOpacity, StyleSheet, Alert, Image, RefreshControl, ActivityIndicator,
 } from 'react-native';
+import { Switch } from '../ui-kit/Switch';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
@@ -23,8 +24,9 @@ import { derivePluginSections, accentFor, monogramFor, isPluginActive } from '..
 import { navigateToScreen } from '../navigation/screen-registry';
 import { getGatewayUrl, getGatewayAuthHeaders } from '../utils/storage';
 import { gatewayHttpOrigin } from '../utils/gatewayHost';
+import { withAlpha } from '../theme/color-utils';
+import { themedStyles } from '../theme/themed-styles';
 
-const GOLD = '#D4AF37';
 
 function useAssetAuth() {
   const [cfg, setCfg] = useState({ origin: '', headers: {} });
@@ -102,11 +104,11 @@ export function PluginsScreen({ navigation, route, gateway }) {
     <View style={[s.root, { paddingTop: insets.top }]}>
       <View style={s.header}>
         <TouchableOpacity onPress={() => navigation.goBack()} style={s.hBtn} hitSlop={10}>
-          <Ionicons name="chevron-back" size={22} color={GOLD} />
+          <Ionicons name="chevron-back" size={22} color={COLORS.primary} />
         </TouchableOpacity>
         <Text style={s.hTitle}>Plugins</Text>
         <TouchableOpacity onPress={reload} style={s.hBtn} hitSlop={10}>
-          <Ionicons name="refresh" size={19} color={GOLD} />
+          <Ionicons name="refresh" size={19} color={COLORS.primary} />
         </TouchableOpacity>
       </View>
       <View style={s.filters}>
@@ -118,7 +120,7 @@ export function PluginsScreen({ navigation, route, gateway }) {
       </View>
       <ScrollView
         contentContainerStyle={{ padding: 14, paddingBottom: insets.bottom + 40, gap: 10 }}
-        refreshControl={<RefreshControl refreshing={Boolean(loading)} onRefresh={reload} tintColor={GOLD} />}
+        refreshControl={<RefreshControl refreshing={Boolean(loading)} onRefresh={reload} tintColor={COLORS.primary} />}
       >
         {reason === 'disabled' && focusId ? (
           <Banner icon="power-outline" text={`That link opens ${focusId}, which is turned off on this gateway.`} />
@@ -128,7 +130,7 @@ export function PluginsScreen({ navigation, route, gateway }) {
         ) : null}
         {readOnly ? <Banner icon="lock-closed-outline" text="Only the owner or an admin can manage plugins. You are seeing a read-only list." /> : null}
         {applying ? <Banner icon="sync-outline" text="Applying — the gateway is restarting to load plugins…" spin /> : null}
-        {!list && !error ? <ActivityIndicator color={GOLD} style={{ marginTop: 40 }} /> : null}
+        {!list && !error ? <ActivityIndicator color={COLORS.primary} style={{ marginTop: 40 }} /> : null}
         {error && error !== 'scope' ? <Banner icon="warning-outline" text={error} /> : null}
         {plugins.map((p) => (
           <PluginCard
@@ -151,21 +153,21 @@ export function PluginsScreen({ navigation, route, gateway }) {
 function Banner({ icon, text }) {
   return (
     <View style={s.banner}>
-      <Ionicons name={icon} size={16} color={GOLD} />
+      <Ionicons name={icon} size={16} color={COLORS.primary} />
       <Text style={s.bannerText}>{text}</Text>
     </View>
   );
 }
 
 function PluginCard({ p, cfg, expanded, onToggleExpand, onToggle, onOpen, canOpen, readOnly }) {
-  const accent = accentFor(p) || GOLD;
+  const accent = accentFor(p) || COLORS.primary;
   const icon = assetSource(p.listing?.icon, cfg);
   const active = isPluginActive(p);
-  const health = p.status === 'error' ? { t: 'Error', c: '#f87171' }
-    : !p.enabled ? { t: 'Off', c: 'rgba(255,255,255,0.4)' }
+  const health = p.status === 'error' ? { t: 'Error', c: COLORS.error }
+    : !p.enabled ? { t: 'Off', c: COLORS.textMuted }
     : p.health?.state === 'degraded' ? { t: 'Degraded', c: '#fbbf24' }
     : p.setup?.needed ? { t: 'Needs setup', c: '#fbbf24' }
-    : { t: 'On', c: '#4ade80' };
+    : { t: 'On', c: COLORS.success };
   const perms = p.permissions || {};
   const pages = p.contributes?.pages || [];
   return (
@@ -192,8 +194,8 @@ function PluginCard({ p, cfg, expanded, onToggleExpand, onToggle, onOpen, canOpe
           value={Boolean(p.enabled)}
           onValueChange={onToggle}
           disabled={readOnly}
-          trackColor={{ true: 'rgba(212,175,55,0.55)', false: 'rgba(255,255,255,0.15)' }}
-          thumbColor={p.enabled ? GOLD : '#888'}
+          trackColor={{ true: withAlpha(COLORS.primary, 0.55), false: 'rgba(255,255,255,0.15)' }}
+          thumbColor={p.enabled ? COLORS.primary : '#888'}
         />
       </TouchableOpacity>
       {expanded ? (
@@ -201,7 +203,7 @@ function PluginCard({ p, cfg, expanded, onToggleExpand, onToggle, onOpen, canOpe
           {p.error ? <Text style={s.err}>{p.error}</Text> : null}
           {active && canOpen ? (
             <TouchableOpacity style={s.openBtn} onPress={onOpen}>
-              <Ionicons name="open-outline" size={15} color="#000" />
+              <Ionicons name="open-outline" size={15} color={COLORS.onPrimary} />
               <Text style={s.openText}>Open {p.name}</Text>
             </TouchableOpacity>
           ) : null}
@@ -232,48 +234,48 @@ function Perm({ label, v, gated }) {
   if (!v) return null;
   return (
     <View style={s.permRow}>
-      <Ionicons name={gated ? 'hand-left-outline' : 'checkmark-circle-outline'} size={13} color={gated ? '#fbbf24' : 'rgba(212,175,55,0.8)'} />
+      <Ionicons name={gated ? 'hand-left-outline' : 'checkmark-circle-outline'} size={13} color={gated ? '#fbbf24' : withAlpha(COLORS.primary, 0.8)} />
       <Text style={s.permLabel}>{label}</Text>
       <Text style={s.permVal} numberOfLines={2}>{v}</Text>
     </View>
   );
 }
 
-const s = StyleSheet.create({
-  root: { flex: 1, backgroundColor: COLORS.bg || '#070707' },
+const s = themedStyles(() => ({
+  root: { flex: 1 },
   header: {
     flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 8, gap: 6,
-    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(212,175,55,0.22)',
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: withAlpha(COLORS.primary, 0.22),
   },
-  hBtn: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.05)' },
-  hTitle: { flex: 1, textAlign: 'center', color: '#fff', fontSize: 16, fontWeight: '700' },
+  hBtn: { width: 44, height: 44, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' },
+  hTitle: { flex: 1, textAlign: 'center', color: COLORS.text, fontSize: 16, fontWeight: '700' },
   filters: { flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingTop: 10 },
-  chip: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(212,175,55,0.25)' },
-  chipOn: { backgroundColor: 'rgba(212,175,55,0.18)' },
-  chipText: { color: 'rgba(255,255,255,0.6)', fontSize: 12, fontWeight: '600' },
-  chipTextOn: { color: GOLD },
-  banner: { flexDirection: 'row', gap: 8, alignItems: 'center', padding: 12, borderRadius: 12, backgroundColor: 'rgba(212,175,55,0.08)', borderWidth: 1, borderColor: 'rgba(212,175,55,0.25)' },
-  bannerText: { color: 'rgba(255,255,255,0.8)', fontSize: 12.5, flex: 1, lineHeight: 17 },
-  card: { borderRadius: 14, backgroundColor: 'rgba(14,14,20,0.85)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.06)', borderLeftWidth: 3, overflow: 'hidden' },
+  chip: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 999, borderWidth: 1, borderColor: withAlpha(COLORS.primary, 0.25) },
+  chipOn: { backgroundColor: withAlpha(COLORS.primary, 0.18) },
+  chipText: { color: COLORS.textMuted, fontSize: 12, fontWeight: '600' },
+  chipTextOn: { color: COLORS.text },
+  banner: { flexDirection: 'row', gap: 8, alignItems: 'center', padding: 12, borderRadius: 12, backgroundColor: withAlpha(COLORS.primary, 0.08), borderWidth: 1, borderColor: withAlpha(COLORS.primary, 0.25) },
+  bannerText: { color: COLORS.textSecondary, fontSize: 12.5, flex: 1, lineHeight: 17 },
+  card: { borderRadius: 14, backgroundColor: COLORS.glassPanel, borderWidth: 1, borderColor: COLORS.border, borderLeftWidth: 3, overflow: 'hidden' },
   cardTop: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 },
   icon: { width: 44, height: 44, borderRadius: 11 },
-  mono: { width: 44, height: 44, borderRadius: 11, borderWidth: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.03)' },
+  mono: { width: 44, height: 44, borderRadius: 11, borderWidth: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.glassThin },
   monoText: { fontWeight: '800', fontSize: 14, letterSpacing: 0.5 },
-  name: { color: '#fff', fontSize: 15, fontWeight: '700' },
-  tagline: { color: 'rgba(255,255,255,0.5)', fontSize: 12, marginTop: 2, lineHeight: 16 },
+  name: { color: COLORS.text, fontSize: 15, fontWeight: '700' },
+  tagline: { color: COLORS.textMuted, fontSize: 12, marginTop: 2, lineHeight: 16 },
   metaRow: { flexDirection: 'row', gap: 10, marginTop: 6, flexWrap: 'wrap' },
   status: { fontSize: 11, fontWeight: '700' },
-  meta: { color: 'rgba(255,255,255,0.35)', fontSize: 11 },
-  details: { paddingHorizontal: 14, paddingBottom: 14, gap: 4, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(255,255,255,0.06)' },
-  openBtn: { flexDirection: 'row', gap: 6, alignSelf: 'flex-start', alignItems: 'center', backgroundColor: GOLD, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, marginTop: 10 },
-  openText: { color: '#000', fontWeight: '800', fontSize: 13 },
-  dh: { color: GOLD, fontSize: 11, fontWeight: '800', letterSpacing: 1, textTransform: 'uppercase', marginTop: 12, marginBottom: 2 },
-  dl: { color: 'rgba(255,255,255,0.8)', fontSize: 12.5 },
-  dim: { color: 'rgba(255,255,255,0.35)', fontSize: 12 },
-  err: { color: '#f87171', fontSize: 12.5, marginTop: 8 },
+  meta: { color: COLORS.textMuted, fontSize: 11 },
+  details: { paddingHorizontal: 14, paddingBottom: 14, gap: 4, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: COLORS.border },
+  openBtn: { flexDirection: 'row', gap: 6, alignSelf: 'flex-start', alignItems: 'center', backgroundColor: COLORS.primary, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, marginTop: 10 },
+  openText: { color: COLORS.onPrimary, fontWeight: '800', fontSize: 13 },
+  dh: { color: COLORS.primary, fontSize: 11, fontWeight: '800', letterSpacing: 1, textTransform: 'uppercase', marginTop: 12, marginBottom: 2 },
+  dl: { color: COLORS.textSecondary, fontSize: 12.5 },
+  dim: { color: COLORS.textMuted, fontSize: 12 },
+  err: { color: COLORS.error, fontSize: 12.5, marginTop: 8 },
   permRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  permLabel: { color: 'rgba(255,255,255,0.75)', fontSize: 12.5, width: 118 },
-  permVal: { color: 'rgba(255,255,255,0.5)', fontSize: 12, flex: 1 },
-});
+  permLabel: { color: COLORS.textSecondary, fontSize: 12.5, width: 118 },
+  permVal: { color: COLORS.textMuted, fontSize: 12, flex: 1 },
+}));
 
 export default PluginsScreen;

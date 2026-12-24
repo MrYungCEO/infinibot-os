@@ -36,6 +36,8 @@ import {
   type SgTone,
 } from "./system-glass";
 import "../components/device-switcher";
+import "../components/fed-sync-panel";
+import "../components/fed-storage-browser";
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Props Types
@@ -128,6 +130,7 @@ export function renderFederationDashboard(props: FederationDashboardProps) {
 
       ${renderMasterSwitchPanel(props)}
       <ib-device-switcher class="fed-device-switcher" style="margin: 0 0 18px"></ib-device-switcher>
+      <ib-fed-sync-panel style="margin: 0 0 18px"></ib-fed-sync-panel>
       ${renderTabNav(state.activeTab, props.onSetActiveTab, stats)}
 
       <div class="fed-content" role="tabpanel">
@@ -139,6 +142,7 @@ export function renderFederationDashboard(props: FederationDashboardProps) {
           ${state.activeTab === "agents" ? renderAgentsTab(props) : nothing}
           ${state.activeTab === "mcp" ? renderMCPTab(props) : nothing}
           ${state.activeTab === "business" ? renderBusinessTab(props) : nothing}
+          ${state.activeTab === "storage" ? html`<ib-fed-storage-browser></ib-fed-storage-browser>` : nothing}
         `}
       </div>
     </div>
@@ -339,6 +343,7 @@ function renderTabNav(
     { id: "agents", icon: "users", label: "Agents", count: stats.totalAgents },
     { id: "mcp", icon: "chip", label: "MCP", count: stats.totalMCPs },
     { id: "business", icon: "database", label: "Business" },
+    { id: "storage", icon: "file", label: "Files & repos" },
   ];
 
   return html`

@@ -21,6 +21,7 @@ import {
   type SessionEntry,
 } from "../../config/sessions.js";
 import { normalizeMainKey } from "../../routing/session-key.js";
+import { isAgentContactKey } from "../../shared/agent-contacts/keys.js";
 
 export type SessionResolution = {
   sessionId: string;
@@ -109,8 +110,10 @@ export function resolveSession(opts: {
     resetType,
     resetOverride: channelReset,
   });
+  // Agent contact chats are persistent: never rotated by the daily/idle reset.
   const fresh = sessionEntry
-    ? evaluateSessionFreshness({ updatedAt: sessionEntry.updatedAt, now, policy: resetPolicy })
+    ? isAgentContactKey(sessionKey) ||
+      evaluateSessionFreshness({ updatedAt: sessionEntry.updatedAt, now, policy: resetPolicy })
         .fresh
     : false;
   const sessionId =

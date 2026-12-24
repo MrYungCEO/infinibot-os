@@ -15,14 +15,15 @@ import {
   View,
   Text,
   ScrollView,
-  Modal as RNModal,
+
   Pressable,
   Platform,
   Share,
   StyleSheet,
   ActivityIndicator,
-  useWindowDimensions,
+
 } from 'react-native';
+import { Modal as RNModal, useSceneDimensions } from '../../lib/layout/use-layout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import Markdown from 'react-native-markdown-display';
@@ -47,6 +48,7 @@ import { withAlpha } from '../../theme/color-utils';
 import { DocumentFrame } from './DocumentFrame';
 import { assetKind, categoryLabel, categoryOf, fmtBytes, sourceOf, titleCase } from '../../lib/reports-model';
 import { ALL_ORIENTATIONS } from '../../ui-kit/Sheet';
+import { themedStyles } from '../../theme/themed-styles';
 
 let Sharing = null;
 try {
@@ -185,7 +187,7 @@ const TARGET_ICON = { project: 'cube-outline', client: 'person-outline', opportu
 export function ReportDetail({ visible, row, api, onClose, onOpenGraph, onResend, onDelete }) {
   const { colors, type } = useUIKit();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const wide = width >= 700;
   const md = useMemo(() => makeMarkdownStyles(colors, type), [colors, type]);
 
@@ -487,7 +489,7 @@ export function ReportDetail({ visible, row, api, onClose, onOpenGraph, onResend
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   topBar: {
     flexDirection: 'row',
@@ -509,4 +511,4 @@ const styles = StyleSheet.create({
   docArea: { flex: 1, paddingHorizontal: SPACE.md, paddingTop: SPACE.md },
   frameWrap: { flex: 1, borderWidth: StyleSheet.hairlineWidth, borderRadius: RADIUS.md, overflow: 'hidden' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-});
+}));

@@ -32,6 +32,12 @@ export type PluginSummary = PluginListItem & {
   cloud?: PluginCloudDecision | null;
   /** Paid gate (KinglyVault entitlement). Older gateways omit it. */
   access?: PluginAccess;
+  /** Updates itself (own switch, else "Keep all plugins up to date" for free plugins). */
+  autoUpdate?: boolean;
+  /** The plugin's own auto-update switch (null = follows "Keep all"). */
+  autoUpdateOwn?: boolean | null;
+  /** The last update was rolled back: why (Retry stays offered). */
+  updateFailure?: string | null;
 };
 
 export type PluginAccess = {
@@ -209,6 +215,9 @@ export type PluginDetail = {
     changelog?: { version: string; releasedAt?: string; notes: string }[];
     previousVersion?: string;
     autoUpdate?: boolean;
+    autoUpdateOwn?: boolean | null;
+    autoAll?: boolean;
+    lastFailure?: string | null;
     pendingRestart?: string | null;
     minHostVersion?: string;
   };

@@ -179,3 +179,66 @@ export function extractPanelRefsFromMessage(message: unknown): ChatPanelRef[] {
   }
   return out;
 }
+
+/** A `chat.history` panel-ledger entry (cards from tools a CLI brain called over MCP). */
+export interface HistoryPanel {
+  ts: number;
+  tool?: string;
+  ref: ChatPanelRef;
+}
+
+function messageTs(m: unknown): number | null {
+  const r = (m && typeof m === "object" ? m : {}) as Record<string, unknown>;
+  const v = r.timestamp ?? r.ts ?? r.createdAt;
+  if (typeof v === "number" && Number.isFinite(v)) return v < 1e12 ? v * 1000 : v;
+  if (typeof v === "string") {
+    const n = Date.parse(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Merge `chat.history`'s `panels` (ledger) into its `messages` by timestamp,
+ * as synthetic toolResult messages every chat surface already renders as
+ * cards. Skips refs the messages already carry. Pure; display-only.
+ */
+export function mergeHistoryPanels<T>(
+  messages: T[],
+  panels: HistoryPanel[] | undefined | null,
+): T[] {
+  if (!Array.isArray(panels) || panels.length === 0) return messages;
+  const have = new Set<string>();
+  for (const m of messages) for (const r of extractPanelRefsFromMessage(m)) have.add(r.panelId);
+  const firstTs = messages.map(messageTs).find((t): t is number => t !== null) ?? 0;
+  const fresh = panels
+    .filter((p) => p && p.ref && !have.has(p.ref.panelId) && p.ts >= firstTs - 1000)
+    .sort((a, b) => a.ts - b.ts);
+  if (!fresh.length) return messages;
+  const out: T[] = [...messages];
+  for (const p of fresh) {
+    const synthetic = {
+      role: "toolResult",
+      toolName: p.tool ?? p.ref.kind,
+      toolCallId: `ledger-${p.ref.panelId}`,
+      content: [{ type: "text", text: JSON.stringify({ chatPanel: p.ref }) }],
+      timestamp: p.ts,
+      synthetic: "panel",
+    } as unknown as T;
+    // After the last message at or before the panel's time (before the reply that follows it).
+    let at = out.length;
+    for (let i = out.length - 1; i >= 0; i--) {
+      const t = messageTs(out[i]);
+      if (t !== null && t <= p.ts) {
+        at = i + 1;
+        break;
+      }
+      if (i === 0) at = 0;
+    }
+    // CLI transcripts stamp the user message when the turn ends, so a card made
+    // during that turn sorts before its own question — keep it after the question.
+    if ((out[at] as { role?: string } | undefined)?.role === "user") at += 1;
+    out.splice(at, 0, synthetic);
+  }
+  return out;
+}

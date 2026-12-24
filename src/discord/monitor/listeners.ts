@@ -343,6 +343,8 @@ function publishCommunityMessage(accountId: string, data: DiscordMessageEvent, l
   );
   const channelId = message.rawData?.channel_id ?? message.channelId;
   if (!guildId || !author || !channelId || !message.id) return;
+  const rawRoles = (data as { rawMember?: { roles?: unknown } }).rawMember?.roles;
+  const memberRoleIds = Array.isArray(rawRoles) ? rawRoles.map(String) : undefined;
   void emitDiscordCommunityEvent(
     {
       kind: "message",
@@ -352,6 +354,7 @@ function publishCommunityMessage(accountId: string, data: DiscordMessageEvent, l
       messageId: message.id,
       author,
       content: message.rawData?.content ?? message.content ?? "",
+      ...(memberRoleIds ? { memberRoleIds } : {}),
     },
     (err) =>
       (logger ?? discordEventQueueLog).warn(`community message listener failed: ${String(err)}`),

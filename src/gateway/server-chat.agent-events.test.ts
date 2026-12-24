@@ -88,11 +88,15 @@ describe("agent event handler — pre-reply failures", () => {
 
 describe("agent event handler — tool activity for non-verbose sessions", () => {
   it("sends a name-only tool_status ping instead of the full tool event", async () => {
-    const { registerAgentRunContext, clearAgentRunContext } = await import("../infra/agent-events.js");
+    const { registerAgentRunContext, clearAgentRunContext } =
+      await import("../infra/agent-events.js");
     registerAgentRunContext("run-quiet", { sessionKey: "agent:main:main", verboseLevel: "off" });
     const broadcast = vi.fn();
     const chatRunState = createChatRunState();
-    chatRunState.registry.add("run-quiet", { sessionKey: "agent:main:main", clientRunId: "client-quiet" });
+    chatRunState.registry.add("run-quiet", {
+      sessionKey: "agent:main:main",
+      clientRunId: "client-quiet",
+    });
     const handler = createAgentEventHandler({
       broadcast,
       nodeSendToSession: vi.fn(),
@@ -103,14 +107,36 @@ describe("agent event handler — tool activity for non-verbose sessions", () =>
     });
     const tool = (seq: number, data: Record<string, unknown>) =>
       handler({ runId: "run-quiet", seq, stream: "tool", ts: 5, data });
-    tool(1, { phase: "start", name: "flypic_generate_image", toolCallId: "tc1", args: { prompt: "secret" } });
-    tool(2, { phase: "update", name: "flypic_generate_image", toolCallId: "tc1", partialResult: "x" });
-    tool(3, { phase: "result", name: "flypic_generate_image", toolCallId: "tc1", result: { big: true }, isError: false });
+    tool(1, { phase: "start", name: "exec", toolCallId: "tc1", args: { prompt: "secret" } });
+    tool(2, { phase: "update", name: "exec", toolCallId: "tc1", partialResult: "x" });
+    tool(3, {
+      phase: "result",
+      name: "exec",
+      toolCallId: "tc1",
+      result: { big: true },
+      isError: false,
+    });
 
-    const agentCalls = broadcast.mock.calls.filter(([event]) => event === "agent").map(([, p]) => p);
+    const agentCalls = broadcast.mock.calls
+      .filter(([event]) => event === "agent")
+      .map(([, p]) => p);
     expect(agentCalls).toEqual([
-      { runId: "run-quiet", seq: 1, stream: "tool_status", ts: 5, sessionKey: "agent:main:main", data: { phase: "start", name: "flypic_generate_image", toolCallId: "tc1" } },
-      { runId: "run-quiet", seq: 3, stream: "tool_status", ts: 5, sessionKey: "agent:main:main", data: { phase: "result", name: "flypic_generate_image", toolCallId: "tc1", isError: false } },
+      {
+        runId: "run-quiet",
+        seq: 1,
+        stream: "tool_status",
+        ts: 5,
+        sessionKey: "agent:main:main",
+        data: { phase: "start", name: "exec", toolCallId: "tc1" },
+      },
+      {
+        runId: "run-quiet",
+        seq: 3,
+        stream: "tool_status",
+        ts: 5,
+        sessionKey: "agent:main:main",
+        data: { phase: "result", name: "exec", toolCallId: "tc1", isError: false },
+      },
     ]);
     expect(agentCalls.some((p) => (p as { stream?: string }).stream === "tool")).toBe(false);
     clearAgentRunContext("run-quiet");

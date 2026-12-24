@@ -22,7 +22,8 @@ describe("describeAgentTurnFailure (humanized)", () => {
   it("maps missing keys to no_credentials with BYOK guidance", () => {
     const f = describeAgentTurnFailure(new Error('No API key found for provider "openai".'));
     expect(f.errorCode).toBe("no_credentials");
-    expect(f.errorHint).toContain("Connect your AI");
+    // The hint names where to add the key (a8eb7fa23): Setup › AI brain.
+    expect(f.errorHint).toContain("Setup › AI brain");
   });
 
   it("keeps plain internal messages", () => {

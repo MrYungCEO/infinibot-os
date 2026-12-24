@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../..");
-const IDS = ["infinicode", "robovoice", "omniclinic", "flypic", "infinitrade", "solatrix", "discipline", "content-studio", "products", "canvas-library", "business-agency", "mcp-excalidraw"];
+const IDS = ["infinicode", "omniclinic", "flypic", "infinitrade", "solatrix", "discipline", "content-studio", "products", "canvas-library", "business-agency", "mcp-excalidraw"];
 
 const out = [];
 for (const dir of IDS) {

@@ -13,6 +13,7 @@
 import { spawn } from "node:child_process";
 
 import type { AppPosition } from "../../apps-store.js";
+import { resolveHyprSessionEnv } from "./instance.js";
 import { batchDispatch, dispatch, type HyprMonitor, type HyprWindow, listClients } from "./ipc.js";
 import { type HyprlandWorld, normalizeAddress } from "./state.js";
 
@@ -199,6 +200,8 @@ export async function launchWithPlacement(params: {
   // Spawn directly via Node so we get the pid back. hyprctl dispatch exec
   // doesn't return the pid, so we bypass it for this case.
   const child = spawn("/bin/sh", ["-c", cmd], {
+    // GUI children must inherit the currently live Wayland/Hyprland session.
+    env: await resolveHyprSessionEnv(),
     detached: true,
     stdio: "ignore",
   });

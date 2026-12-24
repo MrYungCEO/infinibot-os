@@ -20,9 +20,14 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { SPACING, DEPTH } from '../constants/theme';
 import { useTheme } from '../theme/ThemeProvider';
 import { GlassSurface } from '../components/GlassSurface';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PremiumHeader } from '../components/PremiumHeader';
+import { useDockSpace } from '../lib/layout/use-layout';
 import { useHardware } from '../hooks/useHardware';
 import { ProviderLogo } from '../utils/providerLogo';
+import { COLORS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
+import { ModalPage } from '../components/ScreenBackdrop';
 
 // Map the existing agent-type taxonomy (claude/codex/opencode/native/shell/voice)
 // to the provider-logo taxonomy used by ProviderLogo.
@@ -187,13 +192,13 @@ function hwRamGB(hw) {
 }
 
 // Inline hardware mini-bar used inside the focus modal.
-const _hwBarStyles = StyleSheet.create({
+const _hwBarStyles = themedStyles(() => ({
   item: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  label: { fontSize: 8, fontWeight: '700', color: 'rgba(255,255,255,0.38)', width: 26, textAlign: 'right' },
-  track: { width: 40, height: 3, backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 1.5, overflow: 'hidden' },
+  label: { fontSize: 8, fontWeight: '700', color: COLORS.textMuted, width: 26, textAlign: 'right' },
+  track: { width: 40, height: 3, backgroundColor: COLORS.glassThin, borderRadius: 1.5, overflow: 'hidden' },
   fill: { height: 3, borderRadius: 1.5 },
   value: { fontSize: 8, fontWeight: '700', width: 24 },
-});
+}));
 function MiniHwBar({ label, value, color }) {
   if (value === null || value === undefined) return null;
   const v = Math.max(0, Math.min(100, value));
@@ -1513,6 +1518,7 @@ function FocusModal({
       presentationStyle="fullScreen"
       onRequestClose={onClose}
     >
+<ModalPage>
       <View style={styles.modalRoot}>
         <KeyboardAvoidingView
           style={{ flex: 1 }}
@@ -2125,7 +2131,8 @@ function FocusModal({
           </GlassSurface>
         </KeyboardAvoidingView>
       </View>
-    </Modal>
+    </ModalPage>
+</Modal>
   );
 }
 
@@ -2184,8 +2191,11 @@ function FilterChips({ value, onChange, counts, colors, styles }) {
 
 // ─── Main Screen — dashboard + focus modal ──────────────────────────
 
-export default function TaskActivityScreen({ route, navigation, gateway }) {
-  const { task: routeTask, session: routeSession } = route.params || {};
+/** `embedded`: inside the Agents hub, which has its own header; `active` false stops polling. */
+export default function TaskActivityScreen({ route, navigation, gateway, embedded = false, active = true }) {
+  const { task: routeTask, session: routeSession } = route?.params || {};
+  const insets = useSafeAreaInsets();
+  const dock = useDockSpace();
   const { status: connStatus, sendReq } = gateway || {};
   const connected = connStatus === 'connected';
 
@@ -2268,10 +2278,11 @@ export default function TaskActivityScreen({ route, navigation, gateway }) {
   }, [connected, sendReq]);
 
   useEffect(() => {
+    if (!active) return undefined;
     loadDashboard();
     pollRef.current = setInterval(loadDashboard, 5000);
     return () => { if (pollRef.current) clearInterval(pollRef.current); };
-  }, [loadDashboard]);
+  }, [loadDashboard, active]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -2487,6 +2498,7 @@ export default function TaskActivityScreen({ route, navigation, gateway }) {
   return (
     <View style={styles.container}>
       {/* Premium sticky header — reflective gradient + shimmer */}
+      {embedded ? null : (
       <PremiumHeader
         eyebrow="AGENT ACTIVITY"
         title={activeRows.length > 0 ? String(activeRows.length) : '0'}
@@ -2513,6 +2525,7 @@ export default function TaskActivityScreen({ route, navigation, gateway }) {
           },
         ]}
       />
+      )}
 
       {/* Sticky filter chip row — desktop parity (type + status) */}
       <FilterChips
@@ -2525,7 +2538,7 @@ export default function TaskActivityScreen({ route, navigation, gateway }) {
 
       <ScrollView
         style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[styles.scrollContent, embedded && { paddingBottom: dock.bottom + insets.bottom }]}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />
         }
@@ -2591,7 +2604,7 @@ function makeStyles(colors) {
   const divider = withAlpha(colors.text || '#fff', 0.06);
 
   return StyleSheet.create({
-    container: { flex: 1, backgroundColor: 'transparent' },
+    container: { flex: 1, backgroundColor: colors.background },
 
     scrollView: { flex: 1 },
     scrollContent: { padding: SPACING.md, paddingBottom: SPACING.xl },
@@ -2716,7 +2729,7 @@ function makeStyles(colors) {
     emptyHint: { marginTop: 4, color: colors.textMuted, fontSize: 11, textAlign: 'center', opacity: 0.85 },
 
     // ── Focus Modal ──
-    modalRoot: { flex: 1, backgroundColor: colors.background },
+    modalRoot: { flex: 1 },
     modalHeader: { paddingTop: Platform.OS === 'ios' ? 52 : 24, paddingBottom: 10 },
     modalHeaderRow: {
       flexDirection: 'row', alignItems: 'flex-start',
@@ -2910,7 +2923,7 @@ function makeStyles(colors) {
     inputWrapper: { flexDirection: 'row', alignItems: 'flex-end', gap: 10 },
     input: {
       flex: 1,
-      backgroundColor: withAlpha(colors.background || '#000', 0.45),
+      backgroundColor: colors.glassThin,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: withAlpha(colors.primary, 0.22),
       paddingHorizontal: 14, paddingVertical: 10,
@@ -3048,7 +3061,7 @@ function makeStyles(colors) {
       fontSize: 10, fontWeight: '700',
       fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
     },
-    overviewFileDir: { fontSize: 9, color: 'rgba(255,255,255,0.4)' },
+    overviewFileDir: { fontSize: 9, color: COLORS.textMuted },
     overviewFileBase: {
       fontSize: 12, fontWeight: '600',
       fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',

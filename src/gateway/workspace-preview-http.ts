@@ -8,12 +8,13 @@
  * server. Path traversal is rejected by anchoring the resolved file path
  * back to the entry's root.
  */
-import { createReadStream, statSync } from "node:fs";
+import { createReadStream, readFileSync, statSync } from "node:fs";
 import { resolve as resolvePath, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { resolveStateDir } from "../config/paths.js";
 import { getDirectoryStore } from "../directories/store.js";
+import { injectPreviewControl } from "../workspace/preview-control.js";
 
 const PREFIX = "/api/workspace/preview/";
 
@@ -92,6 +93,10 @@ export async function handleWorkspacePreviewRequest(
 }
 
 function sendFile(req: IncomingMessage, res: ServerResponse, abs: string, size: number): void {
+  if (/\.html?$/i.test(abs)) {
+    sendHtmlWithControl(req, res, abs);
+    return;
+  }
   res.writeHead(200, {
     "Content-Type": mimeFor(abs),
     "Content-Length": size,
@@ -103,6 +108,25 @@ function sendFile(req: IncomingMessage, res: ServerResponse, abs: string, size: 
     return;
   }
   createReadStream(abs).pipe(res);
+}
+
+function sendHtmlWithControl(req: IncomingMessage, res: ServerResponse, abs: string): void {
+  let body: string;
+  try {
+    body = injectPreviewControl(readFileSync(abs, "utf8"));
+  } catch {
+    res.writeHead(404, { "Content-Type": "text/plain" });
+    res.end("file not found");
+    return;
+  }
+  const buf = Buffer.from(body, "utf8");
+  res.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": buf.length,
+    "Cache-Control": "no-cache",
+    "Cross-Origin-Resource-Policy": "cross-origin",
+  });
+  res.end(req.method === "HEAD" ? undefined : buf);
 }
 
 function mimeFor(filePath: string): string {

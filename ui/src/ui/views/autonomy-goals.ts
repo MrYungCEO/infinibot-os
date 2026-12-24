@@ -147,11 +147,11 @@ interface Draft {
 }
 
 const CLI_OPTIONS: Array<{ id: string; label: string; models: string[] }> = [
-  { id: "claude-code", label: "Claude Code", models: ["opus", "sonnet", "haiku"] },
-  { id: "codex", label: "Codex", models: ["gpt-5.5", "gpt-5.4", "gpt-5-codex"] },
+  { id: "claude-code", label: "Claude Code", models: ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "opus", "sonnet", "haiku"] },
+  { id: "codex", label: "Codex", models: ["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"] },
   { id: "opencode", label: "OpenCode", models: ["anthropic/claude-sonnet-4-5", "openai/gpt-5"] },
   { id: "gemini", label: "Gemini CLI", models: ["gemini-2.5-pro", "gemini-2.5-flash"] },
-  { id: "grok", label: "Grok Build", models: ["grok-build", "grok-4.6", "grok-code-fast-1"] },
+  { id: "grok", label: "Grok Build", models: ["grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"] },
 ];
 
 const CHECK_TYPES: Array<{ id: CheckType; label: string; hint: string }> = [

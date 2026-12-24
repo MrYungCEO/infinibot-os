@@ -6,7 +6,7 @@
  * InfiniBot face (or by an agent) appears here straight away.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, Text, TextInput, View } from 'react-native';
 
 import { BottomSheet, Button, EmptyState, useUIKit, SPACE, RADIUS } from '../ui-kit';
 import { withAlpha } from '../theme/color-utils';
@@ -20,6 +20,8 @@ import { useClientCatalog } from '../lib/useClientCatalog';
 import { assignItemClient } from '../lib/client-assign';
 import { findClient } from '../lib/client-picker-model';
 import { formatWhen, joinWhen, splitWhen } from '../lib/date-pick';
+import { COLORS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
 
 export const IDEA_STATUSES = [
   { key: 'all', label: 'All' },
@@ -130,7 +132,7 @@ export function IdeasScreen({ gateway, navigation, route }) {
             value={draft}
             onChangeText={setDraft}
             placeholder="Capture an idea…"
-            placeholderTextColor={withAlpha(colors.text, 0.35)}
+            placeholderTextColor={colors.textMuted}
             style={[type.body, { flex: 1, color: colors.text, minHeight: 44 }]}
             onSubmitEditing={add}
             returnKeyType="done"
@@ -143,7 +145,7 @@ export function IdeasScreen({ gateway, navigation, route }) {
           value={query}
           onChangeText={setQuery}
           placeholder="Search ideas"
-          placeholderTextColor={withAlpha(colors.text, 0.35)}
+          placeholderTextColor={colors.textMuted}
           style={[type.small, styles.search, { color: colors.text, borderColor: withAlpha(colors.text, 0.1) }]}
           accessibilityLabel="Search ideas"
         />
@@ -331,7 +333,7 @@ export function IdeasScreen({ gateway, navigation, route }) {
               onPress={() => {
                 const id = selected.id;
                 setSelected(null);
-                navigation?.navigate?.('KnowledgeGraph', { focus: `idea:${id}`, _ts: Date.now() });
+                navigation?.navigate?.('KnowledgeGraphModal', { focus: `idea:${id}`, _ts: Date.now() });
               }}
               accessibilityLabel="View this idea in the knowledge graph"
               testID="idea-view-graph"
@@ -348,16 +350,16 @@ export function IdeasScreen({ gateway, navigation, route }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   top: { paddingHorizontal: SPACE.lg, paddingTop: SPACE.md, gap: SPACE.sm },
-  addRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, borderWidth: 1, borderRadius: RADIUS.lg, paddingLeft: SPACE.md, paddingRight: SPACE.xs, backgroundColor: 'rgba(0,0,0,0.35)' },
+  addRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, borderWidth: 1, borderRadius: RADIUS.lg, paddingLeft: SPACE.md, paddingRight: SPACE.xs, backgroundColor: COLORS.glassThin },
   search: { borderWidth: 1, borderRadius: RADIUS.md, paddingHorizontal: SPACE.md, minHeight: 40 },
   chip: { minHeight: 36, paddingHorizontal: SPACE.md, borderRadius: RADIUS.pill, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', gap: SPACE.md, padding: SPACE.md, borderRadius: RADIUS.lg, borderWidth: 1 },
   dot: { width: 9, height: 9, borderRadius: 5, marginTop: 7 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   promote: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 44, paddingHorizontal: SPACE.md, borderRadius: RADIUS.md, borderWidth: 1 },
-  note: { position: 'absolute', left: SPACE.lg, right: SPACE.lg, bottom: 110, padding: SPACE.md, borderRadius: RADIUS.lg, borderWidth: 1, backgroundColor: 'rgba(14,12,8,0.96)' },
-});
+  note: { position: 'absolute', left: SPACE.lg, right: SPACE.lg, bottom: 110, padding: SPACE.md, borderRadius: RADIUS.lg, borderWidth: 1, backgroundColor: COLORS.glassPanel },
+}));
 
 export default IdeasScreen;

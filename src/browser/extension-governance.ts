@@ -192,6 +192,39 @@ export class BrowserExtensionGovernance {
     fs.renameSync(tmp, this.stateFile);
   }
 
+  /**
+   * One-click setup: the person clicked "Set up Chrome control" in their
+   * InfiniBot chat, so the NEXT InfiniBot extension that asks within the
+   * window pairs without a code. Single use, 10 minutes, and the relay only
+   * accepts the claim from a chrome-extension:// origin on loopback.
+   */
+  private autoPair: { name: string; expiresAt: number } | null = null;
+
+  armAutoPair(name?: string): { armed: true; expiresAt: number; profileName: string } {
+    this.autoPair = { name: cleanName(name), expiresAt: Date.now() + PAIRING_TTL_MS };
+    return { armed: true, expiresAt: this.autoPair.expiresAt, profileName: this.autoPair.name };
+  }
+
+  autoPairArmed(): boolean {
+    return Boolean(this.autoPair && this.autoPair.expiresAt > Date.now());
+  }
+
+  claimAutoPair(input: { name?: string; extensionId?: string }): {
+    token: string;
+    profile: BrowserExtensionProfile;
+  } {
+    const armed = this.autoPair;
+    this.autoPair = null;
+    if (!armed || armed.expiresAt < Date.now()) {
+      throw new Error(
+        "Automatic pairing isn't open. Start it from InfiniBot, or pair with a code.",
+      );
+    }
+    const { code } = this.createPairingCode(armed.name);
+    // The name the person chose in InfiniBot wins over the extension's default.
+    return this.pair({ code, name: armed.name, extensionId: input.extensionId });
+  }
+
   createPairingCode(name?: string): { code: string; expiresAt: number; profileName: string } {
     const code = makeCode();
     const entry = {

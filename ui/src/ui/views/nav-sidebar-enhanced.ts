@@ -5,13 +5,16 @@
 import { html, nothing } from "lit";
 import type { Tab } from "../navigation";
 import type { GatewayBrowserClient } from "../gateway";
-import { iconForTab, titleForTab, pathForTab, groupLabel, hostForTab, navLabelForTab, navSearchTargetForEntry, navSearchTermsForTab, navTargetForEntry } from "../navigation";
+import { isPagePinned, setPagePinned } from "../controllers/nav-modules.js";
+import { PLUGIN_KIND_MAX_ROWS, groupByPluginKind, pluginKindFor } from "../nav-plugin-groups.js";
+import { TAB_GROUP_MORE, iconForTab, titleForTab, pathForTab, groupLabel, hostForTab, navLabelForTab, navSearchTargetForEntry, navSearchTermsForTab, navTargetForEntry, isNavSuppressed } from "../navigation";
 import { t } from "../i18n";
 import { icons } from "../icons";
 import { renderSidebarBottomStrip } from "./sidebar-bottom-strip.js";
 import {
   isPluginGatedTab,
   isTabAvailable,
+  pluginMetaFor,
   pluginNavSections,
   pluginSectionOfTab,
   PLUGIN_HOST_EVENT,
@@ -24,6 +27,8 @@ import {
   showNavPluginFlyout,
 } from "../controllers/nav-plugin-flyout.js";
 import "../../styles/nav-plugin-sections.css";
+// <ib-mode-switch> ("Simple view" on/off).
+import "./simple-mode";
 import "../../styles/nav-sidebar-favorites.css";
 import "../../styles/nav-setup-glow.css";
 import { markGateUnpassed, setGateEnabled } from "../profiles.js";
@@ -575,6 +580,19 @@ function renderNavTab(
               >`
             : nothing}
           <button
+            class="nav-item__pin ${isPagePinned(tab) ? "is-pinned" : ""}"
+            type="button"
+            data-pin-tab=${tab}
+            @click=${(e: MouseEvent) => {
+              e.preventDefault();
+              e.stopPropagation();
+              void setPagePinned(tab, !isPagePinned(tab));
+            }}
+            title=${isPagePinned(tab) ? "Unpin from Simple view" : "Pin to Simple view"}
+            aria-label=${isPagePinned(tab) ? `Unpin ${displayName} from Simple view` : `Pin ${displayName} to Simple view`}
+            aria-pressed=${String(isPagePinned(tab))}
+          >${icons.pin}</button>
+          <button
             class="nav-item__favorite ${isFavorite(props.navState, tab) ? "is-favorite" : ""}"
             type="button"
             @click=${handleFavorite}
@@ -610,7 +628,7 @@ function renderCategory(
     .filter(([, sectionId]) => sectionId === category.id)
     .map(([tab]) => tab as Tab);
   const categoryTabs = [...new Set([...category.tabs, ...movedHere])].filter(
-    (tab) => isTabAvailable(tab) &&
+    (tab) => isTabAvailable(tab) && !isNavSuppressed(tab) &&
       (!props.navState.tabSectionOverrides[tab] || props.navState.tabSectionOverrides[tab] === category.id),
   );
   const allowedTabs = props.isPageAllowed
@@ -668,13 +686,67 @@ function renderCategory(
             <div class="nav-category-empty">
               Drop tabs here
             </div>
-          ` : visibleTabs.map((tab, tabIndex) =>
-            renderNavTab(props, tab, tabIndex, category.id, groupName)
-          )}
+          ` : renderCategoryRows(props, category, visibleTabs, groupName, searching)}
         </div>
       ` : nothing}
     </div>
   `;
+}
+
+// ── "More" fold inside a built-in group (TAB_GROUP_MORE) ───────────────────
+const MORE_OPEN_KEY = "infinibot.nav.moreOpen.v1";
+function readMoreOpen(): Set<string> {
+  try {
+    const v = JSON.parse(globalThis.localStorage?.getItem(MORE_OPEN_KEY) ?? "[]");
+    return new Set(Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+let _moreOpen = readMoreOpen();
+function toggleMoreOpen(id: string): void {
+  const next = new Set(_moreOpen);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  _moreOpen = next;
+  try {
+    globalThis.localStorage?.setItem(MORE_OPEN_KEY, JSON.stringify([...next]));
+  } catch {
+    /* private mode */
+  }
+}
+
+function renderCategoryRows(
+  props: EnhancedNavSidebarProps,
+  category: NavCategory,
+  visibleTabs: readonly Tab[],
+  groupName: string,
+  searching: boolean,
+) {
+  const moreList = isCustomCategory(category) ? [] : (TAB_GROUP_MORE[category.label] ?? []);
+  const activeHost = hostForTab(props.currentTab);
+  const more = searching || props.collapsed ? [] : visibleTabs.filter((t) => moreList.includes(t));
+  const primary = visibleTabs.filter((t) => !more.includes(t));
+  const open = _moreOpen.has(category.id) || more.includes(activeHost as Tab);
+  const rows = primary.map((tab, i) => renderNavTab(props, tab, i, category.id, groupName));
+  if (!more.length) return rows;
+  return html`${rows}
+    <button
+      class="nav-item nav-item--more ${open ? "is-open" : ""}"
+      type="button"
+      data-nav-more=${category.id}
+      aria-expanded=${open ? "true" : "false"}
+      title=${open ? "Show less" : `More: ${more.map((t) => navLabelForTab(t)).join(", ")}`}
+      @click=${(e: MouseEvent) => {
+        e.preventDefault();
+        toggleMoreOpen(category.id);
+        props.onNavStateChange({ ...props.navState });
+      }}
+    >
+      <span class="nav-item__icon" aria-hidden="true">${icons.chevronDown}</span>
+      <span class="nav-item__text">${open ? "Less" : `More (${more.length})`}</span>
+    </button>
+    ${open ? more.map((tab, i) => renderNavTab(props, tab, primary.length + i, category.id, groupName)) : nothing}`;
 }
 
 function renderHiddenTabs(props: EnhancedNavSidebarProps) {
@@ -826,6 +898,10 @@ function renderContextMenu(props: EnhancedNavSidebarProps) {
       ` : nothing}
       
       ${tab ? html`
+        <button class="context-menu-item" role="menuitem" data-menu="pin-simple" @click=${() => {
+          props.onNavStateChange(closed());
+          void setPagePinned(tab, !isPagePinned(tab));
+        }}>${icons.pin} ${isPagePinned(tab) ? "Unpin from Simple view" : "Pin to Simple view"}</button>
         <button class="context-menu-item" role="menuitem" @click=${() => props.onNavStateChange(toggleFavorite(closed(), tab))}>${icons.star} ${isFavorite(props.navState, tab) ? "Remove from favorites" : "Add to favorites"}</button>
         ${favoriteIndex >= 0 ? html`
           <button class="context-menu-item" role="menuitem" ?disabled=${favoriteIndex === 0} @click=${() => props.onNavStateChange(moveFavorite(closed(), tab, -1))}>${icons.arrowUp} Move up in favorites</button>
@@ -1151,6 +1227,39 @@ function pluginAccentStyle(section: PluginNavSection): string {
   return out.join("; ");
 }
 
+/** Plugin pages: at most 8 rows, the rest under "More" (the active page always shows). */
+function renderPluginRows(
+  props: EnhancedNavSidebarProps,
+  section: PluginNavSection,
+  sectionId: string,
+  visible: readonly { tab: Tab; icon?: string }[],
+) {
+  const limit = 7; // 7 pages + the "More" row = 8 rows
+  const fold = !isNavSearching() && !props.collapsed && visible.length > limit + 1;
+  const activeHost = hostForTab(props.currentTab);
+  const open = !fold || _moreOpen.has(sectionId) || visible.slice(limit).some((it) => it.tab === activeHost);
+  const shown = fold && !open ? visible.slice(0, limit) : visible;
+  const rows = shown.map((it, i) =>
+    renderNavTab(props, it.tab, i, sectionId, section.title, { icon: it.icon, pluginItem: true }),
+  );
+  if (!fold) return rows;
+  return html`${rows}
+    <button
+      class="nav-item nav-item--more ${open ? "is-open" : ""}"
+      type="button"
+      data-nav-more=${sectionId}
+      aria-expanded=${open ? "true" : "false"}
+      @click=${(e: MouseEvent) => {
+        e.preventDefault();
+        toggleMoreOpen(sectionId);
+        props.onNavStateChange({ ...props.navState });
+      }}
+    >
+      <span class="nav-item__icon" aria-hidden="true">${icons.chevronDown}</span>
+      <span class="nav-item__text">${open ? "Less" : `More (${visible.length - limit})`}</span>
+    </button>`;
+}
+
 function renderPluginSection(
   props: EnhancedNavSidebarProps,
   section: PluginNavSection,
@@ -1292,11 +1401,7 @@ function renderPluginSection(
         aria-label=${section.title}
         ?hidden=${!showItems}
       >
-        ${showItems
-          ? visible.map((it, i) =>
-              renderNavTab(props, it.tab, i, sectionId, section.title, { icon: it.icon, pluginItem: true }),
-            )
-          : nothing}
+        ${showItems ? renderPluginRows(props, section, sectionId, visible) : nothing}
       </div>
     </div>
   `;
@@ -1364,14 +1469,140 @@ function renderCategoriesWithPluginSections(props: EnhancedNavSidebarProps) {
   const sections = availableSidebarSections(props);
   const ids = sections.map((section) => section.id);
   const top = sections.filter((section) => !sectionParent(props.navState, section.id, ids));
-  return html`${top.map((section) => {
+  const renderTop = (section: SidebarSection) => {
     const children = sections.filter((candidate) => sectionParent(props.navState, candidate.id, ids) === section.id);
     const showChildren = isNavSearching() || !sectionIsCollapsed(props, section);
     return html`
       ${renderSidebarSection(props, section, ids)}
       ${children.length && showChildren ? html`<div class="nav-section-children" data-parent-section=${section.id}>${children.map((child) => renderSidebarSection(props, child, ids, true))}</div>` : nothing}
     `;
-  })}`;
+  };
+  // Icon rail: keep the flat list (sub-category headers have no room).
+  if (props.collapsed) return html`${top.map(renderTop)}`;
+  // Installed plugins live in ONE top-level "Plugins" section (owner 12-17),
+  // grouped by kind; it sits before Settings.
+  const categoriesTop = top.filter((s) => s.kind === "category");
+  const pluginsTop = top.filter((s): s is Extract<SidebarSection, { kind: "plugin" }> => s.kind === "plugin");
+  const settingsAt = categoriesTop.findIndex((s) => s.id === "default-settings");
+  const before = settingsAt >= 0 ? categoriesTop.slice(0, settingsAt) : categoriesTop;
+  const after = settingsAt >= 0 ? categoriesTop.slice(settingsAt) : [];
+  return html`${before.map(renderTop)}${renderPluginsGroup(props, pluginsTop, ids, renderTop)}${after.map(renderTop)}`;
+}
+
+// ── Plugins group (installed plugins by kind) ─────────────────────────────
+const PLUGINS_GROUP_KEY = "infinibot.nav.pluginsGroup.v1";
+type PluginsGroupPrefs = { collapsed?: boolean; closed?: string[]; more?: string[] };
+function readPluginsGroupPrefs(): PluginsGroupPrefs {
+  try {
+    const v = JSON.parse(globalThis.localStorage?.getItem(PLUGINS_GROUP_KEY) ?? "{}");
+    return v && typeof v === "object" ? (v as PluginsGroupPrefs) : {};
+  } catch {
+    return {};
+  }
+}
+let _pluginsGroup = readPluginsGroupPrefs();
+function savePluginsGroupPrefs(next: PluginsGroupPrefs): void {
+  _pluginsGroup = next;
+  try {
+    globalThis.localStorage?.setItem(PLUGINS_GROUP_KEY, JSON.stringify(next));
+  } catch {
+    /* private mode */
+  }
+}
+function toggleIn(list: string[] | undefined, id: string): string[] {
+  const s = new Set(list ?? []);
+  if (s.has(id)) s.delete(id);
+  else s.add(id);
+  return [...s];
+}
+
+function renderPluginsGroup(
+  props: EnhancedNavSidebarProps,
+  plugins: Extract<SidebarSection, { kind: "plugin" }>[],
+  ids: readonly string[],
+  renderTop: (section: SidebarSection) => unknown,
+) {
+  const searching = isNavSearching();
+  const rerender = () => props.onNavStateChange({ ...props.navState });
+  const activePlugin = pluginSectionOfTab(hostForTab(props.currentTab))?.pluginId;
+  const open = searching || !_pluginsGroup.collapsed || plugins.some((p) => p.plugin.pluginId === activePlugin);
+  const kinds = groupByPluginKind(plugins, (p) => pluginKindFor(pluginMetaFor(p.plugin.pluginId)));
+  return html`
+    <div class="nav-group nav-group--plugins-root ${open ? "" : "nav-group--collapsed"}" data-section-id="plugins-root" data-testid="nav-plugins-group">
+      <button
+        class="nav-category-header nav-plugins-root__header"
+        type="button"
+        aria-expanded=${String(open)}
+        @click=${() => {
+          savePluginsGroupPrefs({ ..._pluginsGroup, collapsed: !_pluginsGroup.collapsed });
+          rerender();
+        }}
+      >
+        <span class="nav-category-toggle" aria-hidden="true">${open ? icons.chevronDown : icons.chevronRight}</span>
+        <span class="nav-category-label">Plugins</span>
+        <span class="nav-category-count">${plugins.length}</span>
+      </button>
+      ${open
+        ? html`<div class="nav-plugins-root__body">
+            ${kinds.map((k) => {
+              const kOpen = searching || !(_pluginsGroup.closed ?? []).includes(k.id) || k.items.some((p) => p.plugin.pluginId === activePlugin);
+              const moreOpen = searching || (_pluginsGroup.more ?? []).includes(k.id);
+              const shown = moreOpen ? k.items : k.items.slice(0, PLUGIN_KIND_MAX_ROWS);
+              const hiddenCount = k.items.length - shown.length;
+              return html`<div class="nav-plugin-kind" data-plugin-kind=${k.id}>
+                <button
+                  class="nav-plugin-kind__header"
+                  type="button"
+                  aria-expanded=${String(kOpen)}
+                  @click=${() => {
+                    savePluginsGroupPrefs({ ..._pluginsGroup, closed: toggleIn(_pluginsGroup.closed, k.id) });
+                    rerender();
+                  }}
+                >
+                  <span class="nav-category-toggle" aria-hidden="true">${kOpen ? icons.chevronDown : icons.chevronRight}</span>
+                  <span>${k.label}</span>
+                  <span class="nav-plugin-kind__count">${k.items.length}</span>
+                </button>
+                ${kOpen
+                  ? html`<div class="nav-plugin-kind__items">
+                      ${shown.map((p) => renderTop(p))}
+                      ${hiddenCount > 0 || (moreOpen && k.items.length > PLUGIN_KIND_MAX_ROWS && !searching)
+                        ? html`<button
+                            class="nav-item nav-item--more"
+                            type="button"
+                            @click=${() => {
+                              savePluginsGroupPrefs({ ..._pluginsGroup, more: toggleIn(_pluginsGroup.more, k.id) });
+                              rerender();
+                            }}
+                          >
+                            <span class="nav-item__icon" aria-hidden="true">${icons.chevronDown}</span>
+                            <span class="nav-item__text">${hiddenCount > 0 ? `More (${hiddenCount})` : "Less"}</span>
+                          </button>`
+                        : nothing}
+                    </div>`
+                  : nothing}
+              </div>`;
+            })}
+            ${searching
+              ? nothing
+              : html`<a
+                  class="nav-item nav-item--browse-plugins"
+                  href=${pathForTab("plugins", props.basePath)}
+                  data-testid="nav-browse-plugins"
+                  @click=${(e: MouseEvent) => {
+                    if (e.button !== 0 || e.metaKey || e.ctrlKey) return;
+                    e.preventDefault();
+                    props.onTabSelect("plugins");
+                  }}
+                >
+                  <span class="nav-item__icon" aria-hidden="true">${icons.puzzle}</span>
+                  <span class="nav-item__text">Browse plugins</span>
+                </a>`}
+          </div>`
+        : nothing}
+    </div>
+  `;
+  void ids;
 }
 
 // ============================================================
@@ -1405,6 +1636,9 @@ export function renderEnhancedNavSidebar(props: EnhancedNavSidebarProps) {
         ${renderHiddenTabs(props)}
       </div>
 
+      <div class="nav-mode-switch" data-testid="nav-mode-switch">
+        <ib-mode-switch variant=${props.collapsed ? "icon" : "full"}></ib-mode-switch>
+      </div>
       ${renderNavFooter(props)}
     </aside>
 

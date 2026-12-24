@@ -15,6 +15,7 @@ import {
   type GatewayClientName,
 } from "../utils/message-channel.js";
 import { loadGatewayTlsRuntime } from "../infra/tls/gateway.js";
+import { isSaasMode } from "../saas/config.js";
 import { GatewayClient } from "./client.js";
 import { PROTOCOL_VERSION } from "./protocol/index.js";
 
@@ -63,12 +64,18 @@ export function buildGatewayConnectionDetails(
   const localPort = resolveGatewayPort(config);
   const tailnetIPv4 = pickPrimaryTailnetIPv4();
   const bindMode = config.gateway?.bind ?? "loopback";
-  const preferTailnet = bindMode === "tailnet" && !!tailnetIPv4;
   const scheme = tlsEnabled ? "wss" : "ws";
-  const localUrl =
-    preferTailnet && tailnetIPv4
-      ? `${scheme}://${tailnetIPv4}:${localPort}`
-      : `${scheme}://127.0.0.1:${localPort}`;
+  // A local gateway ALWAYS listens on loopback: tailnet/custom binds add a
+  // 127.0.0.1 alias (net.ts resolveGatewayListenHosts) and lan binds 0.0.0.0.
+  // So local callers — above all the gateway's own tools calling back into it —
+  // dial loopback. Dialing the tailnet IP broke every self-call whenever the
+  // gateway had started while Tailscale was down (it then listens on loopback
+  // only) or Tailscale dropped later: "gateway closed (1006)".
+  const tailnetNote =
+    bindMode === "tailnet" && tailnetIPv4
+      ? ` (tailnet ${tailnetIPv4} not used for local calls)`
+      : "";
+  const localUrl = `${scheme}://127.0.0.1:${localPort}`;
   const urlOverride =
     typeof options.url === "string" && options.url.trim().length > 0
       ? options.url.trim()
@@ -83,9 +90,7 @@ export function buildGatewayConnectionDetails(
       ? "config gateway.remote.url"
       : remoteMisconfigured
         ? "missing gateway.remote.url (fallback local)"
-        : preferTailnet && tailnetIPv4
-          ? `local tailnet ${tailnetIPv4}`
-          : "local loopback";
+        : `local loopback${tailnetNote}`;
   const remoteFallbackNote = remoteMisconfigured
     ? "Warn: gateway.mode=remote but gateway.remote.url is missing; set gateway.remote.url or switch gateway.mode=local."
     : undefined;
@@ -209,6 +214,10 @@ export async function callGateway<T = unknown>(opts: CallGatewayOptions): Promis
       role: "operator",
       scopes: ["operator.admin", "operator.approvals", "operator.pairing"],
       deviceIdentity: loadOrCreateDeviceIdentity(),
+      // Hosted tenant: the gateway calling itself over loopback (agent.wait,
+      // chat.history, sub-agent announce) must use the shared secret; a stored
+      // device token is refused there (saas-connect-policy.ts).
+      preferSharedToken: isSaasMode() && !isRemoteMode && !urlOverride,
       minProtocol: opts.minProtocol ?? PROTOCOL_VERSION,
       maxProtocol: opts.maxProtocol ?? PROTOCOL_VERSION,
       onHelloOk: async () => {

@@ -160,3 +160,50 @@ export async function startPluginServices(params: {
     },
   };
 }
+
+/**
+ * Hot reload: stop one plugin's services and take them out of the live table.
+ * Returns the removed entries so a failed reload can put them back.
+ */
+export async function detachPluginServices(pluginId: string): Promise<PluginServiceRegistration[]> {
+  const t = table();
+  const mine = t.services.filter((s) => s.entry.pluginId === pluginId);
+  if (t.ctx) for (const s of [...mine].reverse()) await stopOne(s, t.ctx);
+  t.services = t.services.filter((s) => s.entry.pluginId !== pluginId);
+  return mine.map((s) => s.entry);
+}
+
+/**
+ * Hot reload: add one plugin's services to the live table and start the
+ * active ones (no-op start before the gateway started services). Returns the
+ * services that failed to start, with their errors.
+ */
+export async function attachPluginServices(
+  entries: PluginServiceRegistration[],
+  catalog?: PluginServiceRegistration["catalog"],
+): Promise<{ id: string; error: string }[]> {
+  const t = table();
+  const added: ServiceState[] = entries.map((entry) => ({
+    entry: { ...entry, catalog: catalog ?? entry.catalog },
+    running: false,
+  }));
+  t.services.push(...added);
+  const failed: { id: string; error: string }[] = [];
+  if (!t.ctx) return failed;
+  for (const state of added) {
+    const active = isContributionActive(
+      { id: state.entry.pluginId, catalog: state.entry.catalog },
+      `service:${state.entry.service.id}`,
+    );
+    if (!active) continue;
+    await startOne(state, t.ctx);
+    if (!state.running)
+      failed.push({ id: state.entry.service.id, error: state.lastError ?? "did not start" });
+  }
+  return failed;
+}
+
+/** Hot reload: the config the running services were started with. */
+export function pluginServiceContext(): ServiceContext | null {
+  return table().ctx;
+}

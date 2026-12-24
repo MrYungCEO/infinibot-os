@@ -74,6 +74,7 @@ export const BUSINESS_HUB_ACTIONS: Record<string, string> = {
   // email
   "email.templates": "hub.email.templates.list",
   "email.template_save": "hub.email.templates.save",
+  "email.template_preview": "hub.email.templates.preview",
   "email.segments": "hub.email.segments.list",
   "email.segment_save": "hub.email.segments.save",
   "email.segment_preview": "hub.email.segments.preview",
@@ -100,6 +101,27 @@ export const BUSINESS_HUB_ACTIONS: Record<string, string> = {
   "revenue.subscriptions": "hub.revenue.subscriptions",
   "revenue.ar_aging": "hub.revenue.arAging",
   "revenue.project_mappings": "hub.revenue.projectMappings.list",
+  // Scheduler (Calendly-style booking). book/move/cancel queue an owner approval.
+  "scheduling.overview": "hub.scheduling.overview",
+  "scheduling.event_types": "hub.scheduling.eventTypes.list",
+  "scheduling.event_type_save": "hub.scheduling.eventTypes.save",
+  "scheduling.availability": "hub.scheduling.schedules.list",
+  "scheduling.availability_save": "hub.scheduling.schedules.save",
+  "scheduling.slots": "hub.scheduling.slots",
+  "scheduling.appointments": "hub.scheduling.appointments.list",
+  "scheduling.appointment": "hub.scheduling.appointments.get",
+  "scheduling.book": "hub.scheduling.agent.request",
+  "scheduling.move": "hub.scheduling.agent.request",
+  "scheduling.cancel": "hub.scheduling.agent.request",
+  "scheduling.leads": "hub.scheduling.leads.list",
+  "scheduling.lead": "hub.scheduling.leads.get",
+};
+
+/** Scheduler actions that message invitees: always routed through the approval registry. */
+const SCHEDULING_AGENT_ACTIONS: Record<string, string> = {
+  "scheduling.book": "book",
+  "scheduling.move": "move",
+  "scheduling.cancel": "cancel",
 };
 
 /** Actions that send email to real people. */
@@ -136,9 +158,10 @@ export function createBusinessHubToolImpl(): AnyAgentTool {
       "- bookings.list / bookings.availability {offerId,from?,days?,timezone?} / bookings.book {offerId,campaignId?,name,email,startsAt,timezone}. A booking stops the sequence and moves the linked deal to Booked.",
       "- leads.find {query,location,limit?} → jobId; leads.job {jobId} (preview with scores, 'existing' flags); leads.import {jobId, resultIds|'all', tags?}. leads.enrich {contactId|companyId}, leads.verify_email {email}. Free providers: OpenStreetMap + website contact extraction + email pattern/MX checks; optional self-hosted or BYOK providers in leads.providers.",
       "- imports.preview {fileName, text | contentBase64} → mapping + validation report; imports.commit {id, mapping?, options?:{strategy:'fill'|'overwrite'|'skip', tags, createDeals}}; imports.undo {id}.",
-      "- email.templates / email.template_save {name,subject,html|text with {{first_name|there}} vars} · email.segments / email.segment_save {name,filter} / email.segment_preview · email.campaigns / email.campaign_save {name,segmentId,steps:[{delayMinutes,templateId}],sender,...} · email.campaign_metrics {id} · email.campaign_start {id} and email.send_one {contactId,subject,body|templateId} REQUIRE confirm:true and the owner's explicit OK.",
+      "- email.templates / email.template_save {name,subject,html|text with {{first_name|there}} vars, layout?:'none'|'kv-premium'} (kv-premium = branded dark+gold InfiniBot HTML around plain-text copy: '# Headline' first line, 'Label → https://…' lines become buttons; always multipart with a text part) · email.template_preview {templateId|subject,text,html,layout} · email.segments / email.segment_save {name,filter} / email.segment_preview · email.campaigns / email.campaign_save {name,segmentId,steps:[{delayMinutes,templateId}],sender,...} · email.campaign_metrics {id} · email.campaign_start {id} and email.send_one {contactId,subject,body|templateId} REQUIRE confirm:true and the owner's explicit OK.",
       "- tracking.sites · tracking.site_save {name,origins} · tracking.snippet {siteId} (HTML to paste) · tracking.stats {siteId?,from?,to?}.",
       "- revenue.summary {from?,to?} — gross/net/fees/refunds/disputes, comparison-ready time series, source/project/product/plan/client breakdowns, recurring vs one-time, MRR/ARR/churn/LTV/cohorts, and invoice AR aging. Use an exact month range for questions like 'how much did FlyPic make this month?'. · revenue.ar_aging · revenue.project_mappings · revenue.accounts · revenue.sync {accountId?,mode:'incremental'|'backfill'} · revenue.ledger {q?,type?,from?,to?} · revenue.reconcile {accountId} · revenue.subscriptions. Revenue sync is read-only to Whop/Stripe.",
+      "- scheduling.overview (event types, availability, upcoming appointments, calendars, public booking links, relay status, what the owner still has to connect) · scheduling.event_types · scheduling.event_type_save {name,slug?,durationMin,bufferBeforeMin,bufferAfterMin,minNoticeMin,horizonDays,slotStepMin,dailyLimit?,weeklyLimit?,location:{kind:'google_meet'|'zoom'|'custom_link'|'phone'|'in_person'|'none',value?},questions:[{id,label,type,required}],requiresConfirmation?,assignment?:'single'|'round_robin',hosts?} · scheduling.availability / scheduling.availability_save {id?,timezone,weekly:{'1':[{start:'09:00',end:'17:00'}],...},overrides:{'YYYY-MM-DD':[]}} · scheduling.slots {eventType,from?,to?} (free times, epoch ms) · scheduling.appointments {from?,to?,status?} · scheduling.appointment {id}. scheduling.book {eventType,startsAt,name,email,timezone?,notes?} / scheduling.move {appointmentId,startsAt} / scheduling.cancel {appointmentId,reason?} DO NOT act immediately: they queue an approval for the owner (Approvals inbox / Telegram) and run only when approved — tell the owner what to approve. Call links come only from Google Meet (when Google Calendar is connected) or the owner's configured link — never invent one.",
       "Money is in minor units (cents). Times are epoch ms.",
     ].join("\n"),
     parameters: Schema,
@@ -170,6 +193,7 @@ export function createBusinessHubToolImpl(): AnyAgentTool {
           action,
         });
       if (args.confirm === true) params.confirm = true;
+      if (SCHEDULING_AGENT_ACTIONS[action]) params.action = SCHEDULING_AGENT_ACTIONS[action];
       try {
         const { invokeHub } = await import("./rpc/index.js");
         return jsonResult({ ok: true, action, result: await invokeHub(method, params) });

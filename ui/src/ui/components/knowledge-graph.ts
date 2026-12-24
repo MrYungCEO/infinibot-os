@@ -56,6 +56,46 @@ import { html, LitElement, nothing, svg, type PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import type { GatewayBrowserClient } from "../gateway";
 import { icons } from "../icons";
+import { UIControlBus, type ControlAction, type ControlActionResult, type RegistrationHandle } from "../control-bus";
+import { neighbourhood, searchNodes, shortestPath } from "../../../../src/knowledge-graph/graph-query";
+import {
+  drawFx,
+  drawMinimap,
+  emptyFx,
+  fxActive,
+  miniTransform,
+  minimapPick,
+  minimapToWorld,
+  type FxState,
+  type MiniTransform,
+} from "./knowledge-graph-fx";
+import {
+  ManageHistory,
+  NODE_KINDS,
+  isEditableKind,
+  planCreate,
+  planDelete,
+  planEdit,
+  planLinkPair,
+  planMerge,
+  planRelabel,
+  planUnlink,
+  runUndoDelete,
+  suggestKeeper,
+  tagsOf,
+  type EditableKind,
+  type Planned,
+} from "./knowledge-graph-manage";
+import {
+  KG_ACTIONS,
+  KG_VIEW_ALIASES,
+  KG_VIEW_DESCRIPTION,
+  KG_VIEW_NAME,
+  canonicalKgAction,
+  compactGraphState,
+  nodeRefsOf,
+  resolveRefs as resolveBusRefs,
+} from "./knowledge-graph-control";
 import { inferBasePathFromPathname } from "../navigation";
 import { webglAvailable } from "../lib/glow3d";
 import {
@@ -212,6 +252,16 @@ type Dialog =
   | { type: "tag"; ids: string[]; value: string }
   | { type: "related"; ids: string[]; items: LinkSuggestion[] }
   | SubsDialog;
+
+/** Node / link management dialogs (kg.* RPCs; see knowledge-graph-manage.ts). */
+type ManageDialog = { busy?: boolean; error?: string } & (
+  | { type: "node"; mode: "create" | "edit"; id?: string; kind: EditableKind; label: string; tags: string; notes: string; linkTo: string | null; linkLabel: string }
+  | { type: "link"; from: string; to: string | null; query: string; label: string }
+  | { type: "relabel"; a: string; b: string; label: string; previous: string }
+  | { type: "path"; from: string; to: string | null; query: string }
+  | { type: "merge"; ids: string[]; keep: string }
+  | { type: "confirm-delete"; id: string }
+);
 
 /** "Consolidate sub-projects" preview (dry run until the owner clicks Apply). */
 type SubsDialog = {
@@ -728,6 +778,24 @@ export class KnowledgeGraph extends LitElement {
   /** Force the main-thread fallback layout (`?kglayout=main`) for A/B profiling. */
   private forceMainThreadLayout = false;
 
+  // ── Interactive layer state ───────────────────────────────
+  private fx: FxState = emptyFx();
+  private fxRaf: number | null = null;
+  private fxCtx: CanvasRenderingContext2D | null = null;
+  /** Spotlight: core nodes + their N-hop set (or a path's nodes) — everything else dims. */
+  @state() private spot: { core: string[]; hops: number; set: Set<string> } | null = null;
+  @state() private pathView: { ids: string[]; text: string; from: string; to: string } | null = null;
+  @state() private minimapOn = loadPref("minimap", ["on", "off"] as const, "on") === "on";
+  @state() private mdialog: ManageDialog | null = null;
+  private history = new ManageHistory();
+  private historyAt: number[] = [];
+  private busHandle: RegistrationHandle | null = null;
+  private miniT: MiniTransform | null = null;
+  private miniTimer: ReturnType<typeof setInterval> | null = null;
+  private fadeOut: Set<string> | null = null;
+  private fadeIn2d: { ids: Set<string>; start: number } | null = null;
+  private pendingFadeKinds: Set<string> | null = null;
+
   // ── Lifecycle ─────────────────────────────────────────────
   override createRenderRoot() {
     return this;
@@ -789,6 +857,11 @@ export class KnowledgeGraph extends LitElement {
       if (this.hudOpen && !document.hidden && Math.abs(next - this.fps) >= 1) this.fps = next;
     }, 1000);
     window.addEventListener("keydown", this.onKeyDown);
+    this.registerBus();
+    if (!this.compact)
+      this.miniTimer = setInterval(() => {
+        if (!document.hidden && this.minimapOn && this.nodes.length) this.drawMinimapNow();
+      }, 400);
     // Profiling hook: `?kgsynth=10000` injects a synthetic graph of N nodes
     // client-side, bypassing the gateway so the renderer can be benchmarked.
     try {
@@ -823,6 +896,14 @@ export class KnowledgeGraph extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.busHandle?.unregister();
+    this.busHandle = null;
+    for (const h of this.busAliases) h.unregister();
+    this.busAliases = [];
+    if (this.miniTimer) clearInterval(this.miniTimer);
+    this.miniTimer = null;
+    if (this.fxRaf !== null) cancelAnimationFrame(this.fxRaf);
+    this.fxRaf = null;
     this.repoUnsub?.();
     this.repoUnsub = null;
     if (this.repoEventTimer) clearTimeout(this.repoEventTimer);
@@ -906,6 +987,14 @@ export class KnowledgeGraph extends LitElement {
         this.setModes(false, false);
         return;
       }
+      if (this.mdialog) {
+        this.mdialog = null;
+        return;
+      }
+      if (this.spot || this.pathView) {
+        this.clearSpot();
+        return;
+      }
       if (this.selection.size || this.selectedId || this.activeInsight) {
         this.clearSelection();
         this.setInsight(null);
@@ -915,16 +1004,22 @@ export class KnowledgeGraph extends LitElement {
     if (typing) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === "z") {
-      if (this.undoStack.size) {
+      if (this.undoableCount()) {
         e.preventDefault();
-        void this.undoLast();
+        void this.undoNewest();
       }
     } else if (mod && e.key.toLowerCase() === "a" && this.nodes.length) {
       e.preventDefault();
       this.setSelection(this.nodes.map((n) => n.id));
     } else if ((e.key === "Delete" || e.key === "Backspace") && this.selection.size) {
       e.preventDefault();
-      this.openDelete([...this.selection]);
+      const only = this.selection.size === 1 ? [...this.selection][0] : null;
+      const n = only ? this.nodeById.get(only) : null;
+      if (n && n.kind !== "task" && n.kind !== "note" && isEditableKind(n.kind)) this.openDeleteNode(n.id);
+      else this.openDelete([...this.selection]);
+    } else if (e.key.toLowerCase() === "n" && !mod && !this.compact && this.lane !== "secure") {
+      e.preventDefault();
+      this.openCreate(this.selectedId);
     }
   };
 
@@ -1003,8 +1098,40 @@ export class KnowledgeGraph extends LitElement {
       this.stage.setFocus(this.selection.size > 1 ? (this.hoveredId ?? null) : (this.selectedId ?? this.hoveredId));
     }
     if (changed.has("hoverCardId") || changed.has("dialog") || changed.has("menu")) this.scheduleOverlay();
+    if (changed.has("selectedId") || changed.has("selection") || changed.has("spot")) this.syncFlow();
+    if (changed.has("minimapOn") || changed.has("spot")) this.drawMinimapNow();
     if (changed.has("menu") && this.menu) this.fitMenu();
     if (changed.has("hudOpen") || changed.has("mode")) this.syncSafeInset();
+    if (changed.has("mdialog") || changed.has("selectedId") || changed.has("peekId") || changed.has("aiOpen")) this.syncBottomInset();
+  }
+
+  /**
+   * Phone: a bottom sheet (inspector / link or path picker) covers the lower
+   * stage — lift the view centre above it and re-frame what the sheet is about.
+   */
+  private bottomInset = 0;
+  private syncBottomInset(): void {
+    requestAnimationFrame(() => {
+      const stageEl = this.querySelector<HTMLElement>(".kg-stage");
+      const sheet = this.isMobile()
+        ? this.querySelector<HTMLElement>(".kg-modal--side .kg-dialog") ?? this.querySelector<HTMLElement>(".kg-detail")
+        : null;
+      let px = 0;
+      if (stageEl && sheet) {
+        const sr = stageEl.getBoundingClientRect();
+        const dr = sheet.getBoundingClientRect();
+        if (dr.top > sr.top + sr.height * 0.3) px = Math.max(0, sr.bottom - dr.top);
+      }
+      px = Math.round(px / this.cssScale());
+      if (Math.abs(px - this.bottomInset) < 4) return;
+      this.bottomInset = px;
+      this.stage?.setSafeInsetBottom(px);
+      // Re-frame whatever the sheet is about now that the visible area moved.
+      const ids = this.fx.path?.length ? this.fx.path : this.spot ? [...this.spot.set] : this.selectedId ? [this.selectedId] : null;
+      if (ids?.length && px > 0) this.fitTo(ids, ids.length === 1 ? 1.6 : 1.8);
+      else this.scheduleDraw();
+      this.kickFx();
+    });
   }
 
   /** Desktop: the Signals panel covers the stage's left edge — keep framed content out from under it. */
@@ -1112,6 +1239,14 @@ export class KnowledgeGraph extends LitElement {
     this.syncGroups();
     this.syncRings();
     this.stage.setFocus(this.selectedId ?? this.hoveredId);
+    if (this.pendingFadeKinds) {
+      const kinds = this.pendingFadeKinds;
+      const ids = this.nodes.filter((n) => kinds.has(n.kind)).map((n) => n.id);
+      if (ids.length) {
+        this.pendingFadeKinds = null;
+        this.stage.fadeIn(ids);
+      }
+    }
   }
 
   /** Halos for the active grouping (3D); the 2D map draws them in `draw()`. */
@@ -1220,7 +1355,8 @@ export class KnowledgeGraph extends LitElement {
         );
         return info ? { text: info.text, pri: info.pri, cls: info.cls, scale: info.scale } : null;
       },
-      emphasisFor: (node) => stageEmphasis(node as SimNode, this.focusState(), (id) => this.neighborhoodFor(id)),
+      emphasisFor: (node) =>
+        this.fadeOut?.has(node.id) ? 0 : stageEmphasis(node as SimNode, this.focusState(), (id) => this.neighborhoodFor(id)),
       liveFor: (node) => isLiveNode(node as SimNode),
     };
   }
@@ -1962,14 +2098,16 @@ export class KnowledgeGraph extends LitElement {
       selectedId: this.selectedId,
       hoveredId: this.hoveredId,
       adjacency: this.adjacency,
-      highlightSet: this.highlightSet,
-      activeInsight: this.activeInsight,
+      // A spotlight / path wins over an insight highlight: its core glows, the set stays readable.
+      highlightSet: this.spot?.set ?? this.highlightSet,
+      activeInsight: this.spot ? { nodeIds: this.spot.core } : this.activeInsight,
     };
   }
 
   /** 0..1 visibility of a node given focus / highlight state. */
   private emphasis(n: SimNode, focusId: string | null, nbh: Set<string> | null): number {
-    return emphasisOf(n, focusId, nbh, this.focusState());
+    const e = emphasisOf(n, focusId, nbh, this.focusState());
+    return this.fadeOut || this.fadeIn2d ? e * this.fadeFactor(n.id, n.kind) : e;
   }
 
   private baseEmphasis(n: SimNode, focusId: string | null, nbh: Set<string> | null): number {
@@ -2014,6 +2152,7 @@ export class KnowledgeGraph extends LitElement {
       labelWidth: (font, text, c) => this.labelWidth(font, text, c),
     });
     if (this.dragLine || this.dropTarget || this.hoverCardId || this.lassoPts) this.positionOverlays();
+    if (fxActive(this.fx)) this.kickFx();
 
     if (perf) {
       const ms = performance.now() - drawStart;
@@ -2027,6 +2166,8 @@ export class KnowledgeGraph extends LitElement {
   /** 1-hop neighbourhood (incl. the node itself) of the focused node, cached. */
   private neighborhoodFor(focusId: string | null): Set<string> | null {
     if (!focusId) return null;
+    // N-hop spotlight on this node: its whole neighbourhood stays lit.
+    if (this.spot && this.spot.hops >= 1 && this.spot.core.includes(focusId)) return this.spot.set;
     if (this.focusNeighborhoodId === focusId && this.focusNeighborhood) {
       return this.focusNeighborhood;
     }
@@ -2061,13 +2202,25 @@ export class KnowledgeGraph extends LitElement {
     nbh: Set<string> | null,
     minorOk: boolean,
   ): LabelInfo | null {
-    return labelInfo2d(n, k, { focusId, nbh, highlightSet: this.highlightSet, minorOk, degree: this.degree, stage3d: !!this.stage });
+    // Named by an FX tag / path label instead — no duplicate renderer label.
+    if (this.tagIds?.has(n.id) || (this.fx.path?.includes(n.id) && this.fx.pathLabels?.length)) return null;
+    // A small (e.g. filtered) graph labels every node — nothing to declutter.
+    const small = this.nodes.length > 0 && this.nodes.length <= 40;
+    return labelInfo2d(n, small ? Math.max(k, 1.6) : k, {
+      focusId,
+      nbh,
+      highlightSet: this.highlightSet,
+      minorOk: minorOk || small,
+      degree: this.degree,
+      stage3d: !!this.stage,
+    });
   }
 
   // ── Continuous animation (hover spring, marching ants, live pulse) ──
   private maybeStartAnimLoop(): void {
     if (this.reducedMotion || this.stage) return; // the 3D stage runs its own loop
     if (this.animId !== null) return;
+    const t0 = () => performance.now();
     const tick = (): void => {
       let busy = false;
       let smooth = false;
@@ -2083,6 +2236,8 @@ export class KnowledgeGraph extends LitElement {
         busy = smooth = true;
       }
       if (this.hasLive && this.isConnected) busy = true;
+      if (this.fadeOut || (this.fadeIn2d && t0() - this.fadeIn2d.start < 500)) busy = smooth = true;
+      else if (this.fadeIn2d) this.fadeIn2d = null;
       // A pulse alone doesn't need 60fps — ~30fps keeps it smooth and cheap.
       const t = performance.now();
       if (smooth || t - this.lastAnimDraw > 33) {
@@ -2500,14 +2655,11 @@ export class KnowledgeGraph extends LitElement {
 
   private toggleKind(kind: GraphNodeKind): void {
     const next = new Set(this.enabledKinds);
-    const turningOn = !next.has(kind);
-    if (turningOn) next.add(kind);
-    else next.delete(kind);
-    this.enabledKinds = next;
-    if (!this.projectScope) saveEnabledKinds(next);
-    // Turning a layer on that the last snapshot didn't collect needs a fetch;
-    // turning one off is a client-side filter (the next poll gets lighter).
-    if (turningOn && !(this.snapshot?.kinds ?? []).includes(kind)) void this.refresh();
+    if (next.has(kind)) next.delete(kind);
+    else next.add(kind);
+    // Leaving nodes fade out, arriving ones fade in; a layer the last snapshot
+    // didn't collect needs a fetch (turning one off is a client-side filter).
+    this.applyKindsAnimated(next);
   }
 
   private toggleHealth(hh: ProjectHealth): void {
@@ -2561,10 +2713,11 @@ export class KnowledgeGraph extends LitElement {
     const rightPad = this.selectedId ? 330 : 40;
     const availW = Math.max(200, w - leftPad - rightPad);
     const pad = 60;
-    const k = Math.max(0.12, Math.min(maxK, Math.min(availW / (x1 - x0 + pad * 2), h / (y1 - y0 + pad * 2))));
+    const availH = Math.max(160, h - this.bottomInset);
+    const k = Math.max(0.12, Math.min(maxK, Math.min(availW / (x1 - x0 + pad * 2), availH / (y1 - y0 + pad * 2))));
     this.viewport = {
       x: leftPad + availW / 2 - ((x0 + x1) / 2) * k,
-      y: h / 2 - ((y0 + y1) / 2) * k,
+      y: availH / 2 - ((y0 + y1) / 2) * k,
       k,
     };
     this.userMovedView = true;
@@ -2637,6 +2790,1038 @@ export class KnowledgeGraph extends LitElement {
     }
     this.maybeStartAnimLoop();
     this.scheduleDraw();
+  }
+
+  // ══ Interactive layer: spotlight · path · FX overlay · minimap · management · agent bus ══
+
+  /**
+   * Agent-driven UI: one controller registered as "knowledge-graph" (canonical)
+   * and "knowledge_graph" (legacy alias used by kg.ui on older gateways).
+   * Contract + aliases: knowledge-graph-control.ts.
+   */
+  private registerBus(): void {
+    if (this.compact || this.busHandle) return;
+    const controller = {
+      description: KG_VIEW_DESCRIPTION,
+      getState: () => this.busState(),
+      describeActions: () => KG_ACTIONS.map((a) => ({ ...a })),
+      resolveActionTarget: () => this.querySelector(".kg-stage"),
+      dispatch: (a: ControlAction) => this.onBusAction(a),
+    };
+    this.busHandle = UIControlBus.register({ viewName: KG_VIEW_NAME, ...controller });
+    this.busAliases = KG_VIEW_ALIASES.map((viewName) => UIControlBus.register({ viewName, ...controller }));
+  }
+
+  private busAliases: RegistrationHandle[] = [];
+
+  private busState() {
+    const g = compactGraphState({
+      nodes: this.nodes,
+      edges: this.opEdges(),
+      degree: (id) => this.adjacency.get(id)?.size ?? 0,
+    });
+    const label = (id: string | null | undefined) => (id ? (this.nodeById.get(id)?.label ?? id) : null);
+    return {
+      view: KG_VIEW_NAME,
+      route: "/memory?view=graph",
+      mode: this.mode,
+      ...g,
+      selected: this.selectedId ? { id: this.selectedId, label: label(this.selectedId) } : null,
+      selection: [...this.selection].slice(0, 50),
+      highlight: this.spot ? { nodes: this.spot.core.map((id) => ({ id, label: label(id) })), hops: this.spot.hops, glowing: this.spot.set.size, edgesAnimated: this.fx.spot?.edges.length ?? 0 } : null,
+      path: this.pathView ? { ids: this.pathView.ids, text: this.pathView.text } : null,
+      filters: {
+        kinds: [...this.enabledKinds],
+        allKinds: [...KIND_ORDER],
+        health: [...this.enabledHealth],
+        search: this.search,
+      },
+      groups: { mode: this.groupMode, groupModes: [...GROUP_IDS], hulls: this.hullsOn },
+      expanded: [...this.expanded.keys()],
+      zoom: this.stage ? { renderer: "3d" } : { renderer: "2d", k: Number(this.viewport.k.toFixed(3)), x: Math.round(this.viewport.x), y: Math.round(this.viewport.y) },
+      dialog: this.mdialog?.type ?? null,
+      actions: KG_ACTIONS.map((a) => a.type),
+    };
+  }
+
+  /** Names / ids → laid-out node ids (switching layers on, asking the gateway for hidden nodes). */
+  private async resolveForBus(refs: string[]): Promise<{ ids: string[]; error?: string; candidates?: unknown }> {
+    if (!refs.length) return { ids: [], error: "name a node: { node: 'InfiniBot' } or { nodes: [...] }" };
+    const local = resolveBusRefs(this.nodes, refs);
+    if (local.ambiguous.length && !local.nodes.length && !local.missing.length)
+      return { ids: [], error: `"${local.ambiguous[0].ref}" matches several nodes — pass an id`, candidates: local.ambiguous[0].candidates };
+    const ids = local.nodes.map((n) => n.id);
+    const kinds: string[] = [];
+    // Not on the loaded graph (hidden layer / status / search): resolve via the gateway.
+    for (const ref of [...local.missing, ...local.ambiguous.map((x) => x.ref)]) {
+      const fromSnap = this.snapshot ? resolveBusRefs(this.snapshot.nodes as Array<{ id: string; kind: string; label: string }>, [ref]).nodes[0] : undefined;
+      if (fromSnap) {
+        ids.push(fromSnap.id);
+        kinds.push(fromSnap.kind);
+        continue;
+      }
+      if (!this.client || this.lane === "secure") continue;
+      try {
+        const r = (await this.client.request<{ hits?: Array<{ id: string; kind: string; label: string }> }>("kg.search", { query: ref, limit: 3 })) ?? {};
+        const hit = (r.hits ?? [])[0];
+        if (hit) {
+          ids.push(hit.id);
+          kinds.push(hit.kind);
+        }
+      } catch {
+        /* reported below */
+      }
+    }
+    if (!ids.length) return { ids: [], error: `No node matches ${refs.map((r) => `"${r}"`).join(", ")} on the knowledge graph` };
+    const shown = await this.ensureVisible(ids, kinds);
+    if (!shown.length) return { ids: [], error: "those nodes are not on the graph" };
+    return { ids: shown };
+  }
+
+  private nodeBrief(id: string) {
+    const n = this.nodeById.get(id);
+    return { id, label: n?.label ?? id, kind: n?.kind ?? id.slice(0, id.indexOf(":")), links: this.adjacency.get(id)?.size ?? 0 };
+  }
+
+  private async onBusAction(a: ControlAction): Promise<ControlActionResult> {
+    const r = a as Record<string, unknown>;
+    const type = canonicalKgAction(a.type);
+    const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x) : typeof v === "string" && v ? [v] : []);
+    const kinds = strs(r.kinds);
+    const one = async (keys?: string[]) => {
+      const res = await this.resolveForBus(nodeRefsOf(r, keys));
+      return res;
+    };
+    const fail = (res: { error?: string; candidates?: unknown }): ControlActionResult => ({ ok: false, error: res.error ?? "node not found", ...(res.candidates ? { result: { candidates: res.candidates } } : {}) });
+    const pair = async () => {
+      const from = await this.resolveForBus(strs(r.from ?? r.a ?? r.source));
+      const to = await this.resolveForBus(strs(r.to ?? r.b ?? r.target));
+      return { from, to, a: from.ids[0] ? this.nodeById.get(from.ids[0]) : undefined, b: to.ids[0] ? this.nodeById.get(to.ids[0]) : undefined };
+    };
+    switch (type) {
+      case "highlight_node": {
+        const res = await one();
+        if (!res.ids.length) return fail(res);
+        const hops = Math.max(1, Math.min(3, Number(r.hops) || 1));
+        this.spotlight(res.ids, hops);
+        const edges = this.fx.spot?.edges.length ?? 0;
+        return { ok: true, result: { highlighted: res.ids.map((id) => this.nodeBrief(id)), hops, glowing: this.spot?.set.size ?? 0, edgesAnimated: edges, mode: this.mode } };
+      }
+      case "focus":
+      case "zoom_to": {
+        const refs = nodeRefsOf(r);
+        if (!refs.length && type === "zoom_to") {
+          const z = Number(r.zoom ?? r.k);
+          if (Number.isFinite(z) && z > 0 && !this.stage) {
+            const { w, h } = this.size;
+            const k = Math.max(0.12, Math.min(4, z));
+            const cx = (w / 2 - this.viewport.x) / this.viewport.k;
+            const cy = (h / 2 - this.viewport.y) / this.viewport.k;
+            this.viewport = { x: w / 2 - cx * k, y: h / 2 - cy * k, k };
+            this.userMovedView = true;
+            this.scheduleDraw();
+          } else if (Number.isFinite(z) && z > 0 && this.stage) this.stage.dollyBy(1 / z);
+          else this.resetView();
+          return { ok: true, result: { zoom: this.stage ? "3d" : this.viewport.k } };
+        }
+        const res = await one();
+        if (!res.ids.length) return fail(res);
+        this.flyAndPulse(res.ids[0]);
+        return { ok: true, result: { focused: this.nodeBrief(res.ids[0]), mode: this.mode } };
+      }
+      case "select": {
+        const res = await one();
+        if (!res.ids.length) return fail(res);
+        this.setSelection(res.ids);
+        if (res.ids.length === 1) this.selectNode(res.ids[0], true);
+        return { ok: true, result: { selected: res.ids.map((id) => this.nodeBrief(id)) } };
+      }
+      case "clear_highlight":
+        this.clearSpot();
+        this.search = "";
+        this.fx.pulses = [];
+        return { ok: true, result: { cleared: true } };
+      case "search": {
+        const q = String(r.query ?? r.text ?? r.search ?? "").trim();
+        this.search = q;
+        if (!q) return { ok: true, result: { search: "", matches: [] } };
+        await new Promise((res) => setTimeout(res, 250));
+        const hits = searchNodes(this.snapshot?.nodes ?? this.nodes, q, { limit: 10 });
+        if (hits[0] && r.fly !== false) {
+          const shown = await this.ensureVisible([hits[0].node.id], [hits[0].node.kind]);
+          if (shown.length) this.flyAndPulse(shown[0]);
+        }
+        return { ok: true, result: { search: q, matches: hits.map((h) => ({ id: h.node.id, kind: h.node.kind, label: h.node.label })) } };
+      }
+      case "filter": {
+        const hide = strs(r.hide);
+        const show = strs(r.show);
+        const valid = (ks: string[]) => ks.filter((k) => (KIND_ORDER as string[]).includes(k)) as GraphNodeKind[];
+        if (kinds.length || hide.length || show.length) {
+          const next = new Set<GraphNodeKind>(kinds.length ? valid(kinds) : this.enabledKinds);
+          for (const k of valid(show)) next.add(k);
+          for (const k of hide) next.delete(k as GraphNodeKind);
+          const missing = [...next].filter((k) => !(this.snapshot?.kinds ?? []).includes(k));
+          this.applyKindsAnimated(next, false);
+          if (missing.length) void this.refresh(true);
+        }
+        if (typeof r.search === "string") this.search = r.search;
+        // Let the fade + rebuild land, then frame what is left and say what is shown.
+        await new Promise((res) => setTimeout(res, 700));
+        if (this.nodes.length) this.fitTo(this.nodes.map((n) => n.id), 1.8);
+        // A small result: name every node (the renderer's label LOD would drop clustered ones).
+        this.setTags(this.nodes.length <= 12 ? { ids: this.nodes.map((n) => n.id), labels: this.nodes.map((n) => n.label) } : null);
+        const shown = [...this.enabledKinds].filter((k) => this.nodes.some((n) => n.kind === k)).map((k) => KIND_LABEL[k] ?? k);
+        this.showToast(`Showing ${shown.join(", ") || "nothing"} · ${this.nodes.length} nodes`, "ok");
+        return { ok: true, result: { kinds: [...this.enabledKinds], search: this.search, nodes: this.nodes.length } };
+      }
+      case "group": {
+        const mode = String(r.mode ?? r.group ?? "").trim() as GroupMode;
+        if (!(GROUP_IDS as string[]).includes(mode)) return { ok: false, error: `mode must be one of ${GROUP_IDS.join(", ")}` };
+        this.setGroupMode(mode);
+        return { ok: true, result: { group: mode } };
+      }
+      case "toggle_hulls": {
+        const on = typeof r.on === "boolean" ? r.on : !this.hullsOn;
+        this.setHulls(on);
+        return { ok: true, result: { hulls: on } };
+      }
+      case "expand":
+      case "collapse": {
+        const res = await one();
+        if (!res.ids.length) return fail(res);
+        const id = res.ids[0];
+        const n = this.nodeById.get(id);
+        if (type === "expand") {
+          if (n?.kind === "project") await this.expandProject(id);
+          const hops = Math.max(1, Math.min(3, Number(r.hops) || ((this.spot?.core.includes(id) ? this.spot.hops : 0) + 1)));
+          await new Promise((res2) => setTimeout(res2, 300));
+          this.spotlight([id], hops);
+          return { ok: true, result: { expanded: this.nodeBrief(id), hops, neighbours: (this.spot?.set.size ?? 1) - 1 } };
+        }
+        if (this.expanded.has(id)) this.collapseProject(id);
+        const hops = this.spot?.core.includes(id) ? this.spot.hops - 1 : 0;
+        if (hops >= 1) this.spotlight([id], hops);
+        else this.clearSpot();
+        return { ok: true, result: { collapsed: this.nodeBrief(id), hops: Math.max(0, hops) } };
+      }
+      case "show_path": {
+        // kg.ui sends the already-resolved ordered path as ids.
+        const pathIds = strs(r.ids);
+        if (pathIds.length >= 2 && !r.from && !r.to) {
+          const shown = await this.ensureVisible(pathIds, kinds);
+          if (shown.length < 2) return { ok: false, error: "those nodes are not on the graph" };
+          this.showPath(shown, "agent");
+          return { ok: true, result: { path: shown.map((id) => this.nodeBrief(id)), text: this.pathView?.text } };
+        }
+        const p = await pair();
+        if (!p.a || !p.b) return fail(!p.a ? p.from : p.to);
+        await this.findPath(p.a.id, p.b.id);
+        if (!this.pathView) return { ok: false, error: `${p.a.label} and ${p.b.label} aren't connected` };
+        return { ok: true, result: { path: this.pathView.ids.map((id) => this.nodeBrief(id)), text: this.pathView.text } };
+      }
+      case "add_node": {
+        const kind = String(r.kind ?? "note") as EditableKind;
+        if (!isEditableKind(kind)) return { ok: false, error: `kind must be one of ${NODE_KINDS.join(", ")}` };
+        const label = String(r.label ?? r.name ?? r.title ?? "").trim();
+        if (!label) return { ok: false, error: "label required" };
+        let linkTo: string | null = null;
+        if (r.linkTo) {
+          const l = await this.resolveForBus(strs(r.linkTo));
+          if (!l.ids.length) return fail(l);
+          linkTo = l.ids[0];
+        }
+        const tags = Array.isArray(r.tags) ? strs(r.tags).join(", ") : String(r.tags ?? "");
+        const res = await this.runManaged(planCreate({ kind, label, tags, notes: String(r.notes ?? ""), linkTo, linkLabel: String(r.linkLabel ?? "") }), {
+          pulse: (x) => (x && typeof x === "object" && typeof (x as Record<string, unknown>).id === "string" ? (x as Record<string, string>).id : null),
+        });
+        if (res === undefined) return { ok: false, error: "create failed (see the toast on screen)" };
+        return { ok: true, result: res };
+      }
+      case "edit_node": {
+        const res = await one(["node", "id", "nodes", "ids"]);
+        if (!res.ids.length) return fail(res);
+        const n = this.nodeById.get(res.ids[0]);
+        if (!n) return { ok: false, error: "node not found" };
+        if (!isEditableKind(n.kind)) return { ok: false, error: `${n.kind} nodes are edited on their own page` };
+        const out = await this.runManaged(
+          planEdit(n, {
+            ...(typeof r.label === "string" ? { label: r.label } : { label: n.label }),
+            kind: (isEditableKind(String(r.kind)) ? String(r.kind) : n.kind) as EditableKind,
+            tags: Array.isArray(r.tags) ? strs(r.tags).join(", ") : typeof r.tags === "string" ? r.tags : tagsOf(n).join(", "),
+            notes: typeof r.notes === "string" ? r.notes : "",
+          }),
+          { pulse: () => n.id },
+        );
+        if (out === undefined) return { ok: false, error: "edit failed (see the toast on screen)" };
+        return { ok: true, result: { edited: this.nodeBrief(n.id) } };
+      }
+      case "delete_node": {
+        const res = await one(["node", "id", "nodes", "ids"]);
+        if (!res.ids.length) return fail(res);
+        const n = this.nodeById.get(res.ids[0]);
+        if (!n) return { ok: false, error: "node not found" };
+        if (r.confirm !== true) {
+          this.flyAndPulse(n.id);
+          this.openDeleteNode(n.id);
+          return { ok: true, result: { pending: "confirm", node: this.nodeBrief(n.id), note: "The delete dialog is open; the owner confirms it (or repeat with confirm:true)." } };
+        }
+        const p = planDelete(n, this.opEdges());
+        const out = await this.runManaged(p, { restore: p.ok ? p.restore : undefined });
+        if (out === undefined) return { ok: false, error: p.ok ? "delete failed (see the toast on screen)" : p.reason };
+        return { ok: true, result: { deleted: { id: n.id, label: n.label } } };
+      }
+      case "link":
+      case "edit_edge":
+      case "unlink": {
+        const p = await pair();
+        if (!p.a || !p.b) return fail(!p.a ? p.from : p.to);
+        const label = String(r.label ?? r.rel ?? "");
+        const prev = (this.relations.get(p.a.id) ?? []).find((x) => x.other === p.b!.id)?.rel ?? "";
+        const plan = type === "link" ? planLinkPair(p.a, p.b, label, this.adjacency) : type === "unlink" ? planUnlink(p.a, p.b) : planRelabel(p.a, p.b, label, prev);
+        const out = await this.runManaged(plan, { pulse: () => p.b!.id });
+        if (out === undefined) return { ok: false, error: plan.ok ? `${type} failed (see the toast on screen)` : plan.reason };
+        if (type !== "unlink") this.showPath([p.a.id, p.b.id].filter((id) => this.nodeById.has(id)), "agent");
+        return { ok: true, result: { [type]: { from: this.nodeBrief(p.a.id), to: this.nodeBrief(p.b.id), label } } };
+      }
+      case "layout_reset":
+        this.resetLayout();
+        return { ok: true, result: { layout: "reset" } };
+      case "fit":
+        this.clearSpot();
+        this.resetView();
+        return { ok: true, result: { fit: true } };
+      case "screenshot":
+        return { ok: true, result: await this.captureGraph(Number(r.maxWidth) || 1280) };
+      default:
+        return { ok: false, error: `unknown action ${a.type}. Actions: ${KG_ACTIONS.map((x) => x.type).join(", ")}` };
+    }
+  }
+
+  /** Composite every canvas layer of the stage (WebGL/2D + FX) into one PNG. */
+  private async captureGraph(maxWidth: number): Promise<Record<string, unknown>> {
+    const stageEl = this.querySelector<HTMLElement>(".kg-stage");
+    if (!stageEl) return { error: "graph not mounted" };
+    this.stage?.requestRender();
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(() => res(null))));
+    const rect = stageEl.getBoundingClientRect();
+    const scale = Math.min(1, maxWidth / Math.max(1, rect.width));
+    const out = document.createElement("canvas");
+    out.width = Math.round(rect.width * scale);
+    out.height = Math.round(rect.height * scale);
+    const ctx = out.getContext("2d");
+    if (!ctx) return { error: "no 2d context" };
+    ctx.fillStyle = "#07080b";
+    ctx.fillRect(0, 0, out.width, out.height);
+    for (const c of stageEl.querySelectorAll("canvas")) {
+      const r = c.getBoundingClientRect();
+      if (!r.width || !r.height || c.closest(".kg-minimap")) continue;
+      try {
+        ctx.drawImage(c, (r.left - rect.left) * scale, (r.top - rect.top) * scale, r.width * scale, r.height * scale);
+      } catch {
+        /* tainted / lost context */
+      }
+    }
+    return { dataUrl: out.toDataURL("image/png"), width: out.width, height: out.height, mode: this.mode };
+  }
+
+  /** Make sure these nodes are laid out: switch on their layers / statuses, clear a hiding search, wait. */
+  private async ensureVisible(ids: string[], kinds: string[]): Promise<string[]> {
+    const need = new Set<GraphNodeKind>(kinds.filter((k) => (KIND_ORDER as string[]).includes(k)) as GraphNodeKind[]);
+    for (const id of ids) {
+      const k = id.slice(0, id.indexOf(":")) as GraphNodeKind;
+      if ((KIND_ORDER as string[]).includes(k)) need.add(k);
+    }
+    const missing = [...need].filter((k) => !this.enabledKinds.has(k));
+    if (missing.length) {
+      this.enabledKinds = new Set([...this.enabledKinds, ...missing]);
+      if (missing.some((k) => !(this.snapshot?.kinds ?? []).includes(k))) void this.refresh(true);
+    }
+    // Statuses hidden by the health filter (done / backlog projects).
+    const health = new Set(this.enabledHealth);
+    for (const id of ids) {
+      const n = this.snapshot?.nodes.find((x) => x.id === id);
+      if (n?.kind === "project") health.add(healthOf(n.meta));
+    }
+    if (health.size !== this.enabledHealth.size) this.enabledHealth = health;
+    if (this.search && ids.some((id) => !this.nodeById.has(id))) this.search = "";
+    const ready = () => ids.every((id) => {
+      const n = this.nodeById.get(id);
+      return n && n.x != null;
+    });
+    for (let i = 0; i < 40 && !ready(); i++) await new Promise((res) => setTimeout(res, 200));
+    return ids.filter((id) => this.nodeById.has(id));
+  }
+
+  /** Glow nodes + their N-hop neighbourhood (everything else dims); particles flow outward. */
+  private spotlight(core: string[], hops: number): void {
+    const dist = new Map<string, number>();
+    for (const id of core) for (const [o, d] of neighbourhood(this.adjacency, id, hops, 1500)) if (!dist.has(o) || dist.get(o)! > d) dist.set(o, d);
+    const set = new Set(dist.keys());
+    const edges: Array<[string, string]> = [];
+    for (const [id, d] of dist) {
+      for (const o of this.adjacency.get(id) ?? []) if (dist.get(o) === d + 1) edges.push([id, o]);
+      if (edges.length > 120) break;
+    }
+    this.pathView = null;
+    this.fx.path = null;
+    this.setTags(null);
+    this.spot = { core, hops, set };
+    this.fx.spot = { core, edges, start: performance.now(), labels: core.map((id) => this.nodeById.get(id)?.label ?? "") };
+    this.fx.flow = [];
+    if (core.length === 1) {
+      this.selection = new Set(core);
+      this.selectNode(core[0], false);
+    }
+    this.fitTo(set.size > 1 ? set : core, 1.4);
+    for (const id of core) this.fx.pulses.push({ id, start: performance.now(), color: "245,197,66" });
+    this.applySpot();
+  }
+
+  /** Animate an ordered path; the rest of the graph dims. */
+  private showPath(ids: string[], by: "user" | "agent"): void {
+    const labels = ids.map((id) => this.nodeById.get(id)?.label ?? id);
+    const rels: string[] = [];
+    for (let i = 0; i + 1 < ids.length; i++) {
+      const r = (this.relations.get(ids[i]) ?? []).find((x) => x.other === ids[i + 1]);
+      rels.push(r?.rel ?? "linked");
+    }
+    const text = labels.map((l, i) => (i === 0 ? l : `—${rels[i - 1]}→ ${l}`)).join(" ");
+    this.pathView = { ids, text, from: ids[0], to: ids[ids.length - 1] };
+    this.spot = { core: [ids[0], ids[ids.length - 1]], hops: 0, set: new Set(ids) };
+    this.fx.spot = null;
+    this.fx.flow = [];
+    this.fx.path = ids;
+    this.setTags(null);
+    this.fx.pathLabels = labels;
+    this.fx.pathStart = performance.now() + (this.stage ? 450 : 0); // let the camera arrive first
+    this.selectedId = null;
+    this.selection = new Set();
+    this.hideHoverCard();
+    this.fitTo(ids, 1.8);
+    this.logActivity(`Path · ${truncate(labels[0], 24)} → ${truncate(labels[labels.length - 1], 24)}`, ids[0], by === "agent" ? "new" : "status");
+    this.applySpot();
+  }
+
+  /** Path between two nodes on THIS graph, else ask the gateway (it may reach hidden layers). */
+  private async findPath(from: string, to: string): Promise<void> {
+    let ids = shortestPath(this.adjacency, from, to, 10);
+    if (!ids && this.client && this.lane !== "secure") {
+      try {
+        const r = (await this.client.request<{ found?: boolean; ids?: string[]; nodes?: Array<{ kind: string }> }>("kg.path", { from, to })) ?? {};
+        if (r.found && r.ids) ids = await this.ensureVisible(r.ids, (r.nodes ?? []).map((n) => n.kind));
+      } catch {
+        /* fall through to "not connected" */
+      }
+    }
+    if (!ids || ids.length < 2) {
+      this.showToast(`${this.nodeById.get(from)?.label ?? from} and ${this.nodeById.get(to)?.label ?? to} aren't connected`, "warn");
+      return;
+    }
+    this.mdialog = null;
+    this.showPath(ids, "user");
+  }
+
+  private flyAndPulse(id: string): void {
+    this.selection = new Set([id]);
+    this.selectNode(id, true);
+    if (!this.stage) this.fitTo(this.neighborhoodFor(id) ?? [id], 1.6);
+    this.syncRings();
+    this.fx.pulses.push({ id, start: performance.now() });
+    this.kickFx();
+  }
+
+  /** FX name tags for a small graph; renderer labels for those nodes step aside. */
+  private setTags(tags: FxState["tags"]): void {
+    const had = !!this.fx.tags;
+    this.fx.tags = tags;
+    this.tagIds = tags ? new Set(tags.ids) : null;
+    this.toggleAttribute("data-kg-tags", !!tags);
+    if (had || tags) {
+      this.stage?.setFocus(this.selectedId ?? this.hoveredId);
+      this.scheduleDraw();
+      this.kickFx();
+    }
+  }
+
+  private tagIds: Set<string> | null = null;
+
+  private clearSpot(): void {
+    this.setTags(null);
+    if (!this.spot && !this.pathView && !this.fx.path && !this.fx.spot) return;
+    this.spot = null;
+    this.pathView = null;
+    this.fx.path = null;
+    this.fx.spot = null;
+    this.applySpot();
+  }
+
+  /** Re-apply emphasis after the spotlight / path changed (both renderers). */
+  private applySpot(): void {
+    this.focusNeighborhood = null;
+    this.focusNeighborhoodId = null;
+    // Region hulls compete with a spotlight / path: hide them while one is on.
+    this.stage?.setHullsVisible(this.hullsOn && !this.spot);
+    this.stage?.setFocus(this.selection.size > 1 ? (this.hoveredId ?? null) : (this.selectedId ?? this.hoveredId));
+    this.scheduleDraw();
+    this.kickFx();
+  }
+
+  /** Search box Enter: fly to the best match and pulse it. */
+  private searchFly(): void {
+    const hits = searchNodes(this.nodes, this.search, { limit: 1 });
+    if (!hits.length) {
+      this.showToast("No node matches", "warn");
+      return;
+    }
+    this.flyAndPulse(hits[0].node.id);
+  }
+
+  /** Filter change with a fade: leaving nodes fade out first, arriving nodes fade in. */
+  private applyKindsAnimated(next: Set<GraphNodeKind>, persist = true): void {
+    this.setTags(null);
+    const leaving = this.nodes.filter((n) => !next.has(n.kind)).map((n) => n.id);
+    const arriving = [...next].filter((k) => !this.enabledKinds.has(k));
+    const commit = () => {
+      this.fadeOut = null;
+      this.pendingFadeKinds = arriving.length ? new Set(arriving) : null;
+      this.fadeIn2d = arriving.length ? { ids: new Set(), start: performance.now() } : null;
+      this.enabledKinds = next;
+      if (persist && !this.projectScope) saveEnabledKinds(next);
+      if (arriving.some((k) => !(this.snapshot?.kinds ?? []).includes(k))) void this.refresh();
+    };
+    if (!leaving.length || this.reducedMotion) {
+      commit();
+      return;
+    }
+    this.fadeOut = new Set(leaving);
+    this.stage?.setFocus(this.selectedId ?? this.hoveredId);
+    this.fadeStart = performance.now();
+    this.maybeStartAnimLoop();
+    this.scheduleDraw();
+    setTimeout(commit, 320);
+  }
+
+  private fadeStart = 0;
+
+  /** Emphasis multiplier for the filter fade (2D map; the 3D stage animates its own). */
+  private fadeFactor(id: string, kind: GraphNodeKind): number {
+    if (this.fadeOut?.has(id)) return this.stage ? 0 : Math.max(0, 1 - (performance.now() - this.fadeStart) / 300);
+    const fi = this.fadeIn2d;
+    if (fi && this.pendingFadeKinds?.has(kind)) {
+      const t = (performance.now() - fi.start) / 450;
+      if (t >= 1) return 1;
+      return Math.max(0, t);
+    }
+    return 1;
+  }
+
+  // ── FX overlay ──
+  private fxCanvas: HTMLCanvasElement | null = null;
+
+  private kickFx(): void {
+    if (this.fxRaf !== null) return;
+    this.fxRaf = requestAnimationFrame(() => {
+      this.fxRaf = null;
+      this.drawFxFrame();
+    });
+  }
+
+  private drawFxFrame(): void {
+    const c = this.querySelector<HTMLCanvasElement>(".kg-fx");
+    if (!c) return;
+    if (c !== this.fxCanvas) {
+      this.fxCanvas = c;
+      this.fxCtx = c.getContext("2d");
+    }
+    const ctx = this.fxCtx;
+    if (!ctx) return;
+    const z = this.cssScale();
+    const dpr = window.devicePixelRatio || 1;
+    const cw = c.clientWidth;
+    const ch = c.clientHeight;
+    const bw = Math.max(1, Math.round(cw * dpr));
+    const bh = Math.max(1, Math.round(ch * dpr));
+    if (c.width !== bw || c.height !== bh) {
+      c.width = bw;
+      c.height = bh;
+    }
+    ctx.setTransform(dpr / z, 0, 0, dpr / z, 0, 0);
+    if (!fxActive(this.fx)) {
+      ctx.clearRect(0, 0, cw * z, ch * z);
+      return;
+    }
+    const moving = drawFx(ctx, cw * z, ch * z, performance.now(), this.fx, (id) => this.screenOfNode(id), this.reducedMotion);
+    if (moving && !document.hidden) this.kickFx();
+  }
+
+  /** Particles on the selected node's edges (single selection, no spotlight). */
+  private syncFlow(): void {
+    const id = this.selection.size <= 1 ? this.selectedId : null;
+    this.fx.flow = id && !this.spot ? [...(this.adjacency.get(id) ?? [])].slice(0, 40).map((o) => [id, o] as [string, string]) : [];
+    this.kickFx();
+  }
+
+  // ── Minimap ──
+  private drawMinimapNow(): void {
+    if (!this.minimapOn || this.compact) return;
+    const c = this.querySelector<HTMLCanvasElement>(".kg-minimap canvas");
+    if (!c || !c.clientWidth) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = c.clientWidth;
+    const h = c.clientHeight;
+    if (c.width !== Math.round(w * dpr)) c.width = Math.round(w * dpr);
+    if (c.height !== Math.round(h * dpr)) c.height = Math.round(h * dpr);
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.miniT = miniTransform(this.nodes, w, h);
+    let view: { x0: number; y0: number; x1: number; y1: number } | null = null;
+    if (!this.stage && this.viewport.k > 0) {
+      const { w: W, h: H } = this.size;
+      const { x, y, k } = this.viewport;
+      view = { x0: -x / k, y0: -y / k, x1: (W - x) / k, y1: (H - y) / k };
+    }
+    drawMinimap(ctx, w, h, this.nodes, this.miniT, this.spot?.set ?? null, view, this.selectedId);
+  }
+
+  private onMinimapClick = (e: MouseEvent): void => {
+    const c = e.currentTarget as HTMLCanvasElement;
+    const rect = c.getBoundingClientRect();
+    const z = rect.width / (c.clientWidth || rect.width) || 1;
+    const px = (e.clientX - rect.left) / z;
+    const py = (e.clientY - rect.top) / z;
+    const hit = minimapPick(this.nodes, this.miniT, px, py);
+    if (hit) {
+      this.flyAndPulse(hit.id);
+      return;
+    }
+    if (!this.stage && this.miniT) {
+      const p = minimapToWorld(this.miniT, px, py);
+      const { w, h } = this.size;
+      this.viewport = { ...this.viewport, x: w / 2 - p.x * this.viewport.k, y: h / 2 - p.y * this.viewport.k };
+      this.userMovedView = true;
+      this.scheduleDraw();
+    }
+  };
+
+  private setMinimap(on: boolean): void {
+    this.minimapOn = on;
+    savePref("minimap", on ? "on" : "off");
+    if (on) requestAnimationFrame(() => this.drawMinimapNow());
+  }
+
+  // ── Management (kg.* RPCs, undoable) ──
+  private openCreate(linkTo: string | null = null): void {
+    this.menu = null;
+    this.mdialog = { type: "node", mode: "create", kind: "note", label: "", tags: "", notes: "", linkTo, linkLabel: "" };
+  }
+
+  private openEdit(id: string): void {
+    const n = this.nodeById.get(id);
+    if (!n) return;
+    this.menu = null;
+    if (!isEditableKind(n.kind) || n.id.startsWith("note:doc:")) {
+      this.showToast(`${KIND_SINGULAR[n.kind] ?? n.kind} is edited on its own page`, "warn");
+      return;
+    }
+    this.mdialog = { type: "node", mode: "edit", id, kind: n.kind, label: n.label, tags: tagsOf(n).join(", "), notes: "", linkTo: null, linkLabel: "" };
+  }
+
+  private openDeleteNode(id: string): void {
+    this.menu = null;
+    const n = this.nodeById.get(id);
+    if (!n) return;
+    const p = planDelete(n, this.opEdges());
+    if (!p.ok) {
+      this.showToast(p.reason, "warn");
+      return;
+    }
+    this.mdialog = { type: "confirm-delete", id };
+  }
+
+  private openLinkDialog(from: string): void {
+    this.menu = null;
+    this.mdialog = { type: "link", from, to: null, query: "", label: "" };
+  }
+
+  private openPathDialog(from: string): void {
+    this.menu = null;
+    this.mdialog = { type: "path", from, to: null, query: "" };
+  }
+
+  private openMerge(ids: string[]): void {
+    this.menu = null;
+    const nodes = this.nodesOf(ids);
+    const keep = suggestKeeper(nodes, this.adjacency);
+    const p = planMerge(keep, nodes);
+    if (!p.ok) {
+      this.showToast(p.reason, "warn");
+      return;
+    }
+    this.mdialog = { type: "merge", ids, keep: keep!.id };
+  }
+
+  /** Run a planned kg.* write, record its undo, refresh, and say what happened. */
+  private async runManaged(plan: Planned, extra?: { restore?: Parameters<typeof runUndoDelete>[0]; pulse?: (res: unknown) => string | null }): Promise<unknown> {
+    if (!plan.ok) {
+      if (this.mdialog) this.mdialog = { ...this.mdialog, error: plan.reason } as ManageDialog;
+      else this.showToast(plan.reason, "warn");
+      return undefined;
+    }
+    if (this.mdialog) this.mdialog = { ...this.mdialog, busy: true, error: undefined } as ManageDialog;
+    this.busy = true;
+    try {
+      const res = await this.call(plan.call);
+      const restore = extra?.restore;
+      this.history.push({
+        label: plan.label,
+        calls: plan.undo(res),
+        ...(restore ? { run: (c: (x: RpcCall) => Promise<unknown>) => runUndoDelete(restore, c) } : {}),
+      });
+      if (this.history.size > this.historyAt.length) this.historyAt.push(Date.now());
+      else this.historyAt[this.history.size - 1] = Date.now();
+      this.historyAt.length = this.history.size;
+      this.mdialog = null;
+      const undoable = this.history.peek()?.label === plan.label;
+      this.showToast(plan.label, "ok", undoable);
+      this.logActivity(plan.label, String((plan.call.params as Record<string, unknown>).id ?? (plan.call.params as Record<string, unknown>).from ?? ""), "new");
+      this.recordOp("manage", { method: plan.call.method, params: plan.call.params, result: res });
+      await this.refresh(true);
+      const pulseId = extra?.pulse?.(res);
+      if (pulseId) {
+        const shown = await this.ensureVisible([pulseId], []);
+        if (shown.length) this.flyAndPulse(pulseId);
+      }
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (this.mdialog) this.mdialog = { ...this.mdialog, busy: false, error: msg } as ManageDialog;
+      else this.showToast(msg, "err");
+      return undefined;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private submitNodeDialog(d: Extract<ManageDialog, { type: "node" }>): void {
+    if (d.mode === "create") {
+      void this.runManaged(planCreate({ kind: d.kind, label: d.label, tags: d.tags, notes: d.notes, linkTo: d.linkTo, linkLabel: d.linkLabel }), {
+        pulse: (res) => (res && typeof res === "object" && typeof (res as Record<string, unknown>).id === "string" ? ((res as Record<string, string>).id) : null),
+      });
+      return;
+    }
+    const n = this.nodeById.get(d.id ?? "");
+    if (!n) return;
+    void this.runManaged(planEdit(n, { label: d.label, kind: d.kind, tags: d.tags, notes: d.notes }), {
+      pulse: (res) => (res && typeof res === "object" && typeof (res as Record<string, unknown>).id === "string" ? ((res as Record<string, string>).id) : n.id),
+    });
+  }
+
+  private async unlinkPair(a: string, b: string): Promise<void> {
+    const na = this.nodeById.get(a);
+    const nb = this.nodeById.get(b);
+    if (!na || !nb) return;
+    await this.runManaged(planUnlink(na, nb));
+  }
+
+  /** Newest undo across both histories (bulk ops stack + management history). */
+  private undoableCount(): number {
+    return this.undoStack.size + this.history.size;
+  }
+
+  private async undoNewest(): Promise<void> {
+    const opsAt = this.undoStack.peek()?.at ?? -1;
+    const mAt = this.historyAt[this.historyAt.length - 1] ?? -1;
+    if (this.history.size && mAt >= opsAt) {
+      this.busy = true;
+      const r = await this.history.undo((c) => this.call(c));
+      this.historyAt.length = this.history.size;
+      this.busy = false;
+      if (r) this.showToast(r.failed ? `Undo partly failed (${r.failed})` : `Undone · ${r.label}`, r.failed ? "err" : "ok");
+      await this.refresh(true);
+      return;
+    }
+    await this.undoLast();
+  }
+
+  private renderManageDialog(d: ManageDialog) {
+    const close = () => (this.mdialog = null);
+    const set = (patch: Partial<ManageDialog>) => (this.mdialog = { ...d, ...patch } as ManageDialog);
+    // Link / path pickers stay beside the graph so the preview ribbon is visible.
+    const side = d.type === "link" || d.type === "path";
+    const wrap = (title: string, body: unknown, foot: unknown) => html`
+      <div class="kg-modal ${side ? "kg-modal--side" : ""}" @pointerdown=${(e: Event) => e.target === e.currentTarget && close()}>
+        <div class="kg-dialog kg-mdialog" role="dialog" aria-modal="true" aria-label=${title} data-ib-target="modal:knowledge-graph/manage">
+          <div class="kg-dialog-head"><span class="kg-panel-title">${title}</span><button class="kg-detail-x" title="Close" @click=${close}>${icons.x}</button></div>
+          <div class="kg-dialog-body">${body}${d.error ? html`<p class="kg-merr" role="alert">${icons.alertCircle}<span>${d.error}</span></p>` : nothing}</div>
+          <div class="kg-dialog-foot">${foot}</div>
+        </div>
+      </div>
+    `;
+    const picker = (query: string, exclude: string, chosen: string | null, onPick: (id: string) => void, onQuery: (q: string) => void, placeholder: string) => {
+      const pool = this.nodes.filter((n) => n.id !== exclude && n.kind !== "run" && n.kind !== "session" && n.kind !== "row");
+      const list = query.trim()
+        ? searchNodes(pool, query, { limit: 8 }).map((h) => h.node)
+        : pool.filter((n) => n.anchor).slice(0, 8);
+      const picked = chosen ? this.nodeById.get(chosen) : null;
+      return html`
+        ${picked
+          ? html`<div class="kg-mpicked"><i style="background:${picked.color}"></i><b>${picked.label}</b><em>${KIND_SINGULAR[picked.kind]}</em>
+              <button class="kg-link" @click=${() => onPick("")}>Change</button></div>`
+          : html`<input class="kg-input" autofocus placeholder=${placeholder} .value=${query}
+                @input=${(e: Event) => onQuery((e.target as HTMLInputElement).value)} />
+              <div class="kg-pick kg-pick--short">
+                ${list.length
+                  ? list.map((n) => html`<button class="kg-pick-item" @click=${() => onPick(n.id)}
+                      @mouseenter=${() => { this.fx.pulses.push({ id: n.id, start: performance.now() }); this.kickFx(); }}>
+                      <i style="background:${n.color}"></i><span>${n.label}</span><em>${KIND_SINGULAR[n.kind]}</em></button>`)
+                  : html`<div class="kg-muted">No matches.</div>`}
+              </div>`}
+      `;
+    };
+    switch (d.type) {
+      case "node": {
+        const linkNode = d.linkTo ? this.nodeById.get(d.linkTo) : null;
+        return wrap(
+          d.mode === "create" ? "Add node" : "Edit node",
+          html`<div class="kg-mform">
+            <label>Type</label>
+            <div class="kg-mkinds" role="radiogroup" aria-label="Node type">
+              ${NODE_KINDS.map(
+                (k) => html`<button role="radio" aria-checked=${d.kind === k} class="kg-mkind ${d.kind === k ? "on" : ""}" style="--c:${KIND_PALETTE[k as GraphNodeKind]}"
+                  @click=${() => set({ kind: k as EditableKind })}><i></i>${KIND_SINGULAR[k as GraphNodeKind]}</button>`,
+              )}
+            </div>
+            ${d.mode === "edit" && this.nodeById.get(d.id ?? "")?.kind !== d.kind
+              ? html`<p class="kg-muted">Changing the type re-creates it as a ${KIND_SINGULAR[d.kind as GraphNodeKind].toLowerCase()} and carries its links over.</p>`
+              : nothing}
+            <label for="kg-m-title">Title</label>
+            <input id="kg-m-title" class="kg-input" data-ib-target="control:knowledge-graph/node-title" autofocus .value=${d.label} placeholder="e.g. Q3 launch plan"
+              @input=${(e: Event) => set({ label: (e.target as HTMLInputElement).value })}
+              @keydown=${(e: KeyboardEvent) => e.key === "Enter" && this.submitNodeDialog(d)} />
+            <label for="kg-m-tags">Tags</label>
+            <input id="kg-m-tags" class="kg-input" .value=${d.tags} placeholder="comma separated" ?disabled=${!["note", "task"].includes(d.kind)}
+              @input=${(e: Event) => set({ tags: (e.target as HTMLInputElement).value })} />
+            <label for="kg-m-notes">Notes</label>
+            <textarea id="kg-m-notes" class="kg-input kg-mtext" rows="3" .value=${d.notes} placeholder=${d.mode === "edit" ? "Leave empty to keep the current text" : "Optional"}
+              @input=${(e: Event) => set({ notes: (e.target as HTMLTextAreaElement).value })}></textarea>
+            ${d.mode === "create"
+              ? html`<label>Link to</label>
+                  ${linkNode
+                    ? html`<div class="kg-mpicked"><i style="background:${linkNode.color}"></i><b>${linkNode.label}</b>
+                        <input class="kg-input kg-input--sm" placeholder="relation (optional)" .value=${d.linkLabel} @input=${(e: Event) => set({ linkLabel: (e.target as HTMLInputElement).value })} />
+                        <button class="kg-link" @click=${() => set({ linkTo: null })}>Remove</button></div>`
+                    : html`<p class="kg-muted">Select a node first (or right-click one → Add linked node) to connect it.</p>`}`
+              : nothing}
+          </div>`,
+          html`<button class="kg-btn" @click=${close}>Cancel</button>
+            <button class="kg-btn kg-btn--primary" data-ib-target="control:knowledge-graph/node-save" ?disabled=${d.busy || !d.label.trim()} @click=${() => this.submitNodeDialog(d)}>
+              ${d.mode === "create" ? icons.plus : icons.check} ${d.busy ? "Saving…" : d.mode === "create" ? "Add node" : "Save"}</button>`,
+        );
+      }
+      case "link": {
+        const from = this.nodeById.get(d.from);
+        const to = d.to ? this.nodeById.get(d.to) : null;
+        const plan = from && to ? planLinkPair(from, to, d.label, this.adjacency) : null;
+        return wrap(
+          `Link ${truncate(from?.label ?? "", 28)} to…`,
+          html`<div class="kg-mform">
+            ${picker(d.query, d.from, d.to, (id) => {
+              set({ to: id || null });
+              if (id) {
+                this.fitTo([d.from, id], 1.6);
+                this.fx.path = [d.from, id];
+                this.fx.pathLabels = [this.nodeById.get(d.from)?.label ?? "", this.nodeById.get(id)?.label ?? ""];
+                this.fx.pathStart = performance.now();
+                this.kickFx();
+              }
+            }, (q) => set({ query: q }), "Find the node to link…")}
+            <label for="kg-m-rel">Relation</label>
+            <input id="kg-m-rel" class="kg-input" data-ib-target="control:knowledge-graph/link-label" .value=${d.label} placeholder="e.g. depends on, written by (optional)"
+              @input=${(e: Event) => set({ label: (e.target as HTMLInputElement).value })}
+              @keydown=${(e: KeyboardEvent) => e.key === "Enter" && plan?.ok && void this.runManaged(plan)} />
+            <div class="kg-mchips">${["relates to", "depends on", "part of", "owned by", "blocks", "inspired by"].map(
+              (l) => html`<button class="kg-mi-chip ${d.label === l ? "on" : ""}" @click=${() => set({ label: l })}>${l}</button>`,
+            )}</div>
+            ${plan && !plan.ok ? html`<p class="kg-muted">${plan.reason}</p>` : nothing}
+          </div>`,
+          html`<button class="kg-btn" @click=${() => { this.fx.path = this.pathView?.ids ?? null; close(); }}>Cancel</button>
+            <button class="kg-btn kg-btn--primary" data-ib-target="control:knowledge-graph/link-save" ?disabled=${!plan?.ok || d.busy}
+              @click=${() => { this.fx.path = this.pathView?.ids ?? null; if (plan) void this.runManaged(plan); }}>${icons.link} ${d.busy ? "Linking…" : "Create link"}</button>`,
+        );
+      }
+      case "relabel": {
+        const a = this.nodeById.get(d.a);
+        const b = this.nodeById.get(d.b);
+        return wrap(
+          "Edit link",
+          html`<div class="kg-mform">
+            <div class="kg-mpair"><b>${a?.label}</b><span>${icons.arrowRight}</span><b>${b?.label}</b></div>
+            <label for="kg-m-relabel">Relation label</label>
+            <input id="kg-m-relabel" class="kg-input" autofocus .value=${d.label} @input=${(e: Event) => set({ label: (e.target as HTMLInputElement).value })}
+              @keydown=${(e: KeyboardEvent) => e.key === "Enter" && a && b && void this.runManaged(planRelabel(a, b, d.label, d.previous))} />
+          </div>`,
+          html`<button class="kg-btn kg-btn--danger" @click=${() => void this.unlinkPair(d.a, d.b)}>${icons.trash} Remove link</button>
+            <span style="flex:1"></span>
+            <button class="kg-btn" @click=${close}>Cancel</button>
+            <button class="kg-btn kg-btn--primary" ?disabled=${d.busy} @click=${() => a && b && void this.runManaged(planRelabel(a, b, d.label, d.previous))}>${icons.check} Save</button>`,
+        );
+      }
+      case "path": {
+        const from = this.nodeById.get(d.from);
+        return wrap(
+          `How does ${truncate(from?.label ?? "", 26)} connect to…`,
+          html`<div class="kg-mform">${picker(d.query, d.from, d.to, (id) => id && void this.findPath(d.from, id), (q) => set({ query: q }), "Find the other node…")}
+            <p class="kg-muted">Animates the shortest chain of links between the two.</p></div>`,
+          html`<button class="kg-btn" @click=${close}>Close</button>`,
+        );
+      }
+      case "merge": {
+        const nodes = this.nodesOf(d.ids);
+        const keep = this.nodeById.get(d.keep);
+        return wrap(
+          `Merge ${nodes.length} nodes`,
+          html`<div class="kg-mform">
+            <label>Keep</label>
+            <div class="kg-pick kg-pick--short">
+              ${nodes.map((n) => html`<button class="kg-pick-item ${n.id === d.keep ? "on" : ""}" @click=${() => set({ keep: n.id })}>
+                <i style="background:${n.color}"></i><span>${n.label}</span><em>${this.adjacency.get(n.id)?.size ?? 0} links</em>${n.id === d.keep ? icons.check : nothing}</button>`)}
+            </div>
+            <p class="kg-warn">The others are deleted after their links and tags move onto <b>${keep?.label}</b>. This can't be undone.</p>
+          </div>`,
+          html`<button class="kg-btn" @click=${close}>Cancel</button>
+            <button class="kg-btn kg-btn--danger" ?disabled=${d.busy} @click=${() => void this.runManaged(planMerge(keep, nodes), { pulse: () => d.keep })}>${icons.layers} ${d.busy ? "Merging…" : "Merge"}</button>`,
+        );
+      }
+      case "confirm-delete": {
+        const n = this.nodeById.get(d.id);
+        const links = this.adjacency.get(d.id)?.size ?? 0;
+        return wrap(
+          "Delete node?",
+          html`<p><b>${n?.label}</b> (${KIND_SINGULAR[n?.kind ?? "note"]}) and its ${links} link${links === 1 ? "" : "s"} are removed from the ${n?.kind} store.</p>
+            <p class="kg-muted">Undo re-creates it with the same title, type, tags and stored links.</p>`,
+          html`<button class="kg-btn" @click=${close}>Cancel</button>
+            <button class="kg-btn kg-btn--danger" data-ib-target="control:knowledge-graph/delete-confirm" ?disabled=${d.busy} @click=${() => {
+              if (!n) return;
+              const p = planDelete(n, this.opEdges());
+              void this.runManaged(p, { restore: p.ok ? p.restore : undefined });
+            }}>${icons.trash} ${d.busy ? "Deleting…" : "Delete"}</button>`,
+        );
+      }
+    }
+  }
+
+  /** Banner for the animated path: the chain in words, hops, close. */
+  private renderPathBanner() {
+    const p = this.pathView!;
+    return html`<div class="kg-pathbar" role="status" data-ib-target="control:knowledge-graph/path">
+      <span class="kg-pathbar-ic">${icons.activity}</span>
+      <span class="kg-pathbar-hops">${p.ids.length - 1} hop${p.ids.length === 2 ? "" : "s"}</span>
+      <span class="kg-pathbar-chain">
+        ${p.ids.map((id, i) => {
+          const n = this.nodeById.get(id);
+          return html`${i ? html`<span class="kg-pathbar-sep">${icons.chevronRight}</span>` : nothing}<button class="kg-pathbar-node" style="--c:${n?.color ?? "#999"}"
+            @click=${() => this.flyAndPulse(id)}>${truncate(n?.label ?? id, 22)}</button>`;
+        })}
+      </span>
+      <button class="kg-detail-x" title="Clear path" @click=${() => this.clearSpot()}>${icons.x}</button>
+    </div>`;
+  }
+
+  private interactiveStyles() {
+    return html`<style>
+      .kg-fx { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:3; }
+      .kg-minimap { position:absolute; right:14px; bottom:14px; z-index:6; width:196px; height:132px; padding:0; border-radius:12px;
+        background:linear-gradient(160deg, rgba(20,18,12,.82), rgba(8,9,12,.86)); border:1px solid rgba(245,197,66,.22);
+        box-shadow:0 10px 30px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.05); backdrop-filter:blur(14px) saturate(1.3); overflow:hidden; }
+      .kg-minimap canvas { width:100%; height:100%; display:block; cursor:crosshair; }
+      .kg-minimap-lbl { position:absolute; left:9px; top:6px; font:600 9px/1 var(--font-mono, ui-monospace, monospace); letter-spacing:.14em; text-transform:uppercase; color:rgba(245,197,66,.7); pointer-events:none; }
+      .kg-host--compact .kg-minimap { display:none; }
+      .kg-stage--3d .kg-minimap { bottom:62px; }
+      .kg-host--spot .kg3d-label--tag, .kg-host--spot .kg3d-label--group, .kg-host--spot .kg3d-label--pocket,
+      infinibot-knowledge-graph[data-kg-tags] .kg3d-label--tag, infinibot-knowledge-graph[data-kg-tags] .kg3d-label--group, infinibot-knowledge-graph[data-kg-tags] .kg3d-label--pocket { opacity:.18 !important; transition:opacity .35s; }
+      .kg-pathbar-chain { -webkit-mask-image:linear-gradient(90deg, #000 calc(100% - 22px), transparent); mask-image:linear-gradient(90deg, #000 calc(100% - 22px), transparent); padding-right:16px; }
+      .kg-pathbar { position:absolute; left:50%; top:12px; transform:translateX(-50%); z-index:7; display:flex; align-items:center; gap:8px; max-width:min(860px, calc(100% - 24px));
+        padding:7px 8px 7px 12px; border-radius:14px; background:linear-gradient(135deg, rgba(28,24,12,.9), rgba(8,14,18,.9));
+        border:1px solid rgba(245,197,66,.35); box-shadow:0 0 0 1px rgba(94,231,255,.08), 0 12px 34px rgba(0,0,0,.5), 0 0 26px rgba(245,197,66,.12);
+        backdrop-filter:blur(16px); animation:kg-pathbar-in .35s cubic-bezier(.2,.9,.3,1.2); }
+      @keyframes kg-pathbar-in { from { opacity:0; transform:translate(-50%, -8px) scale(.97); } }
+      .kg-pathbar-ic { color:#f5c542; display:inline-flex; width:16px; height:16px; }
+      .kg-pathbar-ic svg, .kg-pathbar-sep svg { width:100%; height:100%; }
+      .kg-pathbar-hops { font:600 10px/1 var(--font-mono, ui-monospace, monospace); color:#5ee7ff; letter-spacing:.08em; text-transform:uppercase; white-space:nowrap; }
+      .kg-pathbar-chain { display:flex; align-items:center; gap:2px; overflow-x:auto; scrollbar-width:none; min-width:0; flex:1; }
+      .kg-pathbar .kg-detail-x { flex:none; }
+      .kg-pathbar-sep { width:12px; height:12px; color:rgba(255,255,255,.35); flex:none; display:inline-flex; }
+      .kg-pathbar-node { flex:none; border:1px solid color-mix(in srgb, var(--c) 45%, transparent); background:color-mix(in srgb, var(--c) 12%, transparent);
+        color:#f4efe2; font:500 12px/1 inherit; padding:5px 9px; border-radius:999px; cursor:pointer; white-space:nowrap; }
+      .kg-pathbar-node:hover { background:color-mix(in srgb, var(--c) 24%, transparent); }
+      .kg-mdialog { width:min(460px, calc(100vw - 24px)); }
+      .kg-modal--side { justify-content:flex-end; align-items:flex-start; padding:12px 14px; background:transparent; backdrop-filter:none; -webkit-backdrop-filter:none; pointer-events:none; }
+      .kg-modal--side .kg-dialog { pointer-events:auto; width:min(380px, calc(100% - 24px)); }
+      .kg-mchips .kg-mi-chip { font-size:11px; padding:4px 9px; }
+      .kg-mpicked em, .kg-pick-item em { font-size:11px; color:rgba(244,239,226,.65); }
+      .kg-mpicked .kg-link { font-size:12px; }
+      .kg-mdialog .kg-btn--primary { background:linear-gradient(180deg, #f7d064, #d9a92e); color:#160f00; border-color:transparent; font-weight:600; box-shadow:0 6px 18px rgba(245,197,66,.25); }
+      .kg-mdialog .kg-btn--primary:disabled { opacity:.45; box-shadow:none; }
+      @media (max-width: 720px) {
+        .kg-modal--side { align-items:flex-end; justify-content:center; padding:6px; }
+        .kg-modal--side .kg-dialog { width:100%; max-height:min(66%, 320px); }
+        .kg-modal--side .kg-pick--short { max-height:110px; }
+        .kg-modal--side .kg-dialog-body { overflow:auto; min-height:0; flex:1 1 auto; }
+        .kg-modal--side .kg-mchips { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; padding:0 18px 2px 0; -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent); mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent); }
+        .kg-modal--side .kg-mchips .kg-mi-chip { flex:none; }
+      }
+      .kg-mform { display:flex; flex-direction:column; gap:7px; }
+      .kg-mform > * { flex-shrink:0; }
+      .kg-mform > label { font:600 10px/1 var(--font-mono, ui-monospace, monospace); letter-spacing:.12em; text-transform:uppercase; color:rgba(245,197,66,.75); margin-top:4px; }
+      .kg-mkinds { display:flex; flex-wrap:wrap; gap:5px; }
+      .kg-mkind { display:inline-flex; align-items:center; gap:6px; padding:5px 9px; border-radius:999px; cursor:pointer; font-size:12px;
+        border:1px solid rgba(255,255,255,.1); background:rgba(255,255,255,.03); color:rgba(244,239,226,.8); transition:all .15s; }
+      .kg-mkind i { width:8px; height:8px; border-radius:50%; background:var(--c); box-shadow:0 0 8px var(--c); }
+      .kg-mkind.on { border-color:color-mix(in srgb, var(--c) 70%, transparent); background:color-mix(in srgb, var(--c) 16%, transparent); color:#fff; }
+      .kg-mtext { resize:vertical; min-height:64px; font:inherit; }
+      .kg-mpicked { display:flex; align-items:center; gap:8px; padding:8px 10px; border-radius:10px; border:1px solid rgba(245,197,66,.25); background:rgba(245,197,66,.06); }
+      .kg-mpicked i { width:9px; height:9px; border-radius:50%; flex:none; }
+      .kg-mpicked em { font-style:normal; font-size:11px; color:rgba(244,239,226,.55); }
+      .kg-mpicked b { flex:none; max-width:45%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .kg-input--sm { flex:1; min-width:0; padding:5px 8px; font-size:12px; }
+      .kg-mchips { display:flex; flex-wrap:wrap; gap:5px; }
+      .kg-mi-chip.on { border-color:rgba(245,197,66,.7); color:#f5c542; }
+      .kg-pick--short { max-height:220px; }
+      .kg-pick-item.on { border-color:rgba(245,197,66,.6); background:rgba(245,197,66,.1); }
+      .kg-mpair { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+      .kg-mpair span { width:14px; height:14px; display:inline-flex; color:#5ee7ff; }
+      .kg-merr { display:flex; align-items:flex-start; gap:6px; color:#ff9aa5; font-size:12px; margin:8px 0 0; }
+      .kg-merr svg { width:14px; height:14px; flex:none; }
+      .kg-rel { position:relative; }
+      .kg-rel-tools { display:none; gap:2px; margin-left:auto; }
+      .kg-rel-row { display:flex; align-items:center; gap:2px; }
+      .kg-rel-row .kg-rel { flex:1; min-width:0; }
+      .kg-rel-row:hover .kg-rel-tools, .kg-rel-row:focus-within .kg-rel-tools { display:flex; }
+      .kg-rel-tool { width:24px; height:24px; display:inline-flex; align-items:center; justify-content:center; border-radius:7px; border:1px solid transparent;
+        background:transparent; color:rgba(244,239,226,.55); cursor:pointer; padding:4px; }
+      .kg-rel-tool:hover { color:#f5c542; border-color:rgba(245,197,66,.3); background:rgba(245,197,66,.08); }
+      .kg-rel-tool--danger:hover { color:#ff7a88; border-color:rgba(255,122,136,.35); background:rgba(255,122,136,.08); }
+      .kg-rel-tool svg { width:100%; height:100%; }
+      .kg-hops { display:inline-flex; gap:2px; padding:2px; border-radius:9px; border:1px solid rgba(255,255,255,.08); background:rgba(0,0,0,.2); }
+      .kg-hops button { padding:4px 8px; border-radius:7px; border:0; background:transparent; color:rgba(244,239,226,.7); cursor:pointer; font-size:11px; }
+      .kg-hops button.on { background:rgba(245,197,66,.16); color:#f5c542; }
+      .kg-spot-row { display:flex; align-items:center; gap:8px; margin:6px 0 2px; font-size:11px; color:rgba(244,239,226,.6); }
+      @media (max-width: 720px) {
+        .kg-minimap, .kg-stage--3d .kg-minimap { width:120px; height:80px; right:8px; bottom:calc(58px + env(safe-area-inset-bottom)); }
+        .kg-stage:has(.kg-detail) .kg-minimap, .kg-stage:has(.kg-hovercard) .kg-minimap, .kg-stage:has(.kg-bulk) .kg-minimap { display:none; }
+        .kg-pathbar { left:8px; right:8px; top:50px; transform:none; max-width:none; padding:6px 6px 6px 10px; gap:6px; animation-name:kg-pathbar-in-m; }
+        @keyframes kg-pathbar-in-m { from { opacity:0; transform:translateY(-6px); } }
+        .kg-pathbar-node { font-size:11px; padding:4px 8px; }
+        .kg-pathbar-chain { flex-wrap:wrap; row-gap:4px; overflow:visible; -webkit-mask-image:none; mask-image:none; padding-right:0; }
+        .kg-stage:has(.kg-pathbar) .kg-minimap { display:none; }
+        .kg-stage:has(.kg-toast) .kg-minimap { display:none; }
+        .kg-stage:has(.kg-detail) .kg-shape-legend, .kg-stage:has(.kg-modal) .kg-shape-legend { display:none; }
+        .kg-rel-tools { display:flex; }
+      }
+      @media (prefers-reduced-motion: reduce) { .kg-pathbar { animation:none; } }
+    </style>`;
   }
 
   // ── Selection ─────────────────────────────────────────────
@@ -2769,6 +3954,8 @@ export class KnowledgeGraph extends LitElement {
       this.overlayRaf = null;
       this.positionOverlays();
     });
+    // The camera moved: the FX overlay follows (static frames too).
+    if (fxActive(this.fx)) this.kickFx();
   }
 
   /** Screen position of a node in stage-local px for either renderer. */
@@ -3966,8 +5153,8 @@ export class KnowledgeGraph extends LitElement {
     const multi = this.selection.size > 1;
     const highCount = this.hudInsights.filter((i) => i.severity === "high").length;
     return html`
-      ${this.styles()} ${kgOverlayStyles}
-      <div class="kg-host ${this.lane === "secure" ? "kg-host--secure" : ""} ${this.compact ? "kg-host--compact" : ""} ${this.embed && !this.compact ? "kg-host--embed" : ""} ${this.touchPeek ? "kg-host--peek" : ""}">
+      ${this.styles()} ${kgOverlayStyles} ${this.interactiveStyles()}
+      <div class="kg-host ${this.lane === "secure" ? "kg-host--secure" : ""} ${this.compact ? "kg-host--compact" : ""} ${this.embed && !this.compact ? "kg-host--embed" : ""} ${this.touchPeek ? "kg-host--peek" : ""} ${this.spot ? "kg-host--spot" : ""}">
         <span class="kg-corner kg-corner--tl" aria-hidden="true"></span>
         <span class="kg-corner kg-corner--tr" aria-hidden="true"></span>
         <span class="kg-corner kg-corner--bl" aria-hidden="true"></span>
@@ -4002,6 +5189,12 @@ export class KnowledgeGraph extends LitElement {
             @input=${(e: Event) => {
               this.search = (e.target as HTMLInputElement).value;
             }}
+            @keydown=${(e: KeyboardEvent) => {
+              if (e.key === "Enter" && this.search.trim()) {
+                e.preventDefault();
+                this.searchFly();
+              }
+            }}
           />
           <!-- display:contents on desktop (no layout change); the app embed makes it a swipeable strip. -->
           <div class="kg-tb-tools">
@@ -4028,6 +5221,26 @@ export class KnowledgeGraph extends LitElement {
                     ${icons.link}
                   </button>
                 </div>
+                ${this.lane === "secure"
+                  ? nothing
+                  : html`<button
+                      class="kg-btn kg-btn--icon"
+                      title="Add node (N)"
+                      aria-label="Add node"
+                      data-ib-target="control:knowledge-graph/add-node"
+                      @click=${() => this.openCreate(this.selectedId)}
+                    >
+                      ${icons.plus}
+                    </button>
+                    <button
+                      class="kg-btn kg-btn--icon ${this.pathView ? "kg-btn--on" : ""}"
+                      title="Show how two nodes connect"
+                      aria-label="Find path"
+                      data-ib-target="control:knowledge-graph/find-path"
+                      @click=${() => (this.pathView ? this.clearSpot() : this.selectedId ? this.openPathDialog(this.selectedId) : this.showToast("Select a node first, then pick the other end", "warn"))}
+                    >
+                      ${icons.activity}
+                    </button>`}
                 <label class="kg-group-pick" title="Group nodes">
                   ${icons.layers}<span class="kg-hide-sm kg-group-lbl">Group</span>
                   <select
@@ -4105,6 +5318,14 @@ export class KnowledgeGraph extends LitElement {
             ? html`<div class="kg-3d-host" data-ib-target="control:knowledge-graph/stage"></div>`
             : html`<canvas class="kg-canvas" aria-label="Knowledge graph"></canvas>`}
           ${this.mode === "3d" && !this.compact ? this.renderShapeLegend() : nothing}
+          <canvas class="kg-fx" aria-hidden="true"></canvas>
+          ${this.minimapOn && !this.compact
+            ? html`<div class="kg-minimap" data-ib-target="control:knowledge-graph/minimap" title="Minimap — click to fly there">
+                <span class="kg-minimap-lbl">Map</span>
+                <canvas @click=${this.onMinimapClick} aria-label="Minimap"></canvas>
+              </div>`
+            : nothing}
+          ${this.pathView && !this.compact ? this.renderPathBanner() : nothing}
           <svg class="kg-overlay" aria-hidden="true">
             <defs>
               <linearGradient id="kg-dl-grad" x1="0" x2="1">
@@ -4130,7 +5351,7 @@ export class KnowledgeGraph extends LitElement {
               </div>`
             : nothing}
           ${!this.compact ? this.renderHud() : nothing}
-          ${sel && !multi && !this.aiOpen && sel.id !== this.peekId ? this.renderDetail(sel) : nothing}
+          ${sel && !multi && !this.aiOpen && !this.mdialog && sel.id !== this.peekId ? this.renderDetail(sel) : nothing}
           ${this.hoverCardId && !this.menu ? this.renderHoverCard() : nothing}
           ${this.menu ? this.renderMenu() : nothing}
           ${this.selection.size > 1 && !this.menu ? this.renderBulkBar() : nothing}
@@ -4159,12 +5380,13 @@ export class KnowledgeGraph extends LitElement {
             @kg-ai-close=${() => (this.aiOpen = false)}
           ></kg-ai-drawer>
           ${this.dialog ? this.renderDialog(this.dialog) : nothing}
+          ${this.mdialog ? this.renderManageDialog(this.mdialog) : nothing}
           ${this.toast
             ? html`<div class="kg-toast kg-toast--${this.toast.tone}" role="status">
                 ${this.toast.tone === "err" ? icons.alertCircle : this.toast.tone === "warn" ? icons.alert : icons.checkCircle}
                 <span>${this.toast.text}</span>
-                ${this.toast.undo && this.undoStack.size
-                  ? html`<button class="kg-toast-undo" @click=${() => void this.undoLast()}>Undo</button>`
+                ${this.toast.undo && this.undoableCount()
+                  ? html`<button class="kg-toast-undo" data-ib-target="control:knowledge-graph/undo" @click=${() => void this.undoNewest()}>Undo</button>`
                   : nothing}
               </div>`
             : nothing}
@@ -4429,7 +5651,12 @@ export class KnowledgeGraph extends LitElement {
         ${one && one.kind === "project"
           ? item(icons.layers, "Consolidate sub-projects…", () => this.openSubConsolidate(one.id))
           : nothing}
-        ${item(icons.link, "Link to…", () => this.openPicker("link", ids), { hint: "Ctrl+drag" })}
+        ${item(icons.link, "Link to…", () => (one ? this.openLinkDialog(one.id) : this.openPicker("link", ids)), { hint: "Ctrl+drag" })}
+        ${one ? item(icons.activity, "Show path to…", () => this.openPathDialog(one.id)) : nothing}
+        ${one ? item(icons.target, "Glow neighbourhood (2 hops)", () => this.spotlight([one.id], 2)) : nothing}
+        ${one && isEditableKind(one.kind) && !one.id.startsWith("note:doc:") ? item(icons.edit, "Edit…", () => this.openEdit(one.id)) : nothing}
+        ${this.lane !== "secure" ? item(icons.plus, one ? "Add linked node…" : "Add node…", () => this.openCreate(one?.id ?? null), { hint: "N" }) : nothing}
+        ${nodes.length > 1 && kinds.size === 1 && isEditableKind([...kinds][0]) ? item(icons.layers, "Merge duplicates…", () => this.openMerge(ids)) : nothing}
         ${movable ? item(icons.folder, "Move to project…", () => this.openPicker("move", ids), { hint: "drag" }) : nothing}
         ${statusable
           ? html`<div class="kg-mi-row">${icons.checkCircle}<span>Status</span>
@@ -4440,7 +5667,11 @@ export class KnowledgeGraph extends LitElement {
         ${item(icons.users, "Select neighbours", () => this.selectNeighbours(ids))}
         ${one ? item(icons.target, "Focus", () => this.selectNode(one.id)) : item(icons.target, "Frame selection", () => this.fitTo(ids, 1.4))}
         ${one && openTargetFor(one) ? item(icons.externalLink, "Open", () => this.openNode(one)) : nothing}
-        ${deletable ? item(icons.trash, "Delete…", () => this.openDelete(ids), { danger: true, hint: "Del" }) : nothing}
+        ${deletable
+          ? item(icons.trash, "Delete…", () => this.openDelete(ids), { danger: true, hint: "Del" })
+          : one && isEditableKind(one.kind)
+            ? item(icons.trash, "Delete…", () => this.openDeleteNode(one.id), { danger: true, hint: "Del" })
+            : nothing}
       </div>
     `;
   }
@@ -4474,6 +5705,9 @@ export class KnowledgeGraph extends LitElement {
             <button class="kg-bb ${this.statusMenu ? "on" : ""}" title="Set status" @click=${() => (this.statusMenu = !this.statusMenu)}>${icons.checkCircle}<span>Status</span></button>
           </span>
           <button class="kg-bb" title="Tag…" @click=${() => (this.dialog = { type: "tag", ids, value: "" })}>${icons.tag}<span>Tag</span></button>
+          ${kinds.size === 1 && isEditableKind([...kinds][0])
+            ? html`<button class="kg-bb" title="Merge duplicates into one" data-ib-target="control:knowledge-graph/merge" @click=${() => this.openMerge(ids)}>${icons.layers}<span>Merge</span></button>`
+            : nothing}
           <button class="kg-bb" title="Add neighbours to the selection" @click=${() => this.selectNeighbours(ids)}>${icons.users}<span>Expand</span></button>
           <button class="kg-bb kg-bb--danger" title="Delete…" @click=${() => this.openDelete(ids)}>${icons.trash}<span>Delete</span></button>
           <button class="kg-bb" title="Clear selection (Esc)" @click=${() => this.clearSelection()}>${icons.x}</button>
@@ -4500,6 +5734,8 @@ export class KnowledgeGraph extends LitElement {
         ${seg(this.motionPref, [["system", "System"], ["reduced", "Reduced"], ["full", "Full"]], (v) => this.setMotionPref(v))}
         <label>Quality</label>
         ${seg(this.qualityPref, [["auto", "Auto"], ["high", "High"], ["low", "Battery"]], (v) => this.setQualityPref(v))}
+        <label>Minimap</label>
+        ${seg(this.minimapOn ? "on" : "off", [["on", "On"], ["off", "Off"]], (v) => this.setMinimap(v === "on"))}
         <label>Ambience</label>
         ${seg(this.ambienceOn ? "on" : "off", [["on", "Nebula + grid"], ["off", "Off"]], (v) => this.setAmbience(v === "on"))}
         <div class="kg-settings-foot">
@@ -5185,6 +6421,25 @@ export class KnowledgeGraph extends LitElement {
       : String(meta.pipelineStatus ?? meta.status ?? "");
     const statusColor = isProject ? HEALTH_COLOR[sel.health ?? "backlog"] : sel.color;
     const tasks = Number(meta.tasks ?? 0);
+    // Glow / Path to / Edit / delete — at the top of the phone sheet so they show without scrolling.
+    const tools = this.lane === "secure"
+          ? nothing
+          : html`<div class="kg-spot-row">
+              <span>Glow</span>
+              <span class="kg-hops" role="group" aria-label="Neighbourhood depth" data-ib-target="control:knowledge-graph/hops">
+                ${[1, 2, 3].map(
+                  (h) => html`<button class=${this.spot?.hops === h && this.spot.core.includes(sel.id) ? "on" : ""}
+                    @click=${() => (this.spot?.hops === h && this.spot.core.includes(sel.id) ? this.clearSpot() : this.spotlight([sel.id], h))}>${h} hop${h > 1 ? "s" : ""}</button>`,
+                )}
+              </span>
+            </div>
+            <div class="kg-actions">
+              <button class="kg-btn" data-ib-target="control:knowledge-graph/path-from" @click=${() => this.openPathDialog(sel.id)}>${icons.activity} Path to…</button>
+              ${isEditableKind(sel.kind) && !sel.id.startsWith("note:doc:")
+                ? html`<button class="kg-btn" data-ib-target="control:knowledge-graph/edit" @click=${() => this.openEdit(sel.id)}>${icons.edit} Edit</button>
+                    <button class="kg-btn kg-btn--danger" title="Delete node" aria-label="Delete node" @click=${() => this.openDeleteNode(sel.id)}>${icons.trash}</button>`
+                : nothing}
+            </div>`;
     const progress = Math.round(Math.max(0, Math.min(1, Number(meta.progress ?? 0))) * 100);
     return html`
       <aside class="kg-panel kg-detail" aria-label="Details">
@@ -5200,6 +6455,7 @@ export class KnowledgeGraph extends LitElement {
           <button class="kg-detail-x" title="Close" @click=${() => this.clearSelection()}>${icons.x}</button>
         </div>
         <div class="kg-detail-label">${sel.label}</div>
+        ${this.isMobile() ? tools : nothing}
         <div class="kg-pills">
           ${statusText
             ? html`<span class="kg-pill" style="--c:${statusColor}">${statusText}</span>`
@@ -5238,6 +6494,7 @@ export class KnowledgeGraph extends LitElement {
                 : nothing}
             `
           : this.renderMetaRows(sel)}
+        ${this.isMobile() ? nothing : tools}
         ${orderedGroups.length
           ? html`<div class="kg-rels">
               ${orderedGroups.map(
@@ -5249,10 +6506,24 @@ export class KnowledgeGraph extends LitElement {
                     </div>
                     ${items.slice(0, 6).map(
                       (it) => html`
-                        <button class="kg-rel" @click=${() => this.selectNode(it.node.id)}>
-                          <span class="kg-rel-name">${it.node.label}</span>
-                          <span class="kg-rel-kind">${it.rel}</span>
-                        </button>
+                        <div class="kg-rel-row"
+                          @mouseenter=${() => {
+                            this.fx.pulses.push({ id: it.node.id, start: performance.now() });
+                            this.kickFx();
+                          }}>
+                          <button class="kg-rel" @click=${() => this.flyAndPulse(it.node.id)}>
+                            <span class="kg-rel-name">${it.node.label}</span>
+                            <span class="kg-rel-kind">${it.rel}</span>
+                          </button>
+                          ${this.lane === "secure"
+                            ? nothing
+                            : html`<span class="kg-rel-tools">
+                                <button class="kg-rel-tool" title="Edit link label" aria-label="Edit link"
+                                  @click=${() => (this.mdialog = { type: "relabel", a: sel.id, b: it.node.id, label: it.rel, previous: it.rel })}>${icons.penLine}</button>
+                                <button class="kg-rel-tool kg-rel-tool--danger" title="Remove link" aria-label="Remove link"
+                                  @click=${() => void this.unlinkPair(sel.id, it.node.id)}>${icons.x}</button>
+                              </span>`}
+                        </div>
                       `,
                     )}
                     ${items.length > 6
@@ -5275,7 +6546,8 @@ export class KnowledgeGraph extends LitElement {
                 ${sel.kind === "file" ? icons.fileText : icons.externalLink} ${sel.kind === "file" ? "Open context" : "Open"}
               </button>`
             : nothing}
-          <button class="kg-btn" title="Link to another node (or Ctrl+drag)" @click=${() => this.openPicker("link", [sel.id])}>${icons.link} Link</button>
+          <button class="kg-btn" title="Link to another node with a relation label (or Ctrl+drag)" data-ib-target="control:knowledge-graph/link-from"
+            @click=${() => (this.lane === "secure" ? this.openPicker("link", [sel.id]) : this.openLinkDialog(sel.id))}>${icons.link} Link</button>
           ${canReassign(sel.kind)
             ? html`<button class="kg-btn" title="Move to a project (or drag onto one)" @click=${() => this.openPicker("move", [sel.id])}>${icons.folder} Move</button>`
             : nothing}
@@ -5295,6 +6567,7 @@ export class KnowledgeGraph extends LitElement {
             Focus
           </button>
         </div>
+
       </aside>
     `;
   }

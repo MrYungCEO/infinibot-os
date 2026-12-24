@@ -18,19 +18,18 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
-  StyleSheet,
   TouchableOpacity,
   ScrollView,
   TextInput,
   Animated,
   Platform,
 } from 'react-native';
-import { BlurView } from 'expo-blur';
-import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../theme/ThemeProvider';
-import { withAlpha, innerTopHighlight } from '../theme/color-utils';
+import { withAlpha } from '../theme/color-utils';
 import { AppHeader } from '../ui-kit/AppHeader';
+import { COLORS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
 
 // ─── PremiumHeader (back-compat re-export) ──────────────────────────
 //
@@ -118,7 +117,7 @@ export function GlassTabBar({ tabs, active, onSelect, style }) {
                 <Ionicons
                   name={t.icon}
                   size={14}
-                  color={isActive ? accent : withAlpha(colors.text || '#fff', 0.55)}
+                  color={isActive ? accent : colors.textMuted}
                 />
               ) : null}
               <Text
@@ -205,14 +204,14 @@ export function GlassSearchBar({
       <Ionicons
         name={icon}
         size={16}
-        color={withAlpha(colors.text || '#fff', 0.55)}
+        color={colors.textMuted}
       />
       <TextInput
-        style={[styles.searchInput, { color: colors.text || '#fff' }]}
+        style={[styles.searchInput, { color: colors.text || COLORS.text }]}
         value={value}
         onChangeText={onChange}
         placeholder={placeholder}
-        placeholderTextColor={withAlpha(colors.text || '#fff', 0.4)}
+        placeholderTextColor={colors.textMuted}
         underlineColorAndroid="transparent"
       />
       {value ? (
@@ -220,7 +219,7 @@ export function GlassSearchBar({
           <Ionicons
             name="close-circle"
             size={18}
-            color={withAlpha(colors.text || '#fff', 0.45)}
+            color={colors.textMuted}
           />
         </TouchableOpacity>
       ) : null}
@@ -294,7 +293,7 @@ export function GlassFilterChips({ filters, active, onSelect, style }) {
 
 // ─── Styles ────────────────────────────────────────────────────────
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   // GlassTabBar
   tabBarOuter: {
     minHeight: 44,
@@ -380,6 +379,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     letterSpacing: 0.3,
   },
-});
+}));
 
 export default PremiumHeader;

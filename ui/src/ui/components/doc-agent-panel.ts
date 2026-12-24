@@ -39,12 +39,36 @@
 
 import { LitElement, css, html, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
-import { unsafeHTML } from "lit/directives/unsafe-html.js";
-import { marked } from "marked";
 import type { GatewayBrowserClient } from "../gateway";
 import "./agent-cli-selector";
-import "./thinking-indicator.js";
+import "../chat/chat-thread.js";
+import { icons } from "../icons";
 import type { SelectorValue } from "./agent-cli-selector";
+
+/**
+ * The first turn carries the agent's instructions inline
+ * ("[INSTRUCTIONS — read once …] … My message: <text>"); show only the
+ * user's own words in the thread.
+ */
+function stripInstructionPreamble(m: Record<string, unknown>): Record<string, unknown> {
+  if (m.role !== "user") return m;
+  const strip = (t: string) => {
+    if (!t.startsWith("[INSTRUCTIONS")) return t;
+    const i = t.lastIndexOf("My message: ");
+    return i >= 0 ? t.slice(i + "My message: ".length) : t;
+  };
+  if (typeof m.content === "string") return { ...m, content: strip(m.content) };
+  if (Array.isArray(m.content)) {
+    return {
+      ...m,
+      content: (m.content as Array<Record<string, unknown>>).map((c) =>
+        c && c.type === "text" && typeof c.text === "string" ? { ...c, text: strip(c.text) } : c,
+      ),
+    };
+  }
+  if (typeof m.text === "string") return { ...m, text: strip(m.text) };
+  return m;
+}
 
 interface ChatMessageItem {
   role: "user" | "assistant" | "system";
@@ -120,6 +144,9 @@ export class DocAgentPanel extends LitElement {
   @state() private _systemPrompt = "";
   @state() private _model = "";
   @state() private _messages: ChatMessageItem[] = [];
+  /** Raw chat.history (drawn by <ib-chat-thread> exactly like the Chat page). */
+  @state() private _raw: Array<Record<string, unknown>> = [];
+  @state() private _pendingText: string | null = null;
   @state() private _draft = "";
   @state() private _sending = false;
   @state() private _streamingContent: string | null = null;
@@ -287,7 +314,8 @@ export class DocAgentPanel extends LitElement {
        home indicator) so it covers as little row chrome as possible. */
     @media (max-width: 640px) {
       .launcher {
-        bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+        /* Sit above the phone bottom tab bar (~64px) instead of on its "More" tab. */
+        bottom: calc(78px + env(safe-area-inset-bottom, 0px));
         right: calc(14px + env(safe-area-inset-right, 0px));
         width: 44px;
         height: 44px;
@@ -436,6 +464,9 @@ export class DocAgentPanel extends LitElement {
       border: 1px solid color-mix(in srgb, var(--g-primary, #caa45a) 18%, transparent);
     }
 
+    .panel { height: min(85vh, 800px); }
+    .doc-thread { flex: 1 1 auto; min-height: 0; }
+    .icon-btn svg { width: 15px; height: 15px; display: block; }
     .messages {
       flex: 1; min-height: 0;
       overflow-y: auto;
@@ -803,6 +834,10 @@ export class DocAgentPanel extends LitElement {
         limit: 100,
       })) as { messages?: Array<Record<string, unknown>> };
       const msgs = Array.isArray(hist?.messages) ? hist.messages : [];
+      this._raw = msgs.map(stripInstructionPreamble);
+      if (this._pendingText && this._raw.some((m) => m.role === "user" && JSON.stringify(m.content ?? m.text ?? "").includes(this._pendingText!.slice(0, 40).replace(/["\\]/g, "")))) {
+        this._pendingText = null;
+      }
       this._messages = msgs
         .map((m) => ({
           role: (m.role as ChatMessageItem["role"]) ?? "assistant",
@@ -827,6 +862,7 @@ export class DocAgentPanel extends LitElement {
     this._streamingContent = null;
     const now = Date.now();
     this._messages = [...this._messages, { role: "user", text, ts: now }];
+    this._pendingText = text;
     this._draft = "";
     this._scrollToBottom();
     try {
@@ -985,7 +1021,7 @@ export class DocAgentPanel extends LitElement {
                   class="icon-btn ${this._voiceEnabled ? "is-on" : ""}"
                   title="${this._voiceEnabled ? "Disable" : "Enable"} voice for this document"
                   @click=${() => void this._toggleVoice()}
-                >🎙</button>
+                >${icons.mic}</button>
               `
             : nothing}
           ${this._capabilities.liveActionObserve
@@ -994,15 +1030,15 @@ export class DocAgentPanel extends LitElement {
                   class="icon-btn ${this._liveActionEnabled ? "is-on" : ""}"
                   title="${this._liveActionEnabled ? "Stop" : "Start"} live action observation"
                   @click=${() => void this._toggleLiveAction()}
-                >◉</button>
+                >${icons.eye}</button>
               `
             : nothing}
           <button
             class="icon-btn"
             title="${this._showInstructions ? "Hide" : "Show"} agent instructions"
             @click=${() => (this._showInstructions = !this._showInstructions)}
-          >ⓘ</button>
-          <button class="icon-btn" title="Close" @click=${() => (this._open = false)}>×</button>
+          ><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></button>
+          <button class="icon-btn" title="Close" aria-label="Close" @click=${() => (this._open = false)}>${icons.x}</button>
         </div>
 
         ${this._showInstructions
@@ -1025,76 +1061,36 @@ export class DocAgentPanel extends LitElement {
 
         ${this._err ? html`<div class="err">${this._err}</div>` : nothing}
 
-        <div class="messages">
-          ${this._messages.length === 0 && !isStreaming
-            ? html`
-                <div class="empty">
-                  ${this._spawning
-                    ? "Spawning agent…"
-                    : html`Ask the agent to draft, edit, plan, or summarize this <strong>${this.docType}</strong>. The agent has read-only context of the current content and can update it via tools.`}
-                </div>
-              `
-            : html`
-                ${this._messages.map(
-                  (m) => html`
-                    <div class="msg msg-${m.role} msg-fade-in">
-                      ${m.role === "assistant"
-                        ? unsafeHTML(marked.parse(m.text, { gfm: true, breaks: true }) as string)
-                        : m.text}
-                    </div>
-                  `,
-                )}
-                ${isStreaming
-                  ? html`
-                      ${this._streamingContent
-                        ? html`
-                            <div class="msg streaming-bubble msg-fade-in">
-                              ${unsafeHTML(marked.parse(this._streamingContent, { gfm: true, breaks: true }) as string)}
-                              <span class="streaming-cursor">▊</span>
-                            </div>
-                          `
-                        : html`
-                            <div class="msg streaming-bubble msg-fade-in">
-                              <thinking-indicator
-                                .startedAt=${Date.now()}
-                                ?streaming=${false}
-                                ?extended=${false}
-                                gpuMode="high"
-                              ></thinking-indicator>
-                            </div>
-                          `}
-                    `
-                  : nothing}
-              `}
-        </div>
-
-        ${this._liveActionEnabled && this._observed.length > 0
-          ? html`
-              <div class="observed" aria-live="polite">
-                ${this._observed.map(
-                  (ev) => html`
-                    <div class="observed-row">
-                      <span class="observed-kind">${ev.kind}</span>
-                      <span class="observed-summary">${ev.summary}</span>
-                    </div>
-                  `,
-                )}
-              </div>
-            `
-          : nothing}
-
-        <div class="composer">
-          <textarea
-            placeholder="Ask the agent — ⌘/Ctrl+Enter to send"
-            .value=${this._draft}
-            ?disabled=${this._sending || this._spawning}
-            @input=${(e: Event) => (this._draft = (e.target as HTMLTextAreaElement).value)}
-            @keydown=${this._onComposerKey}
-          ></textarea>
-          <button class="send" ?disabled=${this._sending || this._spawning || !this._draft.trim()} @click=${this._send}>
-            ${this._sending ? "…" : "Send"}
-          </button>
-        </div>
+        <!-- Same turns, tool cards, markdown + composer as the Chat page (chat/chat-thread.ts). -->
+        <ib-chat-thread
+          class="doc-thread"
+          .messages=${this._raw}
+          .agentName=${"Document agent"}
+          .placeholder=${`Ask the agent about this ${this.docType.replace("_", " ")}…`}
+          .draft=${this._draft}
+          .pendingText=${this._pendingText}
+          .streamText=${this._streamingContent}
+          .thinking=${isStreaming}
+          .disabled=${this._spawning}
+          .empty=${html`<div class="empty">
+            ${this._spawning
+              ? "Spawning agent…"
+              : html`Ask the agent to draft, edit, plan, or summarize this <strong>${this.docType}</strong>. It reads the current content and can update it with tools.`}
+          </div>`}
+          @draft-change=${(e: CustomEvent<{ value: string }>) => (this._draft = e.detail.value)}
+          @thread-send=${(e: CustomEvent<{ text: string }>) => {
+            this._draft = e.detail.text;
+            void this._send();
+          }}
+        >
+          <div slot="above-composer">
+            ${this._liveActionEnabled && this._observed.length > 0
+              ? html`<div class="observed" aria-live="polite">
+                  ${this._observed.map((ev) => html`<div class="observed-row"><span class="observed-kind">${ev.kind}</span><span class="observed-summary">${ev.summary}</span></div>`)}
+                </div>`
+              : nothing}
+          </div>
+        </ib-chat-thread>
       </div>
     `;
   }

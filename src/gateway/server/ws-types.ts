@@ -22,6 +22,11 @@ export type GatewayWsClient = {
    */
   access?: import("../../access/runtime.js").ClientAccess;
   authUser?: string;
+  /**
+   * Federation: this connection is a paired satellite's own window showing
+   * this gateway's UI (loopback proxy + signed device credential).
+   */
+  federationSatelliteId?: string;
   /** SaaS mode: the tenant this connection was authenticated into (Clerk). */
   saasTenantId?: string;
   /** SaaS mode: the tenant's state namespace (maps to resolveStateDir). */

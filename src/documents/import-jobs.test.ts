@@ -120,6 +120,33 @@ describe("ImportJobManager (Notion import jobs)", () => {
     expect(body).toContain(`(doc:${target.id})`);
   });
 
+  it("a revoked saved key (Notion 401) fails with NOTION_AUTH_FAILED + a Reconnect message, and marks the key invalid", async () => {
+    const { clearNotionKeyCheckCache, checkNotionKey } =
+      await import("../databases/notion-key-check.js");
+    clearNotionKeyCheckCache();
+    // The fake Notion only accepts "secret_other"; the saved key is "secret_fake".
+    const { m } = manager({ token: "secret_other" });
+    const { job } = m.startNotion({ ids: [ws.rootId], parentId: null });
+    const done = await m.wait(job.id, 20_000);
+    expect(done?.status).toBe("failed");
+    expect(done?.errorCode).toBe("NOTION_AUTH_FAILED");
+    expect(done?.error).toMatch(/invalid or revoked/);
+    expect(done?.error).not.toContain("secret_fake");
+    // The badge learns it at once (no network call needed).
+    const fetchImpl = async () => {
+      throw new Error("must not be called");
+    };
+    expect(await checkNotionKey("secret_fake", { fetchImpl: fetchImpl as never })).toBe("invalid");
+  });
+
+  it("no saved key → NOT_CONFIGURED (the importer shows Connect, not a raw error)", async () => {
+    const { m } = manager({}, { token: null });
+    const { job } = m.startNotion({ ids: [ws.rootId], parentId: null });
+    const done = await m.wait(job.id, 20_000);
+    expect(done?.status).toBe("failed");
+    expect(done?.errorCode).toBe("NOT_CONFIGURED");
+  });
+
   it("reattaches to an identical active job instead of starting a second one", async () => {
     const { m } = manager({ latencyMs: 2 });
     const a = m.startNotion({ ids: [ws.rootId], parentId: null });

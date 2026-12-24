@@ -27,7 +27,26 @@ export function resolveTelegramToken(
     accountId !== DEFAULT_ACCOUNT_ID
       ? telegramCfg?.accounts?.[accountId]
       : telegramCfg?.accounts?.[DEFAULT_ACCOUNT_ID];
-  const accountTokenFile = accountCfg?.tokenFile?.trim();
+  const accountTokenFileRaw = accountCfg?.tokenFile?.trim();
+  // "<file>.json#<key>" reads {<key>: {token}} (or {<key>: "<token>"}) from a JSON secrets map,
+  // e.g. ~/.infinibot/secrets/telegram-agent-bots.json#acme-ceo — one 600 file for every agent bot.
+  const jsonRef = accountTokenFileRaw?.match(/^(.+\.json)#(.+)$/);
+  if (jsonRef) {
+    try {
+      const map = JSON.parse(fs.readFileSync(jsonRef[1], "utf-8")) as Record<string, unknown>;
+      const entry = map?.[jsonRef[2]];
+      const token = (
+        typeof entry === "string" ? entry : (entry as { token?: string })?.token
+      )?.trim();
+      if (token) return { token, source: "tokenFile" };
+    } catch (err) {
+      opts.logMissingFile?.(
+        `channels.telegram.accounts.${accountId}.tokenFile read failed: ${String(err)}`,
+      );
+    }
+    return { token: "", source: "none" };
+  }
+  const accountTokenFile = accountTokenFileRaw;
   if (accountTokenFile) {
     if (!fs.existsSync(accountTokenFile)) {
       opts.logMissingFile?.(

@@ -1,8 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import {
-  View, Text, TextInput, TouchableOpacity, StyleSheet,
-  ScrollView, ActivityIndicator, RefreshControl, Animated, Switch,
-} from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, RefreshControl, Animated } from 'react-native';
+import { Switch } from '../ui-kit/Switch';
 import { Ionicons } from '@expo/vector-icons';
 import { GlassCard } from '../components/GlassCard';
 import { GlowButton } from '../components/GlowButton';
@@ -13,6 +11,12 @@ import { getGatewayUrl, setGatewayUrl, getAuthToken, setAuthToken, getMirrorCame
 import { DEFAULT_GATEWAY_URL } from '../constants/gateway';
 import { useTheme } from '../theme/ThemeProvider';
 import { BACKGROUND_OPTIONS } from '../theme/palettes';
+import { NoTranslate, UI_LOCALES, UI_LOCALE_LABELS, deviceLocale, setLocaleSetting, useLocale } from '../i18n';
+import { withAlpha } from '../theme/color-utils';
+import { BackgroundPanel } from './settings/BackgroundPanel';
+import { themedStyles } from '../theme/themed-styles';
+import Constants from 'expo-constants';
+import { AccountPrivacySection } from '../account/AccountPrivacySection';
 
 function CronJobCard({ job, index }) {
   const [expanded, setExpanded] = useState(false);
@@ -63,6 +67,40 @@ function DetailRow({ label, value }) {
   );
 }
 
+/** Language: Auto (device) or one of the shipped locales — instant, saved on this phone. */
+function LanguagePanel() {
+  const { setting } = useLocale();
+  const auto = deviceLocale();
+  const options = [{ id: 'auto', label: `Auto (device language) · ${UI_LOCALE_LABELS[auto]?.native ?? 'English'}` }, ...UI_LOCALES.map((l) => ({ id: l, label: UI_LOCALE_LABELS[l].native, native: true }))];
+  return (
+    <GlassCard style={{ padding: SPACING.lg, marginBottom: SPACING.md }} animated>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+        {options.map((o) => {
+          const on = setting === o.id;
+          return (
+            <TouchableOpacity
+              key={o.id}
+              testID={`language-${o.id}`}
+              accessibilityRole="button"
+              accessibilityState={{ selected: on }}
+              onPress={() => setLocaleSetting(o.id)}
+              style={{ paddingVertical: 10, paddingHorizontal: 12, minHeight: 44, justifyContent: 'center', borderRadius: 12, borderWidth: 1, borderColor: on ? COLORS.primary : COLORS.border, backgroundColor: on ? withAlpha(COLORS.primary, 0.15) : 'transparent' }}
+            >
+              {o.native ? (
+                <NoTranslate>
+                  <Text dataSet={{ i18nSkip: '1' }} style={{ color: on ? COLORS.primary : COLORS.text, fontSize: 14 }}>{o.label}</Text>
+                </NoTranslate>
+              ) : (
+                <Text style={{ color: on ? COLORS.primary : COLORS.text, fontSize: 14 }}>{o.label}</Text>
+              )}
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+    </GlassCard>
+  );
+}
+
 function ThemePanel() {
   const theme = useTheme();
   const [busy, setBusy] = useState(false);
@@ -99,56 +137,42 @@ function ThemePanel() {
     <GlassCard style={{ padding: SPACING.lg, marginBottom: SPACING.md }} animated>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: SPACING.md }}>
         <View style={{ flex: 1 }}>
-          <Text style={{ ...FONTS.heading, color: COLORS.text, fontSize: 15 }}>Sync from master</Text>
+          <Text style={{ ...FONTS.heading, color: COLORS.text, fontSize: 15 }}>Same theme as the web</Text>
           <Text style={{ ...FONTS.tiny, color: COLORS.textMuted, marginTop: 2 }}>
-            {theme.syncEnabled ? 'Mobile follows the master device' : 'Local override active'}
+            {theme.syncEnabled ? 'Colours change on both' : 'This phone has its own colours'}
           </Text>
         </View>
-        <TouchableOpacity
-          onPress={() => theme.setSyncEnabled(!theme.syncEnabled)}
-          style={{
-            width: 48,
-            height: 28,
-            borderRadius: 14,
-            backgroundColor: theme.syncEnabled ? COLORS.primary : COLORS.surface,
-            borderWidth: 1,
-            borderColor: theme.syncEnabled ? COLORS.primary : COLORS.border,
-            padding: 2,
-            justifyContent: 'center',
-          }}
-          activeOpacity={0.85}
-        >
-          <View
-            style={{
-              width: 22,
-              height: 22,
-              borderRadius: 11,
-              backgroundColor: theme.syncEnabled ? '#000' : COLORS.textMuted,
-              transform: [{ translateX: theme.syncEnabled ? 20 : 0 }],
-            }}
-          />
-        </TouchableOpacity>
+        <Switch
+          value={Boolean(theme.syncEnabled)}
+          onValueChange={(v) => theme.setSyncEnabled(v)}
+          trackColor={{ true: withAlpha(COLORS.primary, 0.6), false: withAlpha(COLORS.text, 0.2) }}
+          thumbColor={theme.syncEnabled ? COLORS.primary : COLORS.textSecondary}
+          accessibilityLabel="Use the same theme as the web"
+        />
       </View>
 
-      <Text style={{ ...FONTS.mono, color: COLORS.textMuted, marginBottom: 6, letterSpacing: 1.5, textTransform: 'uppercase' }}>Mode</Text>
+      <Text style={{ ...FONTS.mono, color: COLORS.textSecondary, marginBottom: 6, letterSpacing: 1 }}>Mode</Text>
       <View style={{ flexDirection: 'row', gap: 6, marginBottom: SPACING.md, flexWrap: 'wrap' }}>
         {['system', 'dark', 'light', 'hud'].map((m) => {
           const selected = activeMode === m;
           return (
             <TouchableOpacity
               key={m}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
               disabled={busy}
               onPress={() => applyToMasterOrLocal({ mode: m })}
               style={{
                 paddingHorizontal: 12,
-                paddingVertical: 6,
-                borderRadius: 8,
+                minHeight: 44,
+                justifyContent: 'center',
+                borderRadius: 12,
                 borderWidth: 1,
                 borderColor: selected ? COLORS.primary : COLORS.border,
                 backgroundColor: selected ? COLORS.primaryDim : 'transparent',
               }}
             >
-              <Text style={{ ...FONTS.small, color: selected ? COLORS.primary : COLORS.textSecondary }}>
+              <Text style={{ ...FONTS.small, color: selected ? COLORS.primary : COLORS.textSecondary, textTransform: 'capitalize' }}>
                 {m}
               </Text>
             </TouchableOpacity>
@@ -156,7 +180,7 @@ function ThemePanel() {
         })}
       </View>
 
-      <Text style={{ ...FONTS.mono, color: COLORS.textMuted, marginBottom: 6, letterSpacing: 1.5, textTransform: 'uppercase' }}>Palette</Text>
+      <Text style={{ ...FONTS.mono, color: COLORS.textSecondary, marginBottom: 6, letterSpacing: 1 }}>Palette</Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: SPACING.md }}>
         {theme.palettes.map((p) => {
           const selected = activePalette === p.id;
@@ -164,6 +188,8 @@ function ThemePanel() {
           return (
             <TouchableOpacity
               key={p.id}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
               disabled={busy}
               onPress={() => applyToMasterOrLocal({ paletteId: p.id })}
               style={{
@@ -171,7 +197,8 @@ function ThemePanel() {
                 alignItems: 'center',
                 gap: 6,
                 paddingHorizontal: 10,
-                paddingVertical: 6,
+                minHeight: 44,
+                justifyContent: 'center',
                 borderRadius: 999,
                 borderWidth: 1,
                 borderColor: selected ? COLORS.primary : COLORS.border,
@@ -187,25 +214,28 @@ function ThemePanel() {
         })}
       </View>
 
-      <Text style={{ ...FONTS.mono, color: COLORS.textMuted, marginBottom: 6, letterSpacing: 1.5, textTransform: 'uppercase' }}>Background</Text>
+      <Text style={{ ...FONTS.mono, color: COLORS.textSecondary, marginBottom: 6, letterSpacing: 1 }}>Moving background (web only)</Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
         {BACKGROUND_OPTIONS.map((b) => {
           const selected = activeBackground === b;
           return (
             <TouchableOpacity
               key={b}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
               disabled={busy}
               onPress={() => applyToMasterOrLocal({ background: b })}
               style={{
                 paddingHorizontal: 10,
-                paddingVertical: 6,
-                borderRadius: 8,
+                minHeight: 44,
+                justifyContent: 'center',
+                borderRadius: 12,
                 borderWidth: 1,
                 borderColor: selected ? COLORS.primary : COLORS.border,
                 backgroundColor: selected ? COLORS.primaryDim : 'transparent',
               }}
             >
-              <Text style={{ ...FONTS.tiny, color: selected ? COLORS.primary : COLORS.textSecondary }}>
+              <Text style={{ ...FONTS.small, color: selected ? COLORS.primary : COLORS.textSecondary, textTransform: 'capitalize' }}>
                 {b}
               </Text>
             </TouchableOpacity>
@@ -389,9 +419,15 @@ export function SettingsScreen({ gateway, notifications }) {
 
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: SPACING.md, marginTop: SPACING.md }}>
           <Ionicons name="color-palette-outline" size={18} color={COLORS.text} />
-          <Text style={[styles.sectionTitle, { marginBottom: 0, marginTop: 0 }]}>Theme</Text>
+          <Text style={[styles.sectionTitle, { marginBottom: 0, marginTop: 0 }]}>Appearance</Text>
         </View>
+        <BackgroundPanel />
         <ThemePanel />
+
+        <View style={{ marginTop: SPACING.lg, marginBottom: SPACING.sm }}>
+          <Text style={[styles.sectionTitle, { marginBottom: 0, marginTop: 0 }]}>Language</Text>
+        </View>
+        <LanguagePanel />
 
         <View style={styles.divider} />
 
@@ -405,7 +441,7 @@ export function SettingsScreen({ gateway, notifications }) {
               <Text style={{ color: COLORS.text, fontSize: 15, fontWeight: '600' }}>
                 Mirror camera from web
               </Text>
-              <Text style={{ color: COLORS.muted, fontSize: 12, marginTop: 4 }}>
+              <Text style={{ color: COLORS.textMuted, fontSize: 12, marginTop: 4 }}>
                 Follow the desktop UI's zoom &amp; pan in real time. A "← following web" pill flashes when the view syncs.
               </Text>
             </View>
@@ -442,6 +478,10 @@ export function SettingsScreen({ gateway, notifications }) {
 
         <View style={styles.divider} />
 
+        <AccountPrivacySection />
+
+        <View style={styles.divider} />
+
         <GlassCard style={styles.tipsCard} animated delay={200}>
           <Text style={styles.tipsTitle}>Tips</Text>
           <Text style={styles.tipText}>
@@ -452,15 +492,15 @@ export function SettingsScreen({ gateway, notifications }) {
         </GlassCard>
 
         <View style={styles.footer}>
-          <Text style={styles.footerText}>Infinibot Mobile v2.0.0</Text>
-          <Text style={styles.footerText}>Expo SDK 54 • Gold Edition</Text>
+          <Text style={styles.footerText}>InfiniBot v{Constants.expoConfig?.version || '—'}</Text>
+          <Text style={styles.footerText}>Kingly Intelligence Systems LLC</Text>
         </View>
       </ScrollView>
     </Animated.View>
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: { flex: 1, backgroundColor: 'transparent' },
   content: { padding: SPACING.lg, paddingBottom: 60 },
 
@@ -510,4 +550,4 @@ const styles = StyleSheet.create({
 
   footer: { marginTop: SPACING.xl * 2, alignItems: 'center' },
   footerText: { ...FONTS.tiny, color: COLORS.textMuted, marginVertical: 2, opacity: 0.5 },
-});
+}));

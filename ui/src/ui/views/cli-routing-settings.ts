@@ -13,6 +13,7 @@ import {
   cliUnsupportedHint,
   cliVersion,
   orderedBackends,
+  preopenSignInWindow,
   type CliRoutingBackendView,
   type CliRoutingSetParams,
   type CliRoutingStatus,
@@ -79,10 +80,12 @@ export class CliRoutingSettings extends LitElement {
   }
 
   private async login(b: CliRoutingBackendView): Promise<void> {
+    // Inside the click: the provider's sign-in tab opens now (not popup-blocked later).
+    const preopened = b.loginMode === "browser" ? preopenSignInWindow(b.account) : null;
     this.busy = `login:${b.id}`;
     this.note = null;
     try {
-      const res = await this.model.login(b);
+      const res = await this.model.login(b, { preopened });
       this.note = {
         ok: true,
         text:

@@ -8,11 +8,14 @@
  * testIDs: `secure-toggle` (the Switch), `secure-toggle-row`, `secure-badge`.
  */
 import React from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { Switch } from '../ui-kit/Switch';
 import Svg, { Path, Rect } from 'react-native-svg';
 
 import { useTheme } from '../theme/ThemeProvider';
 import { withAlpha } from '../theme/color-utils';
+import { GlassLayer } from '../ui-kit/Glass';
+import { themedStyles } from '../theme/themed-styles';
 
 /** The secure accent (emerald family) from the live palette. */
 export function secureAccent(colors) {
@@ -67,7 +70,7 @@ export function SecureBadge({ label = 'Secure', style, compact = false, testID =
  * Lock icon + "Secure Mode" label + Switch. Tapping the label toggles too.
  * `compact` drops the label to a short "Secure" for tight rows.
  */
-export function SecureToggle({ value, onChange, busy = false, disabled = false, compact = false, label, style, testID = 'secure-toggle' }) {
+export function SecureToggle({ value, onChange, busy = false, disabled = false, compact = false, label, floating = false, style, testID = 'secure-toggle' }) {
   const { colors } = useTheme();
   const accent = secureAccent(colors);
   const text = label ?? (compact ? 'Secure' : 'Secure Mode');
@@ -81,12 +84,14 @@ export function SecureToggle({ value, onChange, busy = false, disabled = false, 
         compact && styles.toggleCompact,
         {
           borderColor: value ? withAlpha(accent, 0.6) : colors.border,
-          backgroundColor: value ? withAlpha(accent, 0.12) : withAlpha(colors.text || accent, 0.04),
-          opacity: disabled ? 0.5 : 1,
+          backgroundColor: floating ? 'transparent' : value ? withAlpha(accent, 0.12) : withAlpha(colors.text || accent, 0.04),
+          opacity: disabled && !floating ? 0.5 : 1,
         },
         style,
       ]}
     >
+      {/* Over a transcript: its own frosted glass, so the text behind stays out of the label. */}
+      {floating ? <GlassLayer tier="thick" radius={22} tone={value ? accent : undefined} /> : null}
       <Pressable
         onPress={flip}
         disabled={off}
@@ -162,7 +167,7 @@ export function SecureModeBar({ secure, connected = true, title, style }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   bar: { gap: 6, paddingHorizontal: 12, paddingVertical: 6 },
   barRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   barText: { flex: 1, fontSize: 12, fontWeight: '500' },
@@ -170,10 +175,10 @@ const styles = StyleSheet.create({
   badgeCompact: { height: 20, paddingHorizontal: 6 },
   badgeText: { fontSize: 11, fontWeight: '700', letterSpacing: 0.4 },
   toggle: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 12, paddingLeft: 10, paddingRight: 6, minHeight: 44 },
-  toggleCompact: { minHeight: 36, borderRadius: 999, paddingLeft: 8, gap: 4 },
-  toggleLabel: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36, flexShrink: 1 },
+  toggleCompact: { minHeight: 44, borderRadius: 999, paddingLeft: 8, gap: 4 },
+  toggleLabel: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, flexShrink: 1 },
   toggleText: { fontSize: 13, fontWeight: '600' },
   spin: { marginHorizontal: 2 },
   switchCompact: { transform: [{ scale: 0.85 }] },
   err: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
-});
+}));

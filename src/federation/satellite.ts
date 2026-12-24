@@ -90,6 +90,7 @@ import {
 } from "./security.js";
 import { getFederationAuditLogger, audit } from "./audit-log.js";
 import {
+  readSatelliteCredential,
   resolveSatelliteAuthToken,
   writeSatelliteCredential,
   tokenFingerprint,
@@ -192,7 +193,7 @@ export interface SatelliteStatus {
   lastHeartbeatAck: number | null;
   latencyMs: number | null;
   reconnectAttempts: number;
-  lastError: { code: string; message: string; at: number } | null;
+  lastError: { code: string; message: string; at: number; needsRepair?: boolean } | null;
   paired: boolean;
   credentialFingerprint: string | null;
   credentialKind: "none" | "invite" | "device";
@@ -265,7 +266,8 @@ export class FederationSatellite extends EventEmitter {
   private lastHeartbeatAck: number | null = null;
   private lastLatencyMs: number | null = null;
   private connectedAt: number | null = null;
-  private lastError: { code: string; message: string; at: number } | null = null;
+  private lastError: { code: string; message: string; at: number; needsRepair?: boolean } | null =
+    null;
   private deviceCapabilities: DeviceCapabilities | null = null;
   private currentLoad = 0;
   private activeSessions = 0;
@@ -1127,19 +1129,47 @@ export class FederationSatellite extends EventEmitter {
   }
 
   /**
+   * The master refused this device (revoked/unknown credential, expired invite).
+   *
+   * This used to call disconnect(), which marks the satellite closed for good:
+   * no retries and no reason in the status file, so the desktop app just showed
+   * "offline" forever (2026-12-11). Now the reason is recorded as
+   * UNAUTHORIZED + needsRepair (the app offers Re-pair), and the satellite keeps
+   * retrying at the slowest backoff, so it rejoins by itself once the master
+   * accepts it again.
+   */
+  private handleRegistrationRefused(reason: string): void {
+    this.lastError = {
+      code: String(FederationErrorCode.UNAUTHORIZED),
+      message: `The master did not accept this device (${reason}). Click Re-pair and enter a pairing code from the master (Fleet › Add device).`,
+      at: Date.now(),
+      needsRepair: true,
+    };
+    this.reconnectAttempts = Math.max(this.reconnectAttempts, 16);
+    this.writeStatusFile(true);
+    if (this.listenerCount("error") > 0) {
+      this.emit("error", new FederationError(FederationErrorCode.UNAUTHORIZED, reason));
+    }
+    const ws = this.ws;
+    if (ws) {
+      // Socket close → handleDisconnect → scheduleReconnect (not closed).
+      try {
+        ws.close(4001, "registration refused");
+      } catch {
+        this.handleDisconnect("registration refused");
+      }
+    } else if (!this.closed && this.config.autoReconnect && !this.reconnectTimer) {
+      this.scheduleReconnect();
+    }
+  }
+
+  /**
    * Handle registration acknowledgment.
    */
   private async handleRegisterAck(payload: NodeRegisterAckPayload): Promise<void> {
     if (!payload.success) {
       log.error(`registration failed: ${payload.error}`);
-      this.emit(
-        "error",
-        new FederationError(
-          FederationErrorCode.UNAUTHORIZED,
-          payload.error ?? "Registration failed",
-        ),
-      );
-      void this.disconnect();
+      this.handleRegistrationRefused(payload.error ?? "Registration failed");
       return;
     }
 
@@ -1211,6 +1241,10 @@ export class FederationSatellite extends EventEmitter {
     }
     this.lastError = null;
     this.connectedAt = Date.now();
+    // A fresh connection starts a fresh liveness window. Keeping the ack time
+    // from the previous (dead) socket made the very first heartbeat check see
+    // it as stale and terminate the new socket — an endless connect/1006 loop.
+    this.lastHeartbeatAck = null;
     const grantedLevel = (this.config.authToken as SatelliteToken | undefined)?.permissions?.level;
     if (grantedLevel) this.config.permissionLevel = grantedLevel;
 
@@ -1247,6 +1281,16 @@ export class FederationSatellite extends EventEmitter {
     // with the same masterHost is a no-op.
     void this.bootstrapVoiceFromMaster();
 
+    // Two-way replica sync of agents, pins, plugins and plugin data with the
+    // master (federation/replica). Offline edits are journaled and flushed here.
+    void import("./replica/gateway-integration.js")
+      .then((m) =>
+        m.startReplicaSatelliteLoop(() => ({
+          masterUrl: this.config.masterUrl,
+          token: readSatelliteCredential()?.token ?? this.config.authToken,
+        })),
+      )
+      .catch((err) => log.warn(`replica sync loop not started: ${String(err)}`));
     this.emit("registered", this.manifest.id);
     this.emit("connected", this.manifest.id);
   }
@@ -1896,6 +1940,8 @@ export class FederationSatellite extends EventEmitter {
         code: String(payload.code),
         message: String(payload.message),
         at: Date.now(),
+        // A refused credential needs a new pairing (the app offers Re-pair).
+        ...(payload.code === FederationErrorCode.UNAUTHORIZED ? { needsRepair: true } : {}),
       };
     }
     if (

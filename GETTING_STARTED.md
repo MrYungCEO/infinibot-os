@@ -8,7 +8,7 @@ You don't need an account, a credit card or a terminal.
 | Option | Best for | Where |
 | --- | --- | --- |
 | **Desktop app** (recommended) | Windows 10/11 and Linux | <https://infinibotos.com/download> |
-| **InfiniBot Cloud** | Trying it in your browser, or a Mac for now | <https://cloud.infinibotos.com> (Free plan, no card) |
+| **InfiniBot Cloud** | Trying it in your browser, or a Mac for now | <https://cloud.infinibotos.com/pricing> (plans from $19/mo) |
 | **npm** | People comfortable with a terminal, on Windows, macOS or Linux | `npm i -g infinibot` (Node.js 22.12+) |
 
 A macOS desktop app is coming soon.
@@ -55,7 +55,7 @@ On first launch the app asks where to keep your data, then opens
    Discord so you can message InfiniBot from your phone.
 4. **Voice.** Talk to InfiniBot out loud. Local voice is the default:
    **Set up voice for me** installs the built-in voice engine in one click
-   (no Docker needed). Cloud voice (Robovoice) is an optional, free choice.
+   (no Docker needed). Or paste your own voice provider key in Setup › Voice.
 5. **Phone.** Pair the InfiniBot mobile app with a QR code.
 6. **Privacy.** Turn on **Secure Mode** for chats that only ever use local
    models on your machine.
@@ -96,8 +96,7 @@ release. More install options: <https://infinibotos.com/docs/install/>.
 
 - The desktop app and self-hosting are free.
 - Free plugins are included: Business & Agency, Canvas Library, Content
-  Studio, Discipline, Whiteboard and Robovoice (the optional, free cloud
-  voice).
+  Studio, Discipline and Whiteboard.
 - Paid plugins are a one-time purchase on **Home › Plugins**: FlyPic $19;
   InfiniCode and Products $29; Infinitrade, Solatrix, OmniClinic and Droid
   Swarm $49.

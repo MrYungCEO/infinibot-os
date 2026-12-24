@@ -169,6 +169,39 @@ describe("subagent registry retention", () => {
     expect(getRunForTests(run.runId)).toBeDefined();
   });
 
+  it("never archives a still-running run whose registration-time archiveAtMs has passed", async () => {
+    const run = makeRun("run-long-1");
+    registerSubagentRun(run);
+    const entry = getRunForTests(run.runId)!;
+    // Registration stamps archiveAtMs = start + archiveAfterMinutes (60 here).
+    expect(entry.archiveAtMs).toBeDefined();
+    // A live, trackable process (as a real coder has) — isolates the archive sweep.
+    entry.childPid = process.pid;
+    entry.expectedEndByMs = Date.now() + 24 * 60 * 60_000;
+    vi.advanceTimersByTime(3 * 60 * 60_000); // a 3 h release run
+    await runSweepForTests();
+    expect(getRunForTests(run.runId)).toBeDefined();
+    expect(listSubagentRunsForRequester(REQUESTER)).toHaveLength(1);
+  });
+
+  it("a long run that finishes after its archiveAtMs still gets the 10-min grace", async () => {
+    const run = makeRun("run-long-2");
+    registerSubagentRun(run);
+    const entry = getRunForTests(run.runId)!;
+    entry.childPid = process.pid;
+    entry.expectedEndByMs = Date.now() + 24 * 60 * 60_000;
+    vi.advanceTimersByTime(2 * 60 * 60_000);
+    entry.endedAt = Date.now();
+    entry.outcome = { status: "ok" };
+    entry.cleanupCompletedAt = Date.now();
+    vi.advanceTimersByTime(5 * 60_000);
+    await runSweepForTests();
+    expect(getRunForTests(run.runId)).toBeDefined();
+    vi.advanceTimersByTime(6 * 60_000);
+    await runSweepForTests();
+    expect(getRunForTests(run.runId)).toBeUndefined();
+  });
+
   it("deletes the registry entry after the 10-min grace window expires", async () => {
     const run = makeRun("run-expire-1");
     registerSubagentRun(run);

@@ -4,7 +4,7 @@
  * (web: renderTrackPage / walkthroughRow / renderQuiz in views/learn.ts)
  */
 import React, { useState } from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { View, Text, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUIKit, SPACE, RADIUS, HIT, Card, Chip, Button, SectionTitle, EmptyState } from '../../ui-kit';
 import { withAlpha } from '../../theme/color-utils';
@@ -13,6 +13,7 @@ import {
   quizAllAnswered, quizHeader, quizResultLine, setAnswer, deepLinkFor, pluginAccent,
 } from './learn-model';
 import { Ring, Monogram, Md } from './parts';
+import { themedStyles } from '../../theme/themed-styles';
 
 let Clipboard = null;
 try {
@@ -272,7 +273,7 @@ export function TrackPage({ track, tracks, plugins, progress, onOpenTrack, onOpe
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   head: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md },
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: SPACE.sm },
   disclaimer: { flexDirection: 'row', gap: SPACE.sm, padding: SPACE.md, borderRadius: RADIUS.md, borderWidth: 1, marginTop: SPACE.md },
@@ -293,4 +294,4 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'transparent',
   },
-});
+}));

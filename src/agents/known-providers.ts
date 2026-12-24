@@ -112,6 +112,20 @@ export const KNOWN_PROVIDERS = [
     envKey: "ELEVENLABS_API_KEY",
     category: "media",
   },
+  {
+    id: "deepgram",
+    label: "Deepgram (speech-to-text)",
+    icon: "🎙️",
+    envKey: "DEEPGRAM_API_KEY",
+    category: "media",
+  },
+  {
+    id: "cartesia",
+    label: "Cartesia (voices)",
+    icon: "🗣️",
+    envKey: "CARTESIA_API_KEY",
+    category: "media",
+  },
   // ── Integrations (documents, CRM, search) ──────────────────────────
   { id: "notion", label: "Notion", icon: "📝", envKey: "NOTION_API_KEY", category: "integration" },
   { id: "loops", label: "Loops", icon: "💌", envKey: "LOOPS_API_KEY", category: "integration" },

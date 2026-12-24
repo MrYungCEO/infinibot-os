@@ -81,15 +81,22 @@ export function composeKnowledgeBase(opts: BuildKnowledgeOpts = {}): KnowledgeBa
       : typeof t.breadcrumb === "string"
         ? t.breadcrumb.split(/\s*›\s*/)
         : [t.label ?? t.id];
+    const title = t.label ?? humanizeTargetId(t.id);
+    const crumbs =
+      Array.isArray(t.breadcrumb) || typeof t.breadcrumb === "string"
+        ? crumb
+        : title.split(/\s*›\s*/).filter(Boolean);
     entries.push({
       id: t.id,
       kind: KIND_OF_PREFIX[prefix] ?? "control",
-      title: t.label ?? t.id,
-      summary: t.label ?? t.id,
-      breadcrumb: crumb,
+      title,
+      summary: t.description ?? title,
+      breadcrumb: crumbs,
       route: t.route,
       targets: [t.id],
-      keywords: [t.label ?? "", ...crumb].filter(Boolean),
+      keywords: [title, ...(t.keywords ?? []), ...crumbs].filter(Boolean),
+      pluginId: t.pluginId,
+      requiresPlugin: t.pluginId,
       source: "ui-targets registry",
     });
     ids.add(t.id);
@@ -143,4 +150,15 @@ export function enabledPluginIds(): string[] | null {
   const registry = getActivePluginRegistry();
   if (!registry) return null;
   return registry.plugins.filter((p) => p.enabled && p.status === "loaded").map((p) => p.id);
+}
+
+/** `control:infinitrade/copier/telegram-login` → "Copier › Telegram login" (fallback title). */
+export function humanizeTargetId(id: string): string {
+  const rest = id
+    .replace(/^[a-z-]+:/, "")
+    .split("/")
+    .slice(-2);
+  return rest
+    .map((p) => p.replace(/[-_]+/g, " ").replace(/^\w/, (c) => c.toUpperCase()))
+    .join(" › ");
 }

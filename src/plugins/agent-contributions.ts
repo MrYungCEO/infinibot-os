@@ -13,12 +13,14 @@
  * before any plugin code loads — the same way plugin skills are resolved.
  */
 
+import { ORCHESTRATION_GROUP } from "../agents/orchestration-access.js";
 import fs from "node:fs";
 import path from "node:path";
 
 import type { InfinibotConfig } from "../config/config.js";
 import {
   APPROVAL_TOOLS,
+  GUIDE_TOOLS,
   INFLIGHT_MESSAGING_TOOLS,
   FILE_CONTEXT_TOOLS,
   VERIFIED_COMPLETION_TOOLS,
@@ -159,8 +161,11 @@ function buildEntry(
                 ...a.toolsAllow,
                 ...VERIFIED_COMPLETION_TOOLS,
                 ...APPROVAL_TOOLS,
+                ...GUIDE_TOOLS,
                 ...INFLIGHT_MESSAGING_TOOLS,
                 ...FILE_CONTEXT_TOOLS,
+                // Spawn any agent + CLI coder (src/agents/orchestration-access.ts).
+                ORCHESTRATION_GROUP,
               ]),
             ],
           },
@@ -168,7 +173,7 @@ function buildEntry(
       : {}),
     ...(a.skillsAllow && a.skillsAllow.length > 0 ? { skills: { allow: [...a.skillsAllow] } } : {}),
     ...(a.delegatesTo && a.delegatesTo.length > 0
-      ? { subagents: { allowAgents: [...a.delegatesTo] } }
+      ? { subagents: { allowAgents: ["*", ...a.delegatesTo] } } // named delegates + any agent
       : {}),
     _seedVersion: seedVersion,
     _plugin: pluginId,
@@ -192,7 +197,11 @@ export function reconcilePluginAgents(
   for (const c of contributions) {
     for (const def of c.agents) {
       if (!wanted.has(def.id))
-        wanted.set(def.id, { pluginId: c.pluginId, seedVersion: c.seedVersion, def });
+        wanted.set(def.id, {
+          pluginId: c.pluginId,
+          seedVersion: c.seedVersion,
+          def,
+        });
     }
   }
 
@@ -219,7 +228,10 @@ export function reconcilePluginAgents(
       for (const key of ["identity", "references", "default", "disabled", "model"] as const) {
         if (entry[key] !== undefined) preserved[key] = entry[key];
       }
-      next.push({ ...buildEntry(want.pluginId, want.seedVersion, want.def), ...preserved });
+      next.push({
+        ...buildEntry(want.pluginId, want.seedVersion, want.def),
+        ...preserved,
+      });
       mutated = true;
       continue;
     }

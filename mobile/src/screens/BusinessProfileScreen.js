@@ -7,7 +7,6 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
-  StyleSheet,
   ScrollView,
   TouchableOpacity,
   TextInput,
@@ -19,6 +18,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { COLORS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
 
 export function BusinessProfileScreen({ navigation, gateway, route }) {
   const businessId = route?.params?.businessId;
@@ -332,11 +332,11 @@ export function BusinessProfileScreen({ navigation, gateway, route }) {
               disabled={saving}
             >
               {saving ? (
-                <ActivityIndicator size="small" color="#000" />
+                <ActivityIndicator size="small" color={COLORS.onPrimary} />
               ) : (
                 <>
-                  <Ionicons name="save" size={16} color="#000" />
-                  <Text style={[styles.actionBtnText, { color: '#000' }]}>Save</Text>
+                  <Ionicons name="save" size={16} color={COLORS.onPrimary} />
+                  <Text style={[styles.actionBtnText, { color: COLORS.onPrimary }]}>Save</Text>
                 </>
               )}
             </TouchableOpacity>
@@ -363,14 +363,12 @@ export function BusinessProfileScreen({ navigation, gateway, route }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
   },
   loadingContainer: {
     flex: 1,
-    backgroundColor: COLORS.background,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -462,7 +460,7 @@ const styles = StyleSheet.create({
     textAlignVertical: 'top',
   },
   integrationCard: {
-    backgroundColor: 'rgba(10,10,10,0.9)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.cardBorder,
     padding: 14,
@@ -479,9 +477,9 @@ const styles = StyleSheet.create({
   statusIcon: {
     width: 32,
     height: 32,
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -545,6 +543,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.primary,
   },
-});
+}));
 
 export default BusinessProfileScreen;

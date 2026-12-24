@@ -14,12 +14,14 @@
  *   multiline / rows
  *   required                 renders a marker + sets a11y required
  *   disabled
+ *   size                     'lg' = a 52px box (sign-in forms)
+ *   inputRef / inputTestID   for the TextInput itself (testID is the wrapper's)
  *   ...rest                  forwarded to TextInput (placeholder, keyboardType,
  *                            autoCapitalize, secureTextEntry, returnKeyType…)
  */
 
 import React, { useState } from 'react';
-import { View, Text, TextInput, StyleSheet } from 'react-native';
+import { Platform, View, Text, TextInput, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useUIKit, SPACE, RADIUS, HIT, MONO_FAMILY } from './tokens';
@@ -44,16 +46,20 @@ export function Field({
   style,
   inputStyle,
   testID,
+  size,
+  inputRef,
+  inputTestID,
+  invalid = false, // red edge without a message of its own
   ...rest
 }) {
   const { colors, type } = useUIKit();
   const [focused, setFocused] = useState(false);
 
-  const borderColor = error
+  const borderColor = error || invalid
     ? colors.error
     : focused
-      ? withAlpha(colors.primary, 0.55)
-      : colors.border;
+      ? withAlpha(colors.primary, 0.7)
+      : colors.borderStrong;
 
   return (
     <View style={[styles.wrap, style]} testID={testID}>
@@ -72,8 +78,11 @@ export function Field({
           {
             borderColor,
             backgroundColor: colors.inputBg,
-            minHeight: multiline ? rows * 20 + SPACE.lg : HIT.min,
+            minHeight: multiline ? rows * 20 + SPACE.lg : size === 'lg' ? 52 : HIT.min,
             alignItems: multiline ? 'flex-start' : 'center',
+            // A 44 px button must not make this box taller than its neighbours.
+            ...(size === 'lg' && !multiline ? { paddingVertical: 0 } : null),
+            ...(size === 'lg' && rightIcon ? { paddingRight: SPACE.xs } : null),
           },
           focused && !error && styles.focusRing,
           focused && !error && { shadowColor: colors.primary },
@@ -90,19 +99,22 @@ export function Field({
         ) : null}
 
         <TextInput
+          ref={inputRef}
+          testID={inputTestID}
           value={value}
           onChangeText={onChangeText}
           editable={!disabled}
           multiline={multiline}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
-          placeholderTextColor={colors.textMuted}
+          placeholderTextColor={size === 'lg' ? withAlpha(colors.text, 0.56) : colors.textMuted}
           selectionColor={colors.primary}
           style={[
             styles.input,
             mono ? type.mono : type.body,
             mono ? { fontFamily: MONO_FAMILY } : null,
             { color: colors.text },
+            size === 'lg' && !multiline && { minHeight: 50 }, // the whole box is the tap area
             multiline && { textAlignVertical: 'top', paddingTop: 2 },
             inputStyle,
           ]}
@@ -154,7 +166,8 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 3,
   },
-  input: { flex: 1, padding: 0, margin: 0 },
+  // The box shows focus; the browser's own ring inside it would be a second one.
+  input: { flex: 1, minWidth: 0, padding: 0, margin: 0, ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : null) },
   disabled: { opacity: 0.5 },
   msgRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.xs },
 });

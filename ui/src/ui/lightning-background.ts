@@ -4,8 +4,33 @@
  */
 
 import { rafLoop, type SchedulerHandle } from './perf/visibility-scheduler';
+import { isReducedGpu, onGpuModeChange } from './perf/gpu-mode';
 
-export function initLightningBackground(container: HTMLElement) {
+/**
+ * GPU-mode aware mount: the WebGL lightning only exists in `full` GPU mode.
+ * Switching to low/none tears it down (and releases its context); switching
+ * back re-creates it. Returns an unmount function.
+ */
+export function mountLightningBackground(container: HTMLElement): () => void {
+  let cleanup: (() => void) | undefined;
+  const sync = () => {
+    if (isReducedGpu()) {
+      cleanup?.();
+      cleanup = undefined;
+    } else if (!cleanup) {
+      cleanup = initLightningBackground(container) ?? undefined;
+    }
+  };
+  sync();
+  const off = onGpuModeChange(sync);
+  return () => {
+    off();
+    cleanup?.();
+    cleanup = undefined;
+  };
+}
+
+export function initLightningBackground(container: HTMLElement): (() => void) | undefined {
   try {
     const canvas = document.createElement('canvas');
     canvas.id = 'lightning-background-canvas';
@@ -33,7 +58,8 @@ export function initLightningBackground(container: HTMLElement) {
 
     const gl = canvas.getContext('webgl', { antialias: false, alpha: true });
     if (!gl) {
-      console.error('[LightningBG] WebGL not supported');
+      // No WebGL (or GPU mode `none`): the CSS shell background stays.
+      canvas.remove();
       return;
     }
 

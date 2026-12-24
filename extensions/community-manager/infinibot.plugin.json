@@ -2,11 +2,11 @@
   "manifestVersion": 2,
   "id": "community-manager",
   "name": "Community Manager",
-  "version": "2026.10.22",
+  "version": "2026.11.3",
   "minHostVersion": "2026.6.30",
   "publisher": "infinibot",
   "license": "FSL-1.1-ALv2",
-  "description": "Discord Community Manager: welcome + verification, intake questionnaire with lead scoring and routing to onboarders (InfiniBot / KinglyVault / Gold Desk-Pulse), moderation with an approval gate for bans, mass DMs and @everyone, ticket threads, an automatic Pulse risk disclaimer, scheduled posts, and a /community dashboard with a guided setup wizard.",
+  "description": "Discord Community Manager for any server, fully yours: start from a template (general, support, creator, trading, gaming) and edit every word, next step, rule, auto-reply, AI persona and permission. Run several servers from one install. Setup: a plain-English setup wizard (create the bot, paste the token, invite, auto-map channels and roles), then choose features — welcome greeting, moderation with approvals, support tickets, verify + questions + lead routing, scheduled posts, risk disclaimer and private 1:1 guide threads. Everything starts in test mode; \"Check my setup\" and \"Send a test\" prove each feature before its own Go live switch. Dashboard with health, undo, pause-all and per-feature settings.",
   "engines": {
     "infinibot-plugin-api": "^2.0.0"
   },
@@ -16,6 +16,595 @@
     "properties": {}
   },
   "contributes": {
+    "ui": {
+      "targets": [
+        {
+          "id": "plugin:community-manager/view/overview",
+          "kind": "section",
+          "title": "Community › Overview",
+          "keywords": [
+            "community overview",
+            "community status",
+            "server status",
+            "community manager"
+          ],
+          "route": "/community",
+          "tab": "community",
+          "parent": "page:community",
+          "reveal": [
+            {
+              "kind": "click",
+              "selectors": [
+                "button.cmx-tab[data-view=\"overview\"]"
+              ],
+              "unless": [
+                "button.cmx-tab.on[data-view=\"overview\"]"
+              ],
+              "label": "Overview"
+            }
+          ],
+          "selectors": [
+            "[data-ib-target=\"plugin:community-manager/view/overview\"]",
+            "button.cmx-tab[data-view=\"overview\"]"
+          ],
+          "state": {
+            "rpc": "community-manager.status"
+          }
+        },
+        {
+          "id": "plugin:community-manager/view/features",
+          "kind": "section",
+          "title": "Community › Features",
+          "keywords": [
+            "community features",
+            "turn on moderation",
+            "welcome",
+            "verification",
+            "onboarding feature",
+            "community manager"
+          ],
+          "route": "/community",
+          "tab": "community",
+          "parent": "page:community",
+          "reveal": [
+            {
+              "kind": "click",
+              "selectors": [
+                "button.cmx-tab[data-view=\"features\"]"
+              ],
+              "unless": [
+                "button.cmx-tab.on[data-view=\"features\"]"
+              ],
+              "label": "Features"
+            }
+          ],
+          "selectors": [
+            "[data-ib-target=\"plugin:community-manager/view/features\"]",
+            "button.cmx-tab[data-view=\"features\"]"
+          ]
+        },
+        {
+          "id": "plugin:community-manager/view/leads",
+          "kind": "section",
+          "title": "Community › Leads",
+          "keywords": [
+            "community leads",
+            "hot leads",
+            "community manager"
+          ],
+          "route": "/community",
+          "tab": "community",
+          "parent": "page:community",
+          "reveal": [
+            {
+              "kind": "click",
+              "selectors": [
+                "button.cmx-tab[data-view=\"leads\"]"
+              ],
+              "unless": [
+                "button.cmx-tab.on[data-view=\"leads\"]"
+              ],
+              "label": "Leads"
+            }
+          ],
+          "selectors": [
+            "[data-ib-target=\"plugin:community-manager/view/leads\"]",
+            "button.cmx-tab[data-view=\"leads\"]"
+          ],
+          "state": {
+            "rpc": "community-manager.leads.list"
+          }
+        },
+        {
+          "id": "plugin:community-manager/view/moderation",
+          "kind": "section",
+          "title": "Community › Moderation",
+          "keywords": [
+            "moderation queue",
+            "mod queue",
+            "spam",
+            "community manager"
+          ],
+          "route": "/community",
+          "tab": "community",
+          "parent": "page:community",
+          "reveal": [
+            {
+              "kind": "click",
+              "selectors": [
+                "button.cmx-tab[data-view=\"moderation\"]"
+              ],
+              "unless": [
+                "button.cmx-tab.on[data-view=\"moderation\"]"
+              ],
+              "label": "Moderation"
+            }
+          ],
+          "selectors": [
+            "[data-ib-target=\"plugin:community-manager/view/moderation\"]",
+            "button.cmx-tab[data-view=\"moderation\"]"
+          ],
+          "state": {
+            "rpc": "community-manager.mod.queue"
+          }
+        },
+        {
+          "id": "plugin:community-manager/view/tickets",
+          "kind": "section",
+          "title": "Community › Tickets",
+          "keywords": [
+            "support tickets",
+            "tickets",
+            "community manager"
+          ],
+          "route": "/community",
+          "tab": "community",
+          "parent": "page:community",
+          "reveal": [
+            {
+              "kind": "click",
+              "selectors": [
+                "button.cmx-tab[data-view=\"tickets\"]"
+              ],
+              "unless": [
+                "button.cmx-tab.on[data-view=\"tickets\"]"
+              ],
+              "label": "Tickets"
+            }
+          ],
+          "selectors": [
+            "[data-ib-target=\"plugin:community-manager/view/tickets\"]",
+            "button.cmx-tab[data-view=\"tickets\"]"
+          ],
+          "state": {
+            "rpc": "community-manager.tickets.list"
+          }
+        },
+        {
+          "id": "plugin:community-manager/view/campaigns",
+          "kind": "section",
+          "title": "Community › Scheduled posts",
+          "keywords": [
+            "scheduled posts",
+            "campaigns",
+            "announcements",
+            "community manager"
+          ],
+          "route": "/community",
+          "tab": "community",
+          "parent": "page:community",
+          "reveal": [
+            {
+              "kind": "click",
+              "selectors": [
+                "button.cmx-tab[data-view=\"campaigns\"]"
+              ],
+              "unless": [
+                "button.cmx-tab.on[data-view=\"campaigns\"]"
+              ],
+              "label": "Scheduled posts"
+            }
+          ],
+          "selectors": [
+            "[data-ib-target=\"plugin:community-manager/view/campaigns\"]",
+            "button.cmx-tab[data-view=\"campaigns\"]"
+          ],
+          "state": {
+            "rpc": "community-manager.campaigns.list"
+          }
+        },
+        {
+          "id": "plugin:community-manager/view/guides",
+          "kind": "section",
+          "title": "Community › 1:1 Guides",
+          "keywords": [
+            "1:1 guides",
+            "dm guides",
+            "guide sessions",
+            "community manager"
+          ],
+          "route": "/community",
+          "tab": "community",
+          "parent": "page:community",
+          "reveal": [
+            {
+              "kind": "click",
+              "selectors": [
+                "button.cmx-tab[data-view=\"guides\"]"
+              ],
+              "unless": [
+                "button.cmx-tab.on[data-view=\"guides\"]"
+              ],
+              "label": "1:1 Guides"
+            }
+          ],
+          "selectors": [
+            "[data-ib-target=\"plugin:community-manager/view/guides\"]",
+            "button.cmx-tab[data-view=\"guides\"]"
+          ]
+        },
+        {
+          "id": "plugin:community-manager/view/analytics",
+          "kind": "section",
+          "title": "Community › Analytics",
+          "keywords": [
+            "community analytics",
+            "growth stats",
+            "community manager"
+          ],
+          "route": "/community",
+          "tab": "community",
+          "parent": "page:community",
+          "reveal": [
+            {
+              "kind": "click",
+              "selectors": [
+                "button.cmx-tab[data-view=\"analytics\"]"
+              ],
+              "unless": [
+                "button.cmx-tab.on[data-view=\"analytics\"]"
+              ],
+              "label": "Analytics"
+            }
+          ],
+          "selectors": [
+            "[data-ib-target=\"plugin:community-manager/view/analytics\"]",
+            "button.cmx-tab[data-view=\"analytics\"]"
+          ],
+          "state": {
+            "rpc": "community-manager.analytics.summary"
+          }
+        },
+        {
+          "id": "plugin:community-manager/view/customize",
+          "kind": "section",
+          "title": "Community › Customize",
+          "keywords": [
+            "customize community",
+            "bot messages",
+            "routing",
+            "tone",
+            "community manager"
+          ],
+          "route": "/community",
+          "tab": "community",
+          "parent": "page:community",
+          "reveal": [
+            {
+              "kind": "click",
+              "selectors": [
+                "button.cmx-tab[data-view=\"customize\"]"
+              ],
+              "unless": [
+                "button.cmx-tab.on[data-view=\"customize\"]"
+              ],
+              "label": "Customize"
+            }
+          ],
+          "selectors": [
+            "[data-ib-target=\"plugin:community-manager/view/customize\"]",
+            "button.cmx-tab[data-view=\"customize\"]"
+          ]
+        },
+        {
+          "id": "plugin:community-manager/view/bot",
+          "kind": "section",
+          "title": "Community › Discord bot",
+          "keywords": [
+            "discord bot",
+            "bot token",
+            "bot settings",
+            "connect discord server",
+            "community manager"
+          ],
+          "route": "/community",
+          "tab": "community",
+          "parent": "page:community",
+          "reveal": [
+            {
+              "kind": "click",
+              "selectors": [
+                "button.cmx-tab[data-view=\"bot\"]"
+              ],
+              "unless": [
+                "button.cmx-tab.on[data-view=\"bot\"]"
+              ],
+              "label": "Discord bot"
+            }
+          ],
+          "selectors": [
+            "[data-ib-target=\"plugin:community-manager/view/bot\"]",
+            "button.cmx-tab[data-view=\"bot\"]"
+          ]
+        },
+        {
+          "id": "plugin:community-manager/view/setup",
+          "kind": "section",
+          "title": "Community › Setup",
+          "keywords": [
+            "community setup",
+            "setup wizard",
+            "connect server",
+            "map channels",
+            "community manager"
+          ],
+          "route": "/community",
+          "tab": "community",
+          "parent": "page:community",
+          "reveal": [
+            {
+              "kind": "click",
+              "selectors": [
+                "button.cmx-tab[data-view=\"setup\"]"
+              ],
+              "unless": [
+                "button.cmx-tab.on[data-view=\"setup\"]"
+              ],
+              "label": "Setup"
+            }
+          ],
+          "selectors": [
+            "[data-ib-target=\"plugin:community-manager/view/setup\"]",
+            "button.cmx-tab[data-view=\"setup\"]"
+          ],
+          "state": {
+            "rpc": "community-manager.setup.state"
+          }
+        }
+      ],
+      "actions": [
+        {
+          "id": "community-manager.pause",
+          "title": "Pause or resume the community bot (everything)",
+          "keywords": [
+            "pause community",
+            "resume community",
+            "stop the bot",
+            "pause everything"
+          ],
+          "rpc": "community-manager.control.pause",
+          "params": {
+            "type": "object",
+            "any": true,
+            "description": "{ paused: boolean }"
+          },
+          "target": "plugin:community-manager/view/overview",
+          "covers": [
+            "page:community"
+          ],
+          "risk": "confirm"
+        },
+        {
+          "id": "community-manager.features",
+          "title": "Turn community features on/off (welcome, verification, moderation, tickets, guides…)",
+          "keywords": [
+            "community feature",
+            "turn on moderation",
+            "enable tickets",
+            "welcome message",
+            "verification"
+          ],
+          "rpc": "community-manager.features.save",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "plugin:community-manager/view/features",
+          "risk": "safe"
+        },
+        {
+          "id": "community-manager.features.golive",
+          "title": "Take community features live on Discord",
+          "keywords": [
+            "go live",
+            "features live"
+          ],
+          "rpc": "community-manager.features.goLive",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "plugin:community-manager/view/features",
+          "risk": "approval"
+        },
+        {
+          "id": "community-manager.customize",
+          "title": "Customize the community bot (messages, tone, routing)",
+          "keywords": [
+            "customize",
+            "bot messages",
+            "tone",
+            "routing"
+          ],
+          "rpc": "community-manager.customize.save",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "plugin:community-manager/view/customize",
+          "risk": "safe"
+        },
+        {
+          "id": "community-manager.community.create",
+          "title": "Add another community (Discord server)",
+          "keywords": [
+            "new community",
+            "second server",
+            "add server"
+          ],
+          "rpc": "community-manager.communities.create",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "plugin:community-manager/view/setup",
+          "covers": [
+            "plugin:community-manager/section/settings",
+            "plugin:community-manager/settings/{section}"
+          ],
+          "risk": "confirm"
+        },
+        {
+          "id": "community-manager.community.select",
+          "title": "Switch which community is shown",
+          "keywords": [
+            "switch community",
+            "other server"
+          ],
+          "rpc": "community-manager.communities.select",
+          "params": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          },
+          "entities": {
+            "id": {
+              "rpc": "community-manager.communities.list",
+              "list": "communities",
+              "id": "id",
+              "label": [
+                "name",
+                "guildName",
+                "id"
+              ],
+              "noun": "community"
+            }
+          },
+          "target": "plugin:community-manager/view/overview",
+          "risk": "safe"
+        },
+        {
+          "id": "community-manager.discord.enable",
+          "title": "Turn on InfiniBot's Discord connection for the Community Manager",
+          "keywords": [
+            "enable discord",
+            "discord connection off"
+          ],
+          "rpc": "community-manager.setup.enableDiscord",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "plugin:community-manager/view/bot",
+          "covers": [
+            "plugin:community-manager/view/setup"
+          ],
+          "risk": "confirm"
+        },
+        {
+          "id": "community-manager.campaign.create",
+          "title": "Schedule a community post / campaign",
+          "keywords": [
+            "schedule post",
+            "announcement",
+            "campaign"
+          ],
+          "rpc": "community-manager.campaigns.create",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "plugin:community-manager/view/campaigns",
+          "risk": "approval"
+        },
+        {
+          "id": "community-manager.guide.config",
+          "title": "Configure 1:1 Guides",
+          "keywords": [
+            "1:1 guides",
+            "dm guide config"
+          ],
+          "rpc": "community-manager.guide.saveConfig",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "plugin:community-manager/view/guides",
+          "risk": "safe"
+        },
+        {
+          "id": "community-manager.lead.update",
+          "title": "Update a lead (status, owner, note)",
+          "rpc": "community-manager.leads.update",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "plugin:community-manager/view/leads",
+          "risk": "safe"
+        },
+        {
+          "id": "community-manager.ticket.update",
+          "title": "Update a ticket (status, reply)",
+          "rpc": "community-manager.tickets.update",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "plugin:community-manager/view/tickets",
+          "risk": "safe"
+        },
+        {
+          "id": "community-manager.template.apply",
+          "title": "Apply a community template",
+          "keywords": [
+            "community template",
+            "preset"
+          ],
+          "rpc": "community-manager.templates.apply",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "plugin:community-manager/view/setup",
+          "risk": "confirm"
+        },
+        {
+          "id": "community-manager.undo",
+          "title": "Undo a recent community bot action",
+          "keywords": [
+            "undo",
+            "revert bot action"
+          ],
+          "rpc": "community-manager.actions.undo",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "plugin:community-manager/view/moderation",
+          "covers": [
+            "plugin:community-manager/view/analytics"
+          ],
+          "risk": "confirm"
+        }
+      ]
+    },
     "nav": [
       {
         "tab": "community",
@@ -146,6 +735,114 @@
       {
         "method": "community-manager.analytics.summary",
         "scope": "read"
+      },
+      {
+        "method": "community-manager.guide.config",
+        "scope": "read"
+      },
+      {
+        "method": "community-manager.guide.saveConfig",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.guide.sessions",
+        "scope": "read"
+      },
+      {
+        "method": "community-manager.guide.signal",
+        "scope": "write"
+      },
+      {
+        "method": "community-manager.guide.close",
+        "scope": "write"
+      },
+      {
+        "method": "community-manager.guide.optOut",
+        "scope": "write"
+      },
+      {
+        "method": "community-manager.setup.check",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.setup.suggestMapping",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.setup.createChannel",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.setup.createRole",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.setup.inviteUrl",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.setup.enableDiscord",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.features.save",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.features.test",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.features.goLive",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.actions.recent",
+        "scope": "read"
+      },
+      {
+        "method": "community-manager.actions.undo",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.communities.list",
+        "scope": "read"
+      },
+      {
+        "method": "community-manager.communities.create",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.communities.select",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.communities.rename",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.communities.delete",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.templates.list",
+        "scope": "read"
+      },
+      {
+        "method": "community-manager.templates.apply",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.customize.get",
+        "scope": "read"
+      },
+      {
+        "method": "community-manager.customize.save",
+        "scope": "admin"
+      },
+      {
+        "method": "community-manager.customize.previewRouting",
+        "scope": "read"
       }
     ],
     "tools": [
@@ -178,18 +875,29 @@
       "theme": "boardroom",
       "size": "M",
       "placement": "south"
-    }
+    },
+    "learn": "learn.json",
+    "settings": [
+      {
+        "id": "overview",
+        "label": "Community Manager",
+        "description": "What's on, what's live, health and the pause switch. Full settings live on the Community page.",
+        "builtin": "community-manager-overview",
+        "order": 10
+      }
+    ]
   },
   "permissions": {
     "network": [
-      "discord.com (REST via the Discord channel's bot account)"
+      "discord.com (Discord REST with your own bot token: read your server's channels and roles, post, manage roles, threads and moderation for the features you turn on)"
     ],
     "fs": [
       "<stateDir>/plugin-data/community-manager"
     ],
     "exec": false,
     "secrets": [
-      "channels.discord.accounts.<id>.token (core config, written by the wizard)"
+      "channels.discord.accounts.<id>.token — your bot token, stored in InfiniBot's channel config (redacted everywhere, never shown again)",
+      "Config it writes: channels.discord.accounts.<id> (token + Server Members intent); bindings[] (routes your server to the community agent); plugins.entries.discord.enabled (only when you click Turn on Discord; restarts InfiniBot once)"
     ],
     "channels": [
       "discord",
@@ -207,18 +915,20 @@
     "monogram": "CM"
   },
   "listing": {
-    "tagline": "Run your Discord community on autopilot: verify, qualify and route every new member to the right offer.",
-    "description": "**Community Manager** runs a Discord server day to day.\n\n- **Welcome + verification** with anti-raid checks\n- **Intake questionnaire** that scores every member and routes hot leads to an onboarder in a private thread\n- **Moderation** that deletes scams and banned financial claims in seconds; bans, kicks, long timeouts, mass DMs and @everyone always wait for your approval\n- **Tickets** as private support threads\n- **Pulse compliance**: the risk disclaimer is attached in trading channels automatically\n- **Dashboard** with live activity, lead queue, mod queue, tickets, analytics and a pause switch\n\nSet everything up in the UI \u2014 no config files.",
+    "tagline": "Run your Discord server on autopilot: greet, moderate, answer tickets and guide members, with a test before anything goes live.",
+    "description": "**Community Manager** runs a Discord server day to day, for any community.\n\n- **Guided setup in plain English**: create the bot (step by step, with direct Developer Portal links), paste the token, invite it with exactly the permissions you need, and let it auto-detect your channels and roles (or create the missing ones)\n- **Choose your features**: welcome greeting, moderation (scam links, banned claims; bans and kicks wait for your OK), support tickets, verify + questions + lead routing, scheduled posts, a risk disclaimer for trading channels, and private 1:1 guide threads\n- **Test mode first**: everything starts by only logging what it would do. **Check my setup** gives a green/red checklist with a fix for every red item; **Send a test** posts a real sample only where staff look; then flip each feature's own **Go live** switch\n- **Dashboard**: what's on, health, live activity, recent actions with **undo**, a **pause-all** switch, leads, mod queue, tickets and analytics\n\nNo config files and nothing tied to one server: your channels, roles and copy are your own saved settings.",
     "category": "apps",
     "tags": [
       "discord",
       "community",
       "moderation",
-      "leads",
-      "onboarding"
+      "onboarding",
+      "tickets"
     ],
     "publisher": {
       "name": "InfiniBot"
-    }
+    },
+    "icon": "assets/icon.svg",
+    "cover": "assets/cover.svg"
   }
 }

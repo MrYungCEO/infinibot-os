@@ -5,7 +5,10 @@
  *   parseDeepLink(url)            -> { path, segments, query, params } | null
  *   resolveDeepLink(url, {plugins}) -> a screen-registry entry
  *        ({ tab | screen | businessScreen | webPath, params?, title }) or a
- *        special { connect } / { unknown } — navigateToScreen() performs it.
+ *        special { connect } / { unknown }
+ *   resolveDestination(url, {plugins}) -> where the app actually goes: the entry
+ *        when it is one of the 13 core pages, else { webPath } for the in-app
+ *        browser (navigation/web-routes.js). App.js routes with this one.
  *
  * Accepted inputs (all normalised to one path grammar):
  *   infinibot://plugin/infinitrade/signals?signal=1
@@ -14,6 +17,7 @@
  *   /solatrix/alerts , /infinitrade?section=signals             (relative web path)
  */
 import { resolvePluginPage, pluginPageForWebPath } from '../plugins/plugin-nav';
+import { coreOrWeb } from './web-routes';
 
 export const SCHEME = 'infinibot';
 
@@ -88,12 +92,16 @@ const SIMPLE_SCREENS = {
   sessions: 'ActivityScreen',
   activity: 'ActivityScreen',
   memory: 'MemoryScreen',
+  schedule: 'ScheduleScreen',
+  builder: 'WorkspaceScreen',
   workflows: 'WorkflowsScreen',
   inbox: 'InboxScreen',
   email: 'InboxScreen',
   comms: 'CommsScreen',
   channels: 'CommsScreen',
   vault: 'VaultScreen',
+  files: 'FilesScreen',
+  'secure-files': 'SecureFilesScreen',
   workspace: 'WorkspaceScreen',
   reviews: 'OversightScreen',
 };
@@ -132,14 +140,41 @@ function nativeForWebPath(segments, params) {
     return { screen, title, ...(Object.keys(merged).length ? { params: merged } : {}) };
   };
   switch (head) {
+    // Web /chat?input=<id> (request_secret / ask_user links) → the native chat + its modal.
+    case 'chat': {
+      const p = {};
+      const sk = p1 || params.session || params.sessionKey;
+      if (sk) p.sessionKey = sk;
+      if (typeof params.input === 'string' && params.input) p.input = params.input;
+      return { tab: 'Chat', ...(Object.keys(p).length ? { params: p } : {}), sessionKey: p.sessionKey || null, title: 'Chat' };
+    }
+    case 'webchat': return p1 ? null : { tab: 'Chat', sessionKey: null, title: 'Chat' };
+    // The other core pages. A sub-path the native page does not know stays on the web.
+    case 'agents': return p1 ? null : withParams('AgentsScreen', 'Agents');
+    case 'memory': return p1 ? null : withParams('MemoryScreen', 'Memory');
+    case 'files': return p1 ? null : withParams('FilesScreen', 'Files');
+    case 'terminals': return p1 ? null : withParams('TerminalsScreen', 'Terminals');
+    case 'schedule': return p1 ? null : withParams('ScheduleScreen', 'Schedule', params.schedule ? { view: 'recurring' } : {});
+    case 'voice': return p1 ? null : withParams('InfiniCallScreen', 'Voice');
+    case 'projects': case 'kanban': case 'tasks': {
+      // Item links: ?task= / ?project= (ui/src/ui/deep-link-query.ts). A project
+      // slug or one of its sub-tabs (spec, notes, files) is a web page.
+      if (p1 || params.tab || params.section) return null;
+      const taskId = params.task || params.taskId;
+      const projectId = params.project || params.projectId;
+      const p = { ...(taskId ? { taskId } : {}), ...(projectId ? { projectId } : {}) };
+      return { tab: 'Board', ...(Object.keys(p).length ? { params: p } : {}), title: 'Tasks' };
+    }
     case 'learn': return withParams('LearnScreen', 'Learn', p1 ? { trackId: p1 } : {});
+    case 'courses': return withParams('CoursesScreen', 'Courses', p1 ? { slug: p1, ...(p2 ? { lessonId: p2 } : {}) } : {});
+    case 'resources': return withParams('ResourcesScreen', 'Resources', {});
     case 'inbox': case 'email': case 'emails': return withParams('InboxScreen', 'Inbox', p1 ? { view: p1 } : {});
     case 'reply-inbox': return withParams('InboxScreen', 'Inbox', { view: 'replies' });
     // Web /comms (and /messages) is the Channels page's Inbox sub-tab; /channels its connection cards.
     case 'comms': case 'messages': return withParams('CommsScreen', 'Channels', { view: 'inbox', ...(p1 ? { channel: p1 } : {}) });
     case 'channels': return withParams('CommsScreen', 'Channels', p1 ? { channel: p1 } : {});
     case 'notes': case 'documents': return withParams('DocumentsScreen', 'Documents', p1 ? { docId: p1 } : {});
-    case 'vault': return withParams('VaultScreen', 'Vault', p1 ? { section: p1 } : {});
+    case 'vault': return withParams('VaultScreen', 'Member Hub', p1 ? { section: p1 } : {});
     case 'autonomy': {
       const v = String(params.view || '').toLowerCase();
       if (v === 'goals' || v === 'phases' || v === 'scheduled') return withParams('GoalsPhasesScreen', 'Goals & Phases', {});
@@ -172,12 +207,19 @@ export function resolveDeepLink(raw, { plugins = null } = {}) {
 
   if (h === 'chat' || (h === 'activity' && a === 'session')) {
     const sk = h === 'chat' ? a : b;
-    return { tab: 'Chat', params: sk ? { sessionKey: sk } : undefined, sessionKey: sk || null, title: 'Chat' };
+    // ?input=<id>: an agent's secret / question request (request_secret links).
+    const input = h === 'chat' && typeof params.input === 'string' && params.input ? params.input : null;
+    const p = { ...(sk ? { sessionKey: sk } : {}), ...(input ? { input } : {}) };
+    return { tab: 'Chat', params: Object.keys(p).length ? p : undefined, sessionKey: sk || null, title: 'Chat' };
   }
   if (h === 'board') {
     const taskId = a === 'task' ? b : a;
-    return { tab: 'Board', params: taskId ? { taskId } : undefined, title: 'Board' };
+    return { tab: 'Board', params: taskId ? { taskId } : undefined, title: 'Tasks' };
   }
+  if (h === 'tasks' && !a) return { tab: 'Board', title: 'Tasks' };
+  // Short hosts for the two core pages that live in plugins.
+  if (h === 'infinitrade') return resolvePluginLink(plugins, 'infinitrade', a, query, b ? [b, ...rest] : []);
+  if (h === 'content' && !a) return { screen: 'ContentPagesScreen', title: 'Content' };
   if (h in TABS && !a) return { tab: TABS[h], title: TABS[h] };
 
   // Knowledge graph (native): infinibot://knowledge/graph[?focus=<nodeId>],
@@ -197,11 +239,9 @@ export function resolveDeepLink(raw, { plugins = null } = {}) {
     return { screen: 'ReportsScreen', params: { reportId: a }, title: 'Reports' };
   }
 
-  // Voice = the InfiniBot call page (local voice by default). The Robovoice
-  // console stays reachable as the cloud option: infinibot://robovoice, or the
-  // call page's Voice engine › Cloud.
-  if (h === 'voice' || h === 'call') return { screen: 'InfiniCallScreen', title: 'InfiniBot', ...(query ? { params: Object.fromEntries(new URLSearchParams(query)) } : {}) };
-  if (h === 'robovoice') return webEntry(withQuery('/voice', query), 'Robovoice', { embed: true });
+  // Voice = the InfiniBot call page. Old infinibot://robovoice links (the
+  // removed Robovoice console) land there too.
+  if (h === 'voice' || h === 'call' || h === 'robovoice') return { screen: 'InfiniCallScreen', title: 'InfiniBot', ...(query ? { params: Object.fromEntries(new URLSearchParams(query)) } : {}) };
   if (h === 'ideas' || h === 'idea') return { tab: 'Knowledge', params: { screen: 'Ideas' }, title: 'Ideas' };
   if (h === 'documents' || h === 'notes') {
     const p = { ...params, ...(a ? { docId: a } : {}) };
@@ -230,6 +270,12 @@ export function resolveDeepLink(raw, { plugins = null } = {}) {
     // Native Learn; a track id opens that track, a walkthrough id its steps.
     const p = { ...params, ...(a ? { trackId: a } : {}), ...(b ? { walkthrough: b } : {}) };
     return { screen: 'LearnScreen', title: 'Learn', ...(Object.keys(p).length ? { params: p } : {}) };
+  }
+  if (h === 'courses') {
+    return { screen: 'CoursesScreen', title: 'Courses', ...(a ? { params: { slug: a, ...(b ? { lessonId: b } : {}) } } : {}) };
+  }
+  if (h === 'resources') {
+    return { screen: 'ResourcesScreen', title: 'Resources' };
   }
   if (h === 'plugins') {
     return { screen: 'PluginsScreen', params: a ? { pluginId: a } : undefined, title: 'Plugins' };
@@ -289,7 +335,7 @@ export function meshEntry(a, b, params = {}) {
   return { screen: 'NeuralMeshScreen', params: Object.keys(p).length ? p : undefined, title: 'Agent Mesh' };
 }
 
-/** Knowledge-tab › KnowledgeGraph entry, optionally focused on a node / project family. */
+/** Native knowledge graph entry, optionally focused on a node / project family. */
 export function graphEntry(nodeId, params = {}) {
   const p = {};
   if (nodeId) p.focus = nodeId;
@@ -297,7 +343,21 @@ export function graphEntry(nodeId, params = {}) {
   if (params.project && params.hops) p.hops = params.hops;
   if (params.project && params.projectName) p.projectName = params.projectName;
   if (params.family === '1' || params.family === 'true') p.family = true;
-  return { tab: 'Knowledge', params: { screen: 'KnowledgeGraph', ...(Object.keys(p).length ? { params: p } : {}) }, title: 'Knowledge Graph' };
+  return { screen: 'KnowledgeGraphScreen', ...(Object.keys(p).length ? { params: p } : {}), title: 'Knowledge Graph' };
+}
+
+/**
+ * Where a link really opens. A web link to a page that is not core keeps its
+ * exact path and query, so nothing is lost in the in-app browser.
+ */
+export function resolveDestination(raw, opts) {
+  const e = resolveDeepLink(raw, opts);
+  const norm = normalizeDeepLink(raw);
+  const lostPlugin = e.screen === 'PluginsScreen' && e.params?.reason;
+  if (norm && /^web\//.test(norm) && !e.webPath && !e.pending && !e.unknown && !lostPlugin) {
+    return coreOrWeb({ ...e, originPath: norm.slice(3) });
+  }
+  return coreOrWeb(e);
 }
 
 function resolvePluginLink(plugins, pluginId, page, query, rest) {

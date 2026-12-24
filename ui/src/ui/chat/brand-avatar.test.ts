@@ -41,24 +41,31 @@ describe("brand logo avatar", () => {
     expect(resolveBrandLogoUrl()).toBe("https://acme.test/logo.png");
     cache({ appName: "Acme", logoUrl: "https://acme.test/logo.png", logoDataUrl: "data:image/png;base64,AA" });
     expect(resolveBrandLogoUrl()).toBe("data:image/png;base64,AA");
-    // custom logos are shown whole (no emblem crop)
-    expect(renderBrandAvatar("x", "Acme").values).toEqual(["x", "", "data:image/png;base64,AA", "Acme"]);
+    // white-label logos carry through as an <img>, shown whole
+    const custom = renderBrandAvatar("x", "Acme");
+    expect(custom.strings.join("")).toContain("<img");
+    expect(custom.values).toEqual(["x", "data:image/png;base64,AA", "Acme"]);
   });
 
   it("uses live branding when passed", () => {
     expect(resolveBrandLogoUrl({ appName: "X", logoUrl: "/l.png" })).toBe("/l.png");
   });
 
-  it("renders an img with the logo and alt text", () => {
+  it("stock branding renders the animated Infini face with the label", () => {
     const tpl = renderBrandAvatar("wc-avatar", "Main");
-    expect(tpl.strings.join("")).toContain("<img");
-    expect(tpl.values).toEqual(["wc-avatar", " chat-logo-avatar--mark", "/infinibot-logo.png", "Main"]);
+    expect(tpl.strings.join("")).toContain("<infini-face");
+    expect(tpl.values).toEqual(["wc-avatar", "idle", "Main", false]);
   });
 
-  it("renderAvatar: assistant → logo, user/tool unchanged", () => {
+  it("passes the face state through (thinking while a reply streams)", () => {
+    const tpl = renderBrandAvatar("wc-avatar", "Main", { state: "thinking", live: true });
+    expect(tpl.values).toEqual(["wc-avatar", "thinking", "Main", true]);
+  });
+
+  it("renderAvatar: assistant → Infini face, user/tool unchanged", () => {
     const a = renderAvatar("assistant", { name: "Jarvis", avatar: "J" });
-    expect(a.strings.join("")).toContain("<img");
-    expect(a.values).toEqual(["chat-avatar assistant", " chat-logo-avatar--mark", "/infinibot-logo.png", "Jarvis"]);
+    expect(a.strings.join("")).toContain("<infini-face");
+    expect(a.values).toEqual(["chat-avatar assistant", "idle", "Jarvis", false]);
     const u = renderAvatar("user");
     expect(u.strings.join("")).toContain("<div");
     expect(u.values).toEqual(["user", "U"]);

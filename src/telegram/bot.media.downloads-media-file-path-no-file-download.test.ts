@@ -243,15 +243,18 @@ describe("telegram inbound media", () => {
     ) => Promise<void>;
     expect(handler).toBeDefined();
 
-    await handler({
-      message: {
-        message_id: 3,
-        chat: { id: 1234, type: "private" },
-        photo: [{ file_id: "fid" }],
-      },
-      me: { username: "infinibot_bot" },
-      getFile: async () => ({}),
-    });
+    // The handler logs AND rethrows so the lane guard replies to the chat.
+    await expect(
+      handler({
+        message: {
+          message_id: 3,
+          chat: { id: 1234, type: "private" },
+          photo: [{ file_id: "fid" }],
+        },
+        me: { username: "infinibot_bot" },
+        getFile: async () => ({}),
+      }),
+    ).rejects.toThrow(/file_path/);
 
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(replySpy).not.toHaveBeenCalled();

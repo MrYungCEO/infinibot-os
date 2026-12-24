@@ -26,25 +26,15 @@ export function withAlpha(color, alpha) {
   return color;
 }
 
-// Build the canonical "glass gradient" stack for a given tint colour. Used
-// by GlassCard / GlassSurface / SleekHeader so every glass slab looks the
-// same: a soft theme-tinted top, a near-transparent middle, and a dimmed
-// black floor that lets the AmbientBackground bleed through.
-export function glassGradient(tintHex, { top = 0.10, mid = 0.02, floor = 0.35 } = {}) {
-  return [
-    withAlpha(tintHex, top),
-    withAlpha(tintHex, mid),
-    `rgba(0,0,0,${floor})`,
-  ];
+// A pane's light from above, with at most a breath of colour. The fill itself
+// comes from the glass tokens; a colour or black floor here would turn it muddy.
+export function glassGradient(tintHex, { top = 0.1 } = {}) {
+  return [withAlpha(tintHex, Math.min(top, 0.1)), withAlpha(tintHex, 0.02), withAlpha(tintHex, 0)];
 }
 
-// Horizontal header gradient — primary → primary-dim → black floor.
-export function headerGradient(tintHex, { start = 0.22, mid = 0.06, floor = 0.4 } = {}) {
-  return [
-    withAlpha(tintHex, start),
-    withAlpha(tintHex, mid),
-    `rgba(0,0,0,${floor})`,
-  ];
+/** Bars across the top of a page. */
+export function headerGradient() {
+  return ['rgba(255,255,255,0.07)', 'rgba(255,255,255,0.04)', 'rgba(255,255,255,0.025)'];
 }
 
 // Inner-top highlight gradient (the "lift" effect).

@@ -49,6 +49,11 @@ export type UiTarget = {
   route?: string;
   label?: string;
   breadcrumb?: string[] | string;
+  /** What the place is for (registry `description`). */
+  description?: string;
+  keywords?: string[];
+  kind?: string;
+  pluginId?: string;
 };
 
 export type UiTargetRegistry = {
@@ -84,7 +89,15 @@ function normalize(raw: unknown): UiTarget[] {
     out.push({
       id,
       route: typeof r.route === "string" ? r.route : undefined,
-      label: typeof r.label === "string" ? r.label : undefined,
+      // The registry (src/ui-targets) names it `title`; older exports `label`.
+      label:
+        typeof r.label === "string" ? r.label : typeof r.title === "string" ? r.title : undefined,
+      description: typeof r.description === "string" ? r.description : undefined,
+      keywords: Array.isArray(r.keywords)
+        ? (r.keywords as unknown[]).filter((k): k is string => typeof k === "string")
+        : undefined,
+      kind: typeof r.kind === "string" ? r.kind : undefined,
+      pluginId: typeof r.pluginId === "string" ? r.pluginId : undefined,
       breadcrumb:
         Array.isArray(r.breadcrumb) || typeof r.breadcrumb === "string"
           ? (r.breadcrumb as string[] | string)

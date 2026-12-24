@@ -9,23 +9,16 @@
 
 import type { ChannelPurpose, Settings } from "./contract.js";
 
-/** Default link-button targets (the #start-here pin). `Settings.offerLinks` overrides them. */
-export const DEFAULT_GREETING_LINKS = {
-  infinibot: "https://infinibotos.com",
-  kinglyvault: "https://kinglyvault.com",
-} as const;
+/** Embed accent colour (neutral gold). */
+export const GREETING_COLOR = 0xd4af37;
 
 /** Above this many greetings in 60 s, joins are batched into one combined post (raid-safe). */
 export const GREETING_BATCH_PER_MINUTE = 5;
 /** The combined post mentions at most this many members; the rest are counted. */
 export const GREETING_BATCH_MAX_MENTIONS = 20;
 
-/** The old built-in DM. It told members to press Verify, which only exists in full Live. */
-export const LEGACY_DEFAULT_WELCOME_DM =
-  "Welcome to Young CEO Society, {name}! Head to #start-here and press **Verify** to unlock the server. " +
-  "It takes 30 seconds and tells us how we can help you build.\n\n{offers}";
-
-type GreetSettings = Pick<Settings, "channelMap" | "offerLinks" | "guildName">;
+type GreetSettings = Pick<Settings, "channelMap" | "guildName"> &
+  Partial<Pick<Settings, "greetingIntro" | "greetingLinks">>;
 
 const FALLBACK_NAMES: Partial<Record<ChannelPurpose, string>> = {
   "start-here": "#start-here",
@@ -44,31 +37,17 @@ function ch(s: GreetSettings, purpose: ChannelPurpose, fallback?: ChannelPurpose
 export function greetingSteps(s: GreetSettings): string {
   const lives = s.channelMap.lives ? ` Lives happen in ${ch(s, "lives")}.` : "";
   return [
-    `① Read ${ch(s, "start-here")}: **InfiniBot** = your AI operating system, **KinglyVault** = learn + plugins`,
+    `① Read ${ch(s, "start-here")}: ${s.greetingIntro?.trim() || "read the rules"}`,
     `② Say hi in ${ch(s, "introductions")}`,
     `③ Questions? ${ch(s, "support")} / ${ch(s, "faq", "help")}.${lives}`,
   ].join("\n");
 }
 
-export function greetingLinks(s: Pick<Settings, "offerLinks">): { infinibot: string; kinglyvault: string } {
-  return {
-    infinibot: s.offerLinks?.infinibot ?? DEFAULT_GREETING_LINKS.infinibot,
-    kinglyvault: s.offerLinks?.kinglyvault ?? DEFAULT_GREETING_LINKS.kinglyvault,
-  };
-}
-
-/** Link buttons (style 5) — no custom_id, nothing for the engine to handle. */
-export function greetingButtons(s: Pick<Settings, "offerLinks">): unknown[] {
-  const l = greetingLinks(s);
-  return [
-    {
-      type: 1,
-      components: [
-        { type: 2, style: 5, label: "InfiniBot", url: l.infinibot },
-        { type: 2, style: 5, label: "KinglyVault", url: l.kinglyvault },
-      ],
-    },
-  ];
+/** Link buttons (style 5) under the greeting: the community's own links only (https, max 5). */
+export function greetingButtons(s: Partial<Pick<Settings, "greetingLinks">>): unknown[] {
+  const links = (s.greetingLinks ?? []).filter((x) => x && /^https:\/\/\S+$/.test(x.url) && x.label?.trim()).slice(0, 5);
+  if (!links.length) return [];
+  return [{ type: 1, components: links.map((x) => ({ type: 2, style: 5, label: x.label.trim().slice(0, 80), url: x.url })) }];
 }
 
 export type GreetingPost = {
@@ -89,12 +68,12 @@ export function greetingPost(s: GreetSettings, members: Array<{ id: string }>): 
   const mentions = shown.map((id) => `<@${id}>`).join(" ");
   const content =
     ids.length === 1
-      ? `Welcome ${mentions}! 👋`
-      : `Welcome ${mentions}${more > 0 ? ` and ${more} more` : ""}! 👋`;
+      ? `Welcome ${mentions}!`
+      : `Welcome ${mentions}${more > 0 ? ` and ${more} more` : ""}!`;
   const server = s.guildName ? `Welcome to ${s.guildName}` : "Welcome in";
   return {
     content,
-    embed: { title: `${server} — start here`.slice(0, 256), description: greetingSteps(s), color: 0xd4af37 },
+    embed: { title: `${server} — start here`.slice(0, 256), description: greetingSteps(s), color: GREETING_COLOR },
     components: greetingButtons(s),
     allowedMentions: { parse: [], users: shown },
   };
@@ -102,7 +81,7 @@ export function greetingPost(s: GreetSettings, members: Array<{ id: string }>): 
 
 /** The welcome DM: same three steps + where to get help. Link buttons go alongside it. */
 export function greetingDm(s: GreetSettings, name: string): string {
-  const server = s.guildName ? `Welcome to ${s.guildName}, ${name}! 👋` : `Welcome, ${name}! 👋`;
+  const server = s.guildName ? `Welcome to ${s.guildName}, ${name}!` : `Welcome, ${name}!`;
   return `${server}\n\n${greetingSteps(s)}\n\nNeed help? Reply here or open a ticket in ${ch(s, "support")}.`;
 }
 

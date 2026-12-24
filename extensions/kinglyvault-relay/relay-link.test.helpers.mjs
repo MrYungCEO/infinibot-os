@@ -5,6 +5,11 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
+// The stub below answers pulls instantly; a real KV holds them. Tests that use
+// it measure loop health, so the link's fast-empty backoff is off by default
+// here (relay-egress.test.mjs turns it back on to test it).
+process.env.KV_RELAY_NO_FAST_EMPTY_BACKOFF ??= '1';
+
 export const waitFor = async (check, { timeoutMs = 4000, label = 'condition' } = {}) => {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

@@ -10,6 +10,7 @@
 import { randomBytes } from "node:crypto";
 import { getMeta, setMeta, type HubDb } from "../db.js";
 import { parseJson } from "../util.js";
+import { isPrivateUrl } from "./layout.js";
 import type { EmailTransport, SenderConfig } from "./transport.js";
 
 /** Public route prefix every tracking / unsubscribe / webhook URL hangs off. */
@@ -53,7 +54,14 @@ export function getEmailSettings(db: HubDb): EmailSettings {
 export function saveEmailSettings(db: HubDb, patch: Partial<EmailSettings>): EmailSettings {
   const cur = getEmailSettings(db);
   const next: EmailSettings = { ...cur };
-  if (patch.publicBaseUrl !== undefined) next.publicBaseUrl = cleanBaseUrl(patch.publicBaseUrl);
+  if (patch.publicBaseUrl !== undefined) {
+    const cleaned = cleanBaseUrl(patch.publicBaseUrl);
+    if (cleaned && isPrivateUrl(cleaned))
+      throw new Error(
+        `${cleaned} is a private address (Tailscale / LAN / localhost) — email recipients cannot open it. Use a public https URL, or leave it empty to send links direct without tracking.`,
+      );
+    next.publicBaseUrl = cleaned;
+  }
   if (patch.physicalAddress !== undefined)
     next.physicalAddress = patch.physicalAddress?.trim().slice(0, 300) || null;
   if (patch.companyName !== undefined)
@@ -187,4 +195,24 @@ export function resolveBaseUrl(db: HubDb, explicit?: string | null): string | nu
   if (fromSettings) return fromSettings;
   const rt = typeof runtime.baseUrl === "function" ? runtime.baseUrl() : runtime.baseUrl;
   return cleanBaseUrl(rt ?? null);
+}
+
+/**
+ * Public base for links that go INTO outgoing email (click / open tracking,
+ * signed unsubscribe). Same resolution as `resolveBaseUrl`, but a private
+ * origin (Tailscale `*.ts.net`, LAN, localhost, 100.x) is treated as "not
+ * configured": recipients could never open it, so email then goes out with
+ * direct links + UTMs, no open pixel and a mailto unsubscribe.
+ */
+export function resolvePublicEmailBase(db: HubDb, explicit?: string | null): string | null {
+  for (const candidate of [
+    cleanBaseUrl(explicit),
+    getEmailSettings(db).publicBaseUrl,
+    cleanBaseUrl(
+      (typeof runtime.baseUrl === "function" ? runtime.baseUrl() : runtime.baseUrl) ?? null,
+    ),
+  ]) {
+    if (candidate && !isPrivateUrl(candidate)) return candidate;
+  }
+  return null;
 }

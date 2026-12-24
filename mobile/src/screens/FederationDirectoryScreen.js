@@ -23,13 +23,13 @@ import {
   TouchableOpacity,
   ScrollView,
   FlatList,
-  StyleSheet,
   RefreshControl,
   Alert,
-  Modal,
+
   Pressable,
   ActivityIndicator,
 } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import {
   TERMINAL_COLORS as C,
@@ -40,6 +40,7 @@ import {
 } from '../constants/terminal-theme';
 import { useFederation } from '../hooks/useFederation';
 import { COLORS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
 
 const LOCAL_NODE_ID = 'local';
 
@@ -882,7 +883,7 @@ export function FederationDirectoryScreen({ navigation, gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
     backgroundColor: C.bg0,
@@ -932,6 +933,8 @@ const styles = StyleSheet.create({
 
   chipBar: {
     maxHeight: 44,
+    flexGrow: 0,
+    flexShrink: 0,
     backgroundColor: C.bg1,
     borderBottomWidth: 1,
     borderBottomColor: C.goldBorder,
@@ -1103,11 +1106,11 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     maxWidth: 280,
   },
-});
+}));
 
 // ── Explorer / sheet / toast styles ──────────────────────────
 
-const x = StyleSheet.create({
+const x = themedStyles(() => ({
   segmentRow: {
     flexDirection: 'row',
     gap: 6,
@@ -1152,6 +1155,8 @@ const x = StyleSheet.create({
 
   rootsBar: {
     maxHeight: 38,
+    flexGrow: 0,
+    flexShrink: 0,
     backgroundColor: C.bg1,
   },
   rootsBarContent: {
@@ -1382,7 +1387,7 @@ const x = StyleSheet.create({
   input: {
     ...F.code,
     color: C.text,
-    backgroundColor: C.inputBg,
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
     borderColor: C.inputBorder,
     borderRadius: 6,
@@ -1445,6 +1450,6 @@ const x = StyleSheet.create({
     color: C.text,
     flex: 1,
   },
-});
+}));
 
 export default FederationDirectoryScreen;

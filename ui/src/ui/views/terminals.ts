@@ -17,6 +17,14 @@ import type {
   TerminalQuickPresetId,
 } from "../controllers/terminals";
 import type { ResizeEdge } from "../lib/grid-geometry";
+import {
+  APPEARANCE_CACHE_KEY,
+  APPEARANCE_EVENT,
+  getTerminalBodyClarity,
+  readAppearanceGlassClarity,
+  setTerminalBodyClarity,
+  terminalGlassStyleVars,
+} from "../lib/terminal-theme";
 import { t } from "../i18n";
 import { icons } from "../icons";
 import { ensureHomeGlassStyles } from "./home-glass";
@@ -82,7 +90,13 @@ import {
   resolveCliVersionForNode,
   TERM_MOBILE_BREAKPOINT,
 } from "../controllers/terminals";
+import { attachLiveTerminal, usesLiveSessions, watchLiveSessions } from "../controllers/terminals-live-sync";
+import { getTerminalsView, liveSessions, setTerminalsView, type LiveSession, type TerminalsView } from "../controllers/live-sessions";
+import { navigateToDeepLink } from "../deep-link-route";
+import "../components/live-sessions-grid";
+import { LIVE_VIEW_CSS } from "./terminals-live.styles";
 import { xterm } from "../directives/xterm";
+import { TERMINALS_GLASS_CSS, ensureTerminalGlassGlobalStyles } from "./terminals-glass.styles";
 import { renderFederationNodeSelect } from "../components/federation-node-select";
 import { getRecentlyCompletedEntries } from "./recently-completed-feed";
 
@@ -1823,8 +1837,51 @@ export const terminalsStyles = html`
     0%, 100% { opacity: 1; }
     50% { opacity: 0.45; }
   }
+  ${TERMINALS_GLASS_CSS}
+  ${LIVE_VIEW_CSS}
 </style>
 `;
+
+// ── Glass panes: Appearance clarity + body clarity toggle ─────
+
+let _appearanceClarity: number | null | undefined;
+let _appearanceWired = false;
+/** Appearance → glass clarity (cached; refreshed on the Appearance event). */
+function appearanceClarity(state: AppViewState): number | null {
+  if (!_appearanceWired && typeof window !== "undefined") {
+    _appearanceWired = true;
+    const refresh = (raw?: string | null) => {
+      _appearanceClarity = readAppearanceGlassClarity(raw);
+      state.requestUpdate?.();
+    };
+    window.addEventListener(APPEARANCE_EVENT, (e) => {
+      const detail = (e as CustomEvent).detail;
+      refresh(detail && typeof detail === "object" ? JSON.stringify(detail) : undefined);
+    });
+    window.addEventListener("storage", (e) => {
+      if (e.key === APPEARANCE_CACHE_KEY) refresh(e.newValue);
+    });
+  }
+  if (_appearanceClarity === undefined) _appearanceClarity = readAppearanceGlassClarity();
+  return _appearanceClarity;
+}
+
+function renderBodyClarityToggle(state: AppViewState) {
+  const clear = getTerminalBodyClarity() === "clear";
+  return html`
+    <button class="term-btn-icon term-body-clarity ${clear ? "is-clear" : ""}"
+      aria-pressed=${clear ? "true" : "false"}
+      @click=${(e: Event) => {
+        e.stopPropagation();
+        setTerminalBodyClarity(clear ? "solid" : "clear");
+        state.requestUpdate?.();
+      }}
+      title=${clear
+        ? t("terminals.glass.bodySolid", undefined, "Terminal body: clear glass — switch to solid (max contrast)")
+        : t("terminals.glass.bodyClear", undefined, "Terminal body: solid — switch to clear glass")}
+    >${clear ? icons.eye : icons.layers}</button>
+  `;
+}
 
 // ── Helpers ──────────────────────────────────────────────────
 
@@ -1848,18 +1905,22 @@ function formatTime(iso: string): string {
 
 export function renderTerminals(state: AppViewState, client: GatewayBrowserClient) {
   ensureHomeGlassStyles();
+  ensureTerminalGlassGlobalStyles();
   const ts = state.terminalsState;
   if (!ts) return html`<div class="term-page">${terminalsStyles}<div class="term-loading"><span class="term-loading-dot">◆</span> INITIALIZING</div></div>`;
   hydrateLowerPanelCollapse(ts);
+  watchLiveSessions(state);
+  const view = usesLiveSessions(state) ? getTerminalsView() : "terminals";
   if (ts.loading && ts.sessions.length === 0) return html`<div class="term-page">${terminalsStyles}<div class="term-loading"><span class="term-loading-dot">◆</span> LOADING</div></div>`;
 
   return html`
-    <div class="term-page" data-has-tabs="false" @keydown=${(e: KeyboardEvent) => handleTerminalsKeyboard(state, e)} @click=${() => closeTerminalLayoutsMenu(state)} tabindex="0">
+    <div class="term-page" data-has-tabs="false" data-view=${view} data-term-body=${getTerminalBodyClarity()}
+      style=${terminalGlassStyleVars(appearanceClarity(state))} @keydown=${(e: KeyboardEvent) => handleTerminalsKeyboard(state, e)} @click=${() => closeTerminalLayoutsMenu(state)} tabindex="0">
       ${terminalsStyles}
       <div class="grid-container">
         ${ts.successMessage ? html`<div class="term-success">${ts.successMessage}</div>` : nothing}
         ${ts.error ? html`<div class="term-error"><span>⚠ ${ts.error}</span><button class="term-error-dismiss" @click=${() => { ts.error = null; state.requestUpdate?.(); }}>✕</button></div>` : nothing}
-        ${renderTopBar(state, ts)}
+        ${renderTopBar(state, ts, view)}
         <div class="grid-layout">
           <div class="grid-workspace-with-sidebar">
             <div class="term-workspace-inner">
@@ -1867,14 +1928,21 @@ export function renderTerminals(state: AppViewState, client: GatewayBrowserClien
               <div style="${ts.showLowerPanel ? 'flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;' : 'flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;'}">
                 <div class="term-body">
                   ${ts.showGitPanel ? renderGitPanel(state, ts) : nothing}
-                  ${ts.sessions.length === 0 ? renderEmptyState(state, ts) : renderGrid(state, ts)}
+                  ${view === "subagents"
+                    ? renderLiveGrid(state, ts, false)
+                    : view === "all"
+                      ? html`<div class="term-all">
+                          <div class="term-all-live">${renderLiveGrid(state, ts, true)}</div>
+                          <div class="term-all-terms">${ts.sessions.length === 0 ? renderEmptyState(state, ts) : renderGrid(state, ts)}</div>
+                        </div>`
+                      : ts.sessions.length === 0 ? renderEmptyState(state, ts) : renderGrid(state, ts)}
                   ${ts.showSidePanel ? renderSidePanel(state, ts) : nothing}
                 </div>
               </div>
 
               <!-- Activity bar (bottom): mirrors /activity. Collapses to a thin
                    header strip via the chevron; state persists across reloads. -->
-              ${renderActivityBar(state, ts)}
+              ${view === "terminals" ? renderActivityBar(state, ts) : nothing /* the live tiles already show it */}
             </div>
           </div>
         </div>
@@ -1884,11 +1952,66 @@ export function renderTerminals(state: AppViewState, client: GatewayBrowserClien
   `;
 }
 
+// ── Live sessions (subagents on CLI brains) ──────────────────
+
+function onLiveAction(state: AppViewState, e: CustomEvent<{ action: string; session: LiveSession }>) {
+  const { action, session } = e.detail;
+  const base = state.basePath ?? "";
+  if (action === "details") {
+    window.dispatchEvent(new CustomEvent("infinibot:subagent-open-detail", { detail: { runId: session.runId, sessionKey: session.sessionKey } }));
+  } else if (action === "task" && session.taskId) {
+    navigateToDeepLink(`infinibot://board/task/${encodeURIComponent(session.taskId)}`, base);
+  } else if (action === "mesh") {
+    const q = new URLSearchParams({ agent: session.agentId ?? "main", tab: "activity" });
+    if (session.sessionKey) q.set("key", session.sessionKey);
+    window.history.pushState({}, "", `${base}/mesh?${q}`);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  } else if (action === "attach") {
+    attachLiveTerminal(state, session);
+    setTerminalsView("terminals");
+    state.requestUpdate?.();
+  }
+}
+
+function renderLiveGrid(state: AppViewState, ts: TerminalsState, shared: boolean) {
+  return html`<live-sessions-grid .client=${state.client} .nodeId=${ts.filterNodeId} .others=${shared} ?shared=${shared}
+    @live-session-action=${(e: CustomEvent) => onLiveAction(state, e)}></live-sessions-grid>`;
+}
+
+function renderViewToggle(state: AppViewState, ts: TerminalsState, view: TerminalsView) {
+  const node = ts.filterNodeId;
+  const terminals = node ? ts.sessions.filter((s) => (s.nodeId ?? "local") === node).length : ts.sessions.length;
+  const running = liveSessions.list("subagent", { finished: false, nodeId: node });
+  const waiting = running.filter((s) => s.state === "waiting").length;
+  const tabs: Array<[TerminalsView, string, number]> = [
+    ["terminals", "Terminals", terminals],
+    ["subagents", "Subagents", running.length],
+    ["all", "All", terminals + running.length],
+  ];
+  return html`<div class="term-view-toggle" role="tablist" aria-label="What to show"
+    @keydown=${(e: KeyboardEvent) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      e.preventDefault();
+      e.stopPropagation();
+      const at = tabs.findIndex(([id]) => id === view);
+      setTerminalsView(tabs[(at + (e.key === "ArrowRight" ? 1 : 2)) % 3][0]);
+      state.requestUpdate?.();
+      const bar = e.currentTarget as HTMLElement;
+      requestAnimationFrame(() => bar.querySelector<HTMLElement>('[aria-selected="true"]')?.focus());
+    }}>
+    ${tabs.map(([id, label, n]) => html`<button role="tab" aria-selected=${view === id ? "true" : "false"} tabindex=${view === id ? 0 : -1}
+      title=${id === "subagents" && waiting ? `${waiting} waiting for you` : label}
+      @click=${() => { setTerminalsView(id); state.requestUpdate?.(); }}>${label}<span>${n}</span>${id === "subagents" && waiting ? html`<i aria-label=${`${waiting} waiting for you`}></i>` : nothing}</button>`)}
+  </div>`;
+}
+
 // ── Top Bar ──────────────────────────────────────────────────
 
-function renderTopBar(state: AppViewState, ts: TerminalsState) {
+function renderTopBar(state: AppViewState, ts: TerminalsState, view: TerminalsView) {
   const active = ts.sessions.filter((s) => s.status === "running" || s.status === "claude-active").length;
   const canAdd = ts.sessions.length < ts.maxSessions;
+  // Launchers, layouts, workspaces and git act on terminals only.
+  const forTerminals = view !== "subagents";
   const total = ts.sessions.length;
   const visibleCount = ts.filterNodeId
     ? ts.sessions.filter(s => (s.nodeId ?? "local") === ts.filterNodeId).length
@@ -1914,8 +2037,8 @@ function renderTopBar(state: AppViewState, ts: TerminalsState) {
     <div class="grid-toolbar" ${observeToolbar()}>
       <div class="term-topbar-left">
         <span class="term-title">◇ TERMINALS</span>
-        <span class="term-session-count">${countLabel}</span>
-        <div class="term-quicklaunch-divider"></div>
+        ${usesLiveSessions(state) ? renderViewToggle(state, ts, view) : html`<span class="term-session-count">${countLabel}</span>`}
+        ${forTerminals ? html`<div class="term-quicklaunch-divider"></div>
         <div class="term-quicklaunch">
           ${quickClis.map((c) => {
             const ver = ts.cliVersions[c.key];
@@ -1945,11 +2068,11 @@ function renderTopBar(state: AppViewState, ts: TerminalsState) {
             <span>SHELL</span>
           </button>
         </div>
-        ${renderRegisteredDirsDropdown(state, ts, canAdd)}
+        ${renderRegisteredDirsDropdown(state, ts, canAdd)}` : nothing}
       </div>
 
       <!-- Auto-layout buttons: same as Grid page (Horizontal / Vertical / Grid) -->
-      <div class="toolbar-divider"></div>
+      ${forTerminals ? html`<div class="toolbar-divider"></div>
       ${renderAutoLayoutButtons({
         onTileHorizontal: () => applyTerminalQuickPreset(state, "twoCol"),
         onTileVertical: () => applyTerminalQuickPreset(state, "one"),
@@ -1967,7 +2090,7 @@ function renderTopBar(state: AppViewState, ts: TerminalsState) {
         onAdd: () => addTerminalWorkspace(state),
         canAdd: ts.workspaceCount < ts.maxSessions,
       })}
-      <div class="toolbar-divider"></div>
+      <div class="toolbar-divider"></div>` : nothing}
 
       <div class="term-topbar-right">
         ${ts.federationNodes.length > 0 ? html`
@@ -1985,26 +2108,28 @@ function renderTopBar(state: AppViewState, ts: TerminalsState) {
             ` : nothing}
           </div>
         ` : nothing}
-        ${renderLayoutsDropdown(state, ts)}
-        <button class="term-btn-icon" @click=${() => toggleLowerPanelPersisted(state)} title="Toggle activity bar"
-          style="${ts.showLowerPanel ? "color:var(--g-primary);border-color:color-mix(in srgb, var(--g-primary) 30%, transparent);" : ""}">${icons.barChart}</button>
-        <button class="term-btn-icon" @click=${() => toggleGitPanel(state)} title="Git panel"
+        ${forTerminals ? renderLayoutsDropdown(state, ts) : nothing}
+        ${renderBodyClarityToggle(state)}
+        ${view === "terminals" ? html`<button class="term-btn-icon" @click=${() => toggleLowerPanelPersisted(state)} title="Toggle activity bar"
+          style="${ts.showLowerPanel ? "color:var(--g-primary);border-color:color-mix(in srgb, var(--g-primary) 30%, transparent);" : ""}">${icons.barChart}</button>` : nothing}
+        ${forTerminals ? html`<button class="term-btn-icon" @click=${() => toggleGitPanel(state)} title="Git panel"
           style="${ts.showGitPanel ? "color:#4ade80;border-color:rgba(74,222,128,0.3);" : ""}">⎇</button>
         <button class="term-btn-icon term-side-toggle" @click=${() => toggleSidePanel(state)} title="Toggle panel">
           ${ts.showSidePanel ? "◧" : "◨"}
-        </button>
+        </button>` : nothing}
         <button class="term-btn-icon" @click=${() => togglePageFullscreen(state)}
           title="${ts.pageFullscreen ? "Exit fullscreen (Esc)" : "Fullscreen page"}"
           style="${ts.pageFullscreen ? "color:var(--g-primary);border-color:color-mix(in srgb, var(--g-primary) 30%, transparent);" : ""}">
           ${ts.pageFullscreen ? "⤡" : "⛶"}
         </button>
-        <button class="term-btn" ?disabled=${ts.loading} @click=${() => loadTerminalsPage(state)}>↻</button>
-        <button class="term-btn primary" ?disabled=${!canAdd}
+        <button class="term-btn" ?disabled=${ts.loading} title="Refresh" aria-label="Refresh"
+          @click=${() => { void liveSessions.load(); void loadTerminalsPage(state); }}>↻</button>
+        ${forTerminals ? html`<button class="term-btn primary" ?disabled=${!canAdd}
           @click=${() => {
             ts.createForm.nodeId = ts.defaultSpawnNodeId ?? ts.createForm.nodeId ?? "local";
             ts.showCreateDialog = true;
             state.requestUpdate?.();
-          }}>+ NEW</button>
+          }}>+ NEW</button>` : nothing}
       </div>
     </div>
   `;

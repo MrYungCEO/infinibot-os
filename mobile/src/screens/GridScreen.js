@@ -17,7 +17,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Modal as RNModal,
+
   PanResponder,
   Pressable,
   ScrollView,
@@ -25,8 +25,9 @@ import {
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
+
 } from 'react-native';
+import { Modal as RNModal, useSceneDimensions } from '../lib/layout/use-layout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -43,6 +44,7 @@ import {
 } from './grid/grid-model';
 import { PanelBody } from './grid/PanelBody';
 import { PanelPicker } from './grid/PanelPicker';
+import { themedStyles } from '../theme/themed-styles';
 
 const STARTER = ['native:session', 'native:activity', 'native:kanban'];
 
@@ -169,7 +171,7 @@ function CanvasItem(props) {
 export default function GridScreen({ navigation, gateway }) {
   const { colors, type } = useUIKit();
   const insets = useSafeAreaInsets();
-  const { width: winW, height: winH } = useWindowDimensions();
+  const { width: winW, height: winH } = useSceneDimensions();
   useRotationWhileFocused();
   const [state, setState] = useState(emptyState);
   const [loaded, setLoaded] = useState(false);
@@ -328,7 +330,7 @@ export default function GridScreen({ navigation, gateway }) {
   }
 
   return (
-    <View style={[styles.root, { backgroundColor: colors.background }]}>
+    <View style={styles.root}>
       <StatusBar barStyle="light-content" />
       <AppHeader variant="nav" title="Grid" leftIcon="chevron-back" leftLabel="Back" onLeftPress={() => navigation?.goBack?.()} rightComponent={headerRight} />
       <View style={[styles.toolbar, { paddingLeft: insets.left + SPACE.sm, paddingRight: insets.right + SPACE.sm, borderBottomColor: withAlpha(colors.primary, 0.14) }]}>
@@ -378,7 +380,7 @@ function pinchDist(e) {
   return Math.hypot(t[0].pageX - t[1].pageX, t[0].pageY - t[1].pageY);
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   flex: { flex: 1 },
   headRight: { flexDirection: 'row', alignItems: 'center', gap: SPACE.xs },
@@ -395,4 +397,4 @@ const styles = StyleSheet.create({
   resize: { position: 'absolute', right: 0, bottom: 0, width: 28, height: 28, borderTopLeftRadius: RADIUS.sm, alignItems: 'center', justifyContent: 'center' },
   zoom: { position: 'absolute', gap: SPACE.sm },
   zoomPct: { position: 'absolute' },
-});
+}));

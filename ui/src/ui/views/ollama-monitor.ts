@@ -1,3 +1,4 @@
+import "../local-runtimes/local-speed";
 /**
  * Ollama Command Center — real-time local model runtime dashboard.
  *
@@ -856,6 +857,7 @@ export class OllamaCommandCenter extends LitElement {
             </div>
             <div class="om-col">
               <ib-gpu-runtimes></ib-gpu-runtimes>
+              <ib-local-speed .sessionKey=${null}></ib-local-speed>
               ${this.renderGpuPanel(s, usedVRAM, totalVRAM, vramPercent)}
               ${this.renderSessions(s)}
               ${this.renderQuickActions()}

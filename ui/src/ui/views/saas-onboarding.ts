@@ -14,12 +14,29 @@
  * styles are not used or touched. No emoji anywhere: the assistant's mark is a
  * monogram derived from its name (or an abstract sigil until it has one).
  */
+import "../components/upsell-visual";
+import {
+  applyFinishRefusal,
+  brainCheckPassed,
+  brainCheckStyles,
+  newBrainCheckState,
+  renderBrainCheck,
+  runBrainCheckUi,
+  syncBrainCheck,
+  type BrainCheckFix,
+  type BrainCheckState,
+} from "./saas-brain-check";
+import "../components/network-test";
+import { isNetworkErrorText } from "../components/network-test";
+import "../components/tts-wizard.js";
+import { brainLinkRecent, clearBrainLink } from "../onboarding/chat-setup";
+import { stepFromParam } from "../onboarding/setup-areas";
 import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import type { GatewayBrowserClient } from "../gateway";
 import { icon } from "../icons";
 import { renderTerminalGround, terminalAmbientStyles } from "../saas-terminal-ambient";
-import { BRAND_DEFAULT_LOGO } from "./branding-modal";
+import { renderInfiniFace } from "../chat/brand-avatar";
 import "../components/provider-logo.js";
 import { g8GlassStyles } from "./glass-g8.js";
 import {
@@ -37,6 +54,8 @@ import {
   type SetupStatus,
 } from "./saas-onboarding-setup";
 import { leaveImportStep, renderImportStep } from "./saas-onboarding-import";
+import "../components/upgrade-gate/upgrade-gate";
+import { cloudCliConnected, cloudCliStyles, renderCloudCliBrains } from "./saas-onboarding-cli";
 import {
   ALL_STEPS,
   clearResume,
@@ -49,6 +68,36 @@ import {
   type StepDef,
   type StepKey,
 } from "./saas-onboarding-steps";
+import { onboardingChatStyles, renderOnboardingChat, type ChatTurn } from "./onboarding-chat";
+import { BRAIN_CONNECTED_EVENT } from "../components/brain-connect-sheet";
+import { startersFor, prepareFirstChat } from "../onboarding/first-chat";
+import { persistProfile } from "../onboarding/profile";
+import type { UseCaseId } from "../onboarding/use-cases";
+import {
+  STORY_HEADLINE,
+  chapterById,
+  courseRoute,
+  courseToStart,
+  getLearningPref,
+  ladderPlan,
+  setLearningPref,
+  trackFunnel,
+  type ChapterId,
+  type PlanIntent,
+  type PlanKey,
+} from "../onboarding/story";
+import {
+  renderChapterRail,
+  renderChapterStrip,
+  renderFirstWin,
+  renderGoalPreview,
+  renderGoalTiles,
+  renderLearningChoice,
+  renderPlanPicker,
+  renderStoryWelcome,
+  storyStyles,
+} from "../onboarding/story-views";
+import { loadEntitlements, openPlanCheckout } from "../onboarding/plan-checkout";
 
 export type OnboardingProvider = {
   id: string;
@@ -89,6 +138,8 @@ export type OnboardingStatus = SetupStatus & {
   voice?: { enabled: boolean; provider?: string; voice?: string; stt?: string } | null;
   /** "netlify-functions" when the serverless account surface answers (no private gateway). */
   backend?: string;
+  /** A subscription CLI brain already passed its connect test in this workspace. */
+  cliBrain?: boolean;
   /** Resumable step data kept by the serverless backend. */
   stepData?: Record<string, unknown> | null;
 };
@@ -103,7 +154,6 @@ export type SaasOnboardingProps = {
 
 let activeSteps: readonly StepDef[] = ALL_STEPS;
 
-const COUNT_WORDS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
 
 /** How long the "terminal unlocking" exit plays before the app shell takes over. */
 const OPEN_MS = 720;
@@ -134,6 +184,25 @@ type State = {
   setup: SetupState;
   /** Continue is saving the current step before moving on. */
   advancing: boolean;
+  // ── story: goal · first win · plan ──
+  goals: UseCaseId[];
+  /** "Just set it up for me": the system, no lessons. */
+  systemOnly: boolean;
+  winIdx: number;
+  planIntent: PlanIntent;
+  planBusy: PlanKey | null;
+  planErr: string | null;
+  currentPlan: PlanKey;
+  entLoading: boolean;
+  /** A subscription login (ChatGPT / Claude / Grok / Google) connected the brain. */
+  subLinked: string | null;
+  subBusy: string | null;
+  /** The gateway reported a connected CLI brain at load. */
+  cliBrain: boolean;
+  /** AI brain step: which path is open. InfiniBot Cloud is the default. */
+  brainPath: "cloud" | "cli";
+  /** "Does your AI answer?" (saas-brain-check.ts): gates Continue / Start chatting / Finish. */
+  brainCheck: BrainCheckState;
 };
 
 let s: State | null = null;
@@ -147,13 +216,24 @@ function resumeStore(): Storage | null {
   }
 }
 
+/** The page was opened as /setup?step=model (or an alias: brain, ai, provider). */
+function brainLinkRequested(): boolean {
+  try {
+    return stepFromParam(new URLSearchParams(window.location.search).get("step")) === "model" || brainLinkRecent();
+  } catch {
+    return false;
+  }
+}
+
 function init(status: OnboardingStatus, member: string | null | undefined): State {
   const providers = status.providers ?? [];
   // A refresh mid-setup resumes at the saved step (this browser first, then
   // what the serverless backend kept), never past what the member may reach.
   const saved = loadResume(resumeStore(), member) ?? serverResume(status);
-  const step = resumeStepIndex(stepsFor(status), saved, {
-    hasChatProvider: providers.some((p) => p.configured && p.kind !== "media"),
+  // Opened from /setup?step=model (a brain card, an error card, a link): start ON the AI brain step.
+  const brainAt = brainLinkRequested() ? stepsFor(status).findIndex((x) => x.key === "keys") : -1;
+  const step = brainAt >= 0 ? brainAt : resumeStepIndex(stepsFor(status), saved, {
+    hasChatProvider: providers.some((p) => p.configured && p.kind !== "media") || status.cliBrain === true,
   });
   return {
     step,
@@ -174,6 +254,27 @@ function init(status: OnboardingStatus, member: string | null | undefined): Stat
     opening: false,
     setup: initSetup(status),
     advancing: false,
+    goals: [],
+    systemOnly: getLearningPref() === "light",
+    winIdx: 0,
+    // Cloud-first: Pro (the always-on system) leads unless the member switches to "learn".
+    planIntent: "system",
+    planBusy: null,
+    planErr: null,
+    currentPlan: "free",
+    entLoading: false,
+    subLinked: null,
+    subBusy: null,
+    cliBrain: status.cliBrain === true,
+    brainCheck: newBrainCheckState(),
+    // Subscription / CLI login first (owner rule); a workspace that already runs on
+    // an API key reopens on that path. The serverless surface has no CLI runtime.
+    brainPath:
+      providers.some((p) => p.configured && p.kind !== "media") && status.cliBrain !== true
+        ? "cloud"
+        : isServerlessBackend(status) && status.cliBrain !== true
+          ? "cloud"
+          : "cli",
   };
 }
 
@@ -193,9 +294,73 @@ function configuredProviders(st: State): OnboardingProvider[] {
   return st.providers.filter((p) => p.configured);
 }
 
-/** A connected provider that can back the assistant (not media-only). */
+/** A connected provider that can back the assistant (not media-only), or a connected CLI brain. */
 function hasChatProvider(st: State): boolean {
-  return st.providers.some((p) => p.configured && p.kind !== "media");
+  return Boolean(st.subLinked) || st.providers.some((p) => p.configured && p.kind !== "media") || st.cliBrain || cloudCliConnected();
+}
+
+/** What's connected right now; a change re-runs the setup check. */
+function brainSig(st: State): string {
+  return JSON.stringify([
+    st.subLinked,
+    st.providers.filter((p) => p.configured && p.kind !== "media").map((p) => p.id),
+    st.cliBrain,
+    cloudCliConnected(),
+  ]);
+}
+
+/** The serverless account surface has no workspace Machine to test on. */
+function needsBrainCheck(props: SaasOnboardingProps): boolean {
+  return !isServerlessBackend(props.status);
+}
+
+/** Setup may move past the brain: an AI is connected AND it answered the test message. */
+function brainReady(props: SaasOnboardingProps, st: State): boolean {
+  if (!hasChatProvider(st)) return false;
+  if (!needsBrainCheck(props)) return true;
+  syncBrainCheck(st.brainCheck, brainSig(st));
+  return brainCheckPassed(st.brainCheck);
+}
+
+/** The check panel for the AI brain and finish steps; starts the check when due. */
+function brainCheckPanel(props: SaasOnboardingProps, st: State): TemplateResult {
+  if (!needsBrainCheck(props) || !hasChatProvider(st)) return html``;
+  syncBrainCheck(st.brainCheck, brainSig(st));
+  if (st.brainCheck.phase === "idle" && !st.brainCheck.unsupported) {
+    queueMicrotask(() => void runBrainCheckUi(props.client, st.brainCheck, props.requestUpdate));
+  }
+  return html`${renderBrainCheck(st.brainCheck, {
+    onRetry: () => void runBrainCheckUi(props.client, st.brainCheck, props.requestUpdate),
+    onFix: (fix) => onBrainFix(props, st, fix),
+  })}`;
+}
+
+function onBrainFix(props: SaasOnboardingProps, st: State, fix: BrainCheckFix): void {
+  if (fix.action === "retry") {
+    void runBrainCheckUi(props.client, st.brainCheck, props.requestUpdate);
+    return;
+  }
+  // Connect / sign in: back on the AI brain step, on the path that fixes it.
+  if (fix.provider?.endsWith("-cli") || fix.action === "sign_in") st.brainPath = "cli";
+  else if (fix.provider) st.brainPath = "cloud";
+  const i = activeSteps.findIndex((x) => x.key === "keys");
+  if (i >= 0 && st.step !== i) {
+    st.step = i;
+    persistProgress(props, st);
+  }
+  props.requestUpdate();
+}
+
+// A subscription login connected in place (brain-connect-sheet): the brain step is done.
+let lastProps: SaasOnboardingProps | null = null;
+if (typeof window !== "undefined") {
+  window.addEventListener(BRAIN_CONNECTED_EVENT, (ev) => {
+    const d = (ev as CustomEvent<{ backendId?: string; label?: string }>).detail;
+    if (!s) return;
+    s.subLinked = d?.label || d?.backendId || "your AI login";
+    s.subBusy = null;
+    lastProps?.requestUpdate();
+  });
 }
 
 function hasKeyFor(st: State, providerId: string | undefined): boolean {
@@ -340,8 +505,12 @@ async function finish(props: SaasOnboardingProps, st: State): Promise<void> {
     if (res && res.ok) {
       st.finished = res.status;
       clearResume(resumeStore(), props.email);
+      storyFinish(props, st);
       st.ttsKey = "";
       st.sttKey = "";
+    } else if (applyFinishRefusal(st.brainCheck, res)) {
+      // The gateway's own check failed: the panel shows why and the fix.
+      st.finishError = null;
     } else {
       st.finishError = (res as { error?: string })?.error ?? "Setup could not be completed.";
     }
@@ -350,6 +519,43 @@ async function finish(props: SaasOnboardingProps, st: State): Promise<void> {
   }
   st.finishing = false;
   props.requestUpdate();
+}
+
+/** The story's hand-off: learning pref, goal profile, the first-win message ready in chat. */
+function storyFinish(props: SaasOnboardingProps, st: State): void {
+  setLearningPref(st.systemOnly ? "light" : "on");
+  const goals = st.goals.length ? st.goals : (["exploring"] as UseCaseId[]);
+  const starter = startersFor(goals, 3)[st.winIdx] ?? null;
+  const course = courseToStart(goals[0], st.currentPlan).start;
+  try {
+    prepareFirstChat({ account: st.subLinked, useCases: goals, courses: st.systemOnly ? [] : [course.slug], pendingPath: false, first: starter });
+  } catch {
+    /* storage blocked */
+  }
+  if (!isServerlessBackend(props.status)) {
+    void persistProfile(props.client, {
+      useCases: goals,
+      courses: st.systemOnly ? [] : [course.slug],
+      plugins: [],
+      agents: [],
+      learning: st.systemOnly ? "light" : "on",
+      updatedAt: Date.now(),
+      completedAt: Date.now(),
+    }).catch(() => undefined);
+  }
+  trackFunnel("ib.onboarding.complete", { goal: goals[0]!, mode: st.systemOnly ? "system" : "learn", plan: st.currentPlan, from: "cloud" });
+}
+
+/** Open the goal's course (/learn/:slug) once the workspace is open. */
+function openCourseAfter(props: SaasOnboardingProps, st: State, slug: string): void {
+  trackFunnel("ib.onboarding.course_start", { course: slug, goal: st.goals[0] ?? "exploring", from: "cloud" });
+  try {
+    window.history.pushState({}, "", courseRoute(slug));
+  } catch {
+    /* keep the current URL */
+  }
+  openWorkspace(props, st);
+  window.setTimeout(() => window.dispatchEvent(new PopStateEvent("popstate")), 30);
 }
 
 /** Play the unlock exit, then hand over to the app shell. */
@@ -391,11 +597,13 @@ function renderSigil(name: string, size: SigilSize): TemplateResult {
 
 function stepHeader(key: StepKey, title: TemplateResult | string, sub: TemplateResult | string): TemplateResult {
   const i = Math.max(0, activeSteps.findIndex((step) => step.key === key));
+  const def = activeSteps[i];
+  const chap = chapterById(def?.chapter ?? "welcome");
   return html`
     <div class="sob-eyebrow">
-      <span class="sob-eyebrow__code">Step ${String(i + 1).padStart(2, "0")}</span>
+      <span class="sob-eyebrow__code">Step ${chap.n} of 5</span>
       <span class="sob-eyebrow__rule"></span>
-      <span>${activeSteps[i]?.label}</span>
+      <span>${def?.extra ? `Extras · ${def.label}` : def?.label}</span>
     </div>
     <h2 class="sob-title">${title}</h2>
     <p class="sob-sub">${sub}</p>
@@ -471,7 +679,8 @@ function renderProviderTile(
     class="sob-prov ${st.selected === p.id ? "is-selected" : ""} ${p.configured ? "is-linked" : ""}"
     @click=${() => selectProvider(props, st, p.id)}
   >
-    <ib-provider-logo class="sob-prov__logo" provider=${p.id} letters=${providerMark(p)} size="40"></ib-provider-logo
+    <span class="sob-prov__mark" aria-hidden="true"
+      ><span class="sob-prov__z">${String(index + 1).padStart(2, "0")}</span>${providerMark(p)}</span
     >
     <span class="sob-prov__text">
       <span class="sob-prov__name">${title}</span>
@@ -497,11 +706,77 @@ function renderKeys(props: SaasOnboardingProps, st: State): TemplateResult {
   return html`
     ${stepHeader(
       "keys",
-      "Connect a model provider",
-      html`InfiniBot runs on <strong>your own</strong> cloud API key. Paste at least one. We check it
-        with the provider before saving. Keys are stored only in your workspace and are used only
-        for your requests.`,
+      "Connect your AI brain",
+      html`Use the AI you already pay for: sign in with your Claude, ChatGPT, Gemini or Grok plan.
+        No key needed. Or paste an API key instead. We check it before saving, and it stays in your
+        workspace.`,
     )}
+    ${renderBrainPaths(props, st)}
+    ${st.brainPath === "cli"
+      ? renderCloudCliBrains({
+          client: props.client,
+          serverless: isServerlessBackend(props.status),
+          requestUpdate: props.requestUpdate,
+          standalone: true,
+        })
+      : renderCloudPath(props, st, { sel, query, shown, linked, selTitle })}
+  `;
+}
+
+/** The two ways to give the assistant a brain, both visible on arrival (subscription login first). */
+function renderBrainPaths(props: SaasOnboardingProps, st: State): TemplateResult {
+  const linked = configuredProviders(st).length;
+  const cliOn = st.cliBrain || cloudCliConnected();
+  const opt = (
+    path: State["brainPath"],
+    title: string,
+    tag: string,
+    meta: TemplateResult | string,
+    on: boolean,
+  ) => html`<button
+    type="button"
+    role="radio"
+    aria-checked=${st.brainPath === path}
+    class="sob-path ${st.brainPath === path ? "is-selected" : ""} ${on ? "is-linked" : ""}"
+    data-testid=${`so-path-${path}`}
+    @click=${() => {
+      st.brainPath = path;
+      props.requestUpdate();
+    }}
+  >
+    <span class="sob-path__top"
+      ><span class="sob-path__title">${title}</span><span class="sob-path__tag">${on ? "Connected" : tag}</span></span
+    >
+    <span class="sob-path__meta">${meta}</span>
+  </button>`;
+  return html`<div class="sob-paths" role="radiogroup" aria-label="AI brain" data-testid="so-paths">
+    ${opt(
+      "cli",
+      "Your AI subscription",
+      "Recommended",
+      html`Claude · ChatGPT · Gemini · Grok · OpenCode`,
+      cliOn,
+    )}
+    ${opt("cloud", "An API key", "Other way", `Model API key · ${st.providers.length} providers`, linked > 0)}
+  </div>`;
+}
+
+function renderCloudPath(
+  props: SaasOnboardingProps,
+  st: State,
+  v: {
+    sel: OnboardingProvider | null;
+    query: string;
+    shown: Array<{ p: OnboardingProvider; i: number }>;
+    linked: number;
+    selTitle: string;
+  },
+): TemplateResult {
+  const { sel, shown, linked, selTitle } = v;
+  return html`
+    <div class="sob-cli__head sob-cli__head--cloud">
+      <span class="sob-label">API key</span>
+    </div>
     <div class="sob-provbar">
       <span class="sob-provbar__count" data-testid="so-prov-count"
         ><span class="sob-provbar__num">${st.providers.length}</span> providers<span class="sob-dot"></span
@@ -601,8 +876,11 @@ function renderKeys(props: SaasOnboardingProps, st: State): TemplateResult {
       : nothing}
     ${st.save.error
       ? html`<div class="sob-alert" role="alert" data-testid="so-key-error">
-          ${icon("alertCircle")}<span>${st.save.error}</span>
-        </div>`
+            ${icon("alertCircle")}<span>${st.save.error}</span>
+          </div>
+          ${isNetworkErrorText(st.save.error)
+            ? html`<ib-network-test .client=${props.client}></ib-network-test>`
+            : nothing}`
       : nothing}
   `;
 }
@@ -702,6 +980,12 @@ function renderVoice(props: SaasOnboardingProps, st: State): TemplateResult {
         return opt(v.id, copy?.glyph() ?? icon("volumeUp"), v.label, desc, locked);
       })}
     </div>
+    <p class="sob-hint" data-testid="so-voice-free-stt">Talking to InfiniBot is free on every plan: speech-to-text runs on your own device
+      (on-device Whisper), with your browser's speech service as a fallback.</p>
+    <details class="sob-tts-wizard" data-testid="so-voice-wizard" ?open=${st.voiceChoice === "elevenlabs"}>
+      <summary>Set up a voice now — ElevenLabs has a free tier</summary>
+      <ib-tts-wizard compact .client=${props.client}></ib-tts-wizard>
+    </details>
     ${selTts?.id === "openai"
       ? html`<label class="sob-field sob-field--reveal">
           <span class="sob-label">Voice</span>
@@ -817,6 +1101,13 @@ function renderFinish(props: SaasOnboardingProps, st: State): TemplateResult {
           <span>Default model</span><code title=${st.finished.model ?? ""}>${st.finished.model ?? "—"}</code>
         </div>
         <p class="sob-sub">Your keys and settings live only in your workspace.</p>
+        ${renderGoalPreview({ goals: st.goals, plan: st.currentPlan, systemOnly: st.systemOnly })}
+        ${st.systemOnly
+          ? nothing
+          : html`<button type="button" class="sob-btn sob-btn--ghost" data-testid="so-open-course" ?disabled=${st.opening}
+              @click=${() => openCourseAfter(props, st, courseToStart(st.goals[0] ?? "exploring", st.currentPlan).start.slug)}>
+              ${icon("book")}Open my course
+            </button>`}
         <button
           type="button"
           class="sob-btn sob-btn--primary sob-btn--xl"
@@ -849,10 +1140,14 @@ function renderFinish(props: SaasOnboardingProps, st: State): TemplateResult {
         "Assistant",
         html`<span class="sob-manifest__who">${renderSigil(st.name, "sm")}${st.name.trim() || "Assistant"}</span>`,
       )}
-      ${row("Providers", connected.map((p) => splitProviderLabel(p.label).title).join(", ") || "—")}
+      ${row("AI brain", [st.subLinked, ...connected.map((p) => splitProviderLabel(p.label).title)].filter(Boolean).join(", ") || "—")}
+      ${row("How you start", st.systemOnly ? "Just set it up for me (no lessons)" : "Teach me as I go")}
+      ${row("Goal", st.goals.length ? st.goals.join(", ") : "Just exploring")}
+      ${st.systemOnly ? nothing : row("Course", courseToStart(st.goals[0] ?? "exploring", st.currentPlan).start.title)}
+      ${row("First win", startersFor(st.goals, 3)[st.winIdx]?.title ?? "Say hello")}
       ${setupSummary(st.setup, props.status).map((r) => row(r.label, r.value))}
       ${row("Voice", voiceLabel)}
-      ${row("Local models", "Not available in the cloud")}
+      ${row("Local models", "On your own computer (desktop app)")}
     </dl>
     ${st.finishError
       ? html`<div class="sob-alert" role="alert" data-testid="so-finish-error">
@@ -862,7 +1157,116 @@ function renderFinish(props: SaasOnboardingProps, st: State): TemplateResult {
   `;
 }
 
+// ── Story steps (welcome · goal · first win · plan) ───────────────────────
+
+function renderStoryWelcomeStep(props: SaasOnboardingProps): TemplateResult {
+  return renderStoryWelcome({
+    cloud: true,
+    header: stepHeader(
+      "welcome",
+      STORY_HEADLINE,
+      html`Your own private workspace${props.email ? html` for <strong>${props.email}</strong>` : nothing}. Five short steps, each with a picture. Only your AI brain is required.`,
+    ),
+  });
+}
+
+function setSystemOnly(props: SaasOnboardingProps, st: State, on: boolean): void {
+  st.systemOnly = on;
+  if (on) st.planIntent = "system";
+  setLearningPref(on ? "light" : "on");
+  trackFunnel("ib.onboarding.learning_pref", { learning: on ? "light" : "on", from: "cloud" });
+  props.requestUpdate();
+}
+
+function ensureEntitlements(props: SaasOnboardingProps, st: State): void {
+  if (st.entLoading) return;
+  st.entLoading = true;
+  void loadEntitlements(isServerlessBackend(props.status) ? null : props.client).then((ent) => {
+    st.currentPlan = ladderPlan(ent.plan);
+    props.requestUpdate();
+  });
+}
+
+function renderGoalStep(props: SaasOnboardingProps, st: State): TemplateResult {
+  ensureEntitlements(props, st);
+  return html`
+    ${stepHeader(
+      "goal",
+      "What's your goal?",
+      st.systemOnly
+        ? "Pick what you want done. We set up the right AI team and plugin for it. No lessons."
+        : "Pick what you want done. We start the course that teaches it and show the plugin that does it.",
+    )}
+    ${renderLearningChoice({ systemOnly: st.systemOnly, onChange: (on) => setSystemOnly(props, st, on) })}
+    ${renderGoalPreview({ goals: st.goals, plan: st.currentPlan, systemOnly: st.systemOnly })}
+    <h3 class="ibs-goal-h">${icon("target")}Pick your goal</h3>
+    ${renderGoalTiles({
+      picked: st.goals,
+      onToggle: (id) => {
+        st.goals = st.goals.includes(id) ? st.goals.filter((g) => g !== id) : id === "exploring" ? ["exploring"] : [...st.goals.filter((g) => g !== "exploring"), id];
+        props.requestUpdate();
+      },
+    })}
+  `;
+}
+
+function renderWinStep(props: SaasOnboardingProps, st: State): TemplateResult {
+  const starters = startersFor(st.goals, 3);
+  return renderFirstWin({
+    header: stepHeader("win", "Get your first win", "Pick one small job. InfiniBot does it for you in under 5 minutes."),
+    starters,
+    chosen: Math.min(st.winIdx, Math.max(0, starters.length - 1)),
+    onChoose: (i) => {
+      st.winIdx = i;
+      props.requestUpdate();
+    },
+    extras: html`<p class="sob-hint ibs-extras">Next come a few optional extras: chat apps, tools, your business, notes and voice. Skip any you don't need.</p>`,
+  });
+}
+
+function renderPlanStep(props: SaasOnboardingProps, st: State): TemplateResult {
+  ensureEntitlements(props, st);
+  return renderPlanPicker({
+    header: stepHeader(
+      "plan",
+      "Pick your plan",
+      "Pro keeps your AI team working all day in the cloud. You can change your plan any time.",
+    ),
+    cloud: true,
+    current: st.currentPlan,
+    intent: st.planIntent,
+    onIntent: (i) => {
+      st.planIntent = i;
+      props.requestUpdate();
+    },
+    busy: st.planBusy,
+    error: st.planErr,
+    onPick: (plan) => {
+      st.planErr = null;
+      if (plan === "free") {
+        window.open("https://infinibotos.com/download", "_blank", "noopener,noreferrer");
+        return;
+      }
+      st.planBusy = plan;
+      props.requestUpdate();
+      void openPlanCheckout(plan, "onboarding-cloud").then((r) => {
+        st.planBusy = null;
+        if (!r.ok) st.planErr = r.error;
+        props.requestUpdate();
+      });
+    },
+  });
+}
+
 // ── Shell ──────────────────────────────────────────────────────────────────
+
+/** Funnel events as the member moves through the story. */
+function storyLeave(st: State, from: StepKey, to: number): void {
+  if (from === "goal") trackFunnel("ib.onboarding.goal_pick", { goal: st.goals[0] ?? "exploring", mode: st.systemOnly ? "system" : "learn", from: "cloud" });
+  if (from === "win" && to > st.step) trackFunnel("ib.onboarding.first_win", { starter: startersFor(st.goals, 3)[st.winIdx]?.title ?? null, from: "cloud" });
+  const next = activeSteps[to];
+  if (next) trackFunnel("ib.onboarding.step_view", { step: next.key, chapter: next.chapter, from: "cloud" });
+}
 
 function setupCtx(props: SaasOnboardingProps, st: State, key: StepKey): SetupCtx {
   return {
@@ -899,24 +1303,32 @@ function renderHostedOnlyStep(key: "channels" | "connect" | "import"): TemplateR
   return html`
     ${stepHeader(key, html`${copy.title} <span class="sob-tag">Hosted plans</span>`, copy.sub)}
     <div class="sob-hosted" data-testid="so-hosted-only">
-      <div class="sob-hosted__head">${lockIcon(false)}<span>Available on hosted plans</span></div>
-      <ul class="sob-hosted__list">
-        ${copy.items.map((item) => html`<li><span class="sob-led"></span>${item}</li>`)}
-      </ul>
-      <p class="sob-hint">
-        Nothing to do here on your current plan. Continue with setup: this step opens up when you
-        move to a hosted plan.
-        <a class="sob-link" href="/pricing/" target="_blank" rel="noopener">See hosted plans</a>
-      </p>
+      <ib-upgrade-gate
+        feature=${HOSTED_ONLY_GATE[key]}
+        heading=${key === "import" ? copy.title : ""}
+        detail="Nothing to do here on your current plan. Continue with setup: this step opens up when you move to a cloud plan."
+        .context=${{ capability: "missing", missingReason: "plan" }}
+      ></ib-upgrade-gate>
     </div>
   `;
 }
 
+/** Each hosted-only step's upgrade gate (components/upgrade-gate registry). */
+const HOSTED_ONLY_GATE: Record<"channels" | "connect" | "import", string> = {
+  channels: "channels",
+  connect: "integrations",
+  import: "cloud-machine",
+};
+
 const isLocked = (key: StepKey) => Boolean(activeSteps.find((step) => step.key === key)?.locked);
 
 const STEP_RENDERERS: Record<StepKey, (props: SaasOnboardingProps, st: State) => TemplateResult> = {
+  welcome: (props) => renderStoryWelcomeStep(props),
+  goal: renderGoalStep,
+  win: renderWinStep,
+  plan: renderPlanStep,
   identity: renderWelcome,
-  keys: renderKeys,
+  keys: (props, st) => html`${renderKeys(props, st)}${brainCheckPanel(props, st)}`,
   channels: (props, st) =>
     isLocked("channels") ? renderHostedOnlyStep("channels") : renderChannelsStep(setupCtx(props, st, "channels")),
   connect: (props, st) =>
@@ -931,10 +1343,11 @@ const STEP_RENDERERS: Record<StepKey, (props: SaasOnboardingProps, st: State) =>
           header: (title, sub) => stepHeader("import", title, sub),
         }),
   voice: renderVoice,
-  finish: renderFinish,
+  finish: (props, st) => html`${renderFinish(props, st)}${st.finished ? nothing : brainCheckPanel(props, st)}`,
 };
 
 export function renderSaasOnboarding(props: SaasOnboardingProps): TemplateResult {
+  lastProps = props;
   const steps = stepsFor(props.status);
   activeSteps = steps;
   if (!s) s = init(props.status, props.email);
@@ -944,7 +1357,7 @@ export function renderSaasOnboarding(props: SaasOnboardingProps): TemplateResult
   const savingBusiness = st.setup.bizSave.busy || st.advancing;
   const canNext =
     key === "keys"
-      ? hasChatProvider(st)
+      ? brainReady(props, st)
       : key === "voice"
         ? voiceReady(props, st)
         : key === "business"
@@ -965,20 +1378,36 @@ export function renderSaasOnboarding(props: SaasOnboardingProps): TemplateResult
     }
     if ((key === "channels" || key === "connect") && !isLocked(key)) leaveSetupStep(st.setup);
     if (key === "import") leaveImportStep();
+    storyLeave(st, key, next);
     st.step = next;
+    clearBrainLink();
     persistProgress(props, st);
     props.requestUpdate();
   };
   const body = STEP_RENDERERS[key](props, st);
-  const progress = st.finished ? 1 : st.step / (steps.length - 1);
-  const counter = `${String(st.step + 1).padStart(2, "0")} / ${String(steps.length).padStart(2, "0")}`;
+  const curDef = steps[st.step];
+  const chap = chapterById(curDef.chapter);
+  const progress = st.finished ? 1 : (chap.n - 1) / 4;
+  const counter = `${String(chap.n).padStart(2, "0")} / 05`;
+  const doneChapters = new Set<ChapterId>(
+    st.finished
+      ? ["welcome", "brain", "goal", "win", "plan"]
+      : (["welcome", "brain", "goal", "win", "plan"] as ChapterId[]).filter((c) => {
+          const last = steps.reduce((n, x, i) => (x.chapter === c ? i : n), -1);
+          return last >= 0 && last < st.step;
+        }),
+  );
   const long = steps.length > 4;
   const bizDirty = key === "business" && businessDirty(st.setup);
   const note =
     key === "keys" && !hasChatProvider(st)
       ? configuredProviders(st).length > 0
         ? "Replicate covers media. Connect a chat model provider to continue."
-        : "Connect at least one provider to continue."
+        : "Connect a provider or your AI subscription to continue."
+      : key === "keys" && !brainReady(props, st)
+        ? st.brainCheck.phase === "failed"
+          ? "Fix your AI connection to continue."
+          : "Testing your AI…"
       : key === "voice" && !canNext
         ? "Add the voice keys to continue, or skip voice."
         : key === "business" && !st.setup.biz.name.trim()
@@ -986,22 +1415,18 @@ export function renderSaasOnboarding(props: SaasOnboardingProps): TemplateResult
           : null;
   const current = steps[st.step];
   return html`
-    ${terminalAmbientStyles()} ${onboardingStyles()} ${setupStyles()}
-    ${g8GlassStyles}
-    <div class="sob-screen g8-page ${st.opening ? "is-opening" : ""} ${long ? "is-long" : ""}" data-testid="saas-onboarding">
+    ${terminalAmbientStyles()} ${onboardingStyles()} ${setupStyles()} ${cloudCliStyles()} <style>${brainCheckStyles}</style>
+    ${g8GlassStyles} ${storyStyles}
+    <div class="sob-screen g8-page ${st.opening ? "is-opening" : ""} ${long ? "is-long" : ""}" data-testid="saas-onboarding" data-step=${key} data-chapter=${chap.id}>
       ${renderTerminalGround()}
       <main class="sob-stage">
         <header class="sob-hero">
           <div class="sob-hero__eyebrow"><span class="sob-led is-on"></span>Workspace setup</div>
           <h1 class="sob-hero__title">Welcome to InfiniBot</h1>
-          <p class="sob-hero__sub">
-            ${long
-              ? `${COUNT_WORDS[steps.length] ?? steps.length} short steps. Only your name and one model key are required.`
-              : `${COUNT_WORDS[steps.length] ?? steps.length} quick steps and your private AI workspace is live.`}
-          </p>
+          <p class="sob-hero__sub">Five short steps and your AI team is ready. Only your AI brain is required.</p>
         </header>
 
-        <div class="sob-console" style="--sob-progress:${progress};--sob-steps:${steps.length}">
+        <div class="sob-console" style="--sob-progress:${progress};--sob-steps:5">
           <span class="sob-corner sob-corner--tl"></span><span class="sob-corner sob-corner--tr"></span>
           <span class="sob-corner sob-corner--bl"></span><span class="sob-corner sob-corner--br"></span>
           <span class="sob-console__trace"></span>
@@ -1012,7 +1437,7 @@ export function renderSaasOnboarding(props: SaasOnboardingProps): TemplateResult
           <div class="sob-console__inner">
             <div class="sob-bar">
               <div class="sob-bar__brand">
-                <img src=${BRAND_DEFAULT_LOGO} alt="" />
+                ${renderInfiniFace("sob-bar__face", { size: 22, live: true })}
                 <span class="sob-bar__name">InfiniBot</span>
                 <span class="sob-bar__path">/ workspace-init</span>
               </div>
@@ -1023,37 +1448,22 @@ export function renderSaasOnboarding(props: SaasOnboardingProps): TemplateResult
             </div>
 
             <div class="sob-body">
-              <nav class="sob-rail ${long ? "is-long" : ""}" aria-label="Setup progress">
-                <span class="sob-rail__track"><span class="sob-rail__fill"></span></span>
-                ${steps.map((step, i) => {
-                  const reachable = i <= st.step || (i === st.step + 1 && canNext);
-                  const done = i < st.step || Boolean(st.finished);
-                  const active = i === st.step && !st.finished;
-                  return html`<button
-                    type="button"
-                    class="sob-node ${active ? "is-active" : ""} ${done ? "is-done" : ""}"
-                    aria-current=${active ? "step" : "false"}
-                    aria-label=${`Step ${i + 1}: ${step.label}`}
-                    ?disabled=${!reachable || Boolean(st.finished)}
-                    @click=${() => void go(i)}
-                  >
-                    <span class="sob-node__dot">
-                      ${done ? icon("check") : html`<span class="sob-node__num">${i + 1}</span>`}
-                    </span>
-                    <span class="sob-node__text">
-                      <span class="sob-node__code">${String(i + 1).padStart(2, "0")}</span>
-                      <span class="sob-node__label">${step.label}</span>
-                      <span class="sob-node__hint">${step.hint}</span>
-                    </span>
-                  </button>`;
-                })}
-              </nav>
+              ${renderChapterRail({
+                active: st.finished ? null : chap.id,
+                done: doneChapters,
+                disabled: Boolean(st.finished),
+                activeSub: curDef.extra ? `Extras · ${curDef.label}` : curDef.label !== chap.label ? curDef.label : null,
+                onJump: (c) => {
+                  const i = steps.findIndex((x) => x.chapter === c);
+                  if (i >= 0 && (i <= st.step || (i === st.step + 1 && canNext))) void go(i);
+                },
+              })}
               ${long && !st.finished
                 ? html`<div class="sob-rail__now" aria-hidden="true">
-                    <span class="sob-rail__now-code">${String(st.step + 1).padStart(2, "0")}</span>${current.label}<span
+                    <span class="sob-rail__now-code">${String(chap.n).padStart(2, "0")}</span>${chap.label}<span
                       class="sob-dot"
                     ></span
-                    ><span class="sob-rail__now-hint">${current.hint}</span>
+                    ><span class="sob-rail__now-hint">${current.extra ? `Extras · ${current.label}` : current.label}</span>
                   </div>`
                 : nothing}
 
@@ -1093,7 +1503,7 @@ export function renderSaasOnboarding(props: SaasOnboardingProps): TemplateResult
                         class="sob-btn sob-btn--primary"
                         data-testid="so-finish"
                         aria-busy=${st.finishing ? "true" : "false"}
-                        ?disabled=${st.finishing || !hasChatProvider(st)}
+                        ?disabled=${st.finishing || !brainReady(props, st)}
                         @click=${() => void finish(props, st)}
                       >
                         ${st.finishing
@@ -1106,6 +1516,227 @@ export function renderSaasOnboarding(props: SaasOnboardingProps): TemplateResult
       </main>
       ${st.opening ? html`<div class="sob-flash" aria-hidden="true"></div>` : nothing}
     </div>
+  `;
+}
+
+// ── Chat layout (chat-first onboarding) ───────────────────────────────────
+
+/** How each quickstart step is asked in the chat thread. */
+const CHAT_QUESTIONS: Record<StepKey, string> = {
+  welcome: "Want a quick tour of what I do?",
+  goal: "What's your goal?",
+  win: "Want a quick first win?",
+  plan: "Which plan fits you?",
+  identity: "What should I be called?",
+  keys: "Which AI brain should I run on?",
+  channels: "Where else do you want to chat with me?",
+  connect: "Want to connect your tools?",
+  business: "Tell me about your business?",
+  import: "Bring in your notes?",
+  voice: "Want to talk to me out loud?",
+  finish: "Ready to finish?",
+} as Record<StepKey, string>;
+
+function chatAnswer(props: SaasOnboardingProps, st: State, key: StepKey): string {
+  switch (key) {
+    case "identity":
+      return st.name.trim() ? `Call yourself ${st.name.trim()}` : "Keep the default name";
+    case "keys": {
+      const linked = configuredProviders(st).map((p) => splitProviderLabel(p.label).title);
+      // A subscription (CLI) brain counts too where the gateway offers one.
+      return linked.length ? `Use ${linked.join(", ")}` : hasChatProvider(st) ? "Use my AI subscription" : "Not yet";
+    }
+    case "voice":
+      return st.voiceChoice === "none" ? "No voice for now" : `Voice: ${props.status.voiceProviders?.find((v) => v.id === st.voiceChoice)?.label ?? st.voiceChoice}`;
+    case "business":
+      return st.setup.biz.name.trim() ? st.setup.biz.name.trim() : "Skip for now";
+    case "welcome":
+      return "Show me";
+    case "goal":
+      return `${st.systemOnly ? "Just set it up for me" : "Teach me as I go"} · ${st.goals[0] ?? "exploring"}`;
+    case "win":
+      return startersFor(st.goals, 3)[st.winIdx]?.title ?? "Say hello";
+    case "plan":
+      return `Plan: ${st.currentPlan}`;
+    default:
+      return isLocked(key) ? "Later (hosted plans)" : "Done";
+  }
+}
+
+function ensureState(props: SaasOnboardingProps): State {
+  activeSteps = stepsFor(props.status);
+  if (!s) s = init(props.status, props.email);
+  s.step = Math.min(s.step, activeSteps.length - 1);
+  return s;
+}
+
+/** True once a provider that can back the chat is connected. */
+export function saasChatProviderReady(props: SaasOnboardingProps): boolean {
+  return hasChatProvider(ensureState(props));
+}
+
+/**
+ * Finish setup now with what's been entered so far (name, keys; voice off
+ * unless it was set up), e.g. when the member sends a message mid-setup.
+ * Resolves true once the workspace is set up and `onDone` was called.
+ */
+export async function finishSaasNow(props: SaasOnboardingProps): Promise<boolean> {
+  const st = ensureState(props);
+  if (!hasChatProvider(st)) return false;
+  if (!voiceReady(props, st)) st.voiceChoice = "none";
+  if (!st.finished) await finish(props, st);
+  if (!st.finished) {
+    // The AI didn't answer the setup check: show why on the AI brain step.
+    if (st.brainCheck.phase === "failed") focusSaasBrainStep(props);
+    return false;
+  }
+  props.onDone(st.finished);
+  return true;
+}
+
+/** Jump the conversation to the model-provider step. */
+export function focusSaasBrainStep(props: SaasOnboardingProps): void {
+  const st = ensureState(props);
+  const i = activeSteps.findIndex((x) => x.key === "keys");
+  if (i >= 0 && st.step !== i) {
+    st.step = i;
+    persistProgress(props, st);
+    props.requestUpdate();
+  }
+}
+
+export type SaasOnboardingChatOpts = {
+  /** "Set up later": fold into the composer chip. */
+  onLater: () => void;
+  /** A message typed before a brain was connected (echoed in the thread). */
+  held?: string | null;
+};
+
+/**
+ * The quickstart as a conversation in the chat thread (same steps, same
+ * saas.onboarding.* RPCs as the console). Finishing hands over to the chat
+ * directly, with no full-screen unlock animation.
+ */
+export function renderSaasOnboardingChat(props: SaasOnboardingProps, opts: SaasOnboardingChatOpts): TemplateResult {
+  lastProps = props;
+  const st = ensureState(props);
+  const steps = activeSteps;
+  const key = steps[st.step].key;
+  const savingBusiness = st.setup.bizSave.busy || st.advancing;
+  const canNext =
+    key === "keys" ? brainReady(props, st) : key === "voice" ? voiceReady(props, st) : key === "business" ? !savingBusiness : true;
+  const go = async (n: number, viaBack = false) => {
+    const next = Math.max(0, Math.min(steps.length - 1, n));
+    if (next === st.step || st.advancing) return;
+    if (key === "business" && next > st.step && !viaBack) {
+      st.advancing = true;
+      const saved = await saveBusinessIfNeeded(setupCtx(props, st, "business"));
+      st.advancing = false;
+      if (!saved) {
+        props.requestUpdate();
+        return;
+      }
+    }
+    if ((key === "channels" || key === "connect") && !isLocked(key)) leaveSetupStep(st.setup);
+    if (key === "import") leaveImportStep();
+    storyLeave(st, key, next);
+    st.step = next;
+    clearBrainLink();
+    persistProgress(props, st);
+    props.requestUpdate();
+  };
+  const optional = key !== "keys" && key !== "finish";
+  const keysIndex = steps.findIndex((x) => x.key === "keys");
+  // After the brain is connected the rest is optional: offer to start chatting.
+  const canStartNow = brainReady(props, st) && !st.finished && st.step >= keysIndex && key !== "finish";
+  const past: ChatTurn[] = st.finished
+    ? []
+    : steps.slice(0, st.step).map((step, n) => ({
+        id: step.key,
+        question: CHAT_QUESTIONS[step.key] ?? step.label,
+        answer: chatAnswer(props, st, step.key),
+        onEdit: () => void go(n, true),
+      }));
+  const note =
+    key === "keys" && !hasChatProvider(st)
+      ? configuredProviders(st).length > 0
+        ? "Replicate covers media. Connect a chat model provider to continue."
+        : "Connect one provider and I can start answering."
+      : key === "keys" && !brainReady(props, st)
+        ? st.brainCheck.phase === "failed"
+          ? "Fix your AI connection to continue."
+          : "Testing your AI…"
+      : key === "voice" && !canNext
+        ? "Add the voice keys to continue, or skip voice."
+        : null;
+  const body = st.finished
+    ? html`<div class="sob-done" data-testid="so-done">
+        <h2 class="sob-title sob-title--hero">${st.finished.assistant?.name || "Your assistant"} is ready</h2>
+        <div class="sob-done__model">
+          <span>Default model</span><code title=${st.finished.model ?? ""}>${st.finished.model ?? "—"}</code>
+        </div>
+        <p class="sob-sub">Ask me anything below.</p>
+      </div>`
+    : html`${renderChapterStrip({
+        active: steps[st.step]?.chapter ?? null,
+        done: new Set(steps.slice(0, st.step).map((x) => x.chapter).filter((c) => !steps.slice(st.step).some((y) => y.chapter === c))),
+      })}${STEP_RENDERERS[key](props, st)}`;
+  const actions = st.finished
+    ? html`<button type="button" class="sob-btn sob-btn--primary ocs-chip" data-testid="so-enter" @click=${() => props.onDone(st.finished!)}>
+        ${icon("messageSquare")}Start chatting
+      </button>`
+    : html`${key === "finish"
+          ? html`<button
+              type="button"
+              class="sob-btn sob-btn--primary ocs-chip"
+              data-testid="so-finish"
+              aria-busy=${st.finishing ? "true" : "false"}
+              ?disabled=${st.finishing || !brainReady(props, st)}
+              @click=${() => void finish(props, st)}
+            >
+              ${st.finishing ? html`<span class="sob-spinner"></span>Finishing…` : html`${lockIcon(false)}Finish setup`}
+            </button>`
+          : html`<button
+              type="button"
+              class="sob-btn ${canStartNow ? "sob-btn--ghost" : "sob-btn--primary"} ocs-chip"
+              data-testid="so-next"
+              aria-busy=${savingBusiness ? "true" : "false"}
+              ?disabled=${!canNext}
+              @click=${() => void go(st.step + 1)}
+            >
+              ${savingBusiness ? html`<span class="sob-spinner"></span>Saving…` : html`${canStartNow ? "Keep setting up" : "Continue"}${icon("arrowRight")}`}
+            </button>`}
+        ${canStartNow
+          ? html`<button
+              type="button"
+              class="sob-btn sob-btn--primary ocs-chip"
+              data-testid="so-start-now"
+              aria-busy=${st.finishing ? "true" : "false"}
+              ?disabled=${st.finishing}
+              @click=${() => void finishSaasNow(props)}
+            >
+              ${st.finishing ? html`<span class="sob-spinner"></span>Finishing…` : html`${icon("messageSquare")}Start chatting`}
+            </button>`
+          : nothing}
+        ${optional && !canStartNow
+          ? html`<button type="button" class="sob-btn sob-btn--ghost ocs-chip" data-testid="so-skip" @click=${() => void go(st.step + 1)}>Skip</button>`
+          : nothing}
+        <span class="ocs-actions__spacer"></span>
+        <button type="button" class="ocs-link" data-testid="so-later" @click=${opts.onLater}>Set up later</button>`;
+  return html`
+    ${terminalAmbientStyles()} ${onboardingStyles()} ${setupStyles()} ${cloudCliStyles()} <style>${brainCheckStyles}</style> ${onboardingChatStyles()} ${storyStyles}
+    ${renderOnboardingChat({
+      testid: "saas-onboarding-chat",
+      intro: html`Welcome to your private workspace${props.email ? html` for <strong>${props.email}</strong>` : nothing}. Let's set me up right here. Only one AI brain is required; everything else can wait.`,
+      progress: st.finished ? "Setup complete" : `Step ${st.step + 1} of ${steps.length} · ${steps[st.step].label}`,
+      past,
+      stepKey: st.finished ? "done" : key,
+      body,
+      actions,
+      note: st.finishError ?? note,
+      held: opts.held ?? null,
+      heldReply: opts.held && !hasChatProvider(st) ? "I'll answer that as soon as I have a brain. Connect one below:" : null,
+    })}
   `;
 }
 
@@ -1218,6 +1849,7 @@ export function onboardingStyles(): TemplateResult {
       color: var(--sob-fg-3);
     }
     .sob-bar__brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .sob-bar__brand .sob-bar__face { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--sob-gold) 45%, transparent)); }
     .sob-bar__brand img { width: 20px; height: 20px; object-fit: contain; filter: drop-shadow(0 0 6px color-mix(in srgb, var(--sob-gold) 45%, transparent)); }
     .sob-bar__name { color: var(--sob-fg); font-weight: 500; }
     .sob-bar__path { color: var(--sob-fg-4); white-space: nowrap; }
@@ -1694,9 +2326,6 @@ export function onboardingStyles(): TemplateResult {
       transition: color 0.25s, border-color 0.25s, box-shadow 0.25s;
     }
     .sob-opt__icon svg { width: 18px; height: 18px; }
-    /* A provider logo brings its own tile. */
-    .sob-opt__icon--logo { background: none; border: 0; }
-    .sob-opt__icon--logo ib-provider-logo { width: 100%; height: 100%; }
     .sob-opt.is-selected .sob-opt__icon { color: var(--sob-gold); border-color: color-mix(in srgb, var(--sob-gold) 50%, transparent); box-shadow: var(--sob-glow-soft); }
     .sob-opt__title { font-size: 15px; font-weight: 600; color: var(--sob-fg); }
     .sob-opt__desc { font-size: 13px; color: var(--sob-fg-3); line-height: 1.45; }
@@ -1904,7 +2533,6 @@ export function onboardingStyles(): TemplateResult {
       .sob-prov { grid-template-columns: 32px minmax(0, 1fr); column-gap: 9px; min-height: 56px; padding: 9px 10px 9px 8px; }
       .sob-prov > .sob-led { position: absolute; top: 8px; right: 8px; width: 5px; height: 5px; }
       .sob-prov__mark { width: 32px; height: 32px; border-radius: 8px; font-size: 12.5px; }
-      .sob-prov__logo { width: 32px; height: 32px; }
       .sob-prov__z { display: none; }
       .sob-prov__name { font-size: 14px; padding-right: 6px; }
       .sob-prov__status { font-size: 9.5px; letter-spacing: 0.04em; }

@@ -8,6 +8,7 @@ import {
 import { syncNotionPage, extractNotionPageId } from "../../databases/notion-page-sync.js";
 import { loadConfig } from "../../config/config.js";
 import { GatewayRequestHandlers } from "./types.js";
+import { getNotionApiKeyForImport } from "../../databases/notion-config.js";
 
 // ── Workflow → Notion page ────────────────────────────────────────
 //
@@ -20,8 +21,8 @@ const NOTION_VERSION = "2022-06-28";
 const NOTION_BASE = "https://api.notion.com/v1";
 
 function notionHeaders(): Record<string, string> {
-  const key = process.env.NOTION_API_KEY ?? loadConfig().notion?.apiKey;
-  if (!key) throw new Error("Notion API key not set (NOTION_API_KEY or config notion.apiKey)");
+  const key = getNotionApiKeyForImport();
+  if (!key) throw new Error("Notion isn't connected yet. Connect Notion to use it.");
   return {
     Authorization: `Bearer ${key}`,
     "Notion-Version": NOTION_VERSION,
@@ -216,13 +217,12 @@ export const notionSyncHandlers: GatewayRequestHandlers = {
       const apiKey =
         typeof params.apiKey === "string" && params.apiKey.trim()
           ? params.apiKey
-          : (process.env.NOTION_API_KEY ?? loadConfig().notion?.apiKey);
+          : getNotionApiKeyForImport();
 
       if (!apiKey) {
         respond(false, undefined, {
           code: "NOT_CONFIGURED",
-          message:
-            "No Notion API key. Set NOTION_API_KEY or configure via the Notion setup wizard.",
+          message: "Notion isn't connected yet. Connect Notion to use it.",
         });
         return;
       }
@@ -263,7 +263,7 @@ export const notionSyncHandlers: GatewayRequestHandlers = {
       const apiKey =
         typeof params.apiKey === "string" && params.apiKey.trim()
           ? params.apiKey
-          : (process.env.NOTION_API_KEY ?? loadConfig().notion?.apiKey);
+          : getNotionApiKeyForImport();
 
       if (!apiKey) {
         respond(false, undefined, {

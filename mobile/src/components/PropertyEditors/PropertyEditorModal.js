@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  View, Text, StyleSheet, Modal, TouchableOpacity, ScrollView,
+  View, Text, TouchableOpacity, ScrollView,
   KeyboardAvoidingView, Platform, ActivityIndicator,
 } from 'react-native';
+import { Modal } from '../../lib/layout/use-layout';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { GlassCard } from '../GlassCard';
 import { GlowButton } from '../GlowButton';
@@ -10,6 +11,8 @@ import { COLORS, SPACING } from '../../constants/theme';
 import { PropertyEditor } from './PropertyEditor';
 import { PropertyRow } from './PropertyRow';
 import { extractPropertyValue, buildPropertyUpdate } from '../../hooks/useNotionSchema';
+import { themedStyles } from '../../theme/themed-styles';
+import { ModalPage } from '../ScreenBackdrop';
 
 const TYPE_ICONS = {
   title: 'text-outline',
@@ -211,6 +214,7 @@ export function PropertyEditorModal({
       presentationStyle="pageSheet"
       onRequestClose={handleClose}
     >
+<ModalPage>
       <KeyboardAvoidingView
         style={styles.container}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -294,14 +298,14 @@ export function PropertyEditorModal({
           </ScrollView>
         )}
       </KeyboardAvoidingView>
-    </Modal>
+    </ModalPage>
+</Modal>
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
   },
   header: {
     flexDirection: 'row',
@@ -311,7 +315,7 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.md,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.border,
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
   },
   closeBtn: {
     padding: 8,
@@ -419,4 +423,4 @@ const styles = StyleSheet.create({
     marginTop: SPACING.xs,
     opacity: 0.7,
   },
-});
+}));

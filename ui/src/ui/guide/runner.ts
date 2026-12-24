@@ -9,7 +9,9 @@
  * the agent-access card) we highlight in place.
  */
 
+import type { RoadblockAction, StepCheck } from "../../../../src/guides/types.js";
 import type { HighlightStyle, OpenableSurface, RevealPlan, RevealStep } from "../../../../src/ui-targets/types.js";
+import { evaluateClientCheck, type CheckEnv, type CheckMemo } from "./session-checks";
 
 export type GuideAgent = { name: string; via?: string };
 
@@ -28,6 +30,8 @@ export interface GuideEnv {
   reveal(el: Element): void;
   isPageAllowed(tab: string): boolean;
   sleep(ms: number): Promise<void>;
+  /** First connected match even when scrolled out of view (phone tab strips). */
+  queryAny?(selectors: string[]): Element | null;
 }
 
 /** Exact route match: same path, and every query param of `want` present in `current`. */
@@ -129,7 +133,15 @@ async function runStep(step: RevealStep, env: GuideEnv, log: string[], cancelled
       return;
     case "click": {
       if (step.unless?.length && env.query(step.unless)) return;
-      const el = await env.wait(step.selectors, 5000, cancelled);
+      let el = await env.wait(step.selectors, 5000, cancelled);
+      if (!el) {
+        // Off to the side of a horizontal strip (phones): bring it in, then click.
+        el = env.queryAny?.(step.selectors) ?? null;
+        if (el) {
+          env.reveal(el);
+          await env.sleep(150);
+        }
+      }
       if (!el) {
         log.push(`click target missing (${step.label ?? step.selectors[0]})`);
         return;
@@ -165,6 +177,29 @@ async function runStep(step: RevealStep, env: GuideEnv, log: string[], cancelled
 
 export type Advance = "next" | "click" | "auto";
 
+/** A step of a gateway-driven guide session (src/guides) — the gateway owns sequencing. */
+export type SessionInfo = {
+  sessionId: string;
+  guideId: string;
+  guideTitle: string;
+  index: number;
+  total: number;
+  stepId: string;
+  enter?: string;
+  why?: string;
+  check: StepCheck;
+  optional: boolean;
+  sensitive: boolean;
+  status: string;
+  /** Callout steps aside (e.g. "secret": the secure key form is open). */
+  parked?: string;
+  roadblock?: { code: string; title: string; fix: string; actions: RoadblockAction[] };
+};
+
+export type SessionEvent = "next" | "back" | "skip" | "exit" | "complete" | "retry" | "action";
+
+export type SessionHandler = (sessionId: string, event: SessionEvent, extra?: Record<string, unknown>) => void;
+
 export type HighlightSpec = {
   plan: RevealPlan;
   text: string;
@@ -172,6 +207,7 @@ export type HighlightSpec = {
   style: HighlightStyle;
   durationMs?: number;
   advance?: Advance;
+  session?: SessionInfo;
 };
 
 export type ActiveHighlight = HighlightSpec & {
@@ -184,6 +220,8 @@ export type ActiveHighlight = HighlightSpec & {
   total?: number;
   missing?: boolean;
   startedAt: number;
+  /** Session step: the browser saw its check pass (waiting for the gateway). */
+  satisfied?: boolean;
 };
 
 export type GuideState = {
@@ -203,8 +241,88 @@ export class GuideController {
   private token = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private seq = 0;
+  private sessionHandler: SessionHandler | null = null;
+  private checkTimer: ReturnType<typeof setInterval> | null = null;
+  private checkEnv: CheckEnv | null = null;
 
   constructor(private env: GuideEnv) {}
+
+  /** Where Back / Skip / Exit / Next / completions of session steps go (guides.event). */
+  setSessionHandler(fn: SessionHandler | null, checkEnv?: CheckEnv): void {
+    this.sessionHandler = fn;
+    if (checkEnv) this.checkEnv = checkEnv;
+  }
+
+  private stopChecks(): void {
+    if (this.checkTimer) clearInterval(this.checkTimer);
+    this.checkTimer = null;
+  }
+
+  /** Send a session event for the step on screen. */
+  sessionEvent(event: SessionEvent, extra: Record<string, unknown> = {}): boolean {
+    const s = this.state.highlight?.session;
+    if (!s || !this.sessionHandler) return false;
+    this.sessionHandler(s.sessionId, event, { index: s.index, ...extra });
+    return true;
+  }
+
+  /**
+   * Show one gateway-driven step: no auto-dismiss; Back/Skip/Exit/Next and
+   * check completions are reported to the gateway, which pushes the next step.
+   */
+  async showSession(spec: HighlightSpec & { session: SessionInfo }, agent: GuideAgent): Promise<PlanOutcome> {
+    const my = ++this.token;
+    this.clearTimer();
+    this.stopChecks();
+    const prev = this.state.highlight;
+    // Same step re-pushed (roadblock / resume): keep it on screen while resolving.
+    if (!prev?.session || prev.session.sessionId !== spec.session.sessionId || prev.session.index !== spec.session.index) {
+      this.state = { highlight: null, guide: null };
+      this.emit();
+    }
+    const out = await executePlan(spec.plan, this.env, { isCancelled: () => my !== this.token, waitMs: 6000 });
+    if (my !== this.token) return out;
+    this.show(spec, agent, out);
+    const h = this.state.highlight;
+    if (h && spec.plan.selectors.length === 0) h.missing = false;
+    this.watchCheck(my);
+    return out;
+  }
+
+  /** Remove a session step (the gateway said exit / done / replaced). */
+  clearSession(sessionId?: string): void {
+    const s = this.state.highlight?.session;
+    if (sessionId && s && s.sessionId !== sessionId) return;
+    this.stopChecks();
+    this.clear();
+  }
+
+  private watchCheck(my: number): void {
+    const memo: CheckMemo = {};
+    let reported = false;
+    const tick = () => {
+      const h = this.state.highlight;
+      if (my !== this.token || !h?.session) return this.stopChecks();
+      // The element may appear later (a dialog the previous step opened).
+      if ((h.missing || !h.element?.isConnected) && h.plan.selectors.length) {
+        const el = this.env.query(h.plan.selectors);
+        if (el && el !== h.element) {
+          h.element = el;
+          h.missing = false;
+          this.emit();
+        }
+      }
+      if (reported || !this.checkEnv || h.session.status === "blocked") return;
+      const ok = evaluateClientCheck(h.session.check, h.element, this.checkEnv, memo);
+      if (ok) {
+        reported = true;
+        h.satisfied = true;
+        this.emit();
+        this.sessionEvent("complete");
+      }
+    };
+    this.checkTimer = setInterval(tick, 400);
+  }
 
   subscribe(fn: Listener): () => void {
     this.listeners.add(fn);
@@ -230,6 +348,7 @@ export class GuideController {
   clear(): void {
     this.token++;
     this.clearTimer();
+    this.stopChecks();
     this.state = { highlight: null, guide: null };
     this.emit();
   }
@@ -296,6 +415,7 @@ export class GuideController {
 
   /** Next step (or finish). Called by the Next button, auto timers and click-advance. */
   next(): void {
+    if (this.sessionEvent("next")) return;
     const g = this.state.guide;
     if (!g) {
       this.clear();
@@ -315,6 +435,7 @@ export class GuideController {
   }
 
   back(): void {
+    if (this.sessionEvent("back")) return;
     const g = this.state.guide;
     if (g && g.index > 0) void this.runGuideStep(g.index - 1);
   }
@@ -324,6 +445,17 @@ export class GuideController {
    * inside) the highlighted element moves on once the click's effect lands.
    */
   noteUserClick(path: EventTarget[]): void {
+    const hs = this.state.highlight;
+    if (hs?.session && hs.session.check.kind === "click" && hs.element && path.includes(hs.element) && hs.session.status !== "blocked") {
+      const my = this.token;
+      setTimeout(() => {
+        if (my !== this.token) return;
+        hs.satisfied = true;
+        this.emit();
+        this.sessionEvent("complete");
+      }, 450);
+      return;
+    }
     const h = this.state.highlight;
     const g = this.state.guide;
     if (!h || !g || (h.advance ?? "next") !== "click" || !h.element) return;
@@ -354,6 +486,7 @@ export class GuideController {
         ? { target: h.plan.targetId, title: h.plan.title, text: h.text, style: h.style, found: !h.missing, usedFallback: h.usedFallback, step: h.step !== undefined ? h.step + 1 : undefined, total: h.total }
         : null,
       guide: g ? { title: g.title, step: g.index + 1, total: g.steps.length, finished: g.finished, targets: g.steps.map((s) => s.plan.targetId) } : null,
+      session: h?.session ? { id: h.session.sessionId, guide: h.session.guideId, step: h.session.index + 1, total: h.session.total, status: h.session.status, satisfied: h.satisfied === true, roadblock: h.session.roadblock?.code ?? null } : null,
       route: this.env.currentRoute(),
     };
   }

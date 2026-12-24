@@ -40,9 +40,26 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CliSessionManager, CliSessionStore } from './cli-sessions.mjs';
 import { CODER_BACKEND_PROVIDER, brainLabel, brainsDigest, collectBrains, instanceKind, resolveBrainChoice } from './brains.mjs';
 import { uiHub } from './kv-ui.mjs';
+import {
+  ensureUserLine,
+  forgetSent,
+  isAvatarAlias,
+  isReachableChatKey,
+  isSessionAlias,
+  keyForIbThread,
+  kvEnvelope,
+  noteSent,
+  readSimpleChat,
+  simpleChatAvatars,
+  simpleChatHistory,
+} from './simple-chat.mjs';
+import { answerInput, isInputAlias, redactInputParams } from './user-input-relay.mjs';
+import { FLOW_ACTIONS, FLOW_SCOPES, FLOW_SCOPE_TEXT, FlowRunReporter, runFlowAction } from './kv-flows.mjs';
+import { createDevspace, createPolicyStore, defaultProjectsRoot, gatewayApprovals, probeSandbox, readNetlifyToken, runWorkspaceAction, WS_ACTIONS, WS_FEATURE, WS_SCOPES, WS_SCOPE_TEXT } from './kv-devspace.mjs';
+import { runSetupAction, SETUP_ACTIONS, SETUP_FEATURE, SETUP_SCOPES, SETUP_SCOPE_TEXT } from './kv-setup.mjs';
 import { approvalView, buildTaskText, BUILD_TOOLS, createWorkspace, fitList, TASK_STATUSES, taskView } from './kv-workspace.mjs';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 export const PROTOCOL = 'kvrelay.v1';
 export const DEFAULT_RELAY_URL = 'https://cxwswtnpmjuftqmaqzae.supabase.co/functions/v1/infinibot-relay';
 const SCOPES = [
@@ -60,6 +77,12 @@ const SCOPES = [
   'approvals.manage',
   // Agent E: the KV page you have open (kv-ui.mjs)
   'ui.control',
+  // KV workflows (node-based flows) that run on this InfiniBot (kv-flows.mjs)
+  ...FLOW_SCOPES,
+  // KinglyVault Workspace: project folders built from KV (kv-devspace.mjs)
+  ...WS_SCOPES,
+  // KinglyVault onboarding: finish this InfiniBot's setup from KV (kv-setup.mjs)
+  ...SETUP_SCOPES,
 ];
 const SCOPE_TEXT = {
   chat: 'Chat with your gateway agents from KinglyVault',
@@ -75,10 +98,13 @@ const SCOPE_TEXT = {
   'files.read': 'Browse and read files only inside the folders you allow for KinglyVault',
   'approvals.manage': 'See what InfiniBot is waiting on and approve or deny it from KinglyVault',
   'ui.control': 'While KinglyVault is open, let your agents use that page in front of you (never payments, sign-out, passwords or card fields)',
+  ...FLOW_SCOPE_TEXT,
+  ...WS_SCOPE_TEXT,
+  ...SETUP_SCOPE_TEXT,
 };
 // action → scopes that authorize it (mirrors KV's RELAY_ACTIONS; checked again here).
 const ACTIONS = {
-  ping: ['chat', 'agents.spawn', 'coder.spawn', 'ui.navigate', 'kv.read', 'outputs.read', 'tasks.manage', 'files.read', 'approvals.manage'],
+  ping: ['chat', 'agents.spawn', 'coder.spawn', 'ui.navigate', 'kv.read', 'outputs.read', 'tasks.manage', 'files.read', 'approvals.manage', 'workflows.read', 'workflows.run', ...WS_SCOPES],
   'agents.list': ['chat', 'agents.spawn', 'coder.spawn'],
   'chat.send': ['chat'],
   'agents.spawn': ['agents.spawn'],
@@ -116,9 +142,15 @@ const ACTIONS = {
   'ui.session': ['ui.control'],
   'ui.result': ['ui.control'],
   'panels.refresh': ['chat', 'ui.control'],
+  // ── KV workflows (kv-flows.mjs) ──
+  ...FLOW_ACTIONS,
+  // ── KinglyVault Workspace (kv-devspace.mjs) ──
+  ...WS_ACTIONS,
+  // ── KinglyVault onboarding setup (kv-setup.mjs) ──
+  ...SETUP_ACTIONS,
 };
 /** Advertised to KV on each pull so it only shows what this InfiniBot can do. */
-export const RELAY_FEATURES = ['kv-workspace', 'kv-ui'];
+export const RELAY_FEATURES = ['kv-workspace', 'kv-ui', 'flows', WS_FEATURE, SETUP_FEATURE];
 const CODER_TOOLS = { 'claude-code': 'claude_coder', codex: 'codex_coder', opencode: 'opencode_coder' };
 const CLOCK_SKEW_MS = 120_000;
 export const INTENT_RE = /^[A-Za-z0-9_-]{24,100}$/;
@@ -130,9 +162,20 @@ const CAPS_TIMEOUT_MS = 45_000;
 const CAPS_REFRESH_MS = 5 * 60_000;
 const CAPS_RETRY_MS = 30_000;
 const CAPS_FIRST_WAIT_MS = 5_000;
-const PULL_WAIT_MS = 20_000;
-const PULL_TIMEOUT_MS = 30_000;
+// Egress fix (2026-11-24): KV now holds a long-poll up to 55 s and wakes it the
+// moment a request is queued (Realtime), so a longer wait costs no latency and
+// cuts idle pulls 2.5x. Older KV servers cap the wait at 25 s; that still works.
+const PULL_WAIT_MS = 50_000;
+const PULL_TIMEOUT_MS = 65_000;
 const PULL_WATCHDOG_MS = 90_000;
+/** A pull that answers empty faster than this did not wait: back off instead of spinning. */
+const PULL_MIN_HOLD_MS = 2_000;
+const PULL_FAST_EMPTY_MAX_MS = 30_000;
+/** Capabilities ride on a pull only when they changed (or this often as a refresh). */
+const CAPS_RESEND_MS = 30 * 60_000;
+/** device.event posts are coalesced over this window (one POST per burst, not per delta). */
+const EVENT_COALESCE_MS = 250;
+const EVENTS_PER_POST = 50;
 const PAUSED_RETRY_MAX_MS = 30_000;
 const CLAUDE_MCP_TIMEOUT_MS = 30_000;
 
@@ -777,23 +820,62 @@ async function listCapabilities(gw) {
   return (await readCapabilities(gw)).caps;
 }
 
+// agents.list also feeds KV's AI Chat (simple-mode parity), which asks often.
+// coder.backends.list probes every CLI (up to ~30 s on a busy gateway), so a
+// recent answer is reused and refreshed in the background.
+const CAPS_MEMO_MS = 2 * 60_000;
+let capsMemo = { caps: null, at: 0, inflight: null };
+async function listCapabilitiesFast(gw) {
+  const refresh = () => {
+    if (!capsMemo.inflight) {
+      capsMemo.inflight = readCapabilities(gw, capsMemo.caps)
+        .then((r) => {
+          capsMemo = { caps: r.caps, at: Date.now(), inflight: null };
+          return r.caps;
+        })
+        .catch((e) => {
+          capsMemo.inflight = null;
+          throw e;
+        });
+    }
+    return capsMemo.inflight;
+  };
+  if (capsMemo.caps) {
+    if (Date.now() - capsMemo.at > CAPS_MEMO_MS) void refresh().catch(() => {});
+    return capsMemo.caps;
+  }
+  return refresh();
+}
+
+/** Tests only. */
+export function resetCapsMemoForTests() {
+  capsMemo = { caps: null, at: 0, inflight: null };
+}
+
 /**
  * Runs one verified request. `emit(events, partial)` streams progress.
  * Returns the result object or throws.
  */
+/** The running link's flow-run reporter (set by RelayLink.run). */
+let activeFlowReporter = null;
+
 export async function runAction(action, params, { gw, state, emit, scope, policy = loadPolicy() }) {
   switch (action) {
     case 'ping':
       return { pong: true, version: VERSION, at: new Date().toISOString() };
 
-    case 'agents.list':
-      return listCapabilities(gw);
+    case 'agents.list': {
+      // Simple-mode parity: KV's AI Chat shows this InfiniBot's pinned contacts + chat sessions.
+      const [caps, simpleChat] = await Promise.all([listCapabilitiesFast(gw), readSimpleChat(gw).catch((e) => ({ error: e?.message || String(e) }))]);
+      return { ...caps, simpleChat };
+    }
 
     case 'chat.send': {
-      const sessionKey = sessionKeyFor(state, params.agentId, params.threadId);
+      // threadId "ib-<rest>" = one of this InfiniBot's own chat sessions (simple-mode parity).
+      const sessionKey = keyForIbThread(params.agentId, params.threadId) ?? sessionKeyFor(state, params.agentId, params.threadId);
       const brain = await applySessionBrain(gw, sessionKey, params, emit);
-      const message = params.context ? `[KinglyVault context]\n${params.context}\n\n[Message]\n${params.message}` : params.message;
-      const text = await gatewayChatTurn(gw, sessionKey, message, (t) => void emit([], t));
+      const message = kvEnvelope(params.message, params.context);
+      const text = await kvUserTurn(gw, sessionKey, message, params.message, (t) => void emit([], t), (ev, partial) => void emit([ev], partial || undefined));
       return { agentId: params.agentId, sessionKey, text, ...(brain ? { brain } : {}) };
     }
 
@@ -939,6 +1021,9 @@ export async function runAction(action, params, { gw, state, emit, scope, policy
 
     default:
       if (action.startsWith('cli.sessions.')) return runSessionAction(action, params, { gw, state, emit, scope, policy });
+      if (action.startsWith('flows.')) return runFlowAction(action, params, { gw, emit, reporter: activeFlowReporter });
+      if (action.startsWith('setup.')) return runSetupAction(action, params, { gw });
+      if (action.startsWith('ws.')) return runWorkspaceAction(action, params, { space: devspaceFor(gw), emit, granted: new Set(state?.grantedScopes || []) });
       throw new Error(`Unsupported action ${action}`);
   }
 }
@@ -948,6 +1033,49 @@ export async function runAction(action, params, { gw, state, emit, scope, policy
 const numOr = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 
 /** Outputs live in the relay workspace; files.* see the folders allowed for KV. */
+// ── KinglyVault Workspace (kv-devspace.mjs) ──
+export const workspacePolicyPath = () => path.join(relayDir(), 'workspace-policy.json');
+export const workspacePolicy = () => createPolicyStore({ file: workspacePolicyPath() });
+let devspace = null;
+let devspaceGw = null;
+let sandboxMode = null;
+/** One devspace per process; the approval hook follows the current gateway client. */
+export function devspaceFor(gw) {
+  if (gw) devspaceGw = gw;
+  if (!devspace) {
+    sandboxMode ??= probeSandbox();
+    devspace = createDevspace({
+      policy: workspacePolicy(),
+      projectsRoot: process.env.KV_WORKSPACE_ROOT || defaultProjectsRoot(),
+      dataDir: path.join(relayDir(), 'workspace-data'),
+      sandbox: sandboxMode,
+      requestApproval: (req) => gatewayApprovals(devspaceGw)(req),
+      findBin: (b) => findBinaryOnPath(b),
+      netlifyToken: () => readNetlifyToken(stateDir()),
+    });
+  }
+  return devspace;
+}
+/** Tests: forget the cached devspace (e.g. after switching INFINIBOT_STATE_DIR). */
+export function resetDevspaceForTests() {
+  devspace = null;
+  devspaceGw = null;
+}
+function findBinaryOnPath(name) {
+  if (!/^[a-z0-9._-]+$/i.test(name)) return null;
+  const dirs = [path.dirname(process.execPath), ...(process.env.PATH || '').split(path.delimiter)];
+  for (const d of dirs) {
+    const f = path.join(d, name);
+    try {
+      fs.accessSync(f, fs.constants.X_OK);
+      return f;
+    } catch {
+      /* next */
+    }
+  }
+  return null;
+}
+
 export function workspaceFor(policy = loadPolicy()) {
   return createWorkspace({ outputsRoot: path.join(workspacesDir(), 'outputs'), roots: () => policy.allowedWorkdirs });
 }
@@ -1028,8 +1156,48 @@ async function updateTask(gw, params) {
 
 // ── persistent sessions ───────────────────────────────────────────────
 
-/** One gateway chat turn in `sessionKey`; streams the reply text through onText. */
-async function gatewayChatTurn(gw, sessionKey, message, onText) {
+/**
+ * A gateway `agent` event → a relay tool event (KV draws InfiniBot's tool card
+ * from it: running → done/failed, with input and an output preview), or null.
+ */
+export function toolEventFrom(evt) {
+  const p = evt?.payload || {};
+  if (evt?.event !== 'agent' || (p.stream !== 'tool' && p.stream !== 'tool_status')) return null;
+  const d = p.data || {};
+  const phase = d.phase === 'start' || d.phase === 'result' ? d.phase : null;
+  const id = typeof d.toolCallId === 'string' ? d.toolCallId : '';
+  if (!phase || !id) return null;
+  const name = typeof d.name === 'string' ? d.name : 'tool';
+  const clip = (v) => {
+    if (v == null) return undefined;
+    let t = typeof v === 'string' ? v : '';
+    if (!t) {
+      const c = v && typeof v === 'object' ? v.content : null;
+      if (Array.isArray(c)) t = c.map((x) => (typeof x?.text === 'string' ? x.text : '')).filter(Boolean).join('\n');
+      if (!t) {
+        try {
+          t = JSON.stringify(v, null, 2);
+        } catch {
+          t = '';
+        }
+      }
+    }
+    return t ? (t.length > 1200 ? `${t.slice(0, 1200)}…` : t) : undefined;
+  };
+  const data = { id, name, phase, ts: typeof p.ts === 'number' ? p.ts : Date.now() };
+  if (phase === 'start' && p.stream === 'tool' && d.args !== undefined) data.args = clip(d.args);
+  if (phase === 'result') {
+    if (d.isError === true) data.isError = true;
+    if (p.stream === 'tool') data.result = clip(d.result);
+  }
+  return { type: 'tool', text: phase === 'start' ? `Using ${name}` : `${name} ${d.isError === true ? 'failed' : 'done'}`, data };
+}
+
+/**
+ * One gateway chat turn in `sessionKey`; streams the reply text through onText
+ * and this run's tool calls (start / result) through onTool.
+ */
+async function gatewayChatTurn(gw, sessionKey, message, onText, onTool = null) {
   const idempotencyKey = randomUUID();
   let lastText = '';
   let lastEmit = 0;
@@ -1037,9 +1205,19 @@ async function gatewayChatTurn(gw, sessionKey, message, onText) {
   let abandon = () => {};
   const done = new Promise((resolve, reject) => {
     const off = gw.on((evt) => {
+      if (onTool && evt.event === 'agent') {
+        const ap = evt.payload || {};
+        if (ap.sessionKey === sessionKey || (runId && ap.runId === runId)) {
+          const t = toolEventFrom(evt);
+          if (t) onTool(t, lastText);
+        }
+        return;
+      }
       if (evt.event !== 'chat') return;
       const p = evt.payload || {};
       if (p.sessionKey !== sessionKey && !(runId && p.runId === runId)) return;
+      // A passive user line (ensureUserLine, video frames) is not this turn's reply.
+      if (p.message?.role === 'user' || (typeof p.runId === 'string' && p.runId.startsWith('passive-'))) return;
       const text = Array.isArray(p.message?.content) ? p.message.content.filter((c) => c?.type === 'text').map((c) => c.text).join('') : '';
       if (p.state === 'delta' && text) {
         lastText = text;
@@ -1075,6 +1253,24 @@ async function gatewayChatTurn(gw, sessionKey, message, onText) {
     throw e;
   }
   return done.finally(abandon);
+}
+
+/**
+ * A KV member's turn in one of this InfiniBot's chat sessions: the member's
+ * line is a normal user message on `sessionKey` (no gaps between KV and the
+ * InfiniBot transcript). History shows it at once (noteSent) and, once the
+ * turn is over, ensureUserLine appends it if the run never wrote it.
+ */
+export async function kvUserTurn(gw, sessionKey, message, typed, onText, onTool = null) {
+  const sentAt = Date.now();
+  const id = randomUUID();
+  noteSent(sessionKey, id, typed, sentAt);
+  try {
+    return await gatewayChatTurn(gw, sessionKey, message, onText, onTool);
+  } finally {
+    await ensureUserLine(gw, sessionKey, { message, text: typed, sentAt });
+    forgetSent(sessionKey, id);
+  }
 }
 
 let sessionManager = null;
@@ -1127,6 +1323,16 @@ export async function runSessionAction(action, params, { gw, state, emit, scope 
     return s;
   };
   const visibleKinds = (kind) => scopesForKind(kind).some((s) => granted.has(s));
+  // Simple-mode parity: cs_ib… ids are this InfiniBot's own chat sessions (read-only here; sends go through chat.send).
+  // Simple-mode parity: answering an ask_user / request_secret shown in KV's AI Chat (needs chat).
+  if (action === 'cli.sessions.send' && isInputAlias(params.id)) {
+    if (!granted.has('chat') || (scope && scope !== 'chat')) throw new Error('Answering InfiniBot questions needs the chat permission.');
+    return answerInput(gw, params.id, params.message, { isReachable: isReachableChatKey });
+  }
+  if (action === 'cli.sessions.history' && (isSessionAlias(params.id) || isAvatarAlias(params.id))) {
+    if (params.kind !== 'agent' || !allowKind('agent')) throw new Error('Reading your InfiniBot chats needs the chat permission.');
+    return isAvatarAlias(params.id) ? simpleChatAvatars(gw, params.id) : simpleChatHistory(gw, params.id, params.limit);
+  }
   switch (action) {
     case 'cli.sessions.list': {
       const out = m.list({ includeArchived: !!params.includeArchived });
@@ -1152,7 +1358,7 @@ export async function runSessionAction(action, params, { gw, state, emit, scope 
       const s = need(m.mustGet(params.id));
       // Agent chats follow the model KV picked; CLI sessions keep their own CLI.
       const brain = s.kind === 'agent' ? await applySessionBrain(gw, sessionKeyFor(state, s.agentId, s.id), params, emit) : null;
-      const message = params.context && s.kind === 'agent' ? `[KinglyVault context]\n${params.context}\n\n[Message]\n${params.message}` : params.message;
+      const message = s.kind === 'agent' ? kvEnvelope(params.message, params.context) : params.message;
       let partial = '';
       const out = await m.send(s.id, message, {
         onText: (t) => {
@@ -1435,6 +1641,56 @@ function releaseLinkLock() {
   }
 }
 
+/**
+ * Egress fix (2026-11-24): streaming deltas used to be one device.event POST
+ * each (= one KV edge call + 2 DB round-trips). Events emitted within
+ * `windowMs` go out as one POST (split at `perPost`); the latest partial wins;
+ * posts stay strictly ordered (KV appends events read-modify-write). Each
+ * emit() resolves with the HTTP status of the POST that carried it.
+ */
+export function createEventCoalescer(send, { windowMs = EVENT_COALESCE_MS, perPost = EVENTS_PER_POST } = {}) {
+  let posting = Promise.resolve();
+  let buf = [];
+  let bufPartial;
+  let batch = null;
+  const flush = () => {
+    if (!batch) return posting;
+    const { timer, resolve } = batch;
+    clearTimeout(timer);
+    batch = null;
+    const evs = buf;
+    const partial = bufPartial;
+    buf = [];
+    bufPartial = undefined;
+    const chunks = [];
+    for (let i = 0; i < evs.length; i += perPost) chunks.push(evs.slice(i, i + perPost));
+    if (!chunks.length) chunks.push([]);
+    const p = posting.then(async () => {
+      let status = null;
+      for (let i = 0; i < chunks.length; i++) status = await send(chunks[i], i === chunks.length - 1 ? partial : undefined);
+      return status;
+    });
+    posting = p.then(() => {}, () => {});
+    p.then(resolve, () => resolve(null));
+    return p;
+  };
+  return {
+    emit(evs, partial) {
+      if (partial !== undefined) bufPartial = partial;
+      if (Array.isArray(evs)) buf.push(...evs);
+      if (!batch) {
+        let resolve;
+        const promise = new Promise((r) => (resolve = r));
+        batch = { timer: setTimeout(flush, windowMs), promise, resolve };
+      }
+      return batch.promise;
+    },
+    flush,
+    /** Resolves once every flushed POST has finished. */
+    drained: () => posting,
+  };
+}
+
 // ── the long-running link ─────────────────────────────────────────────
 
 export class RelayLink {
@@ -1469,6 +1725,17 @@ export class RelayLink {
     this.lastPullOkAt = 0;
     this.settle = null;
     this.linked = false;
+    this.sentCapsJson = null;
+    this.sentCapsAt = 0;
+    this.fastEmptyBackoff = 0;
+  }
+
+  /** Capabilities to send on this pull: only when changed since the last good pull (or stale). */
+  capsForPull() {
+    if (!this.caps) return null;
+    const json = JSON.stringify(this.caps);
+    if (json === this.sentCapsJson && Date.now() - this.sentCapsAt < CAPS_RESEND_MS) return null;
+    return { caps: this.caps, json };
   }
 
   stop() {
@@ -1544,6 +1811,7 @@ export class RelayLink {
     if (this.stopped || !this.settle) return false;
     this.log.info?.('[kv-relay] reconnecting on request.');
     this.backoff = 1000;
+    this.fastEmptyBackoff = 0;
     this.restartLoop();
     return true;
   }
@@ -1565,19 +1833,29 @@ export class RelayLink {
       if (env?.id) await this.post(state, 'device.result', { requestId: env.id, ok: false, error: reason }).catch(() => {});
       return;
     }
-    localAudit({ actor: 'kv', action: env.action, scope: env.scope, requestId: env.id, outcome: 'accepted', params: summarize(v.params) });
+    localAudit({ actor: 'kv', action: env.action, scope: env.scope, requestId: env.id, outcome: 'accepted', params: auditParams(env.action, v.params) });
     let lastPartial;
-    const emit = async (events, partial) => {
+    // One device.event at a time per request: KV appends events with a
+    // read-modify-write, so overlapping posts (text deltas racing tool events)
+    // dropped events.
+    const events = createEventCoalescer((evs, partial) =>
+      this.post(state, 'device.event', { requestId: env.id, events: evs, ...(partial !== undefined ? { partial } : {}) }).then((r) => r?.status, () => null),
+    );
+    const emit = (evs, partial) => {
       if (partial !== undefined) lastPartial = partial;
-      const r = await this.post(state, 'device.event', { requestId: env.id, events, ...(partial !== undefined ? { partial } : {}) }).catch(() => null);
-      return r?.status;
+      return events.emit(evs, partial);
     };
+
     try {
       const result = await runAction(env.action, v.params, { gw: this.gw, state: fresh, emit, scope: env.scope });
+      events.flush();
+      await events.drained(); // every event lands before the result closes the request
       const partial = env.action === 'chat.send' || env.action === 'cli.sessions.send' ? result.text : lastPartial;
       await this.post(state, 'device.result', { requestId: env.id, ok: true, result, ...(partial !== undefined ? { partial } : {}) });
       localAudit({ actor: 'kv', action: env.action, requestId: env.id, outcome: 'ok' });
     } catch (e) {
+      events.flush();
+      await events.drained();
       const msg = e instanceof Error ? e.message : String(e);
       await this.post(state, 'device.result', { requestId: env.id, ok: false, error: msg }).catch(() => {});
       localAudit({ actor: 'kv', action: env.action, requestId: env.id, outcome: 'error', error: msg.slice(0, 300) });
@@ -1594,6 +1872,20 @@ export class RelayLink {
     }
     takeLinkLock();
     this.lastPullOkAt = Date.now();
+    // Report runs of KinglyVault workflows (any trigger) + upload their files to KV.
+    this.flowReporter = new FlowRunReporter({
+      gw: this.gw,
+      post: (op, body) => {
+        const s = loadState();
+        return s ? this.post(s, op, body) : Promise.resolve({ status: 401, data: { error: 'not linked' } });
+      },
+      stateFile: path.join(relayDir(), 'flow-reports.json'),
+      log: this.log,
+      // Scopes can be added later (kv.token.refresh): re-check on every tick.
+      enabled: () => (loadState()?.grantedScopes || []).some((x) => FLOW_SCOPES.includes(x)),
+    });
+    activeFlowReporter = this.flowReporter;
+    this.flowReporter.start();
     // Not unref'd: the standalone link must not exit just because a stuck await left nothing else running.
     const watchdog = setInterval(() => this.checkPulse(), Math.min(10_000, Math.max(this.watchdogMs / 3, 10)));
     try {
@@ -1603,6 +1895,8 @@ export class RelayLink {
       });
     } finally {
       clearInterval(watchdog);
+      this.flowReporter?.stop();
+      if (activeFlowReporter === this.flowReporter) activeFlowReporter = null;
       this.settle = null;
       releaseLinkLock();
     }
@@ -1640,10 +1934,12 @@ export class RelayLink {
       try {
         state = await this.maybeRotate(state);
         if (Date.now() - this.capsAt > this.capsRefreshMs) void this.refreshCaps();
+        const sendCaps = this.capsForPull();
+        const pullStart = Date.now();
         const r = await this.post(
           state,
           'device.pull',
-          { waitMs: this.pullWaitMs, version: `kv-relay ${VERSION}`, ...(this.caps ? { capabilities: this.caps } : {}) },
+          { waitMs: this.pullWaitMs, longPoll: 1, version: `kv-relay ${VERSION}`, ...(sendCaps ? { capabilities: sendCaps.caps } : {}) },
           { timeoutMs: this.pullTimeoutMs, signal },
         );
         if (r.status === 410 || r.status === 401) {
@@ -1659,6 +1955,10 @@ export class RelayLink {
         }
         if (r.status !== 200) throw new Error(r.data.message || r.data.error || `pull failed (HTTP ${r.status})`);
         this.lastPullOkAt = Date.now();
+        if (sendCaps) {
+          this.sentCapsJson = sendCaps.json;
+          this.sentCapsAt = Date.now();
+        }
         if (this.backoff > 1000) this.log.info?.('[kv-relay] link to KinglyVault is back.');
         this.backoff = 1000;
         recordHealth({ ok: true, lastSyncAt: new Date().toISOString(), error: null }, { force: this.unhealthy === true });
@@ -1668,10 +1968,18 @@ export class RelayLink {
           await sleep(Math.min(Number(r.data.retryAfterMs) || 10_000, PAUSED_RETRY_MAX_MS), signal);
           continue;
         }
-        if ((r.data.requests || []).length) recordHealth({ lastRequestAt: new Date().toISOString() }, { force: true });
+        const got = (r.data.requests || []).length;
+        if (got) recordHealth({ lastRequestAt: new Date().toISOString() }, { force: true });
         for (const env of r.data.requests || []) {
           const p = this.handle(env, state).finally(() => this.inflight.delete(p));
           this.inflight.add(p);
+        }
+        // Never spin: an empty answer that did not wait (server bug / proxy) backs off 1 s → 30 s.
+        if (!got && this.pullWaitMs >= PULL_MIN_HOLD_MS && Date.now() - pullStart < PULL_MIN_HOLD_MS && process.env.KV_RELAY_NO_FAST_EMPTY_BACKOFF !== '1') {
+          this.fastEmptyBackoff = Math.min(Math.max(this.fastEmptyBackoff * 2, 1000), PULL_FAST_EMPTY_MAX_MS);
+          await sleep(this.fastEmptyBackoff, signal);
+        } else {
+          this.fastEmptyBackoff = 0;
         }
       } catch (e) {
         if (!live()) return;
@@ -1695,6 +2003,20 @@ export function openUrl(url) {
   } catch {
     /* printed above */
   }
+}
+
+/** Audit-log view of params: answers to secret requests are never written, not even sealed. */
+export function auditParams(action, p) {
+  if (String(action).startsWith('ws.')) {
+    const { content: _c, files: _f, message, ...rest } = p || {};
+    return summarize({ ...rest, ...(typeof message === 'string' ? { message: `[${message.length} chars]` } : {}), ...(Array.isArray(_f) ? { files: _f.length } : {}), ...(typeof _c === 'string' ? { content: `[${_c.length} chars]` } : {}) });
+  }
+  // KinglyVault onboarding setup: the step only, never a sign-in code or business text.
+  if (String(action).startsWith('setup.')) {
+    const { step, op, coder, useCases } = p || {};
+    return summarize({ step, op, coder, ...(Array.isArray(useCases) ? { useCases } : {}) });
+  }
+  return action === 'cli.sessions.send' && isInputAlias(p?.id) ? redactInputParams(p) : summarize(p);
 }
 
 function summarize(p) {
@@ -1828,6 +2150,31 @@ export async function cli(argv = process.argv.slice(2)) {
       savePolicy(p);
       localAudit({ actor: 'owner', action: 'allow-dir', dir });
       console.log(`KinglyVault-started coders may now work in ${dir}`);
+      return;
+    }
+    // KinglyVault Workspace: the owner decides HERE which folders KV may open.
+    case 'allow-project-dir': {
+      if (!rest[0]) throw new Error('Usage: allow-project-dir <folder>   (one project folder; never / or your home folder)');
+      const p = workspacePolicy().allow(rest[0]);
+      localAudit({ actor: 'owner', action: 'workspace.allow-dir', dir: path.resolve(rest[0]) });
+      console.log(`KinglyVault Workspace may now open ${path.resolve(rest[0])}\nShared project folders: ${[defaultProjectsRoot() + '/*', ...p.projectDirs].join(', ')}`);
+      return;
+    }
+    case 'revoke-project-dir': {
+      if (!rest[0]) throw new Error('Usage: revoke-project-dir <folder>');
+      workspacePolicy().revoke(rest[0]);
+      localAudit({ actor: 'owner', action: 'workspace.revoke-dir', dir: path.resolve(rest[0]) });
+      console.log(`KinglyVault Workspace can no longer open ${path.resolve(rest[0])}`);
+      return;
+    }
+    case 'workspace': {
+      const sub = rest[0] || 'status';
+      if (sub === 'on' || sub === 'off') {
+        workspacePolicy().setEnabled(sub === 'on');
+        localAudit({ actor: 'owner', action: `workspace.${sub}` });
+      }
+      const p = workspacePolicy().load();
+      console.log(JSON.stringify({ enabled: p.enabled, projectsRoot: process.env.KV_WORKSPACE_ROOT || defaultProjectsRoot(), allowedProjectDirs: p.projectDirs, sandbox: probeSandbox() }, null, 2));
       return;
     }
     case 'disconnect': {

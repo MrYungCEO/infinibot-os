@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, TextInput, StyleSheet, TouchableOpacity, Keyboard } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, Keyboard } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function TextEditor({
   value,
@@ -99,12 +100,12 @@ export function TextEditor({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {},
   inputWrap: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: COLORS.border,
@@ -113,14 +114,14 @@ const styles = StyleSheet.create({
   },
   inputWrapFocused: {
     borderColor: COLORS.primary,
-    backgroundColor: COLORS.background,
+    backgroundColor: COLORS.inputBg,
   },
   inputWrapMultiline: {
     minHeight: 100,
   },
   inputWrapDisabled: {
     opacity: 0.6,
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
   },
   icon: {
     marginRight: SPACING.sm,
@@ -165,4 +166,4 @@ const styles = StyleSheet.create({
     color: COLORS.primary,
     fontWeight: '600',
   },
-});
+}));

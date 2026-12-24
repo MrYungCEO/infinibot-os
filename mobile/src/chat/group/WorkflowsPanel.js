@@ -12,7 +12,7 @@
  *            follows that run (run filter + live step card).
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Animated, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Animated, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useChatTokens } from '../chat-tokens';
@@ -23,6 +23,7 @@ import {
   removeStep, stagesToGraph, starterWorkflow, toggleParallel, updateStep, validateWorkflow,
 } from './workflow-logic';
 import { tap, warn } from '../../utils/haptics';
+import { themedStyles } from '../../theme/themed-styles';
 
 const STATUS_COLOR = (t, s) => (s === 'running' ? t.accent : s === 'done' ? t.ok : s === 'error' ? t.danger : t.muted);
 
@@ -76,7 +77,7 @@ function WorkflowCard({ wf, runs, agents, onRun, onEdit }) {
             {order || `${wf.nodes.length} step${wf.nodes.length === 1 ? '' : 's'}`}
           </Text>
           {run ? (
-            <Text style={{ color: STATUS_COLOR(t, run.status), fontSize: 11, fontFamily: t.font.medium, marginTop: 2 }}>
+            <Text style={{ color: STATUS_COLOR(t, run.status), fontSize: 12, fontFamily: t.font.medium, marginTop: 2 }}>
               Last run: {run.status}{run.status === 'running' ? ` · ${run.steps.filter((s) => s.status === 'done').length}/${run.steps.length}` : ''}
             </Text>
           ) : null}
@@ -107,7 +108,7 @@ function StepChip({ node, agents, status, selected, onPress }) {
       <GroupAvatar id={node.agentId} name={name} url={agents?.find((a) => a.id === node.agentId)?.identity?.avatarUrl} size={26} />
       <View style={styles.flex}>
         <Text numberOfLines={1} style={{ color: t.textStrong, fontSize: 13, fontFamily: t.font.semiBold }}>{node.label || name}</Text>
-        <Text numberOfLines={1} style={{ color: t.muted, fontSize: 11 }}>{node.prompt ? node.prompt : `@${node.agentId}`}</Text>
+        <Text numberOfLines={1} style={{ color: t.muted, fontSize: 12 }}>{node.prompt ? node.prompt : `@${node.agentId}`}</Text>
       </View>
       {status ? <View style={[styles.dot, { backgroundColor: STATUS_COLOR(t, status) }]} /> : null}
     </Pressable>
@@ -144,7 +145,7 @@ function StageRow({ index, count, stage, agents, statuses, selectedId, onSelect,
         <View {...responder.panHandlers} style={styles.handle} accessibilityLabel={`Drag to reorder stage ${index + 1}`} accessibilityHint="Or use the arrows">
           <Ionicons name="reorder-three" size={22} color={active ? t.accent : t.mutedStrong} />
         </View>
-        <Text style={{ color: t.mutedStrong, fontSize: 11, fontFamily: t.font.semiBold, letterSpacing: 0.4, flex: 1 }}>
+        <Text style={{ color: t.mutedStrong, fontSize: 12, fontFamily: t.font.semiBold, letterSpacing: 0.4, flex: 1 }}>
           STAGE {index + 1}{stage.length > 1 ? ` · ${stage.length} IN PARALLEL` : ''}
         </Text>
         <Pressable onPress={() => onMove(index, index - 1)} disabled={index === 0} hitSlop={6} style={styles.arrow} accessibilityRole="button" accessibilityLabel={`Move stage ${index + 1} up`}>
@@ -318,7 +319,7 @@ function Builder({ initial, members, agents, runs, onSave, onDelete, onRun, onBa
           <Text style={{ color: t.accent, fontSize: 13, fontFamily: t.font.semiBold }}>Workflows</Text>
         </Pressable>
         <View style={styles.flex} />
-        <Text style={{ color: t.muted, fontSize: 11 }}>{saving ? 'Saving…' : dirty ? 'Unsaved' : 'Saved'}</Text>
+        <Text style={{ color: t.muted, fontSize: 12 }}>{saving ? 'Saving…' : dirty ? 'Unsaved' : 'Saved'}</Text>
         <Pressable
           onPress={async () => { if (await confirm('Delete workflow?', `Delete "${name}"? Its run history stays in the chat.`, 'Delete')) onDelete(initial.id); }}
           hitSlop={8} style={styles.iconBtn} accessibilityRole="button" accessibilityLabel="Delete workflow">
@@ -515,7 +516,7 @@ export function WorkflowsPanel({ group, members, agents, onRunStarted, contentSt
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   flex: { flex: 1, minWidth: 0 },
   title: { fontSize: 18 },
   sub: { fontSize: 13, lineHeight: 19, marginTop: 4, marginBottom: 14 },
@@ -554,4 +555,4 @@ const styles = StyleSheet.create({
   runBox: { borderWidth: 1, borderRadius: 14, padding: 12, gap: 10, marginTop: 14 },
   runInput: { minHeight: 56, textAlignVertical: 'top' },
   flash: { borderWidth: 1, borderRadius: 10, padding: 10, fontSize: 13, marginTop: 10, overflow: 'hidden' },
-});
+}));

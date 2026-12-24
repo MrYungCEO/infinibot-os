@@ -74,10 +74,13 @@ test('capability refresh keeps the last good caps when the gateway stops answeri
   wedged = true;
   const seen = relay.pulls().length;
   await waitFor(() => relay.pulls().length >= seen + 15, { label: 'pulls after wedge' });
-  for (const c of relay.pulls().slice(seen)) {
+  // Unchanged caps are not re-sent (egress fix); whatever IS sent must still be the last good caps.
+  for (const c of relay.pulls().slice(seen).filter((p) => p.body.capabilities)) {
     assert.deepEqual(c.body.capabilities.agents.map((a) => a.id), ['main']);
     assert.deepEqual(c.body.capabilities.coderBackends.map((b) => b.id), ['claude-code']);
   }
+  assert.deepEqual(link.caps.agents.map((a) => a.id), ['main']);
+  assert.deepEqual(link.caps.coderBackends.map((b) => b.id), ['claude-code']);
 });
 
 test('a half answer only replaces the list that answered', async () => {
@@ -92,7 +95,8 @@ test('a half answer only replaces the list that answered', async () => {
   backends = null;
   const seen = relay.pulls().length;
   await waitFor(() => relay.pulls().length >= seen + 10, { label: 'more pulls' });
-  assert.equal(relay.pulls().at(-1).body.capabilities.coderBackends[0].id, 'claude-code');
+  for (const c of relay.pulls().slice(seen).filter((p) => p.body.capabilities)) assert.equal(c.body.capabilities.coderBackends[0].id, 'claude-code');
+  assert.equal(link.caps.coderBackends[0].id, 'claude-code');
 });
 
 test('watchdog: a pull that never answers is aborted, the link heals and health recovers', async () => {
@@ -370,7 +374,7 @@ test('real GatewayClient: a half-open socket is replaced on the next request', {
 // would otherwise look like a clean exit once nothing holds the event loop open.
 test('standalone `run`: keeps pulling on a wedged gateway and exits cleanly on SIGTERM', async () => {
   const child = spawn(process.execPath, [path.join(here, 'relay-client.mjs'), 'run'], {
-    env: { PATH: process.env.PATH, HOME: process.env.INFINIBOT_STATE_DIR, INFINIBOT_STATE_DIR: process.env.INFINIBOT_STATE_DIR, INFINIBOT_ROOT: makeStubRoot(), KV_RELAY_SKIP_CLAUDE_MCP: '1' },
+    env: { PATH: process.env.PATH, HOME: process.env.INFINIBOT_STATE_DIR, INFINIBOT_STATE_DIR: process.env.INFINIBOT_STATE_DIR, INFINIBOT_ROOT: makeStubRoot(), KV_RELAY_SKIP_CLAUDE_MCP: '1', KV_RELAY_NO_FAST_EMPTY_BACKOFF: '1' },
     stdio: 'ignore',
   });
   const exited = new Promise((r) => child.once('exit', (code, sig) => r({ code, sig })));

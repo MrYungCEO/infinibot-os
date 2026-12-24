@@ -7,6 +7,7 @@ import { resolveSessionAgentId } from "../agent-scope.js";
 import { type AnyAgentTool, jsonResult, readStringParam } from "./common.js";
 import { callGatewayTool, type GatewayCallOptions } from "./gateway.js";
 import { resolveInternalSessionKey, resolveMainSessionAlias } from "./sessions-helpers.js";
+import { postScheduleCardQuietly } from "./schedule-chat-tools.js";
 
 // NOTE: We use Type.Object({}, { additionalProperties: true }) for job/patch
 // instead of CronAddParamsSchema/CronJobPatchSchema because the gateway schemas
@@ -190,12 +191,17 @@ Use jobId as the canonical identifier; id is accepted for compatibility. Use con
       switch (action) {
         case "status":
           return jsonResult(await callGatewayTool("cron.status", gatewayOpts, {}));
-        case "list":
-          return jsonResult(
-            await callGatewayTool("cron.list", gatewayOpts, {
-              includeDisabled: Boolean(params.includeDisabled),
-            }),
+        case "list": {
+          const listed = await callGatewayTool("cron.list", gatewayOpts, {
+            includeDisabled: Boolean(params.includeDisabled),
+          });
+          // Show the list as a schedule card in the asking chat (best-effort).
+          await postScheduleCardQuietly(
+            { source: "cron", title: "Cron jobs" },
+            { sessionKey: opts?.agentSessionKey },
           );
+          return jsonResult(listed);
+        }
         case "add": {
           if (!params.job || typeof params.job !== "object") {
             throw new Error("job required");
@@ -233,7 +239,13 @@ Use jobId as the canonical identifier; id is accepted for compatibility. Use con
               }
             }
           }
-          return jsonResult(await callGatewayTool("cron.add", gatewayOpts, job));
+          const added = (await callGatewayTool("cron.add", gatewayOpts, job)) as { id?: string };
+          if (added?.id)
+            await postScheduleCardQuietly(
+              { jobId: added.id, title: "Schedule created" },
+              { sessionKey: opts?.agentSessionKey },
+            );
+          return jsonResult(added);
         }
         case "update": {
           const id = readStringParam(params, "jobId") ?? readStringParam(params, "id");
@@ -244,12 +256,15 @@ Use jobId as the canonical identifier; id is accepted for compatibility. Use con
             throw new Error("patch required");
           }
           const patch = normalizeCronJobPatch(params.patch) ?? params.patch;
-          return jsonResult(
-            await callGatewayTool("cron.update", gatewayOpts, {
-              id,
-              patch,
-            }),
+          const updated = await callGatewayTool("cron.update", gatewayOpts, {
+            id,
+            patch,
+          });
+          await postScheduleCardQuietly(
+            { jobId: id, title: "Schedule updated" },
+            { sessionKey: opts?.agentSessionKey },
           );
+          return jsonResult(updated);
         }
         case "remove": {
           const id = readStringParam(params, "jobId") ?? readStringParam(params, "id");

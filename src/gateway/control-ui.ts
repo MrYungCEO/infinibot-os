@@ -1,3 +1,4 @@
+import { ensureLocal, isArchivedElsewhere } from "../saas/storage/tiering.js";
 import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
@@ -201,12 +202,29 @@ export function renderControlUiNotBuiltPage(): string {
 </html>`;
 }
 
-function serveFile(res: ServerResponse, filePath: string) {
+/** Vite's content-hashed build output: assets/<name>-<hash>.<ext>. */
+const HASHED_ASSET_RE = /^assets\/[^/]+-[A-Za-z0-9_-]{8}\.[a-z0-9]+$/i;
+
+/**
+ * Cache policy for a Control UI file (path relative to the UI root).
+ *
+ * Hashed assets never change under the same name, so they are immutable: after
+ * the first load every lazy page chunk comes from the browser cache. With
+ * no-cache (and no validators) each in-app navigation re-downloaded its chunk,
+ * and a single failed fetch (ERR_NETWORK_CHANGED, gateway blip) poisoned
+ * Chromium's module map so the page stayed blank until a full refresh.
+ * index.html and unhashed files keep no-cache so a redeploy is picked up.
+ */
+export function controlUiCacheControl(relPath: string): string {
+  return HASHED_ASSET_RE.test(relPath.replace(/\\/g, "/"))
+    ? "public, max-age=31536000, immutable"
+    : "no-cache";
+}
+
+function serveFile(res: ServerResponse, filePath: string, relPath = "") {
   const ext = path.extname(filePath).toLowerCase();
   res.setHeader("Content-Type", contentTypeForExt(ext));
-  // Static UI should never be cached aggressively while iterating; allow the
-  // browser to revalidate.
-  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Cache-Control", controlUiCacheControl(relPath));
   res.end(fs.readFileSync(filePath));
 }
 
@@ -299,6 +317,7 @@ const RESERVED_PATHS = [
   "/hook",
   "/hooks/",
   "/media/",
+  "/office-assets/",
 ];
 
 export function handleControlUiHttpRequest(
@@ -384,7 +403,7 @@ export function handleControlUiHttpRequest(
       });
       return true;
     }
-    serveFile(res, filePath);
+    serveFile(res, filePath, fileRel);
     return true;
   }
 
@@ -452,6 +471,14 @@ export function handleMediaFileRequest(
     return true;
   }
 
+  if (isArchivedElsewhere(filePath)) {
+    // Archived to cloud storage: restore, then serve (src/saas/storage/tiering.ts).
+    void ensureLocal(filePath).then(
+      () => handleMediaFileRequest(req, res, opts),
+      () => respondNotFound(res),
+    );
+    return true;
+  }
   if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
     respondNotFound(res);
     return true;

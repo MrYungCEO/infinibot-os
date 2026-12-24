@@ -13,6 +13,7 @@ import { formatDocsLink } from "../terminal/links.js";
 import { renderTable } from "../terminal/table.js";
 import { theme } from "../terminal/theme.js";
 import { formatCliCommand } from "./command-format.js";
+import { ensurePluginRegistryLoaded } from "./plugin-registry.js";
 
 /** Parse channel, allowing extension channels not in core registry. */
 function parseChannel(raw: unknown, channels: PairingChannel[]): PairingChannel {
@@ -29,7 +30,11 @@ function parseChannel(raw: unknown, channels: PairingChannel[]): PairingChannel 
 
   const normalized = normalizeChannelId(value);
   if (normalized) {
-    if (!channels.includes(normalized as PairingChannel)) {
+    // Only reject a channel whose plugin is loaded AND declares no pairing
+    // adapter. The list must be read at action time (after the plugin
+    // registry loads); a snapshot taken at registration was empty and made
+    // every extension channel (Discord, Slack…) "not support pairing".
+    if (channels.length > 0 && !channels.includes(normalized as PairingChannel)) {
       throw new Error(`Channel ${normalized} does not support pairing`);
     }
     return normalized as PairingChannel;
@@ -45,7 +50,22 @@ async function notifyApproved(channel: PairingChannel, id: string) {
   await notifyPairingApproved({ channelId: channel, id, cfg });
 }
 
+/**
+ * Pairing-capable channels, read lazily. The channel plugins (Discord, Slack,
+ * Telegram…) are extensions, so the registry must be loaded first.
+ */
+function resolvePairingChannels(): PairingChannel[] {
+  try {
+    ensurePluginRegistryLoaded();
+  } catch {
+    // A broken plugin must not block approving a pairing code: the store is
+    // plain files, so fall back to format validation only.
+  }
+  return listPairingChannels();
+}
+
 export function registerPairingCli(program: Command) {
+  // Help text only; validation re-reads the list once plugins are loaded.
   const channels = listPairingChannels();
   const pairing = program
     .command("pairing")
@@ -65,7 +85,7 @@ export function registerPairingCli(program: Command) {
           `Channel required. Use --channel <channel> or pass it as the first argument (expected one of: ${channels.join(", ")})`,
         );
       }
-      const channel = parseChannel(channelRaw, channels);
+      const channel = parseChannel(channelRaw, resolvePairingChannels());
       const requests = await listChannelPairingRequests(channel);
       if (opts.json) {
         defaultRuntime.log(JSON.stringify({ channel, requests }, null, 2));
@@ -119,7 +139,7 @@ export function registerPairingCli(program: Command) {
           `Too many arguments. Use: ${formatCliCommand("infinibot pairing approve --channel <channel> <code>")}`,
         );
       }
-      const channel = parseChannel(channelRaw, channels);
+      const channel = parseChannel(channelRaw, resolvePairingChannels());
       const approved = await approveChannelPairingCode({
         channel,
         code: String(resolvedCode),

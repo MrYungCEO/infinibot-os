@@ -57,6 +57,9 @@ export interface ProjectMeta {
   githubSyncStatus?: GitHubSyncStatus;
   /** Invoice IDs from the agency-operations store that are linked to this project. */
   linkedInvoiceIds?: string[];
+  /** Card/header thumbnail (URL, data:image URI or files-root path). */
+  thumbnail?: string;
+  thumbnailSource?: string;
   updatedAt: number;
 }
 
@@ -83,6 +86,10 @@ export interface ProjectMetaPatch {
   githubLastSyncAt?: number | null;
   githubSyncStatus?: GitHubSyncStatus | null;
   linkedInvoiceIds?: string[] | null;
+  /** Card/header thumbnail: http(s) URL, data:image URI or files-root path. */
+  thumbnail?: string | null;
+  /** How the thumbnail was made ("upload" | "link" | "screenshot" | "generated"). */
+  thumbnailSource?: string | null;
 }
 
 function rowToProjectMeta(row: any): ProjectMeta {
@@ -106,6 +113,8 @@ function rowToProjectMeta(row: any): ProjectMeta {
     githubLastSyncAt: row.githubLastSyncAt ?? undefined,
     githubSyncStatus: row.githubSyncStatus ?? undefined,
     linkedInvoiceIds: Array.isArray(linkedInvoiceIds) ? linkedInvoiceIds : undefined,
+    thumbnail: row.thumbnail ?? undefined,
+    thumbnailSource: row.thumbnailSource ?? undefined,
     updatedAt: row.updatedAt,
   };
 }
@@ -348,6 +357,12 @@ export class KanbanStore {
     if (!hasCol("linkedInvoiceIds")) {
       this.db.exec("ALTER TABLE project_meta ADD COLUMN linkedInvoiceIds TEXT");
     }
+    if (!hasCol("thumbnail")) {
+      this.db.exec("ALTER TABLE project_meta ADD COLUMN thumbnail TEXT");
+    }
+    if (!hasCol("thumbnailSource")) {
+      this.db.exec("ALTER TABLE project_meta ADD COLUMN thumbnailSource TEXT");
+    }
     // Idempotent migrations for project_attachments new fields.
     const attCols = this.db.prepare("PRAGMA table_info(project_attachments)").all() as any[];
     const hasAttCol = (name: string) => attCols.some((c: any) => c.name === name);
@@ -403,8 +418,9 @@ export class KanbanStore {
         `INSERT INTO project_meta
                (projectId, businessId, mediaProjectId, githubRepoUrl,
                 githubRepoOwner, githubRepoName, githubDefaultBranch,
-                githubLocalPath, githubLastSyncAt, githubSyncStatus, linkedInvoiceIds, updatedAt)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                githubLocalPath, githubLastSyncAt, githubSyncStatus, linkedInvoiceIds,
+                thumbnail, thumbnailSource, updatedAt)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(projectId) DO UPDATE SET
                businessId = excluded.businessId,
                mediaProjectId = excluded.mediaProjectId,
@@ -416,6 +432,8 @@ export class KanbanStore {
                githubLastSyncAt = excluded.githubLastSyncAt,
                githubSyncStatus = excluded.githubSyncStatus,
                linkedInvoiceIds = excluded.linkedInvoiceIds,
+               thumbnail = excluded.thumbnail,
+               thumbnailSource = excluded.thumbnailSource,
                updatedAt = excluded.updatedAt`,
       )
       .run(
@@ -432,6 +450,8 @@ export class KanbanStore {
           : (patch.githubLastSyncAt ?? null),
         col("githubSyncStatus", existing?.githubSyncStatus),
         linkedInvoiceIds,
+        col("thumbnail", existing?.thumbnail),
+        col("thumbnailSource", existing?.thumbnailSource),
         now,
       );
   }

@@ -5,17 +5,20 @@
  * web hides the Canvas card without the whiteboard tab.
  */
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 
 import { BottomSheet, Chip, Field, SPACE, RADIUS, useUIKit } from '../../ui-kit';
 import { withAlpha } from '../../theme/color-utils';
 import { usePluginAvailability } from '../../components/PluginGate';
 import { PANEL_CATALOG, PANEL_CATEGORIES, filterCatalog, groupCatalog } from './grid-model';
+import { themedStyles } from '../../theme/themed-styles';
+import { storePolicy, FINANCE_PANEL_TYPES } from '../../lib/store-policy';
 
 export function PanelPicker({ visible, onClose, onAdd }) {
   const { colors, type } = useUIKit();
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const [query, setQuery] = useState('');
   const [cat, setCat] = useState('');
   const agency = usePluginAvailability('business-agency');
@@ -29,7 +32,9 @@ export function PanelPicker({ visible, onClose, onAdd }) {
     return s;
   }, [agency, board, content]);
 
-  const catalog = useMemo(() => PANEL_CATALOG.filter((e) => !e.plugin || !offPlugins.has(e.plugin)), [offPlugins]);
+  // iOS store builds leave out the market-data (trading) panels.
+  const catalog = useMemo(() => PANEL_CATALOG.filter((e) => (!e.plugin || !offPlugins.has(e.plugin))
+    && !(storePolicy().hideTrading && FINANCE_PANEL_TYPES.has(e.type))), [offPlugins]);
   const groups = useMemo(() => groupCatalog(filterCatalog(catalog, query, cat)), [catalog, query, cat]);
   // 2 cards a row on a phone, more when there is room (landscape / tablet).
   const cols = width >= 1000 ? 5 : width >= 700 ? 4 : 2;
@@ -71,10 +76,10 @@ export function PanelPicker({ visible, onClose, onAdd }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   chips: { gap: SPACE.sm, paddingVertical: SPACE.sm },
   groupLabel: { marginTop: SPACE.md, marginBottom: SPACE.sm },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   card: { borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.md, gap: SPACE.xs, minHeight: 112 },
   icon: { width: 34, height: 34, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-});
+}));

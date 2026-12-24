@@ -2,28 +2,21 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { RobovoiceCallSession, type RoomHandlers } from "./call-session.js";
 import { IDLE_CALL, callReducer, type CallState } from "./console-state.js";
 import {
-  AGENT_STATE_ATTRIBUTE,
-  LATENCY_TOPIC,
   SILENT_LEVELS,
-  TOOL_STATUS_TOPIC,
   agentPending,
   aiState,
   blobDrive,
   latencyTier,
   livePipelineModel,
-  parseAgentState,
-  parseToolStatus,
-  parseTurnLanguage,
   sampleLevels,
   transcriptEmptyText,
   type LivePipelineInput,
 } from "./live-state.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
-// TEST FIXTURE — not shipped: a pipeline shaped like robovoice.pipeline.config.get's effective stages.
+// TEST FIXTURE — not shipped: a configured STT / LLM / TTS pipeline.
 const FIXTURE_PIPELINE = {
   stt: { provider: "groq", model: "whisper-large-v3" },
   llm: { provider: "openrouter", model: "fixture/model" },
@@ -32,12 +25,7 @@ const FIXTURE_PIPELINE = {
 const base: LivePipelineInput = { agentState: null, latency: [], tool: null, pipeline: FIXTURE_PIPELINE, pipelineLoaded: true, inCall: true };
 const sample = (totalMs: number, a: number | null = null, b: number | null = null) => ({ at: 1, totalMs, sttToLlmMs: a, llmToTtsMs: b });
 
-describe("live pipeline stages (Robovoice call HUD semantics)", () => {
-  it("uses the same LiveKit signals as Robovoice's call page", () => {
-    expect(AGENT_STATE_ATTRIBUTE).toBe("lk.agent.state");
-    expect(LATENCY_TOPIC).toBe("response_latency");
-    expect(TOOL_STATUS_TOPIC).toBe("tool_status");
-  });
+describe("live pipeline stages", () => {
 
   it("listening lights STT, thinking lights LLM (STT done), speaking lights TTS (STT + LLM done)", () => {
     const at = (s: LivePipelineInput["agentState"]) => livePipelineModel({ ...base, agentState: s }).stages.map((x) => `${x.active ? "A" : x.done ? "D" : "-"}`).join("");
@@ -77,7 +65,7 @@ describe("live pipeline stages (Robovoice call HUD semantics)", () => {
     expect(m.stages.some((s) => s.lit)).toBe(false);
   });
 
-  it("stage names come from Robovoice only: unanswered → …, answered without a pipeline → unavailable", () => {
+  it("stage names come from the configured pipeline only: unknown → …, answered without a pipeline → unavailable", () => {
     expect(livePipelineModel(base).stages.map((s) => s.provider)).toEqual(["Groq", "OpenRouter", "ElevenLabs"]);
     expect(livePipelineModel({ ...base, pipeline: null, pipelineLoaded: false }).stages.map((s) => s.provider)).toEqual(["…", "…", "…"]);
     expect(livePipelineModel({ ...base, pipeline: null }).stages.map((s) => s.provider)).toEqual(["unavailable", "unavailable", "unavailable"]);
@@ -89,13 +77,6 @@ describe("live pipeline stages (Robovoice call HUD semantics)", () => {
     expect(livePipelineModel({ ...base, tool: { used: false, names: ["x"] } }).stages[1].toolName).toBeNull();
   });
 
-  it("parsers accept only the documented shapes", () => {
-    expect(parseAgentState("speaking")).toBe("speaking");
-    expect(parseAgentState("dancing")).toBeNull();
-    expect(parseToolStatus({ tool_used: true, tool_names: ["a", 3] })).toEqual({ used: true, names: ["a"] });
-    expect(parseTurnLanguage({ language: "he", label: "Hebrew", switched: true })).toEqual({ language: "he", label: "Hebrew", switched: true });
-    expect(parseTurnLanguage({})).toBeNull();
-  });
 });
 
 describe("call state carries the live agent state", () => {
@@ -114,39 +95,9 @@ describe("call state carries the live agent state", () => {
     expect(callReducer(s, { type: "fail", error: "x" }).agentState).toBeNull();
   });
 
-  it("the session forwards room agent state, tool status and levels", async () => {
-    let handlers: RoomHandlers | null = null;
-    const states: CallState[] = [];
-    const session = new RobovoiceCallSession({
-      rpc: async <T>(method: string) => (method === "robovoice.call.start" ? { mode: "cloud", room: "r", started_at: new Date(0).toISOString() } : { room: "r", live: true, participants: 2 }) as T,
-      fetchConnection: async () => ({ serverUrl: "wss://fixture.invalid", participantToken: "fixture", roomName: "r" }),
-      joinRoom: async (_c, h) => {
-        handlers = h;
-        return {
-          leave: async () => undefined,
-          setMuted: async () => undefined,
-          levels: () => ({ mic: { ...SILENT_LEVELS, level: 42 }, agentLevel: 7, userSpeaking: true, agentSpeaking: false }),
-        };
-      },
-      onChange: (s) => states.push(s),
-      setTimer: () => 0,
-      clearTimer: () => undefined,
-    });
-    expect(session.levels().mic.level).toBe(0);
-    await session.begin("main");
-    handlers!.onAgentState?.("thinking");
-    handlers!.onTool?.({ used: true, names: ["lookup"] });
-    expect(session.state.agentState).toBe("thinking");
-    expect(session.state.tool?.names).toEqual(["lookup"]);
-    expect(session.levels()).toMatchObject({ agentLevel: 7, userSpeaking: true });
-    expect(session.levels().mic.level).toBe(42);
-    await session.end();
-    expect(session.state.agentState).toBeNull();
-    expect(session.levels().mic.level).toBe(0);
-  });
 });
 
-describe("voice blob drive (original terminal mapping, Robovoice inputs)", () => {
+describe("voice blob drive (original terminal mapping)", () => {
   const quiet = { connected: true, muted: false, agentState: "listening" as const, mic: SILENT_LEVELS, agentLevel: 0, userSpeaking: false, agentSpeaking: false };
   it("idle when no call; listening when connected; processing while the agent thinks; speaking wins", () => {
     expect(blobDrive({ ...quiet, connected: false, agentState: null }).state).toBe("idle");
@@ -200,7 +151,7 @@ describe("the session view restores the original look without the local voice st
   it("Session is the default sub-tab and settings are their own tabs", () => {
     const consoleSrc = src("voice-console.ts");
     expect(consoleSrc).toMatch(/section: Section = "session"/);
-    for (const label of ["Session", "Pipeline", "Voice agents", "Characters", "Voice LLM", "Account"]) expect(consoleSrc).toContain(`label: "${label}"`);
+    for (const label of ["Session", "Settings"]) expect(consoleSrc).toContain(`label: "${label}"`);
     expect(consoleSrc).toContain("<voice-session-view");
   });
 });
@@ -214,7 +165,6 @@ describe("the session never says LISTENING before the agent is", () => {
     expect(agentPending({ ...joined, agentState: "speaking" })).toBe(false);
   });
   it("only applies to a call whose audio is in this page", () => {
-    // Robovoice Desktop took the call: no agent state ever reaches the page.
     expect(agentPending({ ...joined, media: "none" })).toBe(false);
     expect(agentPending({ ...joined, phase: "ended" })).toBe(false);
   });

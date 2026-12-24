@@ -241,6 +241,15 @@ contextBridge.exposeInMainWorld('auth', {
   },
 });
 
+// GPU mode (Settings › Appearance › GPU mode). The renderer reports its
+// preference; the main process persists it and disables hardware acceleration
+// on the next launch for Low-VRAM / No-VRAM (needs a restart: relaunch()).
+contextBridge.exposeInMainWorld('infinibotGpu', {
+  get: () => ipcRenderer.invoke('gpu-mode:get'),
+  set: (prefs) => ipcRenderer.invoke('gpu-mode:set', prefs),
+  relaunch: () => ipcRenderer.invoke('gpu-mode:relaunch'),
+});
+
 // Platform info. Sandboxed preload can't `require('os')`, so hostname is
 // fetched lazily via IPC. `os` and `arch` come from the exposed `process`.
 contextBridge.exposeInMainWorld('platform', {
@@ -253,12 +262,43 @@ contextBridge.exposeInMainWorld('platform', {
 // UI's sidebar update widget uses this instead of the npm registry when it
 // runs inside the desktop app. State: { status, currentVersion, version,
 // percent, error, packageType, canSelfUpdate, downloadUrl, checkedAt }.
+// Saved InfiniBot accounts (account menu): list / add / switch / sign out / refresh.
+contextBridge.exposeInMainWorld('desktopAccounts', {
+  list: () => ipcRenderer.invoke('accounts:list'),
+  add: () => ipcRenderer.invoke('accounts:add'),
+  switchTo: (id) => ipcRenderer.invoke('accounts:switch', id),
+  signOut: (id) => ipcRenderer.invoke('accounts:sign-out', id),
+  refresh: () => ipcRenderer.invoke('accounts:refresh'),
+  onChanged: (cb) => {
+    const handler = (_e, view) => { try { cb(view); } catch {/* listener error */} };
+    ipcRenderer.on('accounts:changed', handler);
+    return () => ipcRenderer.removeListener('accounts:changed', handler);
+  },
+});
+
+// Data source switch: "local" (this computer, always the main window) or
+// "cloud" (InfiniBot Cloud in its own window). Remembered; never auto-changed.
+contextBridge.exposeInMainWorld('desktopDataSource', {
+  get: () => ipcRenderer.invoke('data-source:get'),
+  set: (source) => ipcRenderer.invoke('data-source:set', source),
+  onChanged: (cb) => {
+    const handler = (_e, v) => { try { cb(v); } catch {/* listener error */} };
+    ipcRenderer.on('data-source:changed', handler);
+    return () => ipcRenderer.removeListener('data-source:changed', handler);
+  },
+});
+
 contextBridge.exposeInMainWorld('desktopUpdater', {
   getState: () => ipcRenderer.invoke('desktop-update:get-state'),
   check: () => ipcRenderer.invoke('desktop-update:check'),
   // Self-updating builds download in place; others open the download page.
   download: () => ipcRenderer.invoke('desktop-update:download'),
   install: () => ipcRenderer.invoke('desktop-update:install'),
+  // After an error: restart the stage that failed (check, download, backup or install).
+  retry: () => ipcRenderer.invoke('desktop-update:retry'),
+  // After a failed backup: open the data folder and ask (native dialog) whether
+  // the user copied it; only their yes there installs the update.
+  manualBackup: () => ipcRenderer.invoke('desktop-update:manual-backup'),
   openDownload: () => ipcRenderer.invoke('desktop-update:open-download'),
   onState: (callback) => {
     const handler = (_e, state) => callback(state);
@@ -280,6 +320,7 @@ contextBridge.exposeInMainWorld('satellite', {
   disconnect: () => ipcRenderer.invoke('satellite:disconnect'),
   connect: () => ipcRenderer.invoke('satellite:connect'),
   leave: () => ipcRenderer.invoke('satellite:leave'),
+  repair: (code) => ipcRenderer.invoke('satellite:repair', { code }),
   onStatus: (callback) => {
     const handler = (_e, payload) => callback(payload);
     ipcRenderer.on('satellite:status', handler);

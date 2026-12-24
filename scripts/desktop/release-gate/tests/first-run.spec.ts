@@ -196,13 +196,56 @@ test.afterAll(async () => {
     }
   }
   writeResults();
+  const appPid = app?.process().pid;
   try {
     await Promise.race([app?.evaluate(({ app: a }) => a.quit()), sleep(5000)]);
   } catch {
     /* already gone */
   }
   await Promise.race([app?.close().catch(() => {}), sleep(10_000)]);
+  // Anything of the app's still alive 15 s after quit is recorded (it would be an orphan on a
+  // user's machine too) and then killed: a leftover child holding the app's stdio kept the
+  // Playwright worker, and the whole job, waiting until the 80-minute step timeout.
+  if (appPid && process.platform === "linux") {
+    await sleep(5000);
+    const left = descendants(appPid);
+    const lines = left.map((p) => `${p.pid} ${p.cmd}`);
+    facts.lingeringAfterQuit = lines;
+    if (lines.length) console.log(`[gate] lingering after quit:\n${lines.join("\n")}`);
+    for (const p of left) {
+      try {
+        process.kill(p.pid, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    }
+    writeResults();
+  }
 });
+
+/** Live descendants of a pid (Linux /proc), incl. ones re-parented after their parent exited, matched by session. */
+function descendants(root: number): Array<{ pid: number; cmd: string }> {
+  const procs: Array<{ pid: number; ppid: number; sid: number; cmd: string }> = [];
+  for (const d of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(d)) continue;
+    try {
+      const stat = fs.readFileSync(`/proc/${d}/stat`, "utf8");
+      const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      const cmd = fs.readFileSync(`/proc/${d}/cmdline`, "utf8").replace(/\0/g, " ").trim().slice(0, 200);
+      procs.push({ pid: Number(d), ppid: Number(f[1]), sid: Number(f[3]), cmd });
+    } catch {
+      /* gone */
+    }
+  }
+  const me = process.pid;
+  const sid = procs.find((p) => p.pid === root)?.sid;
+  const out = new Set<number>([root]);
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const p of procs) if (!out.has(p.pid) && out.has(p.ppid)) (out.add(p.pid), (changed = true));
+  }
+  return procs.filter((p) => p.pid !== me && p.cmd && (out.has(p.pid) || (sid !== undefined && p.sid === sid && /InfiniBot|infinibot|\.mount_|electron/i.test(p.cmd))));
+}
 
 test("brand-new user: install → onboarding → brains → voice → chat → update → links", async () => {
   const args = (process.env.IB_GATE_APP_ARGS ?? (process.platform === "linux" ? "--disable-gpu" : "")).split(" ").filter(Boolean);
@@ -257,15 +300,31 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
 
   // ── 2. Onboarding opens; pick use cases ────────────────────────────────
   await check(page, "onboarding-opens", "Onboarding opens by itself; use-case step works", async () => {
-    await expect(page.locator('[data-testid="onboarding-flow"]')).toBeVisible({ timeout: 120_000 });
-    await page.locator('[data-testid="onb-uc-coding"]').click();
-    await page.locator('[data-testid="onb-uc-assistant"]').click();
-    await shot(page, "usecases");
-    await page.locator('[data-testid="onb-next"]').click();
+    // 2026.11+: chat-first onboarding — the setup is a conversation inside /webchat
+    // (data-testid="onboarding-chat"); older builds used the full-screen flow.
+    const root = page.locator('[data-testid="onboarding-chat"], [data-testid="onboarding-flow"]').first();
+    await expect(root).toBeVisible({ timeout: 120_000 });
+    facts.onboardingLayout = await root.getAttribute("data-testid");
+    if (await visible(page, '[data-testid="onb-story-welcome"]')) {
+      // 2026.11.35+: the story onboarding (Welcome → AI brain → goal → first win → plan)
+      // opens on a Welcome step; the use cases come after the brain.
+      facts.onboardingLayout = `${facts.onboardingLayout} (story)`;
+      await shot(page, "story-welcome");
+      await page.locator('[data-testid="onb-next"]').click();
+    } else {
+      if (!(await visible(page, '[data-testid="onb-uc-coding"]'))) {
+        // Re-opened on a later step (progress is saved): go back to the use cases.
+        await page.locator('[data-testid="ocs-answer-usecases"] .ocs-edit').click({ timeout: 10_000 }).catch(() => {});
+      }
+      await page.locator('[data-testid="onb-uc-coding"]').click();
+      await page.locator('[data-testid="onb-uc-assistant"]').click();
+      await shot(page, "usecases");
+      await page.locator('[data-testid="onb-next"]').click();
+    }
     await expect(page.locator('[data-testid^="onb-brain-card-"]:not(.is-skeleton)').first()).toBeVisible({ timeout: 90_000 });
-    const cards = await page.locator('[data-testid^="onb-brain-card-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")!.replace("onb-brain-card-", "")));
+    const cards = await page.locator('[data-testid^="onb-brain-card-"]:not([data-testid$="-state"])').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")!.replace("onb-brain-card-", "")));
     facts.brainCards = cards;
-    return `brain cards: ${cards.join(", ")}`;
+    return `${facts.onboardingLayout} layout; brain cards: ${cards.join(", ")}`;
   });
 
   // ── 3. Every AI-brain quick option: installed + sign-in URL via the system browser
@@ -384,7 +443,7 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
 
   // ── 5. Advance to voice ─────────────────────────────────────────────────
   await check(page, "to-voice", "Continue through Channels to Voice", async () => {
-    await advanceUntil(page, async () => (await visible(page, '[data-testid="onb-voice-later"]')) || (await visible(page, "ib-local-voice-setup")), 6);
+    await advanceUntil(page, async () => (await visible(page, '[data-testid="onb-voice-later"]')) || (await visible(page, "ib-local-voice-setup")), 10);
     return "voice step reached";
   });
 
@@ -463,7 +522,7 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
 
   // ── 7. Phone step: Tailscale remote access (sibling run feat/onboarding-tailscale)
   await check(page, "remote-access-tailscale", "Phone step: Tailscale remote access — status RPC + download/sign-in open the system browser", async () => {
-    await advanceUntil(page, async () => visible(page, '[data-testid="onb-phone"]'), 6);
+    await advanceUntil(page, async () => visible(page, '[data-testid="onb-phone"]'), 8);
     const st: any = await rpc(page, "network.tailscale.remote.status", {}, 60_000).catch((e) => {
       throw new Error(`network.tailscale.remote.status failed: ${String(e?.message ?? e)}`);
     });
@@ -499,7 +558,7 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
 
   // ── 8. Finish onboarding → first chat ───────────────────────────────────
   await check(page, "finish-onboarding", "Phone / Privacy / Plan / Finish", async () => {
-    await advanceUntil(page, async () => visible(page, '[data-testid="onb-finish"]'), 8);
+    await advanceUntil(page, async () => visible(page, '[data-testid="onb-finish"]'), 10);
     await page.locator('[data-testid="onb-finish"]').click();
     await expect(page.locator('[data-testid="onb-done"]')).toBeVisible({ timeout: 60_000 });
     await shot(page, "done");
@@ -520,8 +579,18 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
     }
     await expect(input).toBeVisible({ timeout: 60_000 });
     await expect(input).toBeEnabled({ timeout: 60_000 });
-    await input.fill("Reply with exactly two words: GATE OK");
-    await page.locator("button.wc-send").click();
+    // The post-onboarding gateway restart reconnects the UI and can re-render
+    // the composer right after fill(), clearing it (Send stays disabled). Wait
+    // for Send to enable, re-filling if the text was wiped (slow runners).
+    const send = page.locator("button.wc-send");
+    const prompt = "Reply with exactly two words: GATE OK";
+    for (let i = 0; i < 6; i++) {
+      await expect(input).toBeVisible({ timeout: 60_000 });
+      if ((await input.inputValue().catch(() => "")) !== prompt) await input.fill(prompt);
+      if (await send.isEnabled({ timeout: 10_000 }).catch(() => false)) break;
+      await sleep(5000);
+    }
+    await send.click();
     const got = await until(async () => {
       const asst = (await page.locator(".wc-asst .wc-md").last().textContent().catch(() => ""))?.trim();
       const streaming = await visible(page, ".wc-caret");
@@ -543,6 +612,19 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
     const yml = await fetch(`${FEED}/${PLATFORM === "linux" ? "latest-linux.yml" : "latest.yml"}`).then((r) => r.text());
     const feedVersion = /^version:\s*(\S+)/m.exec(yml)?.[1];
     facts.feedVersion = feedVersion;
+    // Simple mode (default since 2026.11.4) hides the sidebar update chip; Simple users get
+    // the native autoUpdater dialog. Check the chip in Advanced mode, where it lives.
+    if (!(await visible(page, ".sidebar-upd-desktop"))) {
+      const mode: any = await rpc(page, "ui.mode.get", {}).catch(() => null);
+      facts.uiMode = mode?.mode ?? mode;
+      if ((mode?.mode ?? mode) !== "advanced") {
+        await rpc(page, "ui.mode.set", { mode: "advanced" }).catch(() => {});
+        await page.evaluate(() => localStorage.setItem("infinibot.uiMode.v1", "advanced")).catch(() => {});
+        await page.reload().catch(() => {});
+        await page.waitForLoadState("domcontentloaded").catch(() => {});
+        await until(async () => visible(page, ".sidebar-upd, button.nav-footer-toggle"), 60_000, 1000);
+      }
+    }
     if (!(await visible(page, ".sidebar-upd-desktop"))) {
       const t = page.locator("button.nav-footer-toggle").first();
       if (await t.isVisible().catch(() => false)) await t.click();
@@ -563,6 +645,9 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
     if (!ok) throw new Error(`widget "${text}" shows neither the app version v${facts.appVersion} nor the desktop feed v${feedVersion}`);
     return `"${text}" (app v${facts.appVersion}, feed v${feedVersion})`;
   });
+
+  // 2026.11.35+: a guided tour starts after onboarding; its overlay takes the clicks. Close it.
+  await closeTour(page);
 
   // ── 10. External links go to the system browser ─────────────────────────
   await check(page, "external-links", "External links open in the system browser (openExternal), never in-app", async () => {
@@ -616,6 +701,27 @@ test("brand-new user: install → onboarding → brains → voice → chat → u
     return results.join("\n");
   });
 
+  // ── 11. Learn is open on a free install (2026.11.35+) ───────────────────
+  await check(page, "learn-free", "Learn + the 7-day challenge open on a free install: 3 paths with Mission 1, no account", async () => {
+    await closeTour(page);
+    await page.goto(`${facts.gatewayUrl}/learn?tab=missions`);
+    await closeTour(page);
+    if (!(await visible(page, "[data-learn-tabs]"))) await page.goto(`${facts.gatewayUrl}/learn?tab=missions`);
+    await expect(page.locator("[data-learn-tabs]").first()).toBeVisible({ timeout: 60_000 });
+    const ok = await until(async () => {
+      if (await visible(page, "[data-missions-error]")) return "error";
+      return (await visible(page, "[data-path-cards] [data-path]")) ? "ok" : null;
+    }, 90_000, 1000);
+    await shot(page, "learn-missions");
+    if (ok !== "ok") {
+      const why = (await page.locator("[data-missions-error]").first().textContent().catch(() => ""))?.replace(/\s+/g, " ").trim();
+      throw new Error(`missions did not load: ${why || "timed out"}`);
+    }
+    const paths = await page.locator("[data-path-cards] [data-path]").evaluateAll((els) => els.map((e) => e.getAttribute("data-path")));
+    if (paths.length < 3) throw new Error(`only ${paths.length} paths: ${paths.join(", ")}`);
+    return `paths: ${paths.join(", ")}`;
+  });
+
   finish();
 });
 
@@ -624,6 +730,14 @@ function finish() {
   writeResults();
   const failed = checks.filter((c) => c.status === "fail");
   expect(failed.map((c) => `${c.id}: ${c.detail.split("\n")[0]}`), "release gate checks").toEqual([]);
+}
+
+/** Close a running guided tour (Escape is its close key); it can also route pages. */
+async function closeTour(p: Page) {
+  for (let i = 0; i < 3; i++) {
+    await p.keyboard.press("Escape").catch(() => {});
+    await sleep(400);
+  }
 }
 
 async function backToBrainCards(p: Page) {
@@ -636,8 +750,11 @@ async function backToBrainCards(p: Page) {
   }
   await until(async () => visible(p, '[data-testid^="onb-brain-card-"]'), 60_000, 1000);
   if (!(await visible(p, '[data-testid^="onb-brain-card-"]'))) {
-    // Reloaded onto another step: use the rail.
-    await p.locator('.sob-node[aria-label^="Step 2"]').first().click().catch(() => {});
+    // Reloaded onto another step: chat layout → "Change" on the brain turn; console → the rail.
+    if (await visible(p, '[data-testid="ocs-answer-model"] .ocs-edit')) await p.locator('[data-testid="ocs-answer-model"] .ocs-edit').first().click().catch(() => {});
+    else if (await visible(p, '[data-testid="onb-uc-coding"]')) await p.locator('[data-testid="onb-next"]').click().catch(() => {});
+    else if (await visible(p, '[data-testid="onb-story-welcome"]')) await p.locator('[data-testid="onb-next"]').click().catch(() => {});
+    else await p.locator('.sob-node[aria-label^="Step 2"]').first().click().catch(() => {});
     await until(async () => visible(p, '[data-testid^="onb-brain-card-"]'), 30_000, 1000);
   }
 }

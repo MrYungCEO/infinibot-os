@@ -18,13 +18,14 @@ import {
   StyleSheet,
   TouchableOpacity,
   PanResponder,
-  Modal,
+
   TextInput,
   ScrollView,
   Platform,
   ActivityIndicator,
   Dimensions,
 } from 'react-native';
+import { Modal } from '../../lib/layout/use-layout';
 import Svg, {
   Path,
   Rect,
@@ -36,8 +37,6 @@ import Svg, {
 } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import Markdown from 'react-native-markdown-display';
-import { BlurView } from 'expo-blur';
-import { LinearGradient } from 'expo-linear-gradient';
 import { withAlpha } from '../../theme/color-utils';
 import {
   emptyCanvasDoc,
@@ -56,6 +55,9 @@ import {
   distToStroke,
   eraseFromStroke,
 } from './freehand';
+import { GlassLayer } from '../../ui-kit/Glass';
+import { ModalPage } from '../../components/ScreenBackdrop';
+import { ModalGlass } from '../../ui-kit/Glass';
 
 const GRID = 16;
 const TOOLS = ['pen', 'highlighter', 'eraser', 'select'];
@@ -731,6 +733,7 @@ export default function HandwritingEditor({
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+<ModalPage>
       <View style={styles.root}>
         {/* Header */}
         <View style={styles.header}>
@@ -898,11 +901,7 @@ export default function HandwritingEditor({
 
         {/* OCR paired panel */}
         <View style={[styles.ocrPanel, ocrOpen && styles.ocrPanelOpen]}>
-          <BlurView intensity={Platform.OS === 'android' ? 40 : 55} tint="dark" style={StyleSheet.absoluteFill} />
-          <LinearGradient
-            colors={[withAlpha(colors.primary, 0.16), 'rgba(0,0,0,0.5)']}
-            style={StyleSheet.absoluteFill}
-          />
+          <GlassLayer tier="thick" radius={0} />
           <TouchableOpacity style={styles.ocrHeader} activeOpacity={0.8} onPress={() => setOcrOpen((v) => !v)}>
             <Ionicons name="sparkles-outline" size={16} color={colors.primary} />
             <Text style={styles.ocrTitle}>AI Transcript</Text>
@@ -967,6 +966,7 @@ export default function HandwritingEditor({
         <Modal visible={!!textEditor} transparent animationType="fade" onRequestClose={commitText}>
           <View style={styles.textModalWrap}>
             <View style={styles.textModal}>
+              <ModalGlass radius={16} />
               <Text style={styles.textModalLabel}>Text box</Text>
               <TextInput
                 style={styles.textModalInput}
@@ -984,7 +984,8 @@ export default function HandwritingEditor({
           </View>
         </Modal>
       </View>
-    </Modal>
+    </ModalPage>
+</Modal>
   );
 }
 
@@ -1083,14 +1084,14 @@ const styles0 = StyleSheet.create({
 
 function makeStyles(colors) {
   return StyleSheet.create({
-    root: { flex: 1, backgroundColor: colors.background },
+    root: { flex: 1 },
     header: {
       flexDirection: 'row',
       alignItems: 'center',
       paddingHorizontal: 16,
       paddingTop: Platform.OS === 'ios' ? 52 : 14,
       paddingBottom: 12,
-      backgroundColor: colors.surface,
+      backgroundColor: colors.glassThin,
       borderBottomWidth: 1,
       borderBottomColor: withAlpha(colors.primary, 0.14),
     },
@@ -1166,7 +1167,7 @@ function makeStyles(colors) {
     offscreen: { position: 'absolute', left: -100000, top: 0 },
 
     textModalWrap: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center', padding: 24 },
-    textModal: { width: '100%', backgroundColor: colors.surface, borderRadius: 16, padding: 16, borderWidth: 1, borderColor: withAlpha(colors.primary, 0.3) },
+    textModal: { width: '100%', backgroundColor: 'transparent', borderRadius: 16, padding: 16, borderWidth: 1, borderColor: 'transparent' },
     textModalLabel: { color: colors.textSecondary, fontSize: 12, fontWeight: '700', marginBottom: 8 },
     textModalInput: { color: colors.text, fontSize: 16, minHeight: 80, borderWidth: 1, borderColor: withAlpha(colors.primary, 0.2), borderRadius: 10, padding: 10, textAlignVertical: 'top' },
     textModalBtn: { marginTop: 12, alignSelf: 'flex-end', backgroundColor: colors.primary, paddingHorizontal: 18, paddingVertical: 8, borderRadius: 10 },

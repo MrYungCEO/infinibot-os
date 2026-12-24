@@ -79,6 +79,51 @@ describe("SpeechShaper", () => {
     expect(s.wasTruncated).toBe(true);
   });
 
+  it("speaks a long multi-paragraph reply in full by default (no mid-paragraph stop)", () => {
+    const { s, text } = shaper();
+    const paragraphs = [
+      "Here is where the launch stands right now. The landing page is live and the checkout works end to end. Stripe is taking payments in test mode and the webhook marks the order as paid.",
+      "The second piece is the onboarding. New users get the welcome email within a minute, the setup wizard walks them through connecting their first channel, and the dashboard fills in as soon as data arrives.",
+      "Last, the open items. The pricing page still shows the old annual price, two blog posts need their images, and the mobile menu overlaps the logo on small phones. I can fix those next if you want.",
+    ];
+    const reply = paragraphs.join("\n\n");
+    expect(reply.length).toBeGreaterThan(520);
+    // Streamed the way the model sends it: small deltas that split words.
+    for (let i = 0; i < reply.length; i += 7) s.push(reply.slice(i, i + 7));
+    s.end();
+    const spoken = text().replace(/\s+/g, " ").trim();
+    expect(s.wasTruncated).toBe(false);
+    expect(spoken).not.toContain("The full details are in the chat");
+    // Every sentence, in order, nothing dropped.
+    expect(spoken).toBe(paragraphs.join(" "));
+  });
+
+  it("never drops the tail of a sentence across stream pauses", () => {
+    const { s, out, text } = shaper();
+    s.push("The deploy finished and the build is gre");
+    const beforePause = text();
+    expect(beforePause).toBe("The deploy finished and the build is ");
+    s.push(
+      "en, but the tests on the mobile app are still running and should be done in about five minutes.",
+    );
+    s.end();
+    expect(text()).toBe(
+      "The deploy finished and the build is green, but the tests on the mobile app are still running and should be done in about five minutes.",
+    );
+    // No emitted piece ends inside a word.
+    for (const piece of out.slice(0, -1)) expect(piece).toMatch(/\s$/);
+  });
+
+  it("with an explicit cap, always says the rest is in the chat (never a silent drop)", () => {
+    const { s, text } = shaper(40);
+    s.push("The first sentence is long enough to pass the cap. Short tail.");
+    s.end();
+    expect(s.wasTruncated).toBe(true);
+    expect(text()).toBe(
+      "The first sentence is long enough to pass the cap. The full details are in the chat.",
+    );
+  });
+
   it("reports pending output so an ack is not spoken over a reply in progress", () => {
     const { s } = shaper();
     expect(s.hasOutput()).toBe(false);

@@ -21,12 +21,30 @@
  *   mobile < 800    off-canvas drawer with backdrop
  * A manual toggle overrides the default per tier and is persisted.
  */
+import "../components/channel-access";
+import { trackPageTopBar, untrackPageTopBar } from "../lib/page-top-bar";
+import { loadCliModels } from "../chat/cli-models";
+import {
+  CLI_MCP_POLL_IDLE_MS,
+  CLI_MCP_POLL_RUNNING_MS,
+  cliMcpToast,
+  parseCliMcp,
+  type CliMcpStatus,
+} from "../chat/cli-mcp";
 import { loadSessionContextBinding } from "../features/group_chat/group-context-ui";
 import type { GroupChatBinding } from "../../../../src/shared/group-chat/types.js";
 import { sanitizeIdentityEmoji } from "../../../../src/shared/identity-emoji.js";
 import { LitElement, css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { parseCompactionStatus } from "../chat/compaction-status";
+import { UI_MODE_EVENT, discoverFeature, getUiMode, type AdvancedFeature } from "../controllers/ui-mode";
+import { pinnedModuleIds } from "../controllers/nav-modules";
+import {
+  SIMPLE_NAV_OPEN_EVENT,
+  WEBCHAT_NEW_GROUP_EVENT,
+  WEBCHAT_NEW_GROUP_FLAG,
+  renderDiscoveryChip,
+} from "./simple-mode";
 import { customElement, property, query, state } from "lit/decorators.js";
-import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { repeat } from "lit/directives/repeat.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../gateway";
 import type { AgentsListResult, GatewayAgentRow, GatewaySessionRow, SessionsListResult } from "../types";
@@ -35,13 +53,48 @@ import {
   abortChatRun,
   handleChatEvent,
   handleChatNotice,
+  chatHistoryHasMore,
+  chatHistoryLoadingOlder,
+  expandTruncatedMessage,
   loadChatHistory,
+  restoreLiveTurn,
+  gatewayHasTurnSnapshot,
+  loadOlderChatHistory,
+  noteChatEventForCache,
+  prefetchChatHistory,
+  rememberChatView,
   sendChatMessage,
   type ChatEventPayload,
   type ChatState,
 } from "../controllers/chat";
-import { handleAgentEvent, resetToolStream, type AgentEventPayload, type ToolStreamEntry } from "../app-tool-stream";
+import { truncatedInfo } from "../chat/history-cache";
+import { FOLLOW_NEWEST, resolveTurnWindow, slideNewer, slideOlder, type TurnWindow } from "../chat/turn-window";
+import { formatToolOutput, handleAgentEvent, resetToolStream, type AgentEventPayload, type ToolStreamEntry } from "../app-tool-stream";
+import {
+  type BrainIssue,
+  classifyBrainIssue,
+  clearBrainFix,
+  loadBrainFix,
+  saveBrainFix,
+} from "../chat/brain-issue";
+import { openBrainSetupInApp } from "../components/brain-connect-sheet";
+import { attachNavClient, ingestNavEvent, navStatusFor, setNavActiveSession, subscribeNavStatus } from "../chat/nav-status-store";
+import { navStatusAria, renderNavAvatar, renderNavStatusLine } from "../chat/nav-status-ui";
+import { ensureGroupPhotos, groupMembersOf, groupPhotoUrl, handleGroupPhotoEvent, subscribeGroupPhotos } from "../chat/group-photo-store";
+import { renderMemberAvatar } from "../features/group_chat/member-identity";
+import {
+  getLiveTurn,
+  ingestAgentEvent,
+  ingestChatEvent,
+  erroredTailMessage,
+  seedWorkingSessions,
+  streamAlreadyPersisted,
+  type TurnSnapshot,
+  unpersistedToolMessages,
+} from "../chat/live-turns";
 import { extractText } from "../chat/message-extract";
+import "../chat/agent-contacts";
+import { agentContacts, contactTitle, withoutContactSessions } from "../chat/agent-contacts-store";
 import {
   GATEWAY_SESSIONS_CHANGED_EVENT,
   CHAT_SESSIONS_CHANGED_EVENT,
@@ -53,19 +106,41 @@ import {
   isSessionListEvent,
   newChatSessionKey,
   notifyChatSessionsChanged,
-  relTime,
+  relTimeAgo,
   sessionTitle,
   webchatPathForKey,
 } from "../chat/chat-sessions";
 import { toSanitizedMarkdownHtml } from "../markdown";
+import {
+  inWorkspace,
+  isWorkspaceChatKey,
+  newWorkspaceChatKey,
+  readWorkspaceLast,
+  workspaceKeyPrefix,
+  workspaceRoleFromKey,
+  workspaceThreadTitle,
+  wrapWorkspaceContext,
+  writeWorkspaceLast,
+  type WorkspaceChatConfig,
+} from "../chat/workspace-chat";
+import { handleRichLinkClick } from "../chat/rich-overlay";
+import "../chat/rich-content";
 import { icons } from "../icons";
 import { generateUUID } from "../uuid";
 import "../components/webchat-model-picker";
 import { announceSessionModel, onSessionModel } from "../session-model-sync";
 import { renderBrandAvatar } from "../chat/brand-avatar";
+import "../chat/chat-agent-mesh";
+import { backendLogo, extractSpawns } from "../chat/agent-mesh-logic";
 import { extractPanelRef, renderChatPanelRef } from "../chat-panels";
 import { formatAssistantTurnError } from "../chat-error-format";
 import "../components/chat-call-button";
+import "../components/chat-call-blob";
+import "../components/chat-completion-queue";
+// <chat-mic-button> (talk + Transcribe toggle) is defined with the classic chat view.
+import "./chat";
+import { isSubagentAnnounceMessage, parseSubagentAnnounces } from "../chat/subagent-announce-marker";
+import { noteChatMessageForQueue } from "../chat/completion-queue";
 import "../chat/chat-view-controls";
 import {
   applyZoomShortcut,
@@ -92,7 +167,12 @@ import {
   writeStoredKey,
 } from "../secure-mode";
 import type { GroupDialogValue } from "../features/group_chat/group-chat-dialog";
-import { parseRuntimeStatusNotice, type RuntimeStatusNotice } from "../local-runtimes/store";
+import {
+  parseLocalSpeedNotice,
+  parseRuntimeStatusNotice,
+  type RuntimeStatusNotice,
+} from "../local-runtimes/store";
+import "../local-runtimes/local-speed";
 import {
   CHAT_ATTACHMENT_ACCEPT,
   isSupportedChatFile,
@@ -103,7 +183,6 @@ import {
 import {
   handleSnippetCopy,
   markdownToPlainText,
-  withSnippetCopyButtons,
 } from "../chat/snippet-copy";
 import "../components/chat-attachment-chip";
 import "../components/response-actions";
@@ -113,14 +192,15 @@ import {
   AGENT_ROUTE,
   CLI_BACKENDS,
   CLI_LABELS,
-  ROUTE_COMMAND_HINTS,
   adoptDraftRoute,
   backendInfoFromRouting,
   claudeBridgeNotice,
   folderName,
   messageRoute,
+  normalizeBackend,
   parseRoute,
   parseRouteCommand,
+  pickDefaultCli,
   readLastCli,
   readRecentFolders,
   readRoute,
@@ -132,9 +212,52 @@ import {
   type CliBackendInfo,
   type RouteId,
 } from "../chat/chat-route";
+import {
+  EMPTY_SESSIONS_QUERY,
+  boundThreadFor,
+  changeTouchesLink,
+  mergeChangedSessions,
+  parseLink,
+  parseSessionRows,
+  parseSessionsList,
+  routeForSession,
+  type CliLink,
+  type CliSessionRow,
+  type CliSessionsList,
+  type CliSessionsQuery,
+} from "../chat/cli-sessions";
 import { cliLogo } from "../chat/cli-logos";
 import "../components/chat-mode-switcher";
+import "../components/chat-queue-tray";
+import {
+  applyChatQueueEvent,
+  clearQueued,
+  editQueued,
+  emptyQueueState,
+  enqueueChatMessage,
+  gatewayHasQueue,
+  isChatStopCommand,
+  removeQueued,
+  reorderQueued,
+  resumeQueue,
+  sendQueuedNow,
+  type ChatDeliveryMode,
+  type ChatQueueEventPayload,
+  type ChatQueueState,
+} from "../controllers/chat-queue";
 import type { ChatModeSwitcher, SwitcherFolder } from "../components/chat-mode-switcher";
+import {
+  ASSISTANT_INTRO_CSS,
+  DEFAULT_ASSISTANT_NAME,
+  ensureIntroGmailCard,
+  readAssistantIntro,
+  renderAssistantIntro,
+  writeAssistantIntro,
+  type AssistantIntroState,
+} from "../onboarding/assistant-intro";
+import { SETUP_OFFER_EVENT } from "../setup-offers/store";
+import { SETUP_OFFER_CSS, renderOfferCard } from "../setup-offers/setup-offer-cards";
+import { getSetupOfferState } from "../setup-offers/store";
 import {
   completeFirstChat,
   firstChatDemo,
@@ -142,6 +265,39 @@ import {
   readFirstChat,
   type FirstChatHandoff,
 } from "../onboarding/first-chat";
+import {
+  CHAT_SETUP_CHANGED_EVENT,
+  CHAT_SETUP_FOCUS_BRAIN_EVENT,
+  chatSetupLaterNow,
+  currentLocalChatSetupMode,
+  getSaasChatSetup,
+  heldFirstMessage,
+  holdFirstMessage,
+  requestChatSetup,
+  sendGate,
+  setChatSetupLater,
+  takeHeldFirstMessage,
+  type ChatSetupMode,
+} from "../onboarding/chat-setup";
+import { loadProgress } from "../onboarding/profile";
+import { isSaasMode } from "../saas-clerk";
+import { evaluateFirstRun, getFirstRunStatus, isFirstRunItemDone, refreshFirstRunChecks } from "../controllers/first-run";
+import { onboardingChatStyles, renderChatSetupChip } from "./onboarding-chat";
+import "../chat/message-translate";
+import { StickToBottom } from "../chat/stick-to-bottom";
+import { toolTarget } from "../chat/live-activity";
+import { renderToolStack, stackBlocks } from "../chat/tool-stack";
+import { webchatStyles } from "./webchat-styles";
+import {
+  renderWcAgentHead,
+  renderWcMarkdownBlock,
+  renderWcStatusRow,
+  renderWcUserBubble,
+  renderWcVoiceTools,
+  wcCaret,
+  wcVoiceBadge as voiceBadge,
+} from "../chat/wc-turns";
+import { contentArray, formatArgs, isToolCallItem, isToolResultMsg, toolResultText } from "../chat/wc-history";
 
 const COLLAPSE_KEY = "infinibot.webchat.sidebarCollapsed";
 /** Threads whose gateway `/claude` bridge we switched on, with its folder (CLI fallback path). */
@@ -203,6 +359,15 @@ function currentTier(): Tier {
   return w < MOBILE_BP ? "mobile" : w < WIDE_BP ? "mid" : "wide";
 }
 
+/**
+ * Embedded chats size by their own box: the standalone breakpoints are window
+ * widths that already include the app nav (~200px), so the host's width maps to
+ * the same layouts (phone drawer < 640, slim rail < 1080, full list above).
+ */
+function hostTier(width: number): Tier {
+  return width < 640 ? "mobile" : width < 1080 ? "mid" : "wide";
+}
+
 const SUGGESTIONS = [
   { title: "Summarize my day", prompt: "Summarize what's on my plate today across tasks, projects and inbox." },
   { title: "Plan a feature", prompt: "Help me plan a new feature: ask me the key questions first." },
@@ -220,6 +385,8 @@ type ToolBlock = {
   startedAt?: number;
   endedAt?: number;
   isError?: boolean;
+  /** History compacted this result; its absolute index loads the full text. */
+  truncatedIndex?: number;
 };
 type Block =
   | { kind: "text"; text: string; notice?: boolean }
@@ -227,7 +394,7 @@ type Block =
   /** A CLI turn's tool calls, folded into one collapsed row. */
   | { kind: "cli-tools"; tools: ToolBlock[] };
 type Turn =
-  | { role: "user"; id: string; text: string; images: string[]; route?: RouteId }
+  | { role: "user"; id: string; text: string; images: string[]; route?: RouteId; voice?: boolean }
   | {
       role: "assistant";
       id: string;
@@ -240,6 +407,10 @@ type Turn =
       route?: RouteId;
       /** CLI-mode working folder. */
       cwd?: string;
+      /** Spoken on a voice call bound to this chat (🎙 badge). */
+      voice?: boolean;
+      /** Tools the voice step used for this reply (no tool messages in the transcript). */
+      voiceTools?: string[];
     }
   /** "Switched to Codex" divider between turns that went to different targets. */
   | { role: "divider"; id: string; to: RouteId };
@@ -274,6 +445,11 @@ function formatElapsed(ms: number): string {
   return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`;
 }
 
+/** Approvals and live panels are the point of the call: they never go in the stack. */
+function standsAlone(tool: ToolBlock): boolean {
+  return tool.name === "secure_research" || (!tool.pending && Boolean(extractPanelRef(tool.result)));
+}
+
 type ToolHost = {
   sessionKey: string;
   chatRunId: string | null;
@@ -305,38 +481,9 @@ function urlForKey(key: string | null): string {
   return url.toString();
 }
 
-function contentArray(msg: Record<string, unknown>): Record<string, unknown>[] {
-  return Array.isArray(msg.content) ? (msg.content as Record<string, unknown>[]) : [];
-}
-
-function toolResultText(msg: Record<string, unknown>): string {
-  const t = extractText(msg);
-  if (t) return t;
-  const parts = contentArray(msg)
-    .map((c) => (typeof c.text === "string" ? c.text : null))
-    .filter(Boolean);
-  return parts.join("\n");
-}
-
-function isToolCallItem(item: Record<string, unknown>): boolean {
-  const kind = String(item.type ?? "").toLowerCase();
-  return ["toolcall", "tool_call", "tooluse", "tool_use"].includes(kind);
-}
-
-function isToolResultMsg(m: Record<string, unknown>): boolean {
-  const role = String(m.role ?? "").toLowerCase();
-  if (role === "toolresult" || role === "tool_result" || role === "tool") return true;
-  return typeof m.toolCallId === "string" && role !== "assistant" && role !== "user";
-}
-
-function formatArgs(args: unknown): string {
-  if (args == null) return "";
-  if (typeof args === "string") return args;
-  try {
-    return JSON.stringify(args, null, 2);
-  } catch {
-    return String(args);
-  }
+/** A message of a voice call bound to this chat (chat.history tags them `voice: true`). */
+function isVoiceMessage(m: Record<string, unknown>): boolean {
+  return m.voice === true || m.source === "voice" || m.stopReason === "voice";
 }
 
 function dayBucket(ts: number | null | undefined, now = new Date()): string {
@@ -352,32 +499,129 @@ function dayBucket(ts: number | null | undefined, now = new Date()): string {
 
 const BUCKET_ORDER = ["Today", "Yesterday", "Previous 7 days", "Previous 30 days", "Older"];
 
-/** Markdown → sanitized HTML with a copy button bolted onto every code block. */
-function renderMarkdown(text: string): string {
-  return withSnippetCopyButtons(toSanitizedMarkdownHtml(text));
-}
 
 const pinIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76V6h6v4.76a2 2 0 0 0 1.11 1.79l1.78.9A2 2 0 0 1 19 15.24V17H5v-1.76a2 2 0 0 1 1.11-1.79l1.78-.9A2 2 0 0 0 9 10.76z"/><path d="M8 6h8"/></svg>`;
 const sidebarIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>`;
 
 // ── element ───────────────────────────────────────────────────────────────
 
+const embedStyles = css`
+    .wc-agent-ico { display: inline-grid; place-items: center; height: 20px; color: var(--text-strong, var(--text)); }
+    .wc-agent-ico svg { width: 15px; height: 15px; }
+    .wc-role-txt { flex: 1; min-width: 0; display: grid; gap: 1px; text-align: left; }
+    .wc-role-txt small { font-size: 11.5px; line-height: 1.35; color: var(--muted); white-space: normal; }
+    .wc-av--role { background: var(--wc-accent-soft); color: var(--text-strong, var(--text)); border: 1px solid var(--wc-border-strong); }
+    .wc-av--role svg { width: 14px; height: 14px; }
+    .wc-av--role { background: var(--wc-role-bg, var(--wc-accent-soft)); border-color: var(--wc-role-ring, var(--wc-border-strong)); }
+    /* Embedded: the chat column can be narrow (list open inside a page). Drop the view controls before they collide. */
+    .wc--embed .wc-main { container: wcmain / inline-size; }
+    @container wcmain (max-width: 760px) { .wc-top ib-chat-view-controls { display: none; } }
+    @container wcmain (max-width: 980px) { .wc-top .wc-top-title { visibility: hidden; } }
+    /* Embedded on a phone: the closed drawer is inert, so take it out of the hit-testing and a11y tree too. */
+    .wc--embed .wc-side[aria-hidden="true"] { visibility: hidden; transition: transform 0.28s var(--wc-ease), box-shadow 0.28s var(--wc-ease), visibility 0s linear 0.28s; }
+    .wc--embed.wc--mobile .wc-icon-btn,
+    .wc--embed.wc--mobile .wc-mini,
+    .wc--embed.wc--mobile .wc-agent-btn,
+    .wc--embed.wc--mobile .wc-send { min-width: 40px; min-height: 40px; }
+    .wc--embed .wc-send:disabled { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.42); }
+    /* Embedded: comfortable hit areas everywhere, visible keyboard focus, softer seams. */
+    .wc--embed .wc-icon-btn, .wc--embed .wc-rail-btn, .wc--embed .wc-mini { min-width: 36px; min-height: 36px; }
+    .wc--embed .wc-chip:focus-visible, .wc--embed .wc-icon-btn:focus-visible, .wc--embed .wc-rail-btn:focus-visible, .wc--embed .wc-mini:focus-visible, .wc--embed .wc-agent-btn:focus-visible { outline: 2px solid var(--text-strong, #fff); outline-offset: 2px; }
+    .wc--embed .wc-top { border-bottom-color: rgba(255, 255, 255, 0.05); background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0)); }
+    .wc--embed .wc-side--rail { border-right-color: rgba(255, 255, 255, 0.05); }
+    .wc--embed .wc-hint { font-size: 12px; color: var(--muted); }
+    /* Phones: room for the model name (New chat stays in the drawer). */
+    .wc--embed.wc--mobile .wc-top .wc-icon-btn[title="New chat"],
+    .wc--embed.wc--mobile .wc-agent-btn .wc-agent-ico { display: none; }
+    /* Grounding facts under the greeting (embedded workspace chats). */
+    .wc-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px; width: 100%; margin: 4px 0 6px; text-align: left; }
+    .wc-fact { position: relative; display: grid; gap: 2px; padding: 11px 13px; border-radius: 16px; border: 1px solid var(--wc-border);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0.02)), var(--wc-surface);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 10px 24px -18px rgba(0, 0, 0, 0.8); min-width: 0;
+      transition: transform 0.24s var(--wc-ease), border-color 0.24s var(--wc-ease); }
+    .wc-fact:hover { transform: translateY(-1px); border-color: var(--wc-border-strong); }
+    .wc-fact--btn { font: inherit; color: inherit; text-align: left; cursor: pointer; }
+    .wc-fact--btn:focus-visible { outline: 2px solid var(--text-strong, #fff); outline-offset: 2px; }
+    .wc-fact-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+    .wc-fact-thumbs { display: inline-flex; flex: none; }
+    .wc-fact-thumbs img { width: 32px; height: 32px; border-radius: 10px; object-fit: cover; border: 1px solid rgba(255, 255, 255, 0.28); background: #1a1a1e; box-shadow: 0 6px 14px -6px rgba(0, 0, 0, 0.9); }
+    .wc-fact-thumbs img + img { margin-left: -10px; }
+    /* Workspace role avatar: monochrome glass disc, soft ring, online dot. */
+    /* Hosts can theme it: --wc-role-bg / --wc-role-ring / --wc-role-glow / --wc-role-dot. */
+    .wc-role-av { position: relative; display: inline-grid; place-items: center; background: var(--wc-role-bg, radial-gradient(120% 120% at 30% 20%, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.04) 60%), var(--wc-surface));
+      border: 1px solid var(--wc-role-ring, rgba(255, 255, 255, 0.3)); color: var(--text-strong, #fff); box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.04), 0 0 30px -8px var(--wc-role-glow, rgba(200, 214, 255, 0.4)); }
+    .wc-role-av svg { width: 58%; height: 58%; }
+    .wc--embed .wc-empty-avatar.wc-role-av { width: var(--wc-empty-av-size, 56px); height: var(--wc-empty-av-size, 56px); }
+    .wc-empty-avatar.wc-role-av::after { content: ""; position: absolute; right: 3px; bottom: 3px; width: 11px; height: 11px; border-radius: 50%; background: var(--wc-role-dot, #f5f5f7); border: 2px solid #121215; box-shadow: 0 0 10px var(--wc-role-dot, rgba(255, 255, 255, 0.7)); }
+    .wc--embed .wc-empty { background: radial-gradient(46% 34% at 50% 24%, rgba(255, 255, 255, 0.06), transparent 72%); }
+    /* Embedded empty state: tiles and starters rise in, one after another. */
+    @keyframes wc-rise { from { opacity: 0; transform: translateY(6px); } }
+    .wc--embed .wc-fact, .wc--embed .wc-chip { animation: wc-rise 0.42s var(--wc-ease) both; }
+    .wc--embed .wc-fact:nth-child(2), .wc--embed .wc-chip:nth-child(2) { animation-delay: 0.05s; }
+    .wc--embed .wc-fact:nth-child(3), .wc--embed .wc-chip:nth-child(3) { animation-delay: 0.1s; }
+    .wc--embed .wc-fact:nth-child(4), .wc--embed .wc-chip:nth-child(4) { animation-delay: 0.15s; }
+    .wc--embed .wc-chip { background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02)), var(--wc-surface); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+    .wc--embed .wc-chip:active, .wc--embed .wc-fact:active { transform: scale(0.98); }
+    @media (prefers-reduced-motion: reduce) { .wc--embed .wc-fact, .wc--embed .wc-chip { animation: none; } .wc-fact:hover { transform: none; } }
+    .wc-fact-lbl { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .wc-fact-lbl svg { width: 12px; height: 12px; }
+    .wc-fact-val { font-size: 18px; font-weight: 600; color: var(--text-strong, var(--text)); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+    .wc-fact-hint { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .wc-fact--hot { border-color: var(--wc-border-strong); }
+    .wc-fact--hot .wc-fact-val::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 7px; vertical-align: middle; border-radius: 50%; background: var(--text-strong, #fff); box-shadow: 0 0 10px var(--text-strong, #fff); }
+`;
+
 @customElement("webchat-view")
 export class WebchatView extends LitElement {
   @property({ attribute: false }) client: GatewayBrowserClient | null = null;
   @property({ type: Boolean }) connected = false;
+  /** App shell (setTab / requestUpdate) for the in-chat setup conversation. */
+  @property({ attribute: false }) appHost: { setTab?: (tab: never) => void; requestUpdate?: () => void } | null = null;
   /** Main app nav collapsed state (settings.navCollapsed) — drives the chats sidebar width. */
   @property({ type: Boolean }) navCollapsed = false;
+  /**
+   * Embedded in another surface (a client workspace, chat/workspace-chat.ts): the
+   * same chat, scoped to the workspace's threads and roles, off the URL, without
+   * the owner-only extras (CLI mode, group chats, onboarding, channel access).
+   */
+  @property({ attribute: false }) embed: WorkspaceChatConfig | null = null;
+  /** Embedded: role picked for a not-yet-created thread. */
+  @state() private draftRole: string | null = null;
+  /**
+   * Embedded: titles of threads started here (from the typed text). The run's own
+   * session save can land after the label patch and drop it, so the list re-applies
+   * it until the store keeps it.
+   */
+  private pendingLabels = new Map<string, string>();
 
   @state() private agents: GatewayAgentRow[] = [];
   /** First chat after onboarding: welcome + starters while the chat is empty. */
   @state() private firstChat: FirstChatHandoff | null = null;
+  /** First-chat personal-assistant intro: "What would you like to call me?" (onboarding/assistant-intro.ts). */
+  @state() private intro: AssistantIntroState = readAssistantIntro();
+  @state() private introDraft = "";
+  /** Chat-first onboarding (onboarding/chat-setup.ts): conversation, folded chip or nothing. */
+  @state() private setupMode: ChatSetupMode = "none";
+  @state() private setupTick = 0;
+  private setupFlowLoaded = false;
   private firstChatIsDemo = false;
   /** A turn routed through the user's own AI account failed: friendly card with one fix. */
-  @state() private subError: { code: string; message: string; text: string } | null = null;
+  @state() private subError: {
+    code: string;
+    message: string;
+    text: string;
+    kind?: string;
+    heading?: string;
+    reason?: string;
+    provider?: string;
+  } | null = null;
+  /** Back from "Fix in AI Brain setup": the message that failed, offered by Resend. */
+  @state() private brainResume: { text: string; reason: string } | null = null;
   private lastSentText = "";
   /** Local GPU runtime swap for the current run ("Starting vLLM…"), shown instead of the dots. */
   @state() private runtimeStatus: RuntimeStatusNotice | null = null;
+  /** The live run is compacting its context (overflow retry) — a quiet status, never an error. */
+  @state() private compactingRunId: string | null = null;
   private runtimeTick: ReturnType<typeof setInterval> | null = null;
   private runtimeClear: ReturnType<typeof setTimeout> | null = null;
   @state() private defaultAgentId = "main";
@@ -390,10 +634,47 @@ export class WebchatView extends LitElement {
   /** Backend of the running CLI turn (null = agent run / none). */
   private cliRunBackend: CliBackendId | null = null;
   private cliBackendsLoadedAt = 0;
+  /**
+   * The gateway's default coder (coder.backends.list `active`): follows the
+   * onboarding brain choice, so "CLI" opens on that CLI instead of whichever
+   * happens to be first in the list (Claude Code).
+   */
+  private defaultCli: CliBackendId | null = null;
+  /** Every CLI's resumable sessions (cli.resume.list) for the switcher; null = not loaded / unsupported. */
+  @state() private cliSessions: CliSessionsList | null = null;
+  @state() private cliSessionsLoading = false;
+  private cliSessionsQuery: CliSessionsQuery = EMPTY_SESSIONS_QUERY;
+  private cliSessionsSeq = 0;
+  /** CLI session the open thread is bound to (cli.resume.bind). */
+  @state() private cliLink: CliLink | null = null;
+  /** InfiniBot tools (MCP) health of the open CLI chat; null = not known / not a CLI chat. */
+  @state() private cliMcp: CliMcpStatus | null = null;
+  @state() private cliMcpBusy = false;
+  private cliMcpKey: string | null = null;
+  private cliMcpAt = 0;
+  private cliMcpTimer: number | null = null;
+  /** Threads already tested once because nothing was known about them. */
+  private cliMcpProbed = new Set<string>();
+  private cliLinkReloadTimer: ReturnType<typeof setTimeout> | null = null;
+  private cliWatchTimer: ReturnType<typeof setInterval> | null = null;
   /** Gateway `/claude` bridge control replies we're waiting for (fallback CLI path). */
   private controlWaiters = new Map<string, () => void>();
   @state() private draftAgentId: string | null = null;
   @state() private sessions: GatewaySessionRow[] = [];
+  /** Simple mode: the app's simple sidebar owns history; this page is just the chat. */
+  @state() private simple = getUiMode() === "simple";
+  /** Simple mode: the "Options" toggle reveals the full Advanced chat options (collapsed by default). */
+  @state() private simpleOptionsOpen = false;
+  /** Advanced chat options visible: always in Advanced, on demand in Simple. */
+  private get fullOptions(): boolean {
+    return !this.simple || this.simpleOptionsOpen;
+  }
+  /** Simple mode: a hidden feature the last message asked for (one-click chip). */
+  @state() private discovery: AdvancedFeature | null = null;
+  private onUiMode = () => {
+    this.simple = !this.embed && getUiMode() === "simple";
+    if (!this.simple) this.discovery = null;
+  };
   @state() private sessionsLoading = false;
   @state() private sessionsLoaded = false;
   @state() private activeKey: string | null = null;
@@ -402,6 +683,8 @@ export class WebchatView extends LitElement {
   @state() private prefWide: boolean | null = null;
   @state() private prefMid: boolean | null = null;
   @state() private tier: Tier = "wide";
+  /** Phones: the composer's "…" overflow menu (Secure Mode, speech settings). */
+  @state() private composerMoreOpen = false;
   @state() private drawerOpen = false;
   @state() private listScrolled = false;
   @state() private agentMenuOpen = false;
@@ -422,10 +705,16 @@ export class WebchatView extends LitElement {
   @state() private draftThinking: string | null = null;
   /** Gateway-wide default model ref (sessions.list defaults) — fallback when agents.list lacks `model`. */
   @state() private globalModel: string | null = null;
+  /** runId of a run this page didn't start (a voice call on this chat) while it streams. */
+  @state() private voiceRunId: string | null = null;
   /** "New group chat" dialog. */
   @state() private groupDialogOpen = false;
   @state() private groupDialogDefaults: GroupChatBinding | null = null;
   @state() private groupDialogBusy = false;
+  /** Gateway message queue for this thread (see controllers/chat-queue.ts). */
+  @state() private queue: ChatQueueState = emptyQueueState();
+  /** Gateway says the thread's agent is mid-turn (survives a page reload). */
+  @state() private queueBusy = false;
   @state() private groupDialogError: string | null = null;
   /** "New group chat" dialog opened as a Secure Mode group. */
   @state() private groupDialogSecure = false;
@@ -469,6 +758,8 @@ export class WebchatView extends LitElement {
 
   /** Host for the shared tool-stream reducer; mirrors the chat state. */
   private toolHost: ToolHost = (() => {
+    // Object-literal getters below can't be arrows, so they read the view via `self`.
+    // oxlint-disable-next-line typescript/no-this-alias
     const self = this;
     let msgs: Record<string, unknown>[] = [];
     return {
@@ -494,7 +785,27 @@ export class WebchatView extends LitElement {
   private unsub: (() => void) | null = null;
   private subscribedClient: GatewayBrowserClient | null = null;
   private bootstrapped = false;
-  private stickToBottom = true;
+  /**
+   * Follow-the-newest controller (ui/src/ui/chat/stick-to-bottom.ts): only
+   * follows while the reader is at the bottom, never moves the view under a
+   * finger / fling, pins late-growing content via ResizeObserver, keeps the
+   * reading position elsewhere and drives the "Jump to latest" pill.
+   */
+  private stick = new StickToBottom({
+    anchorSelector: ":scope > .wc-user, :scope > .wc-asst, :scope > .wc-divider",
+    canStick: () => this.turnWin.lastId === null,
+    onChange: (s) => {
+      if (s.showJump !== this.showJump) this.showJump = s.showJump;
+    },
+  });
+  @state() private showJump = false;
+  private get stickToBottom(): boolean {
+    return this.stick.stuck;
+  }
+  private set stickToBottom(v: boolean) {
+    if (v) this.stick.stick();
+    else this.stick.unstick();
+  }
   private sessionsRefreshTimer: number | null = null;
   private toastTimer: number | null = null;
   private mqs: MediaQueryList[] = [];
@@ -503,11 +814,13 @@ export class WebchatView extends LitElement {
   private touchDx = 0;
 
   private onPopState = () => {
+    if (this.embed) return; // the host page owns the URL
     const key = readKeyFromUrl();
     if (key !== this.activeKey) this.openSession(key, { pushUrl: false });
   };
+  private hostRo: ResizeObserver | null = null;
   private onMq = () => {
-    this.tier = currentTier();
+    this.tier = this.embed && this.clientWidth ? hostTier(this.clientWidth) : currentTier();
     this.style.setProperty("--wc-zoom", String(bodyZoom()));
     if (this.tier !== "mobile") this.drawerOpen = false;
   };
@@ -538,26 +851,75 @@ export class WebchatView extends LitElement {
     this.viewPrefs = applyZoomShortcut(action);
   };
 
+  /** Sessions with a running turn (sessions list "working…"); throttled re-render. */
+  private unsubLiveTurns: (() => void) | null = null;
+  private liveTurnsTimer: number | null = null;
+  private onLiveTurns = () => {
+    if (this.liveTurnsTimer != null) return;
+    this.liveTurnsTimer = window.setTimeout(() => {
+      this.liveTurnsTimer = null;
+      this.requestUpdate();
+    }, 400);
+  };
+
+  /** After a (re)connect: which chats are mid-turn right now (chat.turn.snapshot {}). */
+  private async seedWorkingSessions() {
+    const client = this.client;
+    if (!client || !gatewayHasTurnSnapshot(client)) return;
+    try {
+      const res = await client.request<{ turns?: TurnSnapshot[]; running?: string[] }>(
+        "chat.turn.snapshot",
+        {},
+        { timeoutMs: 5_000 },
+      );
+      seedWorkingSessions(res?.turns, res?.running);
+    } catch {
+      /* best-effort (member connections can't list all sessions) */
+    }
+  }
+
   connectedCallback(): void {
+    // Nav-row status (typing / working / waiting / error / unread) — fires on live-turn changes too.
+    const unsubNav = subscribeNavStatus(this.onLiveTurns);
+    const unsubPhotos = subscribeGroupPhotos(() => this.requestUpdate());
+    this.unsubLiveTurns = () => {
+      unsubNav();
+      unsubPhotos();
+    };
     super.connectedCallback();
-    const demo = firstChatDemo();
+    this.cliMcpTimer ??= window.setInterval(() => void this.tickCliMcp(), 1_000);
+    const demo = this.embed ? null : firstChatDemo();
     this.firstChatIsDemo = Boolean(demo);
-    this.firstChat = demo ?? readFirstChat();
+    this.firstChat = this.embed ? null : (demo ?? readFirstChat());
+    // Demo: always start the intro from the naming question, nothing stored.
+    if (demo) this.intro = { step: "name", name: null, at: Date.now() };
+    else if (!this.embed && this.intro.step === "named" && this.intro.name) ensureIntroGmailCard(this.intro.name);
+    window.addEventListener(SETUP_OFFER_EVENT, this.onSetupOffers);
     this.viewPrefs = loadChatViewPrefs();
     this.unsubViewPrefs = onChatViewPrefs((p) => (this.viewPrefs = p));
     this.addEventListener("keydown", this.onZoomKey);
     this.addEventListener("keydown", this.onSwitchKey);
     this.prefWide = readPref(COLLAPSE_KEY);
     this.prefMid = readPref(COLLAPSE_KEY_MID);
-    this.activeKey = readKeyFromUrl();
+    this.activeKey = this.embed
+      ? (this.embed.openKey && inWorkspace(this.embed.openKey, this.embed.scope) ? this.embed.openKey : readWorkspaceLast(this.embed.scope))
+      : readKeyFromUrl();
     this.chat.sessionKey = isGroupChatKey(this.activeKey) ? "" : (this.activeKey ?? "");
+    // Back from "Fix in AI Brain setup" on a full page load (cloud redirect).
+    this.resumeBrainFix();
     this.route = readRoute(this.routeKey());
     this.mqs = [`(max-width: ${MOBILE_BP - 1}px)`, `(max-width: ${WIDE_BP - 1}px)`].map((q) => window.matchMedia(q));
     for (const mq of this.mqs) mq.addEventListener("change", this.onMq);
     this.tier = currentTier();
     this.style.setProperty("--wc-zoom", String(bodyZoom()));
     window.addEventListener("resize", this.onMq);
+    if (this.embed && typeof ResizeObserver !== "undefined") {
+      this.hostRo = new ResizeObserver(() => this.onMq());
+      this.hostRo.observe(this);
+    }
     window.addEventListener("popstate", this.onPopState);
+    window.addEventListener(UI_MODE_EVENT, this.onUiMode);
+    this.simple = !this.embed && getUiMode() === "simple";
     window.addEventListener("keydown", this.onKey);
     document.addEventListener("click", this.onDocClick, true);
     // Another surface (e.g. the chat side panel) changed a session's model.
@@ -575,10 +937,172 @@ export class WebchatView extends LitElement {
     );
     window.addEventListener(CHAT_SESSIONS_CHANGED_EVENT, this.onSessionsChanged);
     window.addEventListener("ib:webchat-prefill", this.onPrefill);
+    window.addEventListener(WEBCHAT_NEW_GROUP_EVENT, this.onNewGroupRequest);
+    this.onNewGroupRequest();
     this.onPrefill();
+    window.addEventListener(CHAT_SETUP_CHANGED_EVENT, this.onSetupChanged);
+    window.addEventListener("ib:onboarding-brain-ready", this.onBrainReady);
+    this.syncSetupMode();
   }
 
+  // ── chat-first onboarding ─────────────────────────────────────────────
+
+  private onSetupChanged = () => {
+    this.syncSetupMode();
+    // A first-chat hand-off written by the setup conversation shows right away.
+    if (!this.firstChatIsDemo) this.firstChat = readFirstChat();
+    this.setupTick++;
+  };
+
+  /** The brain step finished: send what the user typed while it wasn't there. */
+  private onBrainReady = () => {
+    const held = takeHeldFirstMessage();
+    if (held) {
+      setChatSetupLater(true);
+      void this.updateComplete.then(() => void this.send(held));
+    }
+  };
+
+  private syncSetupMode() {
+    const before = this.setupMode;
+    if (this.embed) {
+      this.setupMode = "none"; // a workspace chat never runs the owner's onboarding
+      return;
+    }
+    this.setupMode = currentLocalChatSetupMode({
+      // Hosted members are set up by the workspace quickstart; the local
+      // conversation only shows there when asked for explicitly.
+      firstRun: isSaasMode() ? null : getFirstRunStatus(),
+      finished: Boolean(loadProgress()?.finishedAt),
+    });
+    if (this.setupMode === "open" && !this.setupFlowLoaded) {
+      this.setupFlowLoaded = true;
+      void import("./onboarding-flow").then(() => this.requestUpdate());
+    }
+    if (before !== this.setupMode) void this.updateComplete.then(() => this.focusComposer());
+  }
+
+  private focusComposer() {
+    // Never steal focus from a field the user is typing in (e.g. an API key in setup).
+    const active = this.renderRoot instanceof ShadowRoot ? this.renderRoot.activeElement : null;
+    if (active && active !== this.input && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return;
+    if (this.tier === "mobile" && this.setupMode === "open") return; // don't pop the keyboard over setup
+    this.input?.focus({ preventScroll: true });
+  }
+
+  /** The setup conversation for this chat, or null (hosted quickstart wins over local). */
+  private renderSetupConversation(): TemplateResult | null {
+    const saas = getSaasChatSetup();
+    if (saas) {
+      if (saas.phase === "loading") return null;
+      if (saas.phase === "error") {
+        return html`${onboardingChatStyles()}<div class="sob-screen ocs" data-testid="saas-onboarding-error">
+          <div class="ocs-row ocs-row--bot"><div class="ocs-msg ocs-msg--bot ocs-msg--step">
+            <p class="ocs-text"><strong>Couldn't load your setup.</strong> ${saas.error}</p>
+            <div class="ocs-actions">
+              <button type="button" class="wc-chip-btn" data-testid="saas-onboarding-retry" @click=${() => saas.retry?.()}>Try again</button>
+            </div>
+          </div></div></div>`;
+      }
+      if (chatSetupLaterNow() && !heldFirstMessage()) return null;
+      return (saas.render?.({
+        onLater: () => {
+          this.restoreHeldToDraft();
+          setChatSetupLater(true);
+        },
+        held: heldFirstMessage(),
+        onFinished: () => this.onSaasFinished(),
+      }) ?? null) as TemplateResult | null;
+    }
+    if (this.setupMode !== "open") return null;
+    return html`${onboardingChatStyles()}<ib-onboarding-flow
+      layout="chat"
+      .client=${this.client}
+      .host=${this.appHost}
+      @onboarding-later=${() => {
+        this.restoreHeldToDraft();
+        this.syncSetupMode();
+      }}
+    ></ib-onboarding-flow>`;
+  }
+
+  /** Setup folded with a message still waiting for a brain: give it back to the composer. */
+  private restoreHeldToDraft() {
+    const held = takeHeldFirstMessage();
+    if (held && !this.draft.trim()) this.draft = held;
+  }
+
+  /** Hosted setup finished (from the conversation or a mid-setup send). */
+  private onSaasFinished() {
+    setChatSetupLater(false);
+    const held = takeHeldFirstMessage();
+    if (held) void this.updateComplete.then(() => void this.send(held));
+    else void this.updateComplete.then(() => this.focusComposer());
+  }
+
+  /** "Finish setup" chip when the conversation is folded away. */
+  private renderSetupChip(): TemplateResult | typeof nothing {
+    const saas = getSaasChatSetup();
+    const folded = saas ? saas.phase === "required" && chatSetupLaterNow() : this.setupMode === "chip";
+    if (!folded) return nothing;
+    return html`${onboardingChatStyles()}<div class="wc-setup-chip">${renderChatSetupChip({
+      label: "Finish setting up InfiniBot",
+      onOpen: () => {
+        if (saas) setChatSetupLater(false);
+        else requestChatSetup();
+        if (this.activeKey) this.newChat();
+      },
+    })}</div>`;
+  }
+
+  /**
+   * Setup pending: may this message go out now? Holds it (and opens the brain
+   * step) when there's no brain yet; on hosted, finishes setup then sends.
+   */
+  private async gateFirstSend(message: string): Promise<boolean> {
+    if (this.embed) return true;
+    const saas = getSaasChatSetup();
+    const saasRequired = saas?.phase === "required";
+    const gate = sendGate({
+      saasRequired,
+      saasHasChatProvider: Boolean(saasRequired && saas?.hasChatProvider?.()),
+      localProvider: getFirstRunStatus() === "active" ? (isFirstRunItemDone("provider") ? true : this.localProviderKnown) : null,
+      localSetupShowing: this.setupMode !== "none",
+    });
+    if (gate === "send") return true;
+    if (gate === "finish-then-send") {
+      const ok = await saas!.finishNow!();
+      return ok; // onDone → onSaasFinished doesn't re-send: nothing was held
+    }
+    holdFirstMessage(message);
+    this.draft = "";
+    if (this.input) this.input.style.height = "";
+    if (saas) saas.focusBrain?.();
+    else {
+      requestChatSetup();
+      window.dispatchEvent(new CustomEvent(CHAT_SETUP_FOCUS_BRAIN_EVENT));
+    }
+    if (this.activeKey) this.newChat();
+    this.showToast("Connect an AI brain and I'll answer right away.");
+    return false;
+  }
+
+  /** Local: known result of the first-run "provider" check (null = unknown yet). */
+  private localProviderKnown: boolean | null = null;
+
   /** "Ask an agent about this file" (Files viewer) drops a draft into the composer. */
+  /** Simple sidebar's Group chats "+ New" (event, or a flag set before Chat mounted). */
+  private onNewGroupRequest = (e?: Event) => {
+    let flagged = false;
+    try {
+      flagged = sessionStorage.getItem(WEBCHAT_NEW_GROUP_FLAG) === "1";
+      if (flagged) sessionStorage.removeItem(WEBCHAT_NEW_GROUP_FLAG);
+    } catch {
+      /* ignore */
+    }
+    if ((e || flagged) && !this.groupDialogOpen && this.groupsSupported()) this.openGroupDialog();
+  };
+
   private onPrefill = () => {
     let text = "";
     try {
@@ -603,16 +1127,36 @@ export class WebchatView extends LitElement {
   };
 
   disconnectedCallback(): void {
+    document.removeEventListener("pointerdown", this.onComposerMoreOutside, true);
+    untrackPageTopBar(this);
+    setNavActiveSession(null);
+    this.unsubLiveTurns?.();
+    this.unsubLiveTurns = null;
+    if (this.liveTurnsTimer != null) clearTimeout(this.liveTurnsTimer);
+    this.liveTurnsTimer = null;
+    window.removeEventListener(SETUP_OFFER_EVENT, this.onSetupOffers);
+    this.stick.detach();
     super.disconnectedCallback();
+    if (this.cliMcpTimer) window.clearInterval(this.cliMcpTimer);
+    this.cliMcpTimer = null;
     this.setRuntimeStatus(null);
+    if (this.cliWatchTimer) clearInterval(this.cliWatchTimer);
+    this.cliWatchTimer = null;
+    if (this.cliLinkReloadTimer) clearTimeout(this.cliLinkReloadTimer);
     this.unsub?.();
     this.unsub = null;
     this.subscribedClient = null;
     for (const mq of this.mqs) mq.removeEventListener("change", this.onMq);
+    this.hostRo?.disconnect();
+    this.hostRo = null;
     this.mqs = [];
     window.removeEventListener("resize", this.onMq);
     window.removeEventListener("popstate", this.onPopState);
+    window.removeEventListener(UI_MODE_EVENT, this.onUiMode);
     window.removeEventListener("ib:webchat-prefill", this.onPrefill);
+    window.removeEventListener(WEBCHAT_NEW_GROUP_EVENT, this.onNewGroupRequest);
+    window.removeEventListener(CHAT_SETUP_CHANGED_EVENT, this.onSetupChanged);
+    window.removeEventListener("ib:onboarding-brain-ready", this.onBrainReady);
     window.removeEventListener("keydown", this.onKey);
     document.removeEventListener("click", this.onDocClick, true);
     this.unsubModelSync?.();
@@ -631,8 +1175,12 @@ export class WebchatView extends LitElement {
 
   protected willUpdate(changed: PropertyValues): void {
     // Tell the app shell which chat is on screen (top-bar "secure session" badge).
-    if (changed.has("activeKey")) setSecureChatSession(this.activeKey);
+    if (changed.has("activeKey")) {
+      setSecureChatSession(this.activeKey);
+      setNavActiveSession(this.activeKey);
+    }
     if (changed.has("client") || changed.has("connected")) {
+      if (this.client) attachNavClient(this.client);
       this.chat.client = this.client;
       this.chat.connected = this.connected;
       if (this.client !== this.subscribedClient) {
@@ -652,6 +1200,16 @@ export class WebchatView extends LitElement {
           void this.loadCliBackends();
           void this.loadCliFolders();
           if (this.activeKey && this.chat.sessionKey) void this.syncCliState(this.activeKey);
+          // Chat-first onboarding: is this a new install, and does it have a brain?
+          const client = this.client;
+          void evaluateFirstRun(client, () => this.syncSetupMode()).then(() => {
+            if (getFirstRunStatus() !== "active") return;
+            void refreshFirstRunChecks(client, () => {
+              this.localProviderKnown = isFirstRunItemDone("provider");
+              this.syncSetupMode();
+            });
+          });
+          void this.updateComplete.then(() => this.focusComposer());
         } else if (changed.has("connected")) {
           // Reconnected (e.g. after a gateway restart) — re-read the store.
           void this.loadSessions();
@@ -661,10 +1219,54 @@ export class WebchatView extends LitElement {
     }
   }
 
+  /** Embedded hosts: the last thread key reported through embed.onThread. */
+  private reportedKey: string | null | undefined = undefined;
+
+  /** Embedded hosts: add attachments to the composer (e.g. a chart screenshot). */
+  addAttachments(atts: ChatAttachment[]): void {
+    if (!atts.length) return;
+    this.attachments = [...this.attachments, ...atts];
+    void this.updateComplete.then(() => this.input?.focus());
+  }
+
+  /** Embedded hosts: put text in the composer (does not send). */
+  setDraft(text: string): void {
+    this.draft = text;
+    void this.updateComplete.then(() => {
+      if (this.input) {
+        this.input.value = text;
+        this.input.focus();
+      }
+    });
+  }
+
+  /** Embedded hosts: send a message as if typed (same path as the Send button). */
+  sendText(text: string): Promise<void> {
+    return this.send(text);
+  }
+
+  /** Embedded hosts: open one of this workspace's threads (null = a new chat). */
+  openThread(key: string | null): void {
+    if (this.embed && key && !inWorkspace(key, this.embed.scope)) return;
+    this.openSession(key);
+  }
+
   protected updated(): void {
-    if (this.stickToBottom && this.scroller) {
-      this.scroller.scrollTop = this.scroller.scrollHeight;
+    if (this.embed?.onThread && this.reportedKey !== this.activeKey) {
+      this.reportedKey = this.activeKey;
+      this.embed.onThread(this.activeKey);
     }
+    // Phones (Chat tab, no shell top bar): this header is the top control bar.
+    if (!this.embed) trackPageTopBar(this, this.renderRoot.querySelector(".wc-top"));
+    // Sending / following the live reply always shows the newest turns.
+    if (this.stickToBottom && this.turnWin.lastId !== null) {
+      this.turnWin = FOLLOW_NEWEST;
+      this.requestUpdate();
+    }
+    // The setup conversation scrolls its own current question into view.
+    const setup = this.scroller?.classList.contains("wc-scroll--setup") ?? false;
+    this.stick.attach(setup ? null : this.scroller, this.scroller?.querySelector<HTMLElement>(":scope > .wc-col"));
+    if (!setup) this.stick.follow();
     this.syncTicker();
   }
 
@@ -682,9 +1284,60 @@ export class WebchatView extends LitElement {
   // ── gateway ──────────────────────────────────────────────────────────
 
   private onGatewayEvent(evt: GatewayEventFrame) {
+    // Nav-row status + group photos (idempotent with app-gateway's feed).
+    try {
+      ingestNavEvent(evt.event, evt.payload);
+      handleGroupPhotoEvent(evt.event, evt.payload, this.client);
+    } catch {
+      /* non-critical */
+    }
     // Chats started/renamed/deleted in the chat sidebar (or another device).
     if (isSessionListEvent(evt, (k) => this.sessions.some((s) => s.key === k))) this.scheduleSessionsRefresh();
     if (evt.event === GATEWAY_SESSIONS_CHANGED_EVENT) return;
+    if (evt.event === "cli.resume.changed") {
+      this.onCliSessionsChanged(evt.payload);
+      return;
+    }
+    if (evt.event === "chat.queue") {
+      const payload = evt.payload as ChatQueueEventPayload | undefined;
+      const next = applyChatQueueEvent(this.chat, this.queue, payload);
+      if (next) {
+        this.queue = next;
+        this.queueBusy = Boolean(payload?.busy) || Boolean(payload?.dispatched);
+        if (payload?.dispatched) {
+          // A queued message just started: show it like a fresh send.
+          resetToolStream(this.toolHost);
+          this.cliLiveTools = [];
+          this.cliRunBackend = (payload.dispatched.backend as CliBackendId | undefined) ?? null;
+          // Follows only if the reader is at the bottom; otherwise the pill offers it.
+        }
+        this.requestUpdate();
+      }
+      return;
+    }
+    if (evt.event === "chat.voice") {
+      // The caller just spoke on a voice call bound to this chat: show the line now
+      // (the reload after the reply's final replaces it with the stored one).
+      const v = evt.payload as { sessionKey?: string; role?: string; text?: string; ts?: number } | undefined;
+      if (!v?.text || !this.chat.sessionKey || v.sessionKey !== this.chat.sessionKey) return;
+      const msgs = Array.isArray(this.chat.chatMessages) ? this.chat.chatMessages : [];
+      this.chat.chatMessages = [
+        ...msgs,
+        { role: "user", content: [{ type: "text", text: v.text }], timestamp: v.ts ?? Date.now(), voice: true, clientMsgId: `voice-live-${v.ts ?? Date.now()}` },
+      ];
+      this.requestUpdate();
+      return;
+    }
+    if (evt.event === "chat" || evt.event === "agent") {
+      // Per-session live store (idempotent with app-gateway's feed): every
+      // chat's running turn keeps accumulating while it isn't on screen.
+      try {
+        if (evt.event === "chat") ingestChatEvent(evt.payload);
+        else ingestAgentEvent(evt.payload, formatToolOutput);
+      } catch {
+        /* non-critical */
+      }
+    }
     if (evt.event === "chat") {
       const payload = evt.payload as ChatEventPayload | undefined;
       // Replies to our own /claude bridge controls (fallback CLI path): resolve, don't render.
@@ -692,6 +1345,7 @@ export class WebchatView extends LitElement {
         if (payload.state !== "delta") this.controlWaiters.get(payload.runId)?.();
         return;
       }
+      if (payload && payload.state !== "delta") noteChatEventForCache(this.chat, payload.sessionKey);
       if (!payload || !this.chat.sessionKey || payload.sessionKey !== this.chat.sessionKey) return;
       // CLI-mode turns stream their tool calls on the delta message (chat.cli.send).
       if (payload.state === "delta" && payload.runId === this.chat.chatRunId) {
@@ -699,13 +1353,25 @@ export class WebchatView extends LitElement {
         if (msg?.cliTools) this.cliLiveTools = cliToolsToBlocks(msg.cliTools);
         if (msg?.cli?.backend && !this.cliRunBackend) this.cliRunBackend = msg.cli.backend as CliBackendId;
       }
+      // Someone else's run on this chat (a voice call bound to it) streams in place.
+      if (payload.state === "delta" && !this.chat.chatRunId && payload.runId) this.voiceRunId = payload.runId;
+      else if (payload.state !== "delta" && payload.runId === this.voiceRunId) this.voiceRunId = null;
       const result = handleChatEvent(this.chat, payload);
       if ((result === "final" || result === "aborted" || result === "error") && !this.chat.chatRunId) {
         this.cliLiveTools = [];
         this.cliRunBackend = null;
       }
+      const brain = result === "error" ? this.brainIssueFor(payload) : null;
       if (result === "error" && isSubscriptionCode(payload.errorCode)) {
-        this.subError = { code: payload.errorCode, message: (payload.errorMessage ?? "").trim(), text: this.lastSentText };
+        this.subError = {
+          code: payload.errorCode,
+          message: (payload.errorMessage ?? "").trim(),
+          text: this.lastSentText,
+          ...(brain?.provider ? { provider: brain.provider } : {}),
+        };
+        this.chat.lastError = null;
+      } else if (brain) {
+        this.subError = this.subErrorFromIssue(brain, this.lastSentText);
         this.chat.lastError = null;
       } else if (result === "final") {
         this.subError = null;
@@ -715,20 +1381,29 @@ export class WebchatView extends LitElement {
           void completeFirstChat();
         }
       }
-      if (result === "final" || result === "aborted" || result === "error") this.setRuntimeStatus(null);
+      if (result === "final" || result === "aborted" || result === "error") {
+        this.setRuntimeStatus(null);
+        this.compactingRunId = null;
+      }
       this.requestUpdate();
       if (result === "final" || result === "aborted" || result === "error") {
+        const sessionAtFinal = this.chat.sessionKey;
         void this.loadHistory(true).then(() => {
           if (!this.chat.chatRunId) resetToolStream(this.toolHost);
+          // Provider failures usually end as a final + an errored assistant row.
+          if (result === "final" && !this.subError && this.chat.sessionKey === sessionAtFinal) this.checkErroredTurn();
         });
         this.scheduleSessionsRefresh();
       }
     } else if (evt.event === "agent") {
+      if (parseLocalSpeedNotice(evt.payload)) return; // shown by <ib-local-speed>
       const rs = parseRuntimeStatusNotice(evt.payload);
       if (rs) {
         if (rs.sessionKey && rs.sessionKey === this.chat.sessionKey) this.setRuntimeStatus(rs);
         return;
       }
+      const compacting = parseCompactionStatus(evt.payload, this.chat.chatRunId);
+      if (compacting !== undefined) this.compactingRunId = compacting;
       if (handleChatNotice(this.chat, evt.payload)) {
         this.requestUpdate();
         return;
@@ -779,6 +1454,25 @@ export class WebchatView extends LitElement {
     </div>`;
   }
 
+  /** Local intro cards live in the setup-offer store: repaint when it changes. */
+  private onSetupOffers = () => this.requestUpdate();
+
+  /** "What would you like to call me?" → save the name as the main agent's display name. */
+  private async nameAssistant(name: string): Promise<void> {
+    this.intro = { step: "named", name, at: Date.now() };
+    this.introDraft = "";
+    ensureIntroGmailCard(name);
+    if (this.firstChatIsDemo) return;
+    writeAssistantIntro(this.intro);
+    if (!this.client || name === DEFAULT_ASSISTANT_NAME) return;
+    try {
+      await this.client.request("agents.management.update", { id: this.currentAgentId(), identityName: name });
+      await this.loadAgents();
+    } catch (err) {
+      console.warn("[webchat] saving the assistant name failed", err);
+    }
+  }
+
   private async loadAgents() {
     if (!this.client) return;
     try {
@@ -798,10 +1492,26 @@ export class WebchatView extends LitElement {
     this.sessionsLoading = true;
     try {
       // Same store + filter as the chat sidebar, so chats started there show here.
-      const res = await fetchChatSessionsPage(this.client, { limit: 300, includeLastMessage: false });
+      void this.seedWorkingSessions();
+      const embed = this.embed;
+      const res = await fetchChatSessionsPage(this.client, {
+        limit: 300,
+        includeLastMessage: false,
+        ...(embed ? { sessionPrefixes: [workspaceKeyPrefix(embed.scope)] } : {}),
+      });
       const d = res.defaults as { model?: string | null; modelProvider?: string | null } | undefined;
       if (d?.model) this.globalModel = d.modelProvider ? `${d.modelProvider}/${d.model}` : d.model;
-      const fetched = res.sessions;
+      // Embedded: only this workspace's threads. Standalone: workspace threads stay in their workspace.
+      const fetched = res.sessions.filter((r) => (embed ? inWorkspace(r.key, embed.scope) : !isWorkspaceChatKey(r.key)));
+      for (const r of fetched) {
+        const want = this.pendingLabels.get(r.key);
+        if (!want) continue;
+        if (r.label === want && !this.chat.chatRunId) this.pendingLabels.delete(r.key);
+        else if (r.label !== want) {
+          r.label = want;
+          void this.client.request("sessions.patch", { key: r.key, label: want }).catch(() => {});
+        }
+      }
       // A chat opened by URL that isn't in the list (a non-chat session, or one
       // past the loaded page) — fetch its row so the model picker reflects
       // that session instead of a blank draft.
@@ -823,6 +1533,7 @@ export class WebchatView extends LitElement {
       const active = this.sessions.find((s) => s.key === this.activeKey);
       if (active && !fetched.some((r) => r.key === active.key)) fetched.unshift(active);
       this.sessions = fetched;
+      void ensureGroupPhotos(this.client, fetched.filter((r) => isGroupChatKey(r.key)).map((r) => r.key));
     } catch (err) {
       console.warn("[webchat] sessions.list failed", err);
     } finally {
@@ -841,8 +1552,134 @@ export class WebchatView extends LitElement {
 
   private async loadHistory(force = false) {
     if (!this.chat.sessionKey) return;
-    await loadChatHistory(this.chat, { force });
+    await loadChatHistory(this.chat, { force, toolHost: this.toolHost });
     this.requestUpdate();
+    void this.refreshQueue();
+  }
+
+  /** A failed turn that is about the AI brain (chat/brain-issue.ts), with the chat's model as context. */
+  private brainIssueFor(err: { errorCode?: string; errorMessage?: string; errorHint?: string }): BrainIssue | null {
+    const row = this.sessions.find((r) => r.key === this.activeKey) as { model?: string; modelProvider?: string } | undefined;
+    const ref = row?.modelProvider && row?.model ? `${row.modelProvider}/${row.model}` : (row?.model ?? this.agentModel(this.currentAgentId()));
+    return classifyBrainIssue(err, { modelRef: ref });
+  }
+
+  private subErrorFromIssue(issue: BrainIssue, text: string) {
+    return {
+      code: issue.code,
+      message: issue.message,
+      text,
+      kind: issue.kind,
+      heading: issue.title,
+      reason: issue.reason,
+      ...(issue.provider ? { provider: issue.provider } : {}),
+    };
+  }
+
+  /** The finished turn ended on a provider error row: show the brain card for it. */
+  private checkErroredTurn() {
+    const m = erroredTailMessage(this.chat.chatMessages);
+    if (!m) return;
+    const errorMessage = typeof m.errorMessage === "string" ? m.errorMessage : "";
+    const provider = typeof m.provider === "string" ? m.provider : undefined;
+    const issue = classifyBrainIssue(
+      { errorMessage, ...(typeof m.errorCode === "string" ? { errorCode: m.errorCode } : {}) },
+      { provider, modelRef: typeof m.model === "string" && provider ? `${provider}/${m.model}` : undefined },
+    );
+    if (!issue) return;
+    this.subError = this.subErrorFromIssue(issue, this.lastSentText);
+    this.chat.lastError = null;
+    this.requestUpdate();
+  }
+
+  /** "Fix in AI Brain setup": keep the draft + failed message, then open the step. */
+  private onBrainSetup(e: CustomEvent<{ route: string; provider?: string; kind: string; text?: string }>) {
+    e.preventDefault();
+    const sessionKey = this.chat.sessionKey;
+    if (sessionKey) {
+      saveBrainFix({
+        sessionKey,
+        text: e.detail.text || this.subError?.text || this.lastSentText,
+        draft: this.draft,
+        kind: e.detail.kind as never,
+        reason: this.subError?.reason || this.subError?.heading || "",
+        ...(e.detail.provider ? { provider: e.detail.provider } : {}),
+        returnTo: `${window.location.pathname}${window.location.search}`,
+      });
+    }
+    openBrainSetupInApp(e.detail.route);
+  }
+
+  /** Back in the chat the fix started from: draft back in the composer + Resend. */
+  private resumeBrainFix() {
+    const stash = loadBrainFix();
+    if (!stash || !this.chat.sessionKey || stash.sessionKey !== this.chat.sessionKey) return;
+    if (stash.draft && !this.draft.trim()) this.draft = stash.draft;
+    if (stash.text) this.brainResume = { text: stash.text, reason: stash.reason };
+    clearBrainFix();
+    this.subError = null;
+  }
+
+  /** Put the open chat's running turn (if any) back on screen from the live store. */
+  private restoreLiveTurn() {
+    const turn = getLiveTurn(this.chat.sessionKey);
+    if (!turn) return;
+    if (restoreLiveTurn(this.chat, this.toolHost)) {
+      if (turn.cliTools) this.cliLiveTools = cliToolsToBlocks(turn.cliTools);
+      if (turn.cliBackend && (CLI_BACKENDS as readonly string[]).includes(turn.cliBackend))
+        this.cliRunBackend = turn.cliBackend as CliBackendId;
+    }
+  }
+
+  // ── message queue ────────────────────────────────────────────────────
+
+  private async refreshQueue() {
+    const key = this.chat.sessionKey;
+    if (!key || !this.client) return;
+    const res = (await this.client
+      .request("chat.queue.list", { sessionKey: key })
+      .catch(() => null)) as (ChatQueueEventPayload & { busy?: boolean }) | null;
+    if (!res || key !== this.chat.sessionKey) return;
+    const pending = this.queue.items.filter((i) => i.pending && !res.items?.some((x) => x.id === i.id));
+    this.queue = { items: [...(res.items ?? []), ...pending], paused: Boolean(res.paused) };
+    this.queueBusy = Boolean(res.busy);
+  }
+
+  /** Composer send while the agent is mid-turn: the gateway queues it. */
+  private async queueMessage(
+    message: string,
+    atts: ChatAttachment[],
+    mode: ChatDeliveryMode,
+    rpc?: { method: string; params?: Record<string, unknown> },
+  ) {
+    const res = await enqueueChatMessage(this.chat, this.queue, message, {
+      attachments: atts,
+      mode,
+      rpc,
+      onEcho: (q) => (this.queue = q),
+    });
+    // Merge: chat.queue events may have landed while the request was in flight.
+    const live = this.queue;
+    const byId = new Map(res.queue.items.map((i) => [i.id, i]));
+    this.queue = {
+      paused: live.paused,
+      items: live.items
+        .map((i) => (byId.has(i.id) ? { ...i, pending: byId.get(i.id)!.pending && i.pending } : i))
+        .filter((i) => !(i.pending && !byId.has(i.id))),
+    };
+    if (res.status === "error") this.showToast(`Couldn't queue that: ${res.error}`);
+    else if (res.status === "steered") this.showToast("Added to the running turn");
+    else if (res.status === "started") this.stickToBottom = true;
+    this.requestUpdate();
+  }
+
+  private async queueAction(fn: () => Promise<ChatQueueState>) {
+    try {
+      this.queue = await fn();
+    } catch (err) {
+      this.showToast(String(err).replace(/^Error:\s*/, ""));
+      void this.refreshQueue();
+    }
   }
 
   private showToast(msg: string) {
@@ -854,27 +1691,41 @@ export class WebchatView extends LitElement {
   // ── session actions ─────────────────────────────────────────────────
 
   private openSession(key: string | null, opts: { pushUrl?: boolean } = {}) {
-    if (opts.pushUrl !== false) {
+    if (this.embed) writeWorkspaceLast(this.embed.scope, key);
+    else if (opts.pushUrl !== false) {
       const next = urlForKey(key);
       if (next !== window.location.href) window.history.pushState({}, "", next);
     }
     this.activeKey = key;
     this.editingId = null;
+    this.discovery = null;
     this.stickToBottom = true;
     const isGroup = isGroupChatKey(key);
     // Group chats render in <ib-group-chat> (own history + live events).
+    // Keep the chat we are leaving for an instant re-open.
+    rememberChatView(this.chat);
+    this.openTools.clear();
+    this.turnWin = FOLLOW_NEWEST;
     this.chat.sessionKey = isGroup ? "" : (key ?? "");
     this.chat.chatMessages = [];
     this.chat.chatStream = null;
     this.chat.chatRunId = null;
     this.chat.chatStreamStartedAt = null;
     this.chat.lastError = null;
+    this.queue = emptyQueueState();
+    this.queueBusy = false;
     this.chat.chatLoadedSessionKey = null;
     resetToolStream(this.toolHost);
     this.cliLiveTools = [];
     this.cliRunBackend = null;
+    this.cliLink = null;
     this.route = readRoute(isGroup ? null : key);
     if (this.tier === "mobile") this.drawerOpen = false;
+    // Coming back to a chat mid-turn: its partial text + tool rows are on
+    // screen at once and keep streaming (chat/live-turns.ts).
+    if (key && !isGroup) this.restoreLiveTurn();
+    this.brainResume = null;
+    if (key && !isGroup) this.resumeBrainFix();
     if (key && !isGroup) void this.loadHistory(true);
     if (key && !isGroup) void this.syncCliState(key);
     this.requestUpdate();
@@ -954,6 +1805,7 @@ export class WebchatView extends LitElement {
 
   /** The gateway serves group chats (older gateways need a restart onto this build). */
   private groupsSupported(): boolean {
+    if (this.embed) return false;
     return this.client?.supports?.("groupchat.create") ?? true;
   }
 
@@ -1014,7 +1866,95 @@ export class WebchatView extends LitElement {
   // ── composer ────────────────────────────────────────────────────────
 
   private currentAgentId(): string {
-    return agentIdFromKey(this.activeKey) ?? this.draftAgentId ?? this.defaultAgentId;
+    return agentIdFromKey(this.activeKey) ?? this.draftAgentId ?? this.embed?.agentId ?? this.defaultAgentId;
+  }
+
+  /** Embedded: the open thread's role (from its key), else the picked / initial one. */
+  private currentRole(): string | null {
+    const e = this.embed;
+    if (!e) return null;
+    return (
+      workspaceRoleFromKey(this.activeKey, e.scope, e.roles) ??
+      (this.draftRole && e.roles.some((r) => r.id === this.draftRole) ? this.draftRole : null) ??
+      (e.initialRole && e.roles.some((r) => r.id === e.initialRole) ? e.initialRole : null) ??
+      e.roles[0]?.id ??
+      null
+    );
+  }
+
+  /** Key for a new thread: a normal webchat key, or the workspace's own when embedded. */
+  private mintKey(): string {
+    const agentId = this.currentAgentId();
+    return this.embed
+      ? newWorkspaceChatKey(agentId, this.embed.scope, this.currentRole() ?? "chat")
+      : newChatSessionKey(agentId);
+  }
+
+  /** A new thread opened: put it in the URL (standalone) or remember it (embedded). */
+  private announceKey(key: string) {
+    if (this.embed) writeWorkspaceLast(this.embed.scope, key);
+    else window.history.pushState({}, "", urlForKey(key));
+  }
+
+  /**
+   * Embedded: title a new thread from what was typed. Labels are unique per
+   * gateway store, so a repeated question gets "(2)", "(3)"…
+   */
+  private async labelThread(key: string, base: string) {
+    if (!this.client) return;
+    for (let n = 1; n <= 6; n++) {
+      const label = n === 1 ? base : `${base} (${n})`;
+      try {
+        await this.client.request("sessions.patch", { key, label });
+        this.pendingLabels.set(key, label);
+        this.sessions = this.sessions.map((r) => (r.key === key ? { ...r, label } : r));
+        notifyChatSessionsChanged({ key, reason: "patch", source: "webchat" });
+        return;
+      } catch (err) {
+        if (!/already in use/i.test(String((err as Error)?.message ?? err))) return;
+      }
+    }
+  }
+
+  /** Embedded empty state: what the agent can see in the workspace right now (its grounding). */
+  private renderEmbedFacts() {
+    const facts = this.embed?.facts?.() ?? [];
+    if (!facts.length) return nothing;
+    return html`<div class="wc-facts" role="list" aria-label="What ${this.agentLabel(this.currentAgentId())} can see">
+      ${facts.map((f) => {
+        const body = html`<span class="wc-fact-lbl">${f.icon ?? nothing}${f.label}</span>
+          <span class="wc-fact-row">
+            <span class="wc-fact-val">${f.value}</span>
+            ${f.thumbs?.length
+              ? html`<span class="wc-fact-thumbs" aria-hidden="true">${f.thumbs.slice(0, 3).map((src) => html`<img src=${src} alt="" loading="lazy" decoding="async" />`)}</span>`
+              : nothing}
+          </span>
+          ${f.hint ? html`<span class="wc-fact-hint">${f.hint}</span>` : nothing}`;
+        return f.prompt
+          ? html`<button type="button" class="wc-fact wc-fact--btn ${f.tone ? `wc-fact--${f.tone}` : ""}" role="listitem" title=${f.prompt}
+              @click=${() => {
+                this.draft = f.prompt!;
+                void this.updateComplete.then(() => this.input?.focus());
+              }}>${body}</button>`
+          : html`<div class="wc-fact ${f.tone ? `wc-fact--${f.tone}` : ""}" role="listitem">${body}</div>`;
+      })}
+    </div>`;
+  }
+
+  /** Assistant avatar: InfiniBot's brand mark, or the workspace role's icon when embedded. */
+  private renderAgentAvatar(cls: string, agentId: string) {
+    if (!this.embed) return renderBrandAvatar(cls, this.agentLabel(agentId), { live: true });
+    const role = this.currentRole() ?? "";
+    return html`<span class="${cls} wc-role-av" role="img" aria-label=${this.agentLabel(agentId)}>${this.embed.roleIcon?.(role) ?? icons.bot}</span>`;
+  }
+
+  /** Embedded: switch role. The role is in the key, so it opens a fresh thread (like switching agents). */
+  private pickRole(id: string) {
+    this.agentMenuOpen = false;
+    this.agentFilter = "";
+    if (id === this.currentRole()) return;
+    this.draftRole = id;
+    if (this.activeKey) this.openSession(null);
   }
 
   /**
@@ -1062,7 +2002,30 @@ export class WebchatView extends LitElement {
 
   /** No CLI in Secure Mode chats (local models only) or agent group chats. */
   private cliAllowed(key = this.activeKey): boolean {
+    if (this.embed) return false; // a workspace chat runs the workspace agent, never a coding CLI
     return !isSecureSessionKey(key) && !isGroupChatKey(key);
+  }
+
+  /** Plain reason the model picker shows on its subscription cards when CLIs can't be used here. */
+  private cliBlockedReason(): string | null {
+    if (this.embed) return `${this.embed.brand} chats use the workspace's AI team.`;
+    if (isSecureSessionKey(this.activeKey)) return "Secure Mode chats stay on this computer's models.";
+    if (isGroupChatKey(this.activeKey)) return "Group chats use each agent's own model.";
+    return null;
+  }
+
+  /** Model picker card → same path as the mode switcher / `/cli` (folder + model defaults, checks). */
+  private async onPickerRoute(route: ChatRoute, model?: string | null) {
+    if (route.mode !== "cli" || this.embed) {
+      await this.setRoute(AGENT_ROUTE);
+      return;
+    }
+    await this.runRouteCommand({ kind: "cli", backend: route.backend });
+    // The picker's model step: a model of THIS CLI, or null = its default.
+    if (model !== undefined && this.route.mode === "cli" && this.route.backend === route.backend) {
+      const { model: _prev, ...rest } = this.route;
+      await this.setRoute(model ? { ...rest, model } : rest, { announce: false });
+    }
   }
 
   /** Route that actually applies to the open thread. */
@@ -1078,10 +2041,14 @@ export class WebchatView extends LitElement {
     // Fast list first (installed + version), so the switcher never sits on "Checking…";
     // cliRouting.status (sign-in state, can take seconds) refines it when it lands.
     const quick = client
-      .request<{ backends?: Array<{ id: string; install?: { installed: boolean; version?: string } }> }>(
+      .request<{ active?: string; backends?: Array<{ id: string; install?: { installed: boolean; version?: string } }> }>(
         "coder.backends.list",
         {},
       )
+      .then((res) => {
+        this.defaultCli = normalizeBackend(res?.active) ?? this.defaultCli;
+        return res;
+      })
       .then((res) =>
         (res?.backends ?? [])
           .map((b) => backendInfoFromRouting({ id: b.id, installed: Boolean(b.install?.installed), version: b.install?.version }))
@@ -1170,8 +2137,9 @@ export class WebchatView extends LitElement {
         .request("chat.cli.mode", {
           sessionKey: key,
           mode: next.mode,
+          // model: null = back to this CLI's default (the gateway forgets the old pick).
           ...(next.mode === "cli"
-            ? { backend: next.backend, ...(next.cwd ? { cwd: next.cwd } : {}), ...(next.model ? { model: next.model } : {}) }
+            ? { backend: next.backend, ...(next.cwd ? { cwd: next.cwd } : {}), model: next.model ?? null }
             : {}),
         })
         .catch(() => undefined);
@@ -1182,16 +2150,138 @@ export class WebchatView extends LitElement {
     }
   }
 
+  // ── CLI sessions (every CLI's /resume list in the switcher) ─────────
+
+  private cliSessionsServer(): boolean {
+    return this.client?.serverMethods?.has("cli.resume.list") === true;
+  }
+
+  private async loadCliSessions(query: CliSessionsQuery = this.cliSessionsQuery, more = false) {
+    if (!this.client || !this.connected || !this.cliSessionsServer()) return;
+    this.cliSessionsQuery = query;
+    const seq = ++this.cliSessionsSeq;
+    const offset = more && this.cliSessions ? this.cliSessions.sessions.length : 0;
+    this.cliSessionsLoading = true;
+    try {
+      const res = await this.client.request(
+        "cli.resume.list",
+        {
+          ...(query.backend ? { backend: query.backend } : {}),
+          ...(query.query.trim() ? { query: query.query.trim() } : {}),
+          ...(query.cwd ? { cwd: query.cwd } : {}),
+          ...(query.openOnly ? { openOnly: true } : {}),
+          limit: 60,
+          offset,
+        },
+        { timeoutMs: 60_000 },
+      );
+      if (seq !== this.cliSessionsSeq) return;
+      const list = parseSessionsList(res);
+      this.cliSessions = more && this.cliSessions ? { ...list, sessions: [...this.cliSessions.sessions, ...list.sessions] } : list;
+    } catch {
+      if (seq === this.cliSessionsSeq && !this.cliSessions) this.cliSessions = null;
+    } finally {
+      if (seq === this.cliSessionsSeq) this.cliSessionsLoading = false;
+    }
+  }
+
+  /** Rename a CLI session in the picker (persisted by the gateway, `cli.resume.rename`). */
+  private async renameCliSession(session: CliSessionRow, title: string) {
+    if (!this.client || !this.cliSessions) return;
+    if (!this.client.supports("cli.resume.rename")) {
+      this.showToast("Renaming CLI sessions arrives after the gateway restarts onto this update.");
+      return;
+    }
+    const prev = this.cliSessions;
+    const apply = (t: string, renamed: boolean) =>
+      this.cliSessions && {
+        ...this.cliSessions,
+        sessions: this.cliSessions.sessions.map((r) => (r.backend === session.backend && r.id === session.id ? { ...r, title: t, renamed } : r)),
+      };
+    if (title) this.cliSessions = apply(title, true);
+    try {
+      const res = await this.client.request<{ title?: string }>("cli.resume.rename", { backend: session.backend, id: session.id, title });
+      if (res?.title) this.cliSessions = apply(res.title, Boolean(title));
+    } catch (err) {
+      this.cliSessions = prev;
+      this.showToast(`Could not rename: ${String((err as Error)?.message ?? err).replace(/^Error:\s*/, "")}`);
+    }
+  }
+
+  private onCliSessionsChanged(payload: unknown) {
+    const changed = parseSessionRows((payload as { sessions?: unknown } | null)?.sessions);
+    if (!changed.length) return;
+    if (this.cliSessions) {
+      this.cliSessions = { ...this.cliSessions, sessions: mergeChangedSessions(this.cliSessions.sessions, changed, this.cliSessionsQuery) };
+    }
+    // The bound session changed on disk (a terminal turn, or ours finishing): re-read it.
+    if (changeTouchesLink(this.cliLink, changed) && !this.chat.chatRunId) {
+      if (this.cliLinkReloadTimer) clearTimeout(this.cliLinkReloadTimer);
+      this.cliLinkReloadTimer = setTimeout(() => {
+        this.cliLinkReloadTimer = null;
+        if (!this.chat.chatRunId) void this.loadHistory(true);
+      }, 400);
+    }
+  }
+
+  /** Track the open thread's bound session and keep the gateway watcher leased while it's open. */
+  private setCliLink(link: CliLink | null) {
+    this.cliLink = link;
+    if (this.cliWatchTimer) clearInterval(this.cliWatchTimer);
+    this.cliWatchTimer = null;
+    if (!link || !this.client || !this.cliSessionsServer()) return;
+    const lease = () => void this.client?.request("cli.resume.watch", { ms: 10 * 60_000 }).catch(() => undefined);
+    lease();
+    this.cliWatchTimer = setInterval(lease, 4 * 60_000);
+  }
+
+  /** Continue a CLI session in this chat: reuse its bound thread, else bind a new one. */
+  private async pickCliSession(s: CliSessionRow) {
+    if (!this.client || !this.connected) return;
+    const existing = boundThreadFor(s, this.sessions.map((x) => x.key));
+    if (existing) {
+      if (existing !== this.activeKey) this.openSession(existing);
+      return;
+    }
+    const key = this.mintKey();
+    try {
+      await this.client.request("cli.resume.bind", { sessionKey: key, backend: s.backend, id: s.id });
+    } catch (err) {
+      this.showToast(`Couldn't open that session: ${String((err as Error)?.message ?? err)}`);
+      return;
+    }
+    const route = routeForSession(s);
+    writeRoute(key, route);
+    if (route.cwd) rememberFolder(route.cwd);
+    this.sessions = [
+      { key, kind: "direct", label: `${CLI_LABELS[s.backend]} · ${s.title}`, derivedTitle: s.title, updatedAt: Date.now() },
+      ...this.sessions,
+    ];
+    notifyChatSessionsChanged({ key, reason: "create", source: "webchat" });
+    this.openSession(key);
+    this.showToast(`Continuing ${CLI_LABELS[s.backend]} session${s.cwd ? ` in ${folderName(s.cwd)}` : ""}`);
+    if (this.cliSessions) {
+      const origin = { kind: "chat" as const, sessionKey: key };
+      this.cliSessions = {
+        ...this.cliSessions,
+        sessions: this.cliSessions.sessions.map((r) =>
+          r.backend === s.backend && r.id === s.id ? { ...r, origins: [...(r.origins ?? []), origin] } : r,
+        ),
+      };
+    }
+  }
+
   /** Pull the thread's saved mode (and a turn still running) from the gateway. */
   private async syncCliState(key: string) {
     if (!this.cliServer() || !this.client || !this.cliAllowed(key)) return;
     try {
       const res = await this.client.request<{
-        state?: { mode?: string; backend?: string; cwd?: string; models?: Record<string, string> } | null;
+        state?: { mode?: string; backend?: string; cwd?: string; models?: Record<string, string>; link?: unknown } | null;
         active?: { runId: string; backend: string; startedAt?: number } | null;
       }>("chat.cli.state", { sessionKey: key });
       if (this.activeKey !== key) return;
       const st = res?.state;
+      this.setCliLink(parseLink(st?.link));
       const r = st ? parseRoute({ ...st, model: st.backend ? st.models?.[st.backend] : undefined }) : null;
       if (r && routeId(r) !== routeId(this.route)) {
         this.route = r;
@@ -1237,10 +2327,78 @@ export class WebchatView extends LitElement {
     });
   }
 
-  /** `/cli codex [folder]`, `/agent [id]` typed in the composer. */
+  // ── InfiniBot tools (MCP) of a CLI chat ─────────────────────────────
+
+  /** The open thread when it is a CLI chat on a gateway that reports tool health. */
+  private cliMcpSession(): string | null {
+    const ok = this.connected && this.client?.serverMethods?.has("chat.cli.mcpReset") === true;
+    return ok && this.effectiveRoute().mode === "cli" && this.cliAllowed() ? this.routeKey() : null;
+  }
+
+  /** Called every second while the chat is open; asks the gateway only when it is time to. */
+  private async tickCliMcp() {
+    const key = this.cliMcpSession();
+    if (key !== this.cliMcpKey) {
+      this.cliMcpKey = key;
+      this.cliMcp = null;
+      this.cliMcpAt = 0;
+    }
+    if (!key || this.cliMcpBusy || document.hidden) return;
+    const every = this.chat.chatRunId || this.cliMcp?.state === "reconnecting" ? CLI_MCP_POLL_RUNNING_MS : CLI_MCP_POLL_IDLE_MS;
+    if (Date.now() - this.cliMcpAt < every) return;
+    this.cliMcpAt = Date.now();
+    const probe = this.cliMcp?.state === "unknown" && !this.cliMcpProbed.has(key);
+    if (probe) this.cliMcpProbed.add(key);
+    const res = await this.client!.request("chat.cli.mcpStatus", { sessionKey: key, probe }).catch(() => null);
+    if (this.cliMcpKey !== key || this.cliMcpBusy) return;
+    const next = parseCliMcp(res);
+    if (next) this.cliMcp = next;
+    // Nothing known about this thread yet: test it on the next tick.
+    if (next?.state === "unknown" && !this.cliMcpProbed.has(key)) this.cliMcpAt = 0;
+  }
+
+  /** "Reset MCP": restart the thread's InfiniBot tools; the CLI conversation carries on. */
+  private async runCliMcp(action: "reset" | "status") {
+    const key = this.cliMcpSession();
+    if (!key) {
+      this.showToast(
+        this.effectiveRoute().mode !== "cli"
+          ? "This chat doesn't use a coding CLI, so there is nothing to reset."
+          : this.routeKey()
+            ? "Resetting tools needs the gateway update."
+            : "Send a message first; a new chat starts with fresh tools.",
+      );
+      return;
+    }
+    if (this.cliMcpBusy) return;
+    this.cliMcpBusy = true;
+    this.cliMcpKey = key;
+    try {
+      const res = await this.client!.request(
+        action === "reset" ? "chat.cli.mcpReset" : "chat.cli.mcpStatus",
+        { sessionKey: key, ...(action === "status" ? { probe: true } : {}) },
+      );
+      const next = parseCliMcp(res);
+      if (next && this.activeKey === key) {
+        this.cliMcp = next;
+        this.showToast(cliMcpToast(next, action));
+      }
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : "Couldn't reset InfiniBot tools.");
+    } finally {
+      this.cliMcpBusy = false;
+      this.cliMcpAt = Date.now();
+    }
+  }
+
+  /** `/cli codex [folder]`, `/agent [id]`, `/mcp reset` typed in the composer. */
   private async runRouteCommand(cmd: NonNullable<ReturnType<typeof parseRouteCommand>>) {
     if (cmd.kind === "cli-unknown") {
       this.showToast(`Unknown CLI "${cmd.name}". Try claude, codex, opencode, gemini or grok.`);
+      return;
+    }
+    if (cmd.kind === "mcp") {
+      await this.runCliMcp(cmd.action);
       return;
     }
     if (cmd.kind === "agent") {
@@ -1260,7 +2418,7 @@ export class WebchatView extends LitElement {
       cmd.backend ??
       current?.backend ??
       last?.backend ??
-      this.cliBackends.find((b) => b.status === "ready" && !b.needsUpdate)?.id ??
+      pickDefaultCli(this.defaultCli, this.cliBackends) ??
       "claude-code";
     const info = this.cliBackends.find((b) => b.id === backend);
     if (info?.needsUpdate) {
@@ -1286,8 +2444,8 @@ export class WebchatView extends LitElement {
       this.sessions = this.sessions.map((s) => (s.key === this.activeKey ? { ...s, updatedAt: Date.now() } : s));
       return this.activeKey;
     }
-    const key = newChatSessionKey(this.currentAgentId());
-    window.history.pushState({}, "", urlForKey(key));
+    const key = this.mintKey();
+    this.announceKey(key);
     this.activeKey = key;
     this.chat.sessionKey = key;
     this.chat.chatLoadedSessionKey = key;
@@ -1302,11 +2460,15 @@ export class WebchatView extends LitElement {
       this.showToast(`${CLI_LABELS[route.backend]} chat needs the gateway update — Claude Code works now.`);
       return;
     }
-    if (this.attachments.length) {
-      this.showToast("Attachments go to the agent — remove them or switch to Agent mode.");
+    // Attachments: the gateway saves them as files and hands the CLI their
+    // paths (chat.cli.send), the way you'd point a terminal CLI at a file.
+    // The legacy /claude bridge can't take them.
+    const atts = this.attachments;
+    if (atts.length && !this.cliServer()) {
+      this.showToast("This gateway's Claude bridge can't take attachments — update the gateway or switch to Agent mode.");
       return;
     }
-    const key = this.ensureThread(message);
+    const key = this.ensureThread(message || atts[0]?.fileName || "Attachment");
     if (route.cwd) rememberFolder(route.cwd);
     this.draft = "";
     if (this.input) this.input.style.height = "";
@@ -1324,7 +2486,9 @@ export class WebchatView extends LitElement {
           params: { backend: route.backend, ...(route.cwd ? { cwd: route.cwd } : {}), ...(route.model ? { model: route.model } : {}) },
         },
         userMeta,
+        ...(atts.length ? { attachments: atts } : {}),
       });
+      this.attachments = [];
       this.requestUpdate();
       const ok = await pending;
       if (!ok) this.cliRunBackend = null;
@@ -1363,7 +2527,7 @@ export class WebchatView extends LitElement {
   };
 
   /** Lock badge + toggle shown inside the composer. */
-  private renderSecureComposerBits() {
+  private renderSecureComposerBits(badgeOnly = false) {
     const key = this.activeKey;
     const secureSession = isSecureSessionKey(key);
     const active = this.secureMode.active;
@@ -1378,9 +2542,58 @@ export class WebchatView extends LitElement {
             ${icons.lock}<span class="wc-secure-badge__text">${active ? "Secure session · local models only" : "Secure session locked — turn on Secure Mode to send"}</span>
           </span>`
         : nothing}
+      ${badgeOnly ? nothing : this.renderSecureToggle()}
+    `;
+  }
+
+  private onComposerMoreOutside = (e: Event) => {
+    const path = e.composedPath();
+    if (path.some((n) => n instanceof HTMLElement && (n.classList.contains("wc-more-pop") || n.classList.contains("wc-more-btn")))) return;
+    this.setComposerMore(false);
+  };
+
+  private setComposerMore(open: boolean) {
+    this.composerMoreOpen = open;
+    document.removeEventListener("pointerdown", this.onComposerMoreOutside, true);
+    if (open) document.addEventListener("pointerdown", this.onComposerMoreOutside, true);
+  }
+
+  /** Phones: "…" in the composer row — the less-used controls, so the row stays one line. */
+  private renderComposerMore(noSecure: boolean) {
+    const secure = !noSecure && this.secureMode.state.supported !== false;
+    return html`<button
+        class="wc-icon-btn wc-more-btn ${this.composerMoreOpen ? "wc-more-btn--open" : ""}"
+        type="button"
+        title="More options"
+        aria-label="More options"
+        aria-haspopup="menu"
+        aria-expanded=${this.composerMoreOpen ? "true" : "false"}
+        data-testid="wc-composer-more"
+        @click=${() => this.setComposerMore(!this.composerMoreOpen)}
+      >${icons.moreVertical}</button>
+      ${this.composerMoreOpen
+        ? html`<div class="wc-more-pop" role="menu" data-testid="wc-composer-more-menu">
+            ${secure ? html`<div class="wc-more-item wc-more-item--toggle">${this.renderSecureToggle()}</div>` : nothing}
+            <button
+              class="wc-more-item"
+              type="button"
+              role="menuitem"
+              @click=${() => {
+                this.setComposerMore(false);
+                this.renderRoot.querySelector<HTMLElement & { toggleSettings?: () => void }>("chat-mic-button")?.toggleSettings?.();
+              }}
+            >${icons.sliders}<span>Speech settings</span></button>
+          </div>`
+        : nothing}`;
+  }
+
+  private renderSecureToggle() {
+    const secureSession = isSecureSessionKey(this.activeKey);
+    return html`
       <ib-secure-toggle
         compact
         mode="custom"
+        .label=${this.tier === "mobile" ? "Secure" : "Secure Mode"}
         class="wc-secure-toggle"
         data-secure-surface="chat"
         .on=${secureSession}
@@ -1392,11 +2605,16 @@ export class WebchatView extends LitElement {
   }
 
   private agentLabel(id: string): string {
+    if (this.embed) {
+      const role = this.embed.roles.find((r) => r.id === this.currentRole());
+      if (role) return role.name;
+    }
     const a = this.agents.find((x) => x.id === id);
     return a?.identity?.name || a?.name || id;
   }
 
   private agentEmoji(id: string): string | null {
+    if (this.embed) return null;
     return sanitizeIdentityEmoji(this.agents.find((x) => x.id === id)?.identity?.emoji) ?? null;
   }
 
@@ -1449,7 +2667,7 @@ export class WebchatView extends LitElement {
     if (this.activeKey) this.openSession(null);
   }
 
-  private async send(text?: string) {
+  private async send(text?: string, mode?: ChatDeliveryMode) {
     // `/cli codex [folder]` / `/agent [id]`: switch the composer target, send nothing.
     const routeCmd = text === undefined && this.attachments.length === 0 ? parseRouteCommand(this.draft) : null;
     if (routeCmd) {
@@ -1460,6 +2678,7 @@ export class WebchatView extends LitElement {
     }
     const message = (text ?? this.draft).trim();
     const atts = text === undefined ? this.attachments : [];
+    if (this.simple && message) this.discovery = discoverFeature(message, "simple", pinnedModuleIds()) ?? this.discovery;
     if (atts.some((a) => ["reading", "uploading"].includes(a.extractionStatus ?? ""))) {
       this.showToast("Wait for attachments to finish uploading.");
       return;
@@ -1469,10 +2688,45 @@ export class WebchatView extends LitElement {
       return;
     }
     if ((!message && atts.length === 0) || !this.client || !this.connected) return;
-    if (this.chat.chatRunId) return;
+    if (this.chat.chatRunId || this.queueBusy) {
+      // Mid-turn: a stop word still stops; anything else waits its turn in the
+      // gateway queue (Alt+Enter = steer into the running turn).
+      if (text === undefined && atts.length === 0 && isChatStopCommand(message)) {
+        this.draft = "";
+        if (this.input) this.input.style.height = "";
+        await this.stop();
+        return;
+      }
+      if (gatewayHasQueue(this.chat)) {
+        const route = this.effectiveRoute();
+        if (text === undefined) {
+          this.draft = "";
+          this.attachments = [];
+          if (this.input) this.input.style.height = "";
+        }
+        const rpc =
+          route.mode === "cli" && this.cliServer()
+            ? {
+                method: "chat.cli.send",
+                params: {
+                  backend: route.backend,
+                  ...(route.cwd ? { cwd: route.cwd } : {}),
+                  ...(route.model ? { model: route.model } : {}),
+                },
+              }
+            : undefined;
+        await this.queueMessage(message, atts, mode ?? "queue", rpc);
+        return;
+      }
+      if (this.chat.chatRunId) {
+        this.showToast("Still answering — this gateway can't queue messages yet.");
+        return;
+      }
+    }
+    if (message && !(await this.gateFirstSend(message))) return;
     const route = this.effectiveRoute();
     if (route.mode === "cli") {
-      if (!message) return;
+      if (!message && atts.length === 0) return;
       this.lastSentText = message;
       this.subError = null;
       await this.sendCli(message, route);
@@ -1486,10 +2740,11 @@ export class WebchatView extends LitElement {
       this.firstChat = { ...this.firstChat, sentAt: Date.now() };
     }
 
+    const freshThread = !this.activeKey;
     if (!this.activeKey) {
       const agentId = this.currentAgentId();
-      const key = newChatSessionKey(agentId);
-      window.history.pushState({}, "", urlForKey(key));
+      const key = this.mintKey();
+      this.announceKey(key);
       this.activeKey = key;
       this.chat.sessionKey = key;
       this.chat.chatLoadedSessionKey = key;
@@ -1526,9 +2781,31 @@ export class WebchatView extends LitElement {
     }
     resetToolStream(this.toolHost);
     this.stickToBottom = true;
-    const pending = sendChatMessage(this.chat, message, atts.length ? { attachments: atts } : undefined);
+    // Embedded workspace chat: the thread's first message carries the workspace facts.
+    const embedRole = this.embed ? this.currentRole() : null;
+    const wireMessage =
+      this.embed && embedRole && (freshThread || this.embed.contextEveryTurn) && message
+        ? wrapWorkspaceContext(this.embed.context(embedRole), message)
+        : undefined;
+    const pending = sendChatMessage(this.chat, message, {
+      ...(atts.length ? { attachments: atts } : {}),
+      ...(wireMessage ? { wireMessage } : {}),
+    });
     this.requestUpdate();
-    await pending;
+    const ok = await pending;
+    if (ok && wireMessage && freshThread && this.activeKey && message) {
+      // The gateway would title the thread from the envelope: name it from what was typed.
+      const key = this.activeKey;
+      void this.labelThread(key, workspaceThreadTitle(message));
+    }
+    if (!ok && this.chat.lastError) {
+      // chat.send itself failed (no brain, key rejected before a run started).
+      const brain = this.brainIssueFor({ errorMessage: this.chat.lastError });
+      if (brain) {
+        this.subError = this.subErrorFromIssue(brain, message);
+        this.chat.lastError = null;
+      }
+    }
     this.requestUpdate();
     this.scheduleSessionsRefresh(1500);
   }
@@ -1550,7 +2827,8 @@ export class WebchatView extends LitElement {
   private onInputKey(e: KeyboardEvent) {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      void this.send();
+      // Mid-turn: Enter queues, Alt+Enter steers into the running turn.
+      void this.send(undefined, e.altKey ? "steer" : undefined);
     }
   }
 
@@ -1655,13 +2933,92 @@ export class WebchatView extends LitElement {
   }
 
   private onThreadClick(e: MouseEvent) {
+    if (handleRichLinkClick(e)) return;
     handleSnippetCopy(e);
   }
 
   private onScroll() {
     const el = this.scroller;
     if (!el) return;
-    this.stickToBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    const fromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    // Following / unfollowing is the StickToBottom controller's call (it tells
+    // the reader's own scrolls from content growth and never yanks a finger).
+    if (this.sliding) return;
+    if (el.scrollTop < 600) {
+      // Older turns already in memory slide into the DOM window first; only
+      // at the oldest loaded turn does scroll-back fetch a page.
+      if (this.renderedWindow.start > 0) void this.slideWindow("older");
+      else if (chatHistoryHasMore(this.chat) && !chatHistoryLoadingOlder(this.chat)) void this.loadOlder();
+    } else if (fromBottom < 600 && this.turnWin.lastId !== null) {
+      void this.slideWindow("newer");
+    }
+  }
+
+  /** Long chats: only TURN_WINDOW turns are in the DOM; this slides them, keeping the view still. */
+  private async slideWindow(dir: "older" | "newer") {
+    const el = this.scroller;
+    if (!el || this.sliding) return;
+    const next =
+      dir === "older"
+        ? slideOlder(this.renderedWindow.ids, this.turnWin)
+        : slideNewer(this.renderedWindow.ids, this.turnWin);
+    if (!next) return;
+    this.sliding = true;
+    try {
+      const anchors = this.captureAnchors();
+      this.turnWin = next;
+      this.requestUpdate();
+      await this.updateComplete;
+      this.restoreAnchors(anchors);
+    } finally {
+      this.sliding = false;
+    }
+    // Keep going while still at an edge (fast flicks).
+    this.onScroll();
+  }
+
+  /** A few turns at the top of the viewport, measured before a re-render. */
+  private captureAnchors(): Array<{ node: HTMLElement; top: number }> {
+    const el = this.scroller;
+    if (!el) return [];
+    const viewTop = el.getBoundingClientRect().top;
+    const nodes = [...el.querySelectorAll<HTMLElement>(".wc-col > .wc-user, .wc-col > .wc-asst, .wc-col > .wc-divider")];
+    const first = Math.max(0, nodes.findIndex((n) => n.getBoundingClientRect().bottom > viewTop));
+    return nodes.slice(first, first + 4).map((node) => ({ node, top: node.getBoundingClientRect().top }));
+  }
+
+  /** Shift scrollTop so the first surviving anchor is exactly where it was. */
+  private restoreAnchors(anchors: Array<{ node: HTMLElement; top: number }>) {
+    const el = this.scroller;
+    const a = anchors.find((x) => x.node.isConnected);
+    if (el && a) el.scrollTop += a.node.getBoundingClientRect().top - a.top;
+  }
+
+  /** Prepend the next older page, keeping what is on screen where it is. */
+  private async loadOlder() {
+    const el = this.scroller;
+    if (!el || chatHistoryLoadingOlder(this.chat)) return;
+    const key = this.chat.sessionKey;
+    const t0 = performance.now();
+    // Measured BEFORE the older page can render (Lit re-renders as soon as the
+    // state changes); the top turn can be re-keyed when older assistant
+    // messages merge into it, so a few are kept and the first survivor wins.
+    const anchors = this.captureAnchors();
+    this.stickToBottom = false;
+    // Pin the window to what is on screen so the older page lands above it.
+    if (this.turnWin.lastId === null && this.renderedWindow.ids.length) {
+      const { start, end, ids } = this.renderedWindow;
+      this.turnWin = { firstId: ids[start] ?? null, lastId: end >= ids.length ? null : (ids[end - 1] ?? null) };
+    }
+    const added = await loadOlderChatHistory(this.chat);
+    if (key !== this.chat.sessionKey) return;
+    this.requestUpdate();
+    await this.updateComplete;
+    this.restoreAnchors(anchors);
+    if (!added) return;
+    (window as unknown as { __ibChatPerf?: unknown[] }).__ibChatPerf?.push({ kind: "older", added, ms: performance.now() - t0 });
+    // Still near the top? slide the new turns in / fetch more.
+    this.onScroll();
   }
 
   /** Desktop: is the chats sidebar collapsed to the icon rail? */
@@ -1736,10 +3093,15 @@ export class WebchatView extends LitElement {
   private buildTurns(): Turn[] {
     const turns: Turn[] = [];
     const results = new Map<string, string>();
+    const cut = new Map<string, number>();
+    const failed = new Set<string>();
     const msgs = (this.chat.chatMessages ?? []) as Record<string, unknown>[];
     for (const m of msgs) {
       if (isToolResultMsg(m) && typeof m.toolCallId === "string") {
         results.set(m.toolCallId, toolResultText(m));
+        const t = truncatedInfo(m);
+        if (t) cut.set(m.toolCallId, t.index);
+        if (m.isError === true || m.is_error === true) failed.add(m.toolCallId);
       }
     }
     const consumed = new Set<string>();
@@ -1764,7 +3126,10 @@ export class WebchatView extends LitElement {
 
     msgs.forEach((m, i) => {
       const role = String(m.role ?? "").toLowerCase();
-      const id = String(m.id ?? m.clientMsgId ?? m.runId ?? `${i}-${m.timestamp ?? ""}`);
+      // Stable across prepended pages: the absolute transcript index, not the array index.
+      const id = String(
+        m.id ?? m.clientMsgId ?? m.runId ?? (typeof m.__hi === "number" ? `h${m.__hi}` : `${i}-${m.timestamp ?? ""}`),
+      );
       if (role === "assistant") {
         const notice = claudeBridgeNotice(extractText(m) ?? "");
         if (notice) {
@@ -1774,6 +3139,12 @@ export class WebchatView extends LitElement {
       }
       const msgRoute: RouteId = messageRoute(m) !== "agent" ? messageRoute(m) : (legacyRoute ?? "agent");
       if (role === "user") {
+        // Sub-agent completion announce: model-facing prompt, never a bubble —
+        // it lands in the completion queue (badge + panel) instead.
+        if (isSubagentAnnounceMessage(m)) {
+          noteChatMessageForQueue(m, parseSubagentAnnounces);
+          return;
+        }
         const text = cleanUserText(extractText(m) ?? "");
         const images = contentArray(m)
           .filter((c) => c.type === "image")
@@ -1788,7 +3159,7 @@ export class WebchatView extends LitElement {
           .filter(Boolean);
         if (!text.trim() && images.length === 0) return;
         enterRoute(msgRoute, id);
-        turns.push({ role: "user", id, text, images, route: msgRoute });
+        turns.push({ role: "user", id, text, images, route: msgRoute, ...(isVoiceMessage(m) ? { voice: true } : {}) });
         return;
       }
       if (isToolResultMsg(m)) {
@@ -1797,14 +3168,18 @@ export class WebchatView extends LitElement {
         const name = (m.toolName as string) || (m.tool_name as string) || "tool";
         assistantTurn(id).blocks.push({
           kind: "tool",
-          tool: { id: callId || id, name, result: toolResultText(m) },
+          tool: { id: callId || id, name, result: toolResultText(m), truncatedIndex: truncatedInfo(m)?.index, isError: m.isError === true || m.is_error === true },
         });
         return;
       }
       if (role !== "assistant") return;
       const turn = assistantTurn(id, msgRoute);
-      const cliMeta = m.cli as { cwd?: unknown } | undefined;
+      if (isVoiceMessage(m)) turn.voice = true;
+      if (Array.isArray(m.voiceTools)) turn.voiceTools = (m.voiceTools as unknown[]).filter((x): x is string => typeof x === "string");
+      const cliMeta = m.cli as { cwd?: unknown; model?: unknown } | undefined;
       if (typeof cliMeta?.cwd === "string") turn.cwd = cliMeta.cwd;
+      // Who answered: the CLI turn's resolved model (chat.cli.send stamps it).
+      if (typeof cliMeta?.model === "string" && cliMeta.model) turn.model = cliMeta.model;
       const cliTools = cliToolsToBlocks(m.cliTools);
       if (cliTools.length) turn.blocks.push({ kind: "cli-tools", tools: cliTools });
       const isTimeoutNotice = m.provider === "infinibot" && m.model === TURN_TIMEOUT_MODEL;
@@ -1839,6 +3214,8 @@ export class WebchatView extends LitElement {
               name: String(item.name ?? "tool"),
               args: item.arguments ?? item.args ?? item.input,
               result: callId ? results.get(callId) : undefined,
+              truncatedIndex: callId ? cut.get(callId) : undefined,
+              isError: failed.has(callId),
             },
           });
         }
@@ -1849,12 +3226,19 @@ export class WebchatView extends LitElement {
       }
     });
 
+    // A voice call bound to this chat is answering (its run isn't ours): stream it too.
+    if (!this.chat.chatRunId && this.voiceRunId && this.chat.chatStream?.trim()) {
+      const turn = assistantTurn(`voice-${this.voiceRunId}`, "agent");
+      turn.streaming = true;
+      turn.voice = true;
+      turn.blocks.push({ kind: "text", text: this.chat.chatStream });
+    }
     // Live run: streamed tool calls + streaming text.
     if (this.chat.chatRunId) {
       const turn = assistantTurn(`live-${this.chat.chatRunId}`, this.cliRunBackend ?? "agent");
       turn.streaming = true;
       if (this.cliLiveTools.length) turn.blocks.push({ kind: "cli-tools", tools: this.cliLiveTools });
-      for (const tm of this.toolHost.chatToolMessages) {
+      for (const tm of unpersistedToolMessages(this.chat.chatMessages, this.toolHost.chatToolMessages)) {
         const items = contentArray(tm);
         const call = items.find((c) => isToolCallItem(c));
         const res = items.find((c) => String(c.type).toLowerCase() === "toolresult");
@@ -1873,7 +3257,8 @@ export class WebchatView extends LitElement {
         });
       }
       const stream = this.chat.chatStream;
-      if (stream && stream.trim()) turn.blocks.push({ kind: "text", text: stream });
+      if (stream && stream.trim() && !streamAlreadyPersisted(this.chat.chatMessages, stream))
+        turn.blocks.push({ kind: "text", text: stream });
     }
     // Switched target but nothing sent yet: show the divider now.
     if (turns.length && !this.chat.chatRunId) enterRoute(routeId(this.effectiveRoute()), "pending");
@@ -1886,27 +3271,34 @@ export class WebchatView extends LitElement {
   render() {
     const mobile = this.tier === "mobile";
     const rail = this.isRail();
-    const drawerClosed = mobile && !this.drawerOpen;
+    const simple = this.simple;
+    const calm = !this.fullOptions;
+    // Simple: no own sidebar; on phones the menu button opens the app's simple drawer.
+    const drawerClosed = simple ? mobile : mobile && !this.drawerOpen;
     const cls = [
       "wc",
+      simple ? "wc--simple" : "",
       `wc--${this.tier}`,
       rail ? "wc--rail" : "",
       drawerClosed ? "wc--collapsed" : "",
       this.navCollapsed ? "wc--nav-collapsed" : "wc--nav-expanded",
-      `wc--w-${this.viewPrefs.width}`,
+      `wc--w-${calm ? "centered" : this.viewPrefs.width}`,
+      this.embed ? "wc--embed" : "",
     ].join(" ");
-    const viewVars = Object.entries(chatViewStyleVars(this.viewPrefs))
+    // Simple: the calm centered column (ChatGPT-like) unless the Options toggle is open,
+    // where the view controls (width, text size) apply exactly as in Advanced.
+    const viewVars = Object.entries(chatViewStyleVars(calm ? { ...this.viewPrefs, width: "centered" } : this.viewPrefs))
       .map(([k, v]) => `${k}:${v}`)
       .join(";");
     return html`
       <div class=${cls} style=${viewVars}>
-        ${mobile
+        ${mobile && !simple
           ? html`<div
               class="wc-backdrop ${this.drawerOpen ? "wc-backdrop--on" : ""}"
               @click=${() => (this.drawerOpen = false)}
             ></div>`
           : nothing}
-        ${rail ? this.renderRail() : this.renderSidebar(drawerClosed)}
+        ${simple ? nothing : rail ? this.renderRail() : this.renderSidebar(drawerClosed)}
         <section class="wc-main">
           ${isGroupChatKey(this.activeKey)
             ? html`<ib-group-chat
@@ -1915,6 +3307,7 @@ export class WebchatView extends LitElement {
                 .connected=${this.connected}
                 .sessionKey=${this.activeKey ?? ""}
                 .agents=${this.agents}
+                .defaultAgentId=${this.defaultAgentId}
                 .showMenuButton=${drawerClosed}
                 .viewControls=${mobile ? "compact" : "full"}
                 @toggle-sidebar=${() => this.toggleSidebar()}
@@ -1927,6 +3320,7 @@ export class WebchatView extends LitElement {
         ${this.groupDialogOpen
           ? html`<ib-group-chat-dialog
               .agents=${this.agents}
+              .defaultAgentId=${this.defaultAgentId}
               .client=${this.client}
               .initial=${{ binding: this.groupDialogDefaults, secure: this.groupDialogSecure }}
               .connected=${this.connected}
@@ -1964,9 +3358,11 @@ export class WebchatView extends LitElement {
 
   private renderSidebar(hidden: boolean) {
     const q = this.search.trim().toLowerCase();
+    // Agent-contact chats show in the Agents group above, never twice in the list.
+    const listed = withoutContactSessions(this.sessions);
     const rows = q
-      ? this.sessions.filter((s) => sessionTitle(s).toLowerCase().includes(q) || s.key.toLowerCase().includes(q))
-      : this.sessions;
+      ? listed.filter((s) => sessionTitle(s).toLowerCase().includes(q) || s.key.toLowerCase().includes(q))
+      : listed;
     const pinned = rows.filter((r) => r.pinned);
     const groups = new Map<string, GatewaySessionRow[]>();
     const now = new Date();
@@ -1994,8 +3390,8 @@ export class WebchatView extends LitElement {
           <div class="wc-side-top ${this.listScrolled ? "wc-side-top--scrolled" : ""}">
             <div class="wc-side-head">
               <span class="wc-brand">Chats</span>
-              ${this.sessionsLoaded && this.sessions.length
-                ? html`<span class="wc-brand-count">${this.sessions.length}</span>`
+              ${this.sessionsLoaded && listed.length
+                ? html`<span class="wc-brand-count">${listed.length}</span>`
                 : nothing}
               <span class="wc-side-head-spacer"></span>
               <button
@@ -2043,6 +3439,16 @@ export class WebchatView extends LitElement {
             </label>
           </div>
           <nav class="wc-list" @scroll=${(e: Event) => this.onListScroll(e)}>
+            ${this.embed
+              ? nothing
+              : html`<ib-agent-contacts
+                  variant="advanced"
+                  .client=${this.connected ? this.client : null}
+                  .search=${q}
+                  @agent-contact-open=${() => {
+                    if (this.tier === "mobile") this.drawerOpen = false;
+                  }}
+                ></ib-agent-contacts>`}
             ${pinned.length ? this.renderGroup("Pinned", pinned, true) : nothing}
             ${BUCKET_ORDER.filter((b) => groups.has(b)).map((b) => this.renderGroup(b, groups.get(b)!))}
             ${this.sessionsLoaded && rows.length === 0 ? this.renderListEmpty(q) : nothing}
@@ -2104,26 +3510,47 @@ export class WebchatView extends LitElement {
       </div>`;
     }
     const agentId = agentIdFromKey(r.key);
-    const when = relTime(r.updatedAt);
+    const when = relTimeAgo(r.updatedAt);
+    const group = isGroupChatKey(r.key);
+    const status = navStatusFor(r.key, {
+      running: active && Boolean(this.chat.chatRunId),
+      nameOf: (id) => this.agentLabel(id),
+    });
+    const working = status.kind === "typing" || status.kind === "working";
+    const aria = navStatusAria(status);
     return html`
       <div
-        class="wc-item ${active ? "wc-item--active" : ""}"
+        class="wc-item ${active ? "wc-item--active" : ""} ${working ? "wc-item--working" : ""} ${status.unread ? "wc-item--unread" : ""}"
         role="button"
         tabindex="0"
         aria-current=${active ? "page" : "false"}
-        title=${sessionTitle(r)}
+        aria-label=${`${sessionTitle(r)}${aria ? `, ${aria}` : ""}`}
+        data-session-key=${r.key}
+        data-nav-status=${status.kind}
+        title=${`${sessionTitle(r)}${when ? ` · ${when}` : ""} — double-click to rename`}
         @click=${() => this.openSession(r.key)}
         @keydown=${(e: KeyboardEvent) => e.key === "Enter" && this.openSession(r.key)}
+        @pointerenter=${() => !active && !group && void prefetchChatHistory(this.client, r.key)}
+        @focus=${() => !active && !group && void prefetchChatHistory(this.client, r.key)}
       >
+        ${renderNavAvatar(this.rowAvatar(r.key, agentId, group), status, { size: 30 })}
         <div class="wc-item-main">
-          <span class="wc-item-title">${isSecureSessionKey(r.key) ? html`<span class="wc-item-secure" title="Secure Mode session">${icons.lock}</span>` : nothing}${isGroupChatKey(r.key) ? html`<span class="wc-item-group" title="Group chat">${icons.users}</span>` : nothing}${sessionTitle(r)}</span>
+          <span class="wc-item-title" @dblclick=${(e: Event) => {
+            e.stopPropagation();
+            this.startRename(r);
+          }}>${isSecureSessionKey(r.key) ? html`<span class="wc-item-secure" title="Secure Mode session">${icons.lock}</span>` : nothing}${sessionTitle(r)}</span>
           <span class="wc-item-meta">
-            ${isGroupChatKey(r.key)
-              ? html`<span class="wc-item-agent">Group chat</span>`
-              : agentId && this.multiAgent
-              ? html`<span class="wc-item-agent">${this.agentEmoji(agentId) ?? nothing} ${this.agentLabel(agentId)}</span>`
-              : nothing}
-            ${when ? html`<span class="wc-item-time">${when}</span>` : nothing}
+            ${status.kind === "idle"
+              ? html`${group
+                  ? html`<span class="wc-item-agent">Group chat</span>`
+                  : agentId && this.multiAgent
+                    ? html`<span class="wc-item-agent">${this.agentLabel(agentId)}</span>`
+                    : nothing}${when ? html`<span class="wc-item-time">${when}</span>` : nothing}`
+              : html`<span
+                  class="wc-item-status"
+                  data-testid=${working ? "session-working" : "session-status"}
+                  title=${status.label}
+                >${renderNavStatusLine(status, (id, name) => this.miniAvatar(id, name))}</span>`}
           </span>
         </div>
         <span class="wc-item-actions" @click=${(e: Event) => e.stopPropagation()}>
@@ -2144,10 +3571,43 @@ export class WebchatView extends LitElement {
     `;
   }
 
+  /** Row avatar: the agent's, or a group's photo / member collage. */
+  private rowAvatar(key: string, agentId: string | null, group: boolean) {
+    if (this.embed) {
+      const role = workspaceRoleFromKey(key, this.embed.scope, this.embed.roles) ?? "";
+      return html`<span class="wc-av wc-av--role" aria-hidden="true">${this.embed.roleIcon?.(role) ?? icons.bot}</span>`;
+    }
+    if (group) {
+      const photo = groupPhotoUrl(key);
+      if (photo) return html`<img class="wc-av" src=${photo} alt="" draggable="false" />`;
+      const members = groupMembersOf(key) ?? [];
+      if (members.length >= 2) {
+        return html`<span class="wc-av wc-av--collage" aria-hidden="true">${members
+          .slice(0, members.length >= 4 ? 4 : 2)
+          .map((id) => this.miniAvatar(id, this.agentLabel(id)))}</span>`;
+      }
+      return html`<span class="wc-av wc-av--group" aria-hidden="true">${icons.users}</span>`;
+    }
+    return renderMemberAvatar({
+      id: agentId ?? this.defaultAgentId,
+      name: this.agentLabel(agentId ?? this.defaultAgentId),
+      cls: "wc-av",
+      agents: this.agents,
+      defaultAgentId: this.defaultAgentId,
+      logoSize: 16,
+    });
+  }
+
+  private miniAvatar(id: string, name: string) {
+    return renderMemberAvatar({ id, name, cls: "wc-av-mini", agents: this.agents, defaultAgentId: this.defaultAgentId, logoSize: 10 });
+  }
+
   private renderTopbar(drawerClosed: boolean) {
     const agentId = this.currentAgentId();
     const active = this.sessions.find((s) => s.key === this.activeKey);
-    const title = active ? sessionTitle(active) : this.activeKey ? "Chat" : "New chat";
+    // An agent contact's chat is titled by the contact (its pinned name/label).
+    const contact = agentContacts.state.contacts.find((c) => c.sessionKey === this.activeKey);
+    const title = contact ? contactTitle(contact) : active ? sessionTitle(active) : this.activeKey ? "Chat" : "New chat";
     const f = this.agentFilter.trim().toLowerCase();
     const list = this.agents.filter(
       (a) => !f || a.id.toLowerCase().includes(f) || (a.identity?.name ?? a.name ?? "").toLowerCase().includes(f),
@@ -2155,10 +3615,20 @@ export class WebchatView extends LitElement {
     return html`
       <header class="wc-top" data-learn-id="chat-topbar">
         ${drawerClosed
-          ? html`<button class="wc-icon-btn" data-learn-id="chat-open-sessions" title="Open chats" @click=${() => this.toggleSidebar()}>${sidebarIcon}</button>
-              <button class="wc-icon-btn" title="New chat" @click=${() => this.newChat()}>${icons.penLine}</button>`
+          ? html`<button class="wc-icon-btn" data-learn-id="chat-open-sessions" title=${this.simple ? "Menu" : "Open chats"} aria-label=${this.simple ? "Open menu" : "Open chats"} @click=${() => (this.simple ? window.dispatchEvent(new CustomEvent(SIMPLE_NAV_OPEN_EVENT)) : this.toggleSidebar())}>${this.simple ? icons.menu : sidebarIcon}</button>
+              <button class="wc-icon-btn" title="New chat" aria-label="New chat" @click=${() => this.newChat()}>${icons.penLine}</button>`
           : nothing}
-        <div class="wc-agent">
+        ${this.simple
+          ? html`<button
+              class="wc-opts-toggle ${this.simpleOptionsOpen ? "wc-opts-toggle--on" : ""}"
+              type="button"
+              data-testid="simple-chat-options"
+              aria-expanded=${this.simpleOptionsOpen ? "true" : "false"}
+              title=${this.simpleOptionsOpen ? "Hide chat options" : "Show all chat options"}
+              @click=${() => (this.simpleOptionsOpen = !this.simpleOptionsOpen)}
+            >${icons.sliders}<span>Options</span><span class="wc-opts-chev">${icons.chevronDown}</span></button>`
+          : nothing}
+        ${!this.fullOptions ? nothing : html`<div class="wc-agent">
           <button
             class="wc-agent-btn"
             data-learn-id="chat-agent-picker"
@@ -2166,11 +3636,15 @@ export class WebchatView extends LitElement {
             aria-expanded=${this.agentMenuOpen ? "true" : "false"}
             @click=${() => (this.agentMenuOpen = !this.agentMenuOpen)}
           >
-            ${this.agentEmoji(agentId) ? html`<span class="wc-agent-emoji">${this.agentEmoji(agentId)}</span>` : nothing}
+            ${this.embed
+              ? html`<span class="wc-agent-emoji wc-agent-ico">${this.embed.roleIcon?.(this.currentRole() ?? "") ?? icons.bot}</span>`
+              : this.agentEmoji(agentId) ? html`<span class="wc-agent-emoji">${this.agentEmoji(agentId)}</span>` : nothing}
             <span class="wc-agent-name">${this.agentLabel(agentId)}</span>
             <span class="wc-chev">${icons.chevronDown}</span>
           </button>
-          ${this.agentMenuOpen
+          ${this.agentMenuOpen && this.embed
+            ? this.renderRoleMenu()
+            : this.agentMenuOpen
             ? html`<div class="wc-agent-menu" role="listbox">
                 <input
                   class="wc-agent-filter"
@@ -2197,10 +3671,15 @@ export class WebchatView extends LitElement {
                 </div>
               </div>`
             : nothing}
-        </div>
-        ${this.renderModeChip()}
-        ${this.effectiveRoute().mode === "cli" ? nothing : html`<webchat-model-picker
+        </div>`}
+        ${this.fullOptions && !this.embed ? this.renderModeChip() : nothing}
+        <webchat-model-picker
           data-learn-id="chat-model-picker"
+          ?brainChoices=${!this.embed}
+          ?simple=${!this.fullOptions}
+          .route=${this.effectiveRoute()}
+          .cliBlockedReason=${this.cliBlockedReason()}
+          ?chatCliServer=${this.cliServer()}
           .client=${this.client}
           .connected=${this.connected}
           .value=${active?.model ?? this.draftModel ?? this.agentModel(agentId)}
@@ -2210,12 +3689,46 @@ export class WebchatView extends LitElement {
           .mobile=${this.tier === "mobile"}
           @model-select=${(e: CustomEvent<{ model: string | null }>) => void this.onModelSelect(e.detail.model)}
           @thinking-select=${(e: CustomEvent<{ level: string | null }>) => void this.onThinkingSelect(e.detail.level)}
-        ></webchat-model-picker>`}
+          @route-select=${(e: CustomEvent<{ route: ChatRoute; model?: string | null }>) =>
+            void this.onPickerRoute(e.detail.route, e.detail.model)}
+        ></webchat-model-picker>
         <div class="wc-top-title" title=${title}>${title}</div>
-        <ib-chat-view-controls ?compact=${this.tier === "mobile"} data-learn-id="chat-view-controls"></ib-chat-view-controls>
+        ${!this.fullOptions || this.tier === "mobile" ? nothing : html`<ib-chat-view-controls ?compact=${this.tier === "mobile"} data-learn-id="chat-view-controls"></ib-chat-view-controls>`}
         ${!this.connected ? html`<span class="wc-offline">Offline</span>` : nothing}
       </header>
     `;
+  }
+
+  /** Embedded: the workspace's roles in the agent picker (same menu, its own roster). */
+  private renderRoleMenu() {
+    const e = this.embed!;
+    const cur = this.currentRole();
+    const f = this.agentFilter.trim().toLowerCase();
+    const list = e.roles.filter((r) => !f || r.name.toLowerCase().includes(f) || (r.short ?? "").toLowerCase().includes(f));
+    return html`<div class="wc-agent-menu" role="listbox" aria-label="${e.brand} team">
+      <input
+        class="wc-agent-filter"
+        placeholder="Search the team"
+        .value=${this.agentFilter}
+        @input=${(ev: Event) => (this.agentFilter = (ev.target as HTMLInputElement).value)}
+      />
+      <div class="wc-agent-list">
+        ${list.map(
+          (r) => html`<button
+            class="wc-agent-opt ${r.id === cur ? "wc-agent-opt--on" : ""}"
+            role="option"
+            data-role=${r.id}
+            aria-selected=${r.id === cur ? "true" : "false"}
+            @click=${() => this.pickRole(r.id)}
+          >
+            <span class="wc-agent-emoji wc-agent-ico">${e.roleIcon?.(r.id) ?? icons.bot}</span>
+            <span class="wc-role-txt"><span class="wc-agent-opt-name">${r.name}</span>${r.short ? html`<small>${r.short}</small>` : nothing}</span>
+            ${r.id === cur ? html`<span class="wc-agent-check">${icons.check}</span>` : nothing}
+          </button>`,
+        )}
+        ${list.length === 0 ? html`<div class="wc-agent-none">No one by that name</div>` : nothing}
+      </div>
+    </div>`;
   }
 
   /** Thread header: who this chat talks to right now (click → the switcher). */
@@ -2236,33 +3749,26 @@ export class WebchatView extends LitElement {
   }
 
   /** `/cli …` and `/agent` suggestions while typing a slash command. */
-  private renderRouteHints() {
-    const d = this.draft;
-    if (!d.startsWith("/") || d.includes("\n") || isGroupChatKey(this.activeKey)) return nothing;
-    const q = d.trim().toLowerCase();
-    const hits = ROUTE_COMMAND_HINTS.filter((h) => h.command.startsWith(q) || (q.length > 1 && h.command.includes(q.slice(1))));
-    if (!hits.length || hits.some((h) => h.command === q)) return nothing;
-    return html`<div class="wc-route-hints" role="listbox" data-route-hints>
-      ${hits.map(
-        (h) => html`<button
-          class="wc-route-hint"
-          role="option"
-          @mousedown=${(e: Event) => e.preventDefault()}
-          @click=${() => {
-            this.draft = `${h.command} `;
-            void this.updateComplete.then(() => this.input?.focus());
-          }}
-        >
-          <code>${h.command}</code><span>${h.description}</span>
-        </button>`,
-      )}
-    </div>`;
-  }
-
   private renderThread() {
     const turns = this.buildTurns();
     const loading = this.chat.chatLoading && turns.length === 0 && Boolean(this.activeKey);
     const empty = !loading && turns.length === 0;
+    void this.setupTick;
+    const setup = empty && !this.activeKey ? this.renderSetupConversation() : null;
+    if (setup) {
+      // Chat-first onboarding: the setup is the conversation; the composer stays live below it.
+      return html`
+        <div class="wc-scroll wc-scroll--setup">
+          <div class="wc-col">${setup}</div>
+        </div>
+        <div class="wc-dock">
+          <div class="wc-col">
+            ${this.simple && this.discovery ? renderDiscoveryChip(this.discovery, () => (this.discovery = null)) : nothing}
+            ${this.renderComposer(false)}
+          </div>
+        </div>
+      `;
+    }
     if (empty && this.firstChat && !this.firstChat.sentAt && !this.activeKey) return this.renderFirstChat(this.firstChat);
     if (empty) {
       const agentId = this.currentAgentId();
@@ -2271,12 +3777,19 @@ export class WebchatView extends LitElement {
       return html`
         <div class="wc-empty">
           <div class="wc-empty-inner">
-            ${renderBrandAvatar("wc-empty-avatar", this.agentLabel(agentId))}
+            ${this.renderAgentAvatar("wc-empty-avatar", agentId)}
             <h1 class="wc-greet">${greet}</h1>
-            <p class="wc-sub">Chatting with <strong>${this.agentLabel(agentId)}</strong>. How can I help?</p>
+            <p class="wc-sub">Chatting with <strong>${this.agentLabel(agentId)}</strong>${this.embed ? html` at <strong>${this.embed.brand}</strong>` : nothing}. How can I help?</p>
+            ${this.renderEmbedFacts()}
+            ${this.embed
+              ? nothing
+              : html`${this.renderSetupChip()}
+                  <!-- A setup card offered into a chat with no messages yet must still show. -->
+                  <ib-setup-offer-cards session-key=${this.activeKey ?? this.chat.sessionKey ?? ""} style="display:block;text-align:left"></ib-setup-offer-cards>
+                  <channel-access-requests variant="chat" style="display:block;text-align:left"></channel-access-requests>`}
             ${this.renderComposer(true)}
             <div class="wc-chips" data-learn-id="chat-suggestions">
-              ${SUGGESTIONS.map(
+              ${(this.embed ? (this.embed.starters?.(this.currentRole() ?? "") ?? []) : SUGGESTIONS).map(
                 (s) => html`<button class="wc-chip" @click=${() => void this.send(s.prompt)}>
                   <span class="wc-chip-title">${s.title}</span>
                   <span class="wc-chip-sub">${s.prompt}</span>
@@ -2293,18 +3806,36 @@ export class WebchatView extends LitElement {
       if (last?.role === "assistant" && last.blocks.every((b) => b.kind === "text" && /^\s*⚠️/.test(b.text))) turns.pop();
     }
     const lastAssistant = [...turns].reverse().find((t) => t.role === "assistant");
+    // Windowed rendering: a long thread keeps only a bounded slice in the DOM.
+    const ids = turns.map((t) => t.id);
+    const win = resolveTurnWindow(ids, this.turnWin);
+    this.renderedWindow = { ...win, ids };
+    const visibleTurns = win.start === 0 && win.end === turns.length ? turns : turns.slice(win.start, win.end);
     return html`
       <div class="wc-scroll" @scroll=${() => this.onScroll()} @click=${(e: MouseEvent) => this.onThreadClick(e)}>
         <div class="wc-col">
+          ${!loading && win.start === 0 && chatHistoryHasMore(this.chat)
+            ? html`<div class="wc-older" data-history-older>
+                ${chatHistoryLoadingOlder(this.chat)
+                  ? html`<span class="wc-older-spin"></span>Loading earlier messages…`
+                  : html`<button class="wc-older-btn" @click=${() => void this.loadOlder()}>Load earlier messages</button>`}
+              </div>`
+            : nothing}
           ${loading
-            ? html`<div class="wc-skel"><div></div><div></div><div></div></div>`
-            : repeat(turns, (t) => t.id, (t) =>
+            ? html`<div class="wc-skel" data-history-skeleton><div></div><div></div><div></div></div>`
+            : repeat(visibleTurns, (t) => t.id, (t) =>
                 t.role === "user"
                   ? this.renderUserTurn(t, turns)
                   : t.role === "divider"
                     ? this.renderDivider(t)
                     : this.renderAssistantTurn(t, t === lastAssistant, turns),
               )}
+          ${this.embed
+            ? nothing
+            : html`<!-- Setup cards from this chat ("Let InfiniBot use X": offer_setup / browser_connect, any brain). -->
+                <ib-setup-offer-cards session-key=${this.activeKey ?? this.chat.sessionKey ?? ""}></ib-setup-offer-cards>
+                <!-- Someone DMed one of your bots (Discord/Telegram/Slack…) and waits for your OK: Approve / Deny. -->
+                <channel-access-requests variant="chat"></channel-access-requests>`}
           ${this.chat.lastError && !this.chat.chatRunId && !this.subError
             ? html`<div class="wc-error">${this.chat.lastError}</div>`
             : nothing}
@@ -2313,6 +3844,11 @@ export class WebchatView extends LitElement {
                 .code=${this.subError.code}
                 .message=${this.subError.message}
                 .text=${this.subError.text}
+                .kind=${this.subError.kind ?? ""}
+                .heading=${this.subError.heading ?? ""}
+                .reason=${this.subError.reason ?? ""}
+                .provider=${this.subError.provider ?? ""}
+                @brain-setup=${(e: CustomEvent<{ route: string; provider?: string; kind: string; text?: string }>) => this.onBrainSetup(e)}
                 @resend=${(e: CustomEvent<{ text: string }>) => {
                   const text = e.detail.text;
                   this.subError = null;
@@ -2321,13 +3857,41 @@ export class WebchatView extends LitElement {
                 @dismiss=${() => (this.subError = null)}
               ></ib-chat-subscription-card>`
             : nothing}
+          ${this.brainResume && !this.chat.chatRunId
+            ? html`<div class="wc-brain-resume" role="status" data-testid="chat-brain-resume">
+                <span class="wc-brain-resume__text"><strong>Welcome back.</strong> Your AI brain is set up — send your message again?</span>
+                <span class="wc-brain-resume__msg">“${this.brainResume.text.length > 140 ? `${this.brainResume.text.slice(0, 137)}…` : this.brainResume.text}”</span>
+                <span class="wc-brain-resume__row">
+                  <button class="wc-brain-resume__btn" data-testid="chat-brain-resend" @click=${() => {
+                    const text = this.brainResume?.text ?? "";
+                    this.brainResume = null;
+                    if (text) void this.send(text);
+                  }}>Resend</button>
+                  <button class="wc-brain-resume__link" @click=${() => (this.brainResume = null)}>Not now</button>
+                </span>
+              </div>`
+            : nothing}
         </div>
       </div>
       <div class="wc-dock">
+        ${this.showJump
+          ? html`<button
+              class="wc-jump ${this.chat.chatRunId || this.voiceRunId ? "wc-jump--live" : ""}"
+              type="button"
+              aria-label="Jump to latest message"
+              @click=${() => this.stick.jump()}
+            >${icons.arrowDown}<span>${this.chat.chatRunId || this.voiceRunId ? "New reply" : "Latest"}</span></button>`
+          : nothing}
         <div class="wc-col">
           ${isSecureSessionKey(this.activeKey)
             ? html`<ib-secure-research-card mode="session" .sessionKey=${this.activeKey}></ib-secure-research-card>`
             : nothing}
+          ${this.renderSetupChip()}
+          <!-- Agent → user questions / secret requests from this chat (opens the modal). -->
+          <ib-user-input-chip session-key=${this.activeKey ?? ""}></ib-user-input-chip>
+          <!-- Schedule cards + proposals from this chat (schedule_show / schedule_propose / cron tool). -->
+          <ib-schedule-cards session-key=${this.activeKey ?? ""}></ib-schedule-cards>
+          ${this.simple && this.discovery ? renderDiscoveryChip(this.discovery, () => (this.discovery = null)) : nothing}
           ${this.renderComposer(false)}
         </div>
       </div>
@@ -2343,19 +3907,29 @@ export class WebchatView extends LitElement {
     return html`
       <div class="wc-empty">
         <div class="wc-empty-inner wc-first" data-testid="chat-first-welcome">
-          ${renderBrandAvatar("wc-empty-avatar", this.agentLabel(agentId))}
-          <h1 class="wc-greet">Hi, I'm InfiniBot</h1>
-          <p class="wc-sub">
-            ${account ? html`I'm connected through your <strong>${/account$/i.test(account) ? account : `${account} account`}</strong>. ` : nothing}Tap one of these to start our first chat.
-          </p>
-          <div class="wc-chips wc-first-chips" data-learn-id="chat-first-starters">
+          <style>${SETUP_OFFER_CSS}${ASSISTANT_INTRO_CSS}</style>
+          ${renderAssistantIntro({
+            state: this.intro,
+            draft: this.introDraft,
+            onDraft: (v) => (this.introDraft = v),
+            onName: (n) => void this.nameAssistant(n),
+            onRename: () => (this.intro = { ...this.intro, step: "name" }),
+            avatar: this.renderAgentAvatar("wc-empty-avatar", agentId),
+            renderCard: (r) => renderOfferCard(r, getSetupOfferState()),
+          })}
+          ${this.intro.step === "named"
+            ? html`<p class="wc-sub">
+                ${account ? html`I'm connected through your <strong>${/account$/i.test(account) ? account : `${account} account`}</strong>. ` : nothing}Or tap one of these to start.
+              </p>`
+            : nothing}
+          ${this.intro.step === "named" ? html`<div class="wc-chips wc-first-chips" data-learn-id="chat-first-starters">
             ${fc.starters.map(
               (st, n) => html`<button class="wc-chip wc-first-chip" data-testid=${`onb-first-chat-starter-${n}`} @click=${() => void this.send(st.prompt)}>
                 <span class="wc-chip-title">${st.title}</span>
                 <span class="wc-chip-sub">${st.prompt}</span>
               </button>`,
             )}
-          </div>
+          </div>` : nothing}
           <p class="wc-first-hint" aria-hidden="true">${icons.arrowDown}<span>Or type anything you like here</span></p>
           ${this.renderComposer(true)}
         </div>
@@ -2400,7 +3974,9 @@ export class WebchatView extends LitElement {
                 >${icons.scrollText}<span>Text</span></button></span>`,
             )}</div>`
           : nothing}
-        ${t.text.trim() ? html`<div class="wc-bubble">${t.text}</div>` : nothing}
+        ${t.text.trim() ? renderWcUserBubble(t.text) : nothing}
+        ${t.text.trim() && !isSecureSessionKey(this.chat.sessionKey ?? "") ? html`<ib-message-translate .text=${t.text}></ib-message-translate>` : nothing}
+        ${t.voice ? html`<div class="wc-user-route">${voiceBadge("You said this on a voice call")}</div>` : nothing}
         ${t.route && t.route !== "agent"
           ? html`<div class="wc-user-route"><span class="wc-route-badge" data-route-badge=${t.route} title=${`Sent to ${CLI_LABELS[t.route]}`}>${cliLogo(t.route, 11)}to ${CLI_LABELS[t.route]}</span></div>`
           : nothing}
@@ -2440,22 +4016,44 @@ export class WebchatView extends LitElement {
     </div>`;
   }
 
-  private renderCliTools(tools: ToolBlock[], streaming: boolean) {
-    const running = tools.filter((x) => x.pending);
-    const failed = tools.filter((x) => x.isError).length;
-    const names = [...new Set(tools.map((x) => x.name))].slice(0, 4).join(", ");
-    const now = running[running.length - 1];
-    return html`<details class="wc-cli-tools ${running.length ? "wc-cli-tools--live" : ""}" data-cli-tools>
-      <summary>
-        <span class="wc-tool-ico">${running.length && streaming ? icons.loader : icons.wrench}</span>
-        <span class="wc-tool-name">${tools.length} tool call${tools.length === 1 ? "" : "s"}</span>
-        <span class="wc-tool-state">${now && streaming
-          ? `${now.name}${typeof now.args === "string" ? `: ${now.args.slice(0, 60)}` : ""}`
-          : `${names}${failed ? ` · ${failed} failed` : ""}`}</span>
-        <span class="wc-chev">${icons.chevronRight}</span>
-      </summary>
-      <div class="wc-cli-tools-list">${tools.map((tool) => this.renderTool(tool))}</div>
-    </details>`;
+  /** A run of tool calls as one collapsed line; pictures and video they made stay in view under it. */
+  private renderStack(first: string, tools: ToolBlock[], t: Extract<Turn, { role: "assistant" }>, turnText: string) {
+    // CLI call ids can restart in every reply ("cli-tool-0"): add the reply.
+    const id = `stack:${/^cli-tool-/.test(first) ? `${t.id}:` : ""}${first}`;
+    const shown = [...tools].reverse().find((tool) => tool.pending) ?? tools[tools.length - 1]!;
+    return html`${renderToolStack({
+      tools,
+      target: toolTarget(shown.name, shown.args),
+      open: this.openTools.has(id),
+      onToggle: (open) => this.setToolOpen(id, open),
+      now: this.nowTick,
+      cli: t.blocks.some((b) => b.kind === "cli-tools"),
+      body: () => tools.map((tool) => this.renderTool(tool)),
+    })}${tools.map((tool) =>
+      !tool.pending && tool.result
+        ? html`<ib-chat-rich mode="media" .text=${tool.result.slice(0, 20000)} .exclude=${turnText}></ib-chat-rich>`
+        : nothing,
+    )}`;
+  }
+
+  /** Live mini agent mesh for the sub-agents this reply spawned (rebuilt from its tool calls on reload). */
+  private renderAgentMesh(t: Extract<Turn, { role: "assistant" }>, cli: CliBackendId | null) {
+    const tools: ToolBlock[] = [];
+    for (const b of t.blocks) {
+      if (b.kind === "tool") tools.push(b.tool);
+      else if (b.kind === "cli-tools") tools.push(...b.tools);
+    }
+    if (!tools.length) return nothing;
+    const spawns = extractSpawns(tools);
+    if (!spawns.length) return nothing;
+    const agentId = this.currentAgentId();
+    return html`<ib-chat-agent-mesh
+      .client=${this.client}
+      .spawns=${spawns}
+      .cardId=${t.id}
+      .parentName=${cli ? CLI_LABELS[cli] : this.agentLabel(agentId)}
+      .parentLogo=${cli ? backendLogo(cli) : null}
+    ></ib-chat-agent-mesh>`;
   }
 
   private renderAssistantTurn(t: Extract<Turn, { role: "assistant" }>, isLast: boolean, turns: Turn[]) {
@@ -2473,26 +4071,44 @@ export class WebchatView extends LitElement {
             ? html`<span class="wc-avatar wc-avatar--cli">${cliLogo(cli, 16)}</span>
                 <span class="wc-asst-name">${CLI_LABELS[cli]}</span>
                 <span class="wc-route-badge wc-route-badge--cli" data-route-badge=${cli} title=${t.cwd ? `CLI in ${t.cwd}` : "Coding CLI"}>CLI${t.cwd ? html` · ${folderName(t.cwd)}` : nothing}</span>`
-            : html`${renderBrandAvatar("wc-avatar", this.agentLabel(agentId))}
-                <span class="wc-asst-name">${this.agentLabel(agentId)}</span>
-                <span class="wc-route-badge" data-route-badge="agent">Agent</span>`}
-          ${t.model && !cli ? html`<span class="wc-asst-model" title=${t.model}>${t.model}</span>` : nothing}
+            : this.embed
+              ? html`${this.renderAgentAvatar("wc-avatar", agentId)}<span class="wc-asst-name">${this.agentLabel(agentId)}</span>`
+              : renderWcAgentHead({ name: this.agentLabel(agentId), streaming: Boolean(t.streaming), live: isLast, voice: Boolean(t.voice) })}
+          ${t.voice && cli ? voiceBadge("Spoken on a voice call") : nothing}
+          ${t.model
+            ? html`<span class="wc-asst-model" data-testid="wc-answered-by" title=${`Answered by ${cli ? `${CLI_LABELS[cli]} · ` : ""}${t.model}`}>${t.model}</span>`
+            : nothing}
         </div>
         <div class="wc-asst-body">
-          ${t.blocks.map((b) =>
-            b.kind === "text"
-              ? html`<div class="wc-md ${b.notice ? "wc-md--timeout" : ""}">${unsafeHTML(renderMarkdown(b.text))}</div>`
-              : b.kind === "cli-tools"
-                ? this.renderCliTools(b.tools, Boolean(t.streaming))
-                : this.renderTool(b.tool),
-          )}
+          ${stackBlocks(t.blocks, (b) => (b.kind === "cli-tools" ? b.tools : b.kind === "tool" && !standsAlone(b.tool) ? [b.tool] : null)).map((s) => {
+            if (s.kind === "stack") return this.renderStack(s.id, s.tools, t, fullText);
+            const b = s.block;
+            if (b.kind === "tool") return this.renderTool(b.tool);
+            if (b.kind !== "text") return nothing;
+            return renderWcMarkdownBlock(b.text, {
+              notice: Boolean(b.notice),
+              streaming: Boolean(t.streaming),
+              interactive: isLast && !t.streaming,
+              onQuickReply: (text) => void this.send(text),
+            });
+          })}
+          ${t.voiceTools?.length ? renderWcVoiceTools(t.voiceTools) : nothing}
+          ${this.renderAgentMesh(t, cli)}
           ${t.streaming && !hasText && this.runtimeStatus
             ? this.renderRuntimeStatus(this.runtimeStatus)
+            : nothing}
+          ${t.streaming && !hasText && this.compactingRunId && this.compactingRunId === this.chat.chatRunId
+            ? html`<div class="wc-compacting" role="status" aria-live="polite" data-testid="wc-compacting">
+                Compacting context…
+              </div>`
             : nothing}
           ${t.streaming && !hasText && (!this.runtimeStatus || this.runtimeStatus.phase === "failed")
             ? this.renderThinking(t)
             : nothing}
-          ${t.streaming && hasText ? html`<span class="wc-caret"></span>` : nothing}
+          ${t.streaming && hasText ? wcCaret : nothing}
+          ${!t.streaming && fullText.trim() && !isSecureSessionKey(this.chat.sessionKey ?? "")
+            ? html`<ib-message-translate .text=${fullText}></ib-message-translate>`
+            : nothing}
           ${t.timeoutNotice && isLast && !t.streaming
             ? html`<div class="wc-timeout-actions">
                 <button
@@ -2555,10 +4171,7 @@ export class WebchatView extends LitElement {
     if (tools.some((x) => x.pending)) return nothing;
     const lastEnd = Math.max(0, ...tools.map((x) => x.endedAt ?? 0));
     const since = Math.max(this.chat.chatStreamStartedAt ?? 0, lastEnd);
-    return html`<div class="wc-thinking" aria-live="polite">
-      <span class="wc-typing" aria-hidden="true"><i></i><i></i><i></i></span>
-      <span class="wc-thinking-label">Thinking…${since ? html` <b>${formatElapsed(this.nowTick - since)}</b>` : nothing}</span>
-    </div>`;
+    return renderWcStatusRow(html`Thinking…${since ? html` <b>${formatElapsed(this.nowTick - since)}</b>` : nothing}`);
   }
 
   private regenerate(turns: Turn[]) {
@@ -2578,21 +4191,62 @@ export class WebchatView extends LitElement {
     // Agent-invokable chat panel (show_panel) → live inline card.
     const panel = tool.pending ? null : extractPanelRef(tool.result);
     if (panel) return renderChatPanelRef(panel);
-    const args = formatArgs(tool.args);
+    const args = this.openTools.has(tool.id) ? formatArgs(tool.args) : "";
     return html`
-      <details class="wc-tool ${tool.pending ? "wc-tool--pending" : ""}">
+      <details class="wc-tool ${tool.pending ? "wc-tool--pending" : ""}" ?open=${this.openTools.has(tool.id)} @toggle=${(e: Event) => this.onToolToggle(tool.id, e)}>
         <summary>
           <span class="wc-tool-ico">${tool.pending ? icons.loader : icons.wrench}</span>
           <span class="wc-tool-name">${tool.name}</span>
           <span class="wc-tool-state">${this.toolStateLabel(tool)}</span>
           <span class="wc-chev">${icons.chevronRight}</span>
         </summary>
-        ${args ? html`<div class="wc-tool-sec"><div class="wc-tool-lbl">Input</div><pre>${args}</pre></div>` : nothing}
+        ${!this.openTools.has(tool.id)
+          ? nothing
+          : html`${args ? html`<div class="wc-tool-sec"><div class="wc-tool-lbl">Input</div><pre>${args}</pre></div>` : nothing}
         ${tool.result != null && tool.result !== ""
-          ? html`<div class="wc-tool-sec"><div class="wc-tool-lbl">Output</div><pre>${tool.result.length > 8000 ? `${tool.result.slice(0, 8000)}\n… (truncated)` : tool.result}</pre></div>`
-          : nothing}
+          ? html`<div class="wc-tool-sec"><div class="wc-tool-lbl">Output</div><pre>${tool.result.length > 8000 && tool.truncatedIndex === undefined ? `${tool.result.slice(0, 8000)}\n… (truncated)` : tool.result}</pre>
+              ${tool.truncatedIndex !== undefined
+                ? html`<button class="wc-tool-more" data-expand-tool=${tool.truncatedIndex} @click=${(e: Event) => this.expandTool(e, tool.truncatedIndex!)}>Show full output</button>`
+                : nothing}</div>`
+          : nothing}`}
       </details>
     `;
+  }
+
+  /** Tool details render their Input/Output only while open (long chats have thousands). */
+  private openTools = new Set<string>();
+
+  /** Which slice of a long thread is in the DOM (see chat/turn-window.ts). */
+  private turnWin: TurnWindow = FOLLOW_NEWEST;
+  private renderedWindow: { start: number; end: number; ids: string[] } = { start: 0, end: 0, ids: [] };
+  private sliding = false;
+
+  private onToolToggle(id: string, e: Event) {
+    const open = (e.currentTarget as HTMLDetailsElement).open;
+    if (open === this.openTools.has(id)) return;
+    this.setToolOpen(id, open);
+  }
+
+  private setToolOpen(id: string, open: boolean) {
+    if (open) {
+      this.openTools.add(id);
+      this.stick.readerExpanded();
+    } else this.openTools.delete(id);
+    this.requestUpdate();
+  }
+
+  private async expandTool(e: Event, index: number) {
+    const btn = e.currentTarget as HTMLButtonElement | null;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Loading…";
+    }
+    const ok = await expandTruncatedMessage(this.chat, index).catch(() => false);
+    if (!ok && btn) {
+      btn.disabled = false;
+      btn.textContent = "Couldn't load — retry";
+    }
+    this.requestUpdate();
   }
 
   private toolStateLabel(tool: ToolBlock): string {
@@ -2615,7 +4269,32 @@ export class WebchatView extends LitElement {
       (this.draft.trim().length > 0 || this.attachments.length > 0) &&
       this.connected &&
       attachmentsReady;
+    // Phones: one compact toolbar row — less-used controls live in the "…" menu.
+    const phone = this.tier === "mobile";
     return html`
+      <ib-local-speed .sessionKey=${isGroupChatKey(this.activeKey) ? null : this.chat.sessionKey}></ib-local-speed>
+      ${this.chat.sessionKey && !isGroupChatKey(this.activeKey)
+        ? html`<chat-call-blob .sessionKey=${this.chat.sessionKey}></chat-call-blob>`
+        : nothing}
+      <chat-completion-queue ?overlay=${!hero && this.tier === "mobile"}></chat-completion-queue>
+      ${this.queue.items.length && !isGroupChatKey(this.activeKey)
+        ? html`<ib-chat-queue-tray
+            class="wc-queue-tray"
+            .items=${this.queue.items}
+            .paused=${this.queue.paused}
+            .busy=${running || this.queueBusy}
+            @queue-remove=${(e: CustomEvent<{ id: string }>) =>
+              void this.queueAction(() => removeQueued(this.chat, this.queue, e.detail.id))}
+            @queue-edit=${(e: CustomEvent<{ id: string; message: string }>) =>
+              void this.queueAction(() => editQueued(this.chat, this.queue, e.detail.id, e.detail.message))}
+            @queue-reorder=${(e: CustomEvent<{ ids: string[] }>) =>
+              void this.queueAction(() => reorderQueued(this.chat, this.queue, e.detail.ids))}
+            @queue-send-now=${(e: CustomEvent<{ id: string; mode: "interrupt" | "steer" }>) =>
+              void this.queueAction(() => sendQueuedNow(this.chat, this.queue, e.detail.id, e.detail.mode))}
+            @queue-resume=${() => void this.queueAction(() => resumeQueue(this.chat, this.queue))}
+            @queue-clear=${() => void this.queueAction(() => clearQueued(this.chat, this.queue))}
+          ></ib-chat-queue-tray>`
+        : nothing}
       <div
         class="wc-composer ${hero ? "wc-composer--hero" : ""} ${isSecureSessionKey(this.activeKey) ? "wc-composer--secure" : ""}"
         data-learn-id="chat-composer"
@@ -2648,13 +4327,15 @@ export class WebchatView extends LitElement {
               )}
             </div>`
           : nothing}
-        ${this.renderRouteHints()}
         <textarea
           class="wc-input"
+          data-ib-composer=${isGroupChatKey(this.activeKey) ? "webchat-group" : "webchat"}
           data-learn-id="chat-input"
           rows="1"
           placeholder=${!this.connected
             ? "Connecting to gateway…"
+            : running && gatewayHasQueue(this.chat)
+              ? "Queue a message — it runs after this turn"
             : this.effectiveRoute().mode === "cli"
               ? `Message ${this.routeLabel()} in ${folderName((this.effectiveRoute() as { cwd?: string }).cwd)}…`
               : `Message ${this.agentLabel(this.currentAgentId())}…`}
@@ -2677,12 +4358,37 @@ export class WebchatView extends LitElement {
               el.value = "";
             }}
           />
+          <chat-mic-button
+            ?disabled=${!this.connected}
+            ?compact=${phone}
+            .gateway=${this.client}
+            @stt-transcript=${(e: CustomEvent<{ text: string }>) => {
+              this.draft = e.detail.text;
+            }}
+            @stt-send=${() => setTimeout(() => void this.send(), 50)}
+          ></chat-mic-button>
           ${this.chat.sessionKey
-            ? html`<chat-call-button .sessionKey=${this.chat.sessionKey} source="webchat" show-label></chat-call-button>`
+            ? html`<chat-call-button .sessionKey=${this.chat.sessionKey} source="webchat" ?show-label=${!phone}></chat-call-button>`
             : nothing}
-          ${this.renderSecureComposerBits()}
-          <span class="wc-hint">Enter to send · Shift+Enter for newline</span>
-          ${isGroupChatKey(this.activeKey)
+          ${(!this.fullOptions && !isSecureSessionKey(this.activeKey)) || this.embed
+            ? nothing
+            : phone
+              ? this.renderSecureComposerBits(true)
+              : this.renderSecureComposerBits()}
+          ${phone ? this.renderComposerMore(Boolean(this.embed) || (!this.fullOptions && !isSecureSessionKey(this.activeKey))) : nothing}
+          ${!this.fullOptions ? html`<span class="wc-hint-spacer"></span>` : html`<span class="wc-hint">Enter to send · Shift+Enter for newline</span>`}
+          ${!this.fullOptions && !this.embed && this.cliMcp
+            ? html`<chat-mode-switcher
+                data-mcp-only
+                .route=${this.effectiveRoute()}
+                .mcp=${this.cliMcp}
+                ?mcpBusy=${this.cliMcpBusy}
+                ?compact=${this.tier === "mobile"}
+                mcpOnly
+                @mcp-reset=${() => void this.runCliMcp("reset")}
+              ></chat-mode-switcher>`
+            : nothing}
+          ${isGroupChatKey(this.activeKey) || !this.fullOptions || this.embed
             ? nothing
             : html`<chat-mode-switcher
                 data-learn-id="chat-mode-switcher"
@@ -2691,14 +4397,28 @@ export class WebchatView extends LitElement {
                 .agentId=${this.currentAgentId()}
                 .backends=${this.cliBackends}
                 .folders=${this.cliFolders}
+                .sessions=${this.cliSessions}
+                .sessionsLoading=${this.cliSessionsLoading}
+                .boundSession=${this.cliLink}
+                .mcp=${this.cliMcp}
+                ?mcpBusy=${this.cliMcpBusy}
+                @mcp-reset=${() => void this.runCliMcp("reset")}
                 ?compact=${this.tier === "mobile"}
                 ?disabled=${running || !this.cliAllowed()}
                 @switcher-toggle=${(e: CustomEvent<{ open: boolean }>) => {
                   if (e.detail.open) {
+                    void loadCliModels(this.client).then(() =>
+                      this.renderRoot.querySelector<ChatModeSwitcher>("chat-mode-switcher")?.requestUpdate(),
+                    );
                     void this.loadCliBackends();
                     void this.loadCliFolders();
+                    void this.loadCliSessions();
                   }
                 }}
+                @cli-sessions-query=${(e: CustomEvent<{ query: CliSessionsQuery; more?: boolean }>) =>
+                  void this.loadCliSessions(e.detail.query, e.detail.more === true)}
+                @cli-session-pick=${(e: CustomEvent<{ session: CliSessionRow }>) => void this.pickCliSession(e.detail.session)}
+                @cli-session-rename=${(e: CustomEvent<{ session: CliSessionRow; title: string }>) => void this.renameCliSession(e.detail.session, e.detail.title)}
                 @route-change=${(e: CustomEvent<{ route: ChatRoute }>) => void this.setRoute(e.detail.route)}
                 @agent-change=${(e: CustomEvent<{ agentId: string }>) => this.pickAgent(e.detail.agentId)}
                 @cli-requested=${async (e: Event) => {
@@ -2709,1423 +4429,22 @@ export class WebchatView extends LitElement {
                 }}
               ></chat-mode-switcher>`}
           ${running
-            ? html`<button class="wc-send wc-send--stop" title="Stop" @click=${() => void this.stop()}>${icons.stop}</button>`
+            ? html`<button
+                  class="wc-send wc-send--queue"
+                  data-learn-id="chat-send"
+                  data-queue-send
+                  title="Queue — runs after this turn (Alt+Enter to steer it in now)"
+                  aria-label="Queue message"
+                  ?disabled=${!canSend}
+                  @click=${() => void this.send()}
+                >${icons.arrowUp}</button><button class="wc-send wc-send--stop" title="Stop" @click=${() => void this.stop()}>${icons.stop}</button>`
             : html`<button class="wc-send" data-learn-id="chat-send" title="Send" ?disabled=${!canSend} @click=${() => void this.send()}>${icons.arrowUp}</button>`}
         </div>
       </div>
     `;
   }
 
-  static styles = css`
-    :host {
-      display: block;
-      height: 100%;
-      min-height: 0;
-      color: var(--text);
-      font-family: var(--font-body, inherit);
-      --wc-surface: var(--g-surface, var(--card));
-      --wc-surface-strong: var(--g-surface-strong, var(--bg-elevated));
-      --wc-hover: var(--g-surface-hover, var(--bg-hover));
-      --wc-border: var(--g-border, var(--border));
-      --wc-border-strong: var(--g-border-strong, var(--border-strong));
-      --wc-accent: var(--g-primary, var(--accent));
-      --wc-accent-soft: var(--g-primary-muted, var(--accent-subtle));
-      --wc-radius: var(--g-radius, 14px);
-      --wc-radius-sm: var(--g-radius-sm, 10px);
-    }
-    *, *::before, *::after { box-sizing: border-box; }
-    button { font: inherit; color: inherit; }
-    svg { width: 16px; height: 16px; flex: none; }
-
-    .wc {
-      /* Chats sidebar width follows the main app nav: narrower while the main
-         nav is expanded (two stacked sidebars), roomier when it's collapsed. */
-      --wc-side-w: calc(290px / var(--wc-zoom, 1));
-      --wc-rail-w: calc(60px / var(--wc-zoom, 1));
-      --wc-ease: var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
-      --wc-side-solid: var(--bg-elevated, var(--bg));
-      --wc-side-bg: var(--wc-side-solid);
-      --wc-row-hover: color-mix(in srgb, var(--text) 6%, transparent);
-      position: relative;
-      display: grid;
-      grid-template-columns: var(--wc-side-w) minmax(0, 1fr);
-      height: 100%;
-      min-height: 0;
-      overflow: hidden;
-      transition: grid-template-columns 0.28s var(--wc-ease);
-    }
-    .wc--nav-expanded { --wc-side-w: calc(244px / var(--wc-zoom, 1)); }
-    .wc--mid { --wc-side-w: calc(264px / var(--wc-zoom, 1)); }
-    .wc--rail { grid-template-columns: var(--wc-rail-w) minmax(0, 1fr); }
-    .wc--mobile { grid-template-columns: minmax(0, 1fr); }
-
-    /* ── sidebar ── */
-    .wc-side {
-      position: relative;
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-      min-height: 0;
-      overflow: hidden;
-      background: var(--wc-side-bg);
-      border-right: 1px solid var(--wc-border);
-      backdrop-filter: var(--g-blur, none);
-      -webkit-backdrop-filter: var(--g-blur, none);
-    }
-    /* Fixed-width inner column so the width animation clips instead of reflowing. */
-    .wc-side-inner {
-      display: flex;
-      flex-direction: column;
-      width: var(--wc-side-w);
-      min-width: 100%;
-      max-width: 100%;
-      height: 100%;
-      min-height: 0;
-      animation: wc-fade-in 0.24s var(--wc-ease) both;
-    }
-    .wc--mobile .wc-side {
-      position: absolute;
-      inset: 0 auto 0 0;
-      width: min(304px, 86vw);
-      z-index: 30;
-      background: var(--wc-side-solid);
-      border-right-color: var(--wc-border-strong);
-      box-shadow: 0 24px 64px color-mix(in srgb, #000 45%, transparent);
-      transform: translateX(0);
-      transition: transform 0.28s var(--wc-ease), box-shadow 0.28s var(--wc-ease);
-    }
-    .wc--mobile .wc-side-inner { width: 100%; }
-    .wc--mobile.wc--collapsed .wc-side { transform: translateX(-104%); box-shadow: none; }
-    .wc-backdrop {
-      position: absolute;
-      inset: 0;
-      z-index: 20;
-      background: color-mix(in srgb, var(--bg) 55%, transparent);
-      backdrop-filter: blur(2px);
-      -webkit-backdrop-filter: blur(2px);
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity 0.24s var(--wc-ease);
-    }
-    .wc-backdrop--on { opacity: 1; pointer-events: auto; }
-
-    /* rail */
-    .wc-side--rail {
-      align-items: center;
-      gap: 6px;
-      padding: 12px 0;
-    }
-    .wc-rail-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 38px;
-      height: 38px;
-      border-radius: var(--wc-radius-sm);
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--muted);
-      cursor: pointer;
-      animation: wc-fade-in 0.24s var(--wc-ease) both;
-      transition: background 0.15s, color 0.15s, border-color 0.15s;
-    }
-    .wc-rail-btn svg { width: 18px; height: 18px; }
-    .wc-rail-btn:hover { background: var(--wc-hover); color: var(--text-strong, var(--text)); }
-    .wc-rail-btn--new {
-      margin: 4px 0;
-      color: var(--wc-accent);
-      background: var(--wc-accent-soft);
-      border-color: color-mix(in srgb, var(--wc-accent) 35%, transparent);
-    }
-    .wc-rail-btn--new:hover {
-      color: var(--wc-accent);
-      background: var(--wc-accent-soft);
-      border-color: var(--wc-accent);
-    }
-    .wc-rail-btn:focus-visible, .wc-new:focus-visible, .wc-item:focus-visible, .wc-list-empty-btn:focus-visible {
-      outline: 2px solid color-mix(in srgb, var(--wc-accent) 70%, transparent);
-      outline-offset: 1px;
-    }
-
-    /* sticky header: title + new chat + search */
-    .wc-side-top {
-      flex: none;
-      padding: 12px 12px 10px;
-      border-bottom: 1px solid transparent;
-      transition: border-color 0.2s, box-shadow 0.2s;
-    }
-    .wc-side-top--scrolled {
-      border-bottom-color: color-mix(in srgb, var(--wc-border) 80%, transparent);
-      box-shadow: 0 6px 14px -12px color-mix(in srgb, #000 60%, transparent);
-    }
-    .wc-side-head {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      min-height: 34px;
-      margin-bottom: 10px;
-      padding-left: 4px;
-    }
-    .wc-side-head-spacer { flex: 1; }
-    .wc-brand {
-      font-family: var(--font-display, inherit);
-      font-weight: 600;
-      font-size: 15px;
-      letter-spacing: 0.01em;
-      color: var(--text-strong, var(--text));
-    }
-    .wc-brand-count {
-      min-width: 20px;
-      padding: 1px 7px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-      text-align: center;
-      color: var(--wc-accent);
-      background: var(--wc-accent-soft);
-    }
-    .wc-new-row {
-      display: flex;
-      gap: 6px;
-    }
-    .wc-new-row .wc-new {
-      flex: 1 1 auto;
-      min-width: 0;
-    }
-    .wc-new-row .wc-new--group {
-      flex: 0 0 auto;
-      width: auto;
-    }
-    .wc-item-group {
-      display: inline-flex;
-      vertical-align: -2px;
-      margin-right: 6px;
-      color: var(--wc-accent);
-    }
-    .wc-item-group svg {
-      width: 14px;
-      height: 14px;
-    }
-    .wc-group {
-      flex: 1;
-      min-height: 0;
-    }
-    .wc-new {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      width: 100%;
-      margin-bottom: 8px;
-      padding: 9px 12px;
-      border-radius: var(--wc-radius-sm);
-      border: 1px solid color-mix(in srgb, var(--wc-accent) 40%, transparent);
-      background: linear-gradient(
-        180deg,
-        color-mix(in srgb, var(--wc-accent) 16%, transparent),
-        color-mix(in srgb, var(--wc-accent) 7%, transparent)
-      );
-      color: var(--text-strong, var(--text));
-      cursor: pointer;
-      font-size: 13px;
-      font-weight: 600;
-      text-align: left;
-      transition: border-color 0.15s, background 0.15s, transform 0.15s var(--wc-ease), box-shadow 0.15s;
-    }
-    .wc-new:hover {
-      border-color: var(--wc-accent);
-      box-shadow: 0 0 0 3px color-mix(in srgb, var(--wc-accent) 12%, transparent);
-    }
-    .wc-new:active { transform: translateY(1px); }
-    .wc-new-ico {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 22px;
-      height: 22px;
-      border-radius: 7px;
-      background: var(--wc-accent);
-      color: var(--accent-foreground, #000);
-    }
-    .wc-new-ico svg { width: 14px; height: 14px; }
-    .wc-search {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 0 10px;
-      border-radius: var(--wc-radius-sm);
-      border: 1px solid var(--wc-border);
-      background: color-mix(in srgb, var(--bg) 40%, transparent);
-      transition: border-color 0.15s, box-shadow 0.15s;
-    }
-    .wc-search:focus-within {
-      border-color: color-mix(in srgb, var(--wc-accent) 60%, transparent);
-      box-shadow: 0 0 0 3px color-mix(in srgb, var(--wc-accent) 12%, transparent);
-    }
-    .wc-search-ico { display: inline-flex; color: var(--muted); }
-    .wc-search-ico svg { width: 14px; height: 14px; }
-    .wc-search input {
-      flex: 1;
-      min-width: 0;
-      padding: 8px 0;
-      border: 0;
-      outline: 0;
-      background: transparent;
-      color: var(--text);
-      font: inherit;
-      font-size: 13px;
-    }
-    .wc-search input::placeholder { color: var(--muted); }
-
-    /* list */
-    .wc-list {
-      flex: 1;
-      min-height: 0;
-      overflow-x: hidden;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      padding: 0 8px 16px;
-      scrollbar-width: thin;
-      scrollbar-color: transparent transparent;
-      transition: scrollbar-color 0.2s;
-    }
-    .wc-list:hover { scrollbar-color: color-mix(in srgb, var(--muted) 40%, transparent) transparent; }
-    .wc-list::-webkit-scrollbar { width: 8px; }
-    .wc-list::-webkit-scrollbar-track { background: transparent; }
-    .wc-list::-webkit-scrollbar-thumb {
-      border-radius: 999px;
-      border: 2px solid transparent;
-      background-clip: padding-box;
-      background-color: transparent;
-    }
-    .wc-list:hover::-webkit-scrollbar-thumb { background-color: color-mix(in srgb, var(--muted) 40%, transparent); }
-    .wc-group { padding-bottom: 6px; }
-    .wc-group-label {
-      position: sticky;
-      top: 0;
-      z-index: 2;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin: 0 -8px 2px;
-      padding: 12px 18px 6px;
-      font-size: 11px;
-      font-weight: 600;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--muted-strong, var(--muted));
-      background: linear-gradient(
-        180deg,
-        var(--wc-side-solid) 70%,
-        color-mix(in srgb, var(--wc-side-solid) 0%, transparent)
-      );
-    }
-    .wc-group-count {
-      margin-left: auto;
-      font-weight: 500;
-      letter-spacing: 0;
-      color: var(--muted);
-      opacity: 0.7;
-    }
-    .wc-group-ico { display: inline-flex; color: var(--wc-accent); }
-    .wc-group-ico svg { width: 12px; height: 12px; }
-    .wc-group--pinned .wc-group-label { color: var(--wc-accent); }
-
-    .wc-item {
-      position: relative;
-      display: flex;
-      align-items: center;
-      min-height: 48px;
-      margin: 1px 0;
-      padding: 7px 10px 7px 14px;
-      border-radius: var(--wc-radius-sm);
-      border: 1px solid transparent;
-      cursor: pointer;
-      color: var(--text);
-      outline: none;
-      animation: wc-row-in 0.28s var(--wc-ease) both;
-      transition: background 0.15s, border-color 0.15s, color 0.15s;
-    }
-    .wc-item::before {
-      content: "";
-      position: absolute;
-      left: 4px;
-      top: 50%;
-      width: 3px;
-      height: 0;
-      border-radius: 3px;
-      background: var(--wc-accent);
-      box-shadow: 0 0 10px color-mix(in srgb, var(--wc-accent) 60%, transparent);
-      transform: translateY(-50%);
-      transition: height 0.22s var(--wc-ease);
-    }
-    .wc-item:hover { background: var(--wc-row-hover); }
-    .wc-item--active {
-      background: linear-gradient(
-        90deg,
-        color-mix(in srgb, var(--wc-accent) 16%, transparent),
-        color-mix(in srgb, var(--wc-accent) 5%, transparent)
-      );
-      border-color: color-mix(in srgb, var(--wc-accent) 26%, transparent);
-      color: var(--text-strong, var(--text));
-    }
-    .wc-item--active::before { height: 22px; }
-    .wc-item--active:hover {
-      background: linear-gradient(
-        90deg,
-        color-mix(in srgb, var(--wc-accent) 20%, transparent),
-        color-mix(in srgb, var(--wc-accent) 8%, transparent)
-      );
-    }
-    .wc-item-main {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      flex: 1;
-      min-width: 0;
-    }
-    .wc-item-title {
-      overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-      font-size: 13px;
-      font-weight: 500;
-      line-height: 1.35;
-    }
-    .wc-item--active .wc-item-title { font-weight: 600; }
-    .wc-item-meta {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-      font-size: 11px;
-      line-height: 1.3;
-      color: var(--muted);
-    }
-    .wc-item-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .wc-item-agent {
-      min-width: 0;
-      overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-      padding: 0 6px;
-      border-radius: 999px;
-      border: 1px solid var(--wc-border);
-      background: color-mix(in srgb, var(--bg) 30%, transparent);
-    }
-    .wc-item-agent + .wc-item-time::before { content: "·"; margin-right: 6px; opacity: 0.6; }
-    .wc-item--active .wc-item-meta { color: var(--muted-strong, var(--muted)); }
-    /* Actions float over the row's right edge; the text fades under them via
-       a mask, so revealing them never shifts layout. */
-    .wc-item-actions {
-      position: absolute;
-      right: 6px;
-      top: 50%;
-      display: inline-flex;
-      align-items: center;
-      gap: 1px;
-      opacity: 0;
-      pointer-events: none;
-      transform: translate(4px, -50%);
-      transition: opacity 0.15s, transform 0.18s var(--wc-ease);
-    }
-    .wc-item:hover .wc-item-actions,
-    .wc-item:focus-visible .wc-item-actions,
-    .wc-item:has(.wc-mini:focus-visible) .wc-item-actions,
-    .wc--mobile .wc-item--active .wc-item-actions {
-      opacity: 1;
-      pointer-events: auto;
-      transform: translate(0, -50%);
-    }
-    .wc-item:hover .wc-item-main,
-    .wc-item:focus-visible .wc-item-main,
-    .wc-item:has(.wc-mini:focus-visible) .wc-item-main,
-    .wc--mobile .wc-item--active .wc-item-main {
-      -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 96px), transparent calc(100% - 68px));
-      mask-image: linear-gradient(90deg, #000 calc(100% - 96px), transparent calc(100% - 68px));
-    }
-    .wc-item-actions .wc-mini { width: 24px; height: 24px; border-radius: 7px; }
-    .wc-item-actions .wc-mini svg { width: 13px; height: 13px; }
-    .wc-rename {
-      flex: 1;
-      min-width: 0;
-      padding: 6px 8px;
-      border-radius: 8px;
-      border: 1px solid var(--wc-accent);
-      background: var(--input, transparent);
-      color: var(--text);
-      font: inherit;
-      font-size: 13px;
-      outline: none;
-      box-shadow: 0 0 0 3px color-mix(in srgb, var(--wc-accent) 14%, transparent);
-    }
-
-    /* empty / loading */
-    .wc-list-empty {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-      margin: 28px 8px;
-      padding: 20px 12px;
-      text-align: center;
-      border-radius: var(--wc-radius);
-      border: 1px dashed var(--wc-border);
-      color: var(--muted);
-      font-size: 12px;
-      animation: wc-fade-in 0.3s var(--wc-ease) both;
-    }
-    .wc-list-empty-ico {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 36px;
-      height: 36px;
-      margin-bottom: 4px;
-      border-radius: 50%;
-      color: var(--wc-accent);
-      background: var(--wc-accent-soft);
-    }
-    .wc-list-empty-title { font-size: 13px; font-weight: 600; color: var(--text-strong, var(--text)); }
-    .wc-list-empty-sub { max-width: 100%; overflow-wrap: anywhere; }
-    .wc-list-empty-btn {
-      margin-top: 6px;
-      padding: 5px 12px;
-      border-radius: 999px;
-      border: 1px solid color-mix(in srgb, var(--wc-accent) 45%, transparent);
-      background: transparent;
-      color: var(--wc-accent);
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
-      transition: background 0.15s;
-    }
-    .wc-list-empty-btn:hover { background: var(--wc-accent-soft); }
-    .wc-list-skel { padding: 12px 6px; }
-    .wc-list-skel-row { display: flex; flex-direction: column; gap: 6px; padding: 10px 8px; }
-    .wc-list-skel-row i {
-      display: block;
-      height: 9px;
-      width: 80%;
-      border-radius: 6px;
-      background: linear-gradient(90deg, var(--wc-hover), color-mix(in srgb, var(--wc-hover) 40%, transparent), var(--wc-hover));
-      background-size: 200% 100%;
-      animation: wc-shimmer 1.3s linear infinite;
-    }
-    .wc-list-skel-row i + i { width: 40%; height: 7px; }
-
-    @keyframes wc-fade-in { from { opacity: 0; } to { opacity: 1; } }
-    @keyframes wc-row-in {
-      from { opacity: 0; transform: translateY(3px); }
-      to { opacity: 1; transform: none; }
-    }
-    @keyframes wc-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
-    @media (prefers-reduced-motion: reduce) {
-      .wc, .wc-side, .wc-backdrop, .wc-item, .wc-item::before, .wc-item-actions, .wc-new, .wc-side-top {
-        transition: none !important;
-      }
-      .wc-side-inner, .wc-rail-btn, .wc-item, .wc-list-empty, .wc-list-skel-row i { animation: none !important; }
-    }
-
-    /* ── buttons ── */
-    .wc-icon-btn, .wc-mini {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      border: 0;
-      background: transparent;
-      color: var(--muted);
-      cursor: pointer;
-      border-radius: 8px;
-    }
-    .wc-icon-btn { width: 34px; height: 34px; }
-    .wc-icon-btn svg { width: 18px; height: 18px; }
-    .wc-mini { width: 26px; height: 26px; }
-    .wc-mini svg { width: 14px; height: 14px; }
-    .wc-icon-btn:hover, .wc-mini:hover { background: var(--wc-hover); color: var(--text-strong, var(--text)); }
-    .wc-mini--on { color: var(--wc-accent); }
-    .wc-mini--danger:hover { color: var(--danger); background: var(--danger-subtle); }
-    .wc-mini:disabled { opacity: 0.35; cursor: default; }
-    .wc-btn {
-      padding: 6px 14px;
-      border-radius: 999px;
-      border: 1px solid var(--wc-border-strong);
-      background: transparent;
-      cursor: pointer;
-      font-size: 13px;
-    }
-    .wc-btn--primary { background: var(--wc-accent); border-color: var(--wc-accent); color: var(--accent-foreground); }
-
-    /* ── main ── */
-    .wc-main {
-      position: relative;
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-      min-height: 0;
-    }
-    .wc-top {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-height: 52px;
-      padding: 8px 14px;
-      border-bottom: 1px solid color-mix(in srgb, var(--wc-border) 60%, transparent);
-    }
-    .wc-top-title {
-      flex: 1;
-      min-width: 0;
-      text-align: center;
-      font-size: 13px;
-      color: var(--muted);
-      overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-      padding-right: 8px;
-    }
-    .wc-offline {
-      font-size: 11px;
-      color: var(--warn);
-      border: 1px solid currentColor;
-      border-radius: 999px;
-      padding: 1px 8px;
-    }
-    .wc-agent { position: relative; }
-    .wc-agent-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 10px;
-      border: 0;
-      border-radius: var(--wc-radius-sm);
-      background: transparent;
-      cursor: pointer;
-      font-size: 15px;
-      font-weight: 600;
-      color: var(--text-strong, var(--text));
-    }
-    .wc-agent-btn:hover { background: var(--wc-hover); }
-    .wc-agent-name { max-width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-    .wc-chev { display: inline-flex; color: var(--muted); }
-    .wc-chev svg { width: 14px; height: 14px; }
-    .wc-agent-menu {
-      position: absolute;
-      top: calc(100% + 6px);
-      left: 0;
-      z-index: 40;
-      width: min(320px, 84vw);
-      padding: 6px;
-      border-radius: var(--wc-radius);
-      border: 1px solid var(--wc-border-strong);
-      background: var(--popover, var(--bg-elevated));
-      box-shadow: var(--g-shadow, 0 12px 40px rgba(0, 0, 0, 0.4));
-    }
-    .wc-agent-filter {
-      width: 100%;
-      padding: 8px 10px;
-      margin-bottom: 4px;
-      border-radius: var(--wc-radius-sm);
-      border: 1px solid var(--wc-border);
-      background: var(--input, transparent);
-      color: var(--text);
-      font: inherit;
-      font-size: 13px;
-      outline: none;
-    }
-    .wc-agent-list { max-height: 320px; overflow-y: auto; }
-    .wc-agent-opt {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      width: 100%;
-      padding: 8px 10px;
-      border: 0;
-      border-radius: var(--wc-radius-sm);
-      background: transparent;
-      cursor: pointer;
-      text-align: left;
-      font-size: 13px;
-    }
-    .wc-agent-opt:hover { background: var(--wc-hover); }
-    .wc-agent-opt--on { background: var(--wc-accent-soft); }
-    .wc-agent-opt-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-    .wc-agent-opt-id { font-size: 11px; color: var(--muted); font-family: var(--mono); }
-    .wc-agent-check { display: inline-flex; color: var(--wc-accent); }
-    .wc-agent-emoji { width: 20px; text-align: center; }
-    .wc-agent-none { padding: 12px 10px; color: var(--muted); font-size: 12px; }
-
-    /* ── thread ── */
-    .wc-scroll { flex: 1; min-height: 0; overflow-y: auto; scroll-behavior: auto; }
-    .wc-col { width: 100%; max-width: 768px; margin: 0 auto; padding: 0 20px; }
-    .wc-scroll .wc-col { padding-top: 24px; padding-bottom: 24px; display: flex; flex-direction: column; gap: 22px; }
-    .wc-user { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-    .wc-bubble {
-      max-width: min(85%, 620px);
-      padding: 10px 16px;
-      border-radius: 20px;
-      background: var(--wc-surface-strong);
-      border: 1px solid var(--wc-border);
-      color: var(--text-strong, var(--text));
-      white-space: pre-wrap;
-      word-wrap: break-word;
-      line-height: 1.55;
-    }
-    .wc-user-imgs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-    .wc-img-wrap { position: relative; display: inline-flex; }
-    .wc-img-ocr { position: absolute; right: 6px; bottom: 6px; display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--wg-gold, #d9b45a) 45%, transparent); background: rgba(10, 11, 15, 0.72); color: var(--wg-gold, #d9b45a); font-size: 11px; font-weight: 600; cursor: pointer; }
-    .wc-img-ocr svg { width: 12px; height: 12px; }
-    .wc-img-ocr:focus-visible { outline: 2px solid var(--wg-gold, #d9b45a); outline-offset: 2px; }
-    .wc-user-imgs img { max-width: 220px; max-height: 220px; border-radius: 12px; border: 1px solid var(--wc-border); object-fit: cover; }
-    .wc-actions { display: flex; gap: 2px; opacity: 0; transition: opacity 0.15s; }
-    .wc-user:hover .wc-actions, .wc-asst:hover .wc-actions, .wc-actions:focus-within { opacity: 1; }
-    .wc--mobile .wc-actions { opacity: 1; }
-    .wc-user--edit { align-items: stretch; }
-    .wc-edit {
-      width: 100%;
-      min-height: 90px;
-      padding: 12px 14px;
-      border-radius: var(--wc-radius);
-      border: 1px solid var(--wc-accent);
-      background: var(--wc-surface-strong);
-      color: var(--text);
-      font: inherit;
-      line-height: 1.5;
-      resize: vertical;
-      outline: none;
-    }
-    .wc-edit-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
-
-    .wc-asst { display: flex; flex-direction: column; gap: 6px; }
-    .wc-asst-head { display: flex; align-items: center; gap: 8px; }
-    .wc-avatar {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 28px;
-      height: 28px;
-      border-radius: 50%;
-      border: 1px solid var(--wc-border-strong);
-      background: var(--wc-accent-soft);
-      color: var(--wc-accent);
-      font-size: 14px;
-    }
-    /* Brand-logo avatars (img): fill the round frame, never distort. */
-    .wc-avatar.chat-logo-avatar,
-    .wc-empty-avatar.chat-logo-avatar {
-      display: block;
-      flex-shrink: 0;
-      box-sizing: border-box;
-      object-fit: contain;
-      object-position: center;
-      user-select: none;
-    }
-    .chat-logo-avatar--mark { object-view-box: inset(18% 21% 23% 20.5%); }
-    .wc-asst-name { font-weight: 600; font-size: 13px; color: var(--text-strong, var(--text)); }
-    .wc-asst-model { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--muted); font-family: var(--mono); }
-    .wc-asst-body { padding-left: 36px; min-width: 0; }
-    .wc-asst .wc-actions { padding-left: 32px; }
-
-    .wc-md { line-height: 1.65; overflow-wrap: anywhere; }
-    .wc-md > :first-child { margin-top: 0; }
-    .wc-md > :last-child { margin-bottom: 0; }
-    .wc-md p { margin: 0 0 0.8em; }
-    .wc-md h1, .wc-md h2, .wc-md h3, .wc-md h4 { color: var(--text-strong, var(--text)); margin: 1.1em 0 0.5em; line-height: 1.3; }
-    .wc-md h1 { font-size: 1.35em; } .wc-md h2 { font-size: 1.2em; } .wc-md h3 { font-size: 1.07em; }
-    .wc-md a { color: var(--wc-accent); }
-    .wc-md ul, .wc-md ol { padding-left: 1.4em; margin: 0 0 0.8em; }
-    .wc-md li { margin: 0.2em 0; }
-    .wc-md blockquote { margin: 0 0 0.8em; padding: 2px 14px; border-left: 3px solid var(--wc-accent); color: var(--muted); }
-    .wc-md code { font-family: var(--mono); font-size: 0.88em; padding: 1px 5px; border-radius: 5px; background: var(--wc-surface-strong); }
-    .wc-md table { border-collapse: collapse; display: block; overflow-x: auto; margin: 0 0 0.8em; }
-    .wc-md th, .wc-md td { border: 1px solid var(--wc-border); padding: 6px 10px; }
-    .wc-md th { background: var(--wc-surface); }
-    .wc-md img { max-width: 100%; border-radius: 10px; }
-    .wc-md hr { border: 0; border-top: 1px solid var(--wc-border); }
-    .md-copyable--block {
-      position: relative;
-      display: block;
-      margin: 0 0 0.9em;
-      border-radius: var(--wc-radius-sm);
-      border: 1px solid var(--wc-border);
-      background: var(--bg-accent, var(--bg));
-      overflow: hidden;
-    }
-    .md-copyable--block pre { margin: 0; padding: 36px 14px 14px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; }
-    .md-copyable--block pre code { padding: 0; background: transparent; font-size: inherit; }
-    .md-copyable--inline { display: inline-flex; align-items: center; gap: 4px; }
-    .md-copy-button {
-      position: absolute;
-      top: 6px;
-      right: 6px;
-      padding: 3px 10px;
-      border-radius: 6px;
-      border: 1px solid var(--wc-border);
-      background: var(--wc-surface-strong);
-      color: var(--muted);
-      font-size: 11px;
-      cursor: pointer;
-    }
-    .md-copy-button:hover, .md-copy-button:focus-visible, .md-copy-button[data-copied="1"] { color: var(--wc-accent); border-color: var(--wc-accent); outline: none; }
-    .md-copy-button--inline { position: static; padding: 1px 5px; font-size: 9px; opacity: .15; }
-    .md-copyable--inline:hover .md-copy-button--inline, .md-copy-button--inline:focus-visible, .md-copy-button--inline[data-copied="1"] { opacity: 1; }
-
-    .wc-tool {
-      margin: 0 0 0.8em;
-      border-radius: var(--wc-radius-sm);
-      border: 1px solid var(--wc-border);
-      background: var(--wc-surface);
-      font-size: 12.5px;
-    }
-    .wc-tool summary {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 7px 10px;
-      cursor: pointer;
-      list-style: none;
-      color: var(--muted);
-    }
-    .wc-tool summary::-webkit-details-marker { display: none; }
-    .wc-tool-ico { display: inline-flex; color: var(--wc-accent); }
-    .wc-tool-ico svg { width: 14px; height: 14px; }
-    .wc-tool--pending .wc-tool-ico svg { animation: wc-spin 1s linear infinite; }
-    .wc-tool-name { font-family: var(--mono); color: var(--text); }
-    .wc-tool-state { flex: 1; font-size: 11px; }
-    .wc-tool[open] .wc-chev { transform: rotate(90deg); }
-    .wc-tool-sec { padding: 0 10px 10px; }
-    .wc-tool-lbl { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 4px; }
-    .wc-tool pre {
-      margin: 0;
-      max-height: 280px;
-      overflow: auto;
-      padding: 8px 10px;
-      border-radius: 8px;
-      background: var(--bg-accent, var(--bg));
-      font-family: var(--mono);
-      font-size: 11.5px;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .wc-typing { display: inline-flex; gap: 5px; padding: 8px 0; }
-    .wc-rt {
-      display: flex; align-items: center; gap: 11px; margin: 4px 0 6px; padding: 10px 14px;
-      max-width: 520px; border-radius: 12px;
-      border: 1px solid color-mix(in srgb, var(--wc-accent) 34%, transparent);
-      background: color-mix(in srgb, var(--wc-accent) 8%, transparent);
-    }
-    .wc-rt--fail { border-color: rgba(255, 122, 122, 0.4); background: rgba(255, 122, 122, 0.08); }
-    .wc-rt--ready { border-color: rgba(111, 208, 160, 0.4); background: rgba(111, 208, 160, 0.07); }
-    .wc-rt-ico { display: inline-flex; width: 18px; height: 18px; flex: none; color: var(--wc-accent); }
-    .wc-rt--fail .wc-rt-ico { color: #ff7a7a; }
-    .wc-rt--ready .wc-rt-ico { color: #6fd0a0; }
-    .wc-rt-ico svg { width: 100%; height: 100%; }
-    .wc-rt-spin { animation: wc-rt-spin 0.9s linear infinite; }
-    @keyframes wc-rt-spin { to { transform: rotate(360deg); } }
-    .wc-rt-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
-    .wc-rt-msg { font-size: 13.5px; font-weight: 550; line-height: 1.35; }
-    .wc-rt-bar { display: block; height: 3px; border-radius: 99px; background: rgba(127, 127, 127, 0.18); overflow: hidden; }
-    .wc-rt-bar span { display: block; height: 100%; border-radius: inherit; background: var(--wc-accent); transition: width 1s linear; }
-    .wc-rt-time { font-size: 11.5px; opacity: 0.6; font-variant-numeric: tabular-nums; }
-    .wc-thinking { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; }
-    .wc-thinking-label b { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); }
-    .wc-tool-state { font-variant-numeric: tabular-nums; }
-    .wc-md--timeout {
-      padding: 10px 14px;
-      border-radius: var(--wc-radius-sm);
-      border: 1px solid var(--warn-muted, rgba(234, 179, 8, 0.45));
-      background: var(--warn-subtle, rgba(234, 179, 8, 0.08));
-    }
-    .wc-timeout-actions { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
-    .wc-continue { display: inline-flex; align-items: center; gap: 6px; }
-    .wc-continue svg { width: 14px; height: 14px; }
-    .wc-timeout-hint { font-size: 11.5px; color: var(--muted); }
-    .wc-typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--wc-accent); animation: wc-bounce 1.2s infinite ease-in-out; }
-    .wc-typing i:nth-child(2) { animation-delay: 0.15s; }
-    .wc-typing i:nth-child(3) { animation-delay: 0.3s; }
-    .wc-caret { display: inline-block; width: 8px; height: 16px; margin-left: 2px; background: var(--wc-accent); vertical-align: text-bottom; animation: wc-blink 1s steps(2) infinite; }
-    .wc-error {
-      padding: 10px 14px;
-      border-radius: var(--wc-radius-sm);
-      border: 1px solid var(--danger-muted, var(--danger));
-      background: var(--danger-subtle);
-      color: var(--danger);
-      font-size: 13px;
-    }
-    .wc-skel { display: flex; flex-direction: column; gap: 14px; }
-    .wc-skel div { height: 16px; border-radius: 8px; background: var(--wc-surface-strong); animation: wc-pulse 1.4s infinite; }
-    .wc-skel div:nth-child(1) { width: 40%; align-self: flex-end; }
-    .wc-skel div:nth-child(2) { width: 90%; }
-    .wc-skel div:nth-child(3) { width: 70%; }
-
-    /* ── composer ── */
-    /* Bottom padding clears the app-wide floating <cmo-chat> launcher
-       (fixed, bottom-centre) so it never sits on top of the composer. */
-    .wc-dock { padding: 8px 0 100px; }
-    .wc-composer {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      padding: 10px 10px 8px 14px;
-      border-radius: 24px;
-      border: 1px solid var(--wc-border-strong);
-      background: var(--wc-surface-strong);
-      box-shadow: var(--g-shadow-sm, none);
-      backdrop-filter: var(--g-blur, none);
-      -webkit-backdrop-filter: var(--g-blur, none);
-      transition: border-color 0.15s, box-shadow 0.15s;
-    }
-    .wc-composer:focus-within { border-color: var(--wc-accent); box-shadow: var(--g-glow-primary, var(--focus-glow, none)); }
-    .wc-input {
-      width: 100%;
-      min-height: 26px;
-      max-height: 240px;
-      padding: 4px 2px;
-      border: 0;
-      outline: 0;
-      resize: none;
-      background: transparent;
-      color: var(--text-strong, var(--text));
-      font: inherit;
-      font-size: 15px;
-      line-height: 1.5;
-    }
-    .wc-input::placeholder { color: var(--muted); }
-    .wc-composer-row { display: flex; align-items: center; gap: 6px; }
-    /* ── Agent | CLI mode (chat-mode-switcher) ── */
-    .wc-composer { position: relative; }
-    .wc-mode-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      height: 28px;
-      max-width: 260px;
-      padding: 0 10px;
-      border-radius: 999px;
-      border: 1px solid var(--wc-border);
-      background: color-mix(in srgb, var(--text) 4%, transparent);
-      color: var(--muted-strong, var(--muted));
-      font: inherit;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-    .wc-mode-chip svg { width: 14px; height: 14px; flex-shrink: 0; }
-    .wc-mode-chip:hover { color: var(--text); border-color: var(--wc-border-strong); }
-    .wc-mode-chip--cli {
-      color: var(--text);
-      border-color: color-mix(in srgb, var(--wc-accent) 55%, transparent);
-      background: color-mix(in srgb, var(--wc-accent) 14%, transparent);
-    }
-    .wc-mode-chip-lbl { overflow: hidden; text-overflow: ellipsis; }
-    .wc-mode-chip-sub {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      font-family: var(--mono);
-      font-weight: 500;
-      font-size: 11px;
-      color: var(--muted);
-    }
-    .wc-route-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 1px 7px;
-      border-radius: 999px;
-      border: 1px solid var(--wc-border);
-      font-size: 10.5px;
-      font-weight: 600;
-      letter-spacing: 0.02em;
-      color: var(--muted);
-      white-space: nowrap;
-    }
-    .wc-route-badge svg { width: 11px; height: 11px; }
-    .wc-route-badge--cli {
-      color: var(--text);
-      border-color: color-mix(in srgb, var(--wc-accent) 45%, transparent);
-      background: color-mix(in srgb, var(--wc-accent) 10%, transparent);
-    }
-    .wc-user-route { display: flex; justify-content: flex-end; margin-top: 4px; }
-    .wc-avatar.wc-avatar--cli {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      background: color-mix(in srgb, var(--text) 6%, transparent);
-    }
-    .wc-divider {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      margin: 6px 0;
-      color: var(--muted);
-      font-size: 11.5px;
-      font-weight: 600;
-    }
-    .wc-divider::before, .wc-divider::after {
-      content: "";
-      flex: 1;
-      height: 1px;
-      background: linear-gradient(90deg, transparent, var(--wc-border-strong), transparent);
-    }
-    .wc-divider-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 3px 10px;
-      border-radius: 999px;
-      border: 1px solid var(--wc-border);
-      background: var(--wc-surface);
-    }
-    .wc-divider-chip svg { width: 13px; height: 13px; }
-    .wc-cli-tools {
-      border: 1px solid var(--wc-border);
-      border-radius: var(--wc-radius-sm);
-      background: color-mix(in srgb, var(--text) 2.5%, transparent);
-      margin: 4px 0 8px;
-    }
-    .wc-cli-tools > summary {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 7px 11px;
-      cursor: pointer;
-      list-style: none;
-      font-size: 12.5px;
-      color: var(--muted-strong, var(--muted));
-    }
-    .wc-cli-tools > summary::-webkit-details-marker { display: none; }
-    .wc-cli-tools > summary .wc-tool-state {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-family: var(--mono);
-      font-size: 11px;
-    }
-    .wc-cli-tools[open] > summary .wc-chev { transform: rotate(90deg); }
-    .wc-cli-tools-list { display: grid; gap: 6px; padding: 0 8px 8px; }
-    .wc-cli-tools--live > summary { color: var(--text); }
-    .wc-route-hints {
-      display: grid;
-      gap: 2px;
-      padding: 4px;
-      margin: -2px -4px 4px;
-      border-radius: 14px;
-      border: 1px solid var(--wc-border);
-      background: var(--wc-surface);
-    }
-    .wc-route-hint {
-      display: flex;
-      align-items: baseline;
-      gap: 10px;
-      padding: 6px 10px;
-      border: 0;
-      border-radius: 10px;
-      background: transparent;
-      color: var(--text);
-      font: inherit;
-      font-size: 12.5px;
-      text-align: left;
-      cursor: pointer;
-    }
-    .wc-route-hint:hover { background: var(--wc-hover); }
-    .wc-route-hint code { font-family: var(--mono); color: var(--wc-accent); }
-    .wc-route-hint span { color: var(--muted); }
-    .wc-hint { flex: 1; font-size: 11px; color: var(--muted-strong, var(--muted)); }
-    .wc-send {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 34px;
-      height: 34px;
-      border-radius: 50%;
-      border: 0;
-      cursor: pointer;
-      background: var(--wc-accent);
-      color: var(--accent-foreground);
-      transition: opacity 0.15s, transform 0.1s;
-    }
-    .wc-send:disabled { opacity: 0.3; cursor: default; }
-    .wc-send:not(:disabled):active { transform: scale(0.94); }
-    .wc-send--stop { background: var(--text-strong, var(--text)); color: var(--bg); }
-    .wc-atts { display: flex; gap: 8px; flex-wrap: wrap; padding-bottom: 4px; }
-    .wc-att { position: relative; }
-    .wc-att img { width: 56px; height: 56px; object-fit: cover; border-radius: 10px; border: 1px solid var(--wc-border); }
-    .wc-att--video {
-      min-width: 240px; max-width: min(560px, 100%); border-radius: 12px;
-      border: 1px solid color-mix(in srgb, var(--wg-gold, #d9b45a) 35%, var(--wc-border));
-      background: color-mix(in srgb, var(--wg-gold, #d9b45a) 6%, transparent);
-    }
-    .wc-att-video { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 8px; padding: 8px 30px 8px 8px; }
-    .wc-att-video-ic { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: var(--wg-gold, #d9b45a); background: rgba(255, 255, 255, 0.05); }
-    .wc-att-video-ic svg { width: 16px; height: 16px; }
-    .wc-att-video-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .wc-att-video ib-video-attach-picker { grid-column: 1 / -1; }
-    .wc-att-x {
-      position: absolute;
-      top: -6px;
-      right: -6px;
-      width: 20px;
-      height: 20px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 50%;
-      border: 1px solid var(--wc-border-strong);
-      background: var(--bg-elevated);
-      cursor: pointer;
-      padding: 0;
-    }
-    .wc-att-x svg { width: 11px; height: 11px; }
-
-    /* ── empty state ── */
-    .wc-empty { flex: 1; min-height: 0; overflow-y: auto; display: flex; align-items: center; justify-content: center; padding: 24px 20px; }
-    .wc-empty-inner { width: 100%; max-width: 720px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
-    .wc-empty-avatar {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 56px;
-      height: 56px;
-      border-radius: 50%;
-      font-size: 26px;
-      border: 1px solid var(--wc-border-strong);
-      background: var(--wc-accent-soft);
-      color: var(--wc-accent);
-      box-shadow: var(--g-glow-primary, none);
-    }
-    .wc-empty-avatar svg { width: 26px; height: 26px; }
-    .wc-greet { margin: 6px 0 0; font-size: clamp(24px, 4vw, 34px); font-weight: 600; color: var(--text-strong, var(--text)); letter-spacing: -0.01em; }
-    .wc-sub { margin: 0 0 14px; color: var(--muted); text-align: center; }
-    .wc-sub strong { color: var(--wc-accent); font-weight: 600; }
-    .wc-composer--hero { width: 100%; }
-    .wc-composer--secure, .wc-composer--secure:focus-within {
-      border-color: var(--ib-secure-ring, rgba(52, 211, 153, 0.5));
-      box-shadow: var(--ib-secure-glow, 0 0 0 1px rgba(52, 211, 153, 0.35));
-    }
-    .wc-secure-badge {
-      display: inline-flex; align-items: center; gap: 5px; min-width: 0; padding: 2px 9px; border-radius: 999px;
-      font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-      color: var(--ib-secure, #34d399); background: var(--ib-secure-soft, rgba(52, 211, 153, 0.13));
-      border: 1px solid var(--ib-secure-ring, rgba(52, 211, 153, 0.5));
-    }
-    .wc-secure-badge svg { width: 12px; height: 12px; }
-    @media (max-width: 640px) { .wc-secure-badge__text { display: none; } }
-    .wc-secure-badge--locked { color: var(--muted); background: transparent; border-style: dashed; }
-    .wc-secure-toggle { flex: none; }
-    .wc-item-secure { display: inline-flex; color: var(--ib-secure, #34d399); margin-right: 4px; vertical-align: -2px; }
-    .wc-item-secure svg { width: 12px; height: 12px; }
-    .wc-chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; margin-top: 10px; }
-    .wc-chip {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      padding: 10px 14px;
-      border-radius: var(--wc-radius);
-      border: 1px solid var(--wc-border);
-      background: var(--wc-surface);
-      text-align: left;
-      cursor: pointer;
-      transition: border-color 0.15s, background 0.15s;
-    }
-    .wc-chip:hover { border-color: var(--wc-accent); background: var(--wc-hover); }
-    .wc-first-chips { margin: 6px 0 4px; }
-    .wc-first-chip { text-align: left; min-height: 56px; cursor: pointer; font: inherit; color: inherit; }
-    .wc-first-chip .wc-chip-sub { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-    .wc-first-hint {
-      display: inline-flex; align-items: center; gap: 6px; margin: 6px 0 -2px; font-size: 12.5px; color: var(--wc-accent);
-      animation: wc-first-nudge 1.8s ease-in-out infinite;
-    }
-    .wc-first-hint svg { width: 14px; height: 14px; }
-    @keyframes wc-first-nudge { 0%, 100% { transform: translateY(0); opacity: 0.75; } 50% { transform: translateY(3px); opacity: 1; } }
-    @media (prefers-reduced-motion: reduce) { .wc-first-hint { animation: none; } }
-    .wc-chip-title { font-weight: 600; font-size: 13px; color: var(--text-strong, var(--text)); }
-    .wc-chip-sub { font-size: 12px; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-
-    .wc-toast {
-      position: absolute;
-      left: 50%;
-      top: 64px;
-      transform: translateX(-50%);
-      z-index: 50;
-      max-width: min(90%, 480px);
-      padding: 9px 16px;
-      border-radius: 999px;
-      border: 1px solid var(--wc-border-strong);
-      background: var(--popover, var(--bg-elevated));
-      box-shadow: var(--g-shadow-sm, none);
-      font-size: 13px;
-    }
-
-    @media (max-width: 820px) {
-      .wc-col { padding: 0 12px; }
-      .wc-chips { grid-template-columns: minmax(0, 1fr); }
-      .wc-hint { display: none; }
-      .wc-bubble { max-width: 88%; }
-      .wc-asst-body { padding-left: 0; }
-      .wc-asst .wc-actions { padding-left: 0; }
-      .wc-agent-name { max-width: 140px; }
-      .wc-top { padding: 8px 8px; }
-    }
-
-    /* ── Premium glass layer (styles/glass, docs/ui/GLASS.md) ─────────
-       Reads the global --glass-* tokens (they pierce the shadow root), so
-       theme, palette, reduced-transparency and reduced-motion all follow.
-       Assistant = frosted glass bubble; user = solid gold-tint bubble. */
-    :host {
-      font-family: var(--glass-font, inherit);
-      --wc-side-solid: var(--glass-solid, var(--bg-elevated));
-    }
-    .wc { --wc-side-bg: var(--glass-sheen), var(--glass-1, var(--wc-side-solid)); }
-    .wc-side {
-      backdrop-filter: var(--glass-blur, none);
-      -webkit-backdrop-filter: var(--glass-blur, none);
-      border-right: 1px solid var(--glass-stroke, var(--wc-border));
-      box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.02);
-    }
-    .wc--mobile .wc-side { background: var(--glass-sheen), var(--glass-4, var(--wc-side-solid)); box-shadow: var(--glass-elev-4); }
-    .wc-brand { font: 600 15px/1.2 var(--font-ui-display, inherit); letter-spacing: -0.015em; }
-    .wc-new {
-      border-radius: var(--glass-radius-sm, 10px);
-      background: var(--glass-sheen), var(--glass-gold-tint);
-      border: 1px solid color-mix(in srgb, var(--glass-gold) 40%, transparent);
-      box-shadow: var(--glass-specular), 0 10px 26px -16px var(--glass-gold-a40);
-      color: var(--glass-fg);
-      font-weight: 600;
-      transition: transform var(--glass-dur-fast) var(--glass-spring), box-shadow var(--glass-dur) var(--glass-ease), border-color var(--glass-dur-fast);
-    }
-    .wc-new:hover { transform: var(--glass-lift); border-color: color-mix(in srgb, var(--glass-gold) 70%, transparent); box-shadow: var(--glass-specular), 0 14px 30px -14px color-mix(in srgb, var(--glass-gold) 60%, transparent); }
-    .wc-new:active { transform: scale(0.98); }
-    .wc-new-ico { background: var(--glass-gold-fill); color: var(--glass-ink); box-shadow: 0 0 12px var(--glass-gold-a40); }
-    .wc-search {
-      border-radius: var(--glass-radius-sm, 10px);
-      background: color-mix(in srgb, var(--glass-base) 45%, transparent);
-      border-color: var(--glass-stroke);
-      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
-    }
-    .wc-search:focus-within { border-color: color-mix(in srgb, var(--glass-gold) 60%, transparent); box-shadow: var(--glass-focus-ring); }
-    .wc-group-label { font-family: var(--glass-font); letter-spacing: var(--glass-tracking-caps); color: var(--glass-fg-4); }
-    .wc-item { border-radius: var(--glass-radius-sm, 10px); transition: background-color var(--glass-dur-fast), border-color var(--glass-dur-fast), transform var(--glass-dur-fast) var(--glass-spring); }
-    .wc-item:hover { background: var(--glass-hover); border-color: var(--glass-stroke); }
-    .wc-item:active { transform: scale(0.99); }
-    .wc-item--active,
-    .wc-item--active:hover {
-      background: linear-gradient(90deg, var(--glass-gold-a16), var(--glass-gold-a06) 60%, transparent), var(--glass-hover);
-      border-color: color-mix(in srgb, var(--glass-gold) 26%, transparent);
-      box-shadow: var(--glass-specular), 0 8px 22px -14px var(--glass-gold-a40);
-    }
-    .wc-item--active::before { background: var(--glass-gold-fill); }
-    .wc-item-title { font-weight: 500; letter-spacing: -0.006em; }
-    .wc-item-meta, .wc-item-time { font-variant-numeric: tabular-nums; color: var(--glass-fg-4); }
-
-    .wc-top {
-      background: var(--glass-sheen), color-mix(in srgb, var(--glass-2) 70%, transparent);
-      backdrop-filter: var(--glass-blur-sm, none);
-      -webkit-backdrop-filter: var(--glass-blur-sm, none);
-      border-bottom: 1px solid var(--glass-stroke);
-      position: relative;
-      z-index: 2;
-    }
-    .wc-top-title { color: var(--glass-fg-3); font-weight: 500; }
-    .wc-agent-btn { border-radius: var(--glass-radius-sm, 10px); }
-    .wc-agent-btn:hover { background: var(--glass-hover); }
-    .wc-agent-menu {
-      background: var(--glass-sheen), var(--glass-4);
-      backdrop-filter: var(--glass-blur-lg, none);
-      -webkit-backdrop-filter: var(--glass-blur-lg, none);
-      border: 1px solid var(--glass-stroke-strong);
-      border-radius: var(--glass-radius, 14px);
-      box-shadow: var(--glass-elev-4);
-    }
-    /* Transcript fades under the header/composer instead of hard-cutting. */
-    .wc-scroll {
-      -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 18px, #000 calc(100% - 22px), transparent 100%);
-      mask-image: linear-gradient(180deg, transparent 0, #000 18px, #000 calc(100% - 22px), transparent 100%);
-    }
-    .wc-scroll .wc-col { gap: 26px; }
-
-    .wc-bubble {
-      padding: 11px 16px;
-      border-radius: 20px 20px 6px 20px;
-      background: var(--glass-gold-tint);
-      border: 1px solid color-mix(in srgb, var(--glass-gold) 34%, transparent);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 12px 30px -18px var(--glass-gold-a40);
-      color: var(--glass-fg);
-      font-size: 14.5px;
-      letter-spacing: -0.004em;
-      animation: wc-msg-in var(--glass-dur-slow) var(--glass-spring) both;
-    }
-    .wc-asst { animation: wc-msg-in var(--glass-dur-slow) var(--glass-spring) both; }
-    .wc-avatar { border-color: color-mix(in srgb, var(--glass-gold) 40%, transparent); box-shadow: 0 0 0 3px var(--glass-gold-a06), 0 4px 14px -4px var(--glass-gold-a40); }
-    .wc-asst-name { letter-spacing: -0.005em; }
-    .wc-asst-model { color: var(--glass-fg-4); }
-    .wc-asst-body {
-      position: relative;
-      margin-left: 36px;
-      padding: 14px 18px;
-      border-radius: 6px 20px 20px 20px;
-      background: var(--glass-sheen), var(--glass-3);
-      border: 1px solid var(--glass-stroke);
-      border-top-color: var(--glass-stroke-strong);
-      box-shadow: var(--glass-elev-1);
-      color: var(--glass-fg);
-      font-size: 14.5px;
-      letter-spacing: -0.004em;
-    }
-    .wc-asst-body::before {
-      content: "";
-      position: absolute;
-      left: 18px;
-      right: 40%;
-      top: -1px;
-      height: 1px;
-      background: linear-gradient(90deg, color-mix(in srgb, var(--glass-gold) 55%, transparent), transparent);
-      pointer-events: none;
-    }
-    .wc-md h1, .wc-md h2, .wc-md h3 { font-family: var(--font-ui-display, inherit); letter-spacing: -0.015em; }
-    .wc-md code { font-family: var(--glass-font-mono); background: var(--glass-gold-a10); border: 1px solid var(--glass-stroke-gold); color: var(--glass-gold-hi); }
-    :host-context([data-theme="light"]) .wc-md code { color: var(--glass-gold-deep); }
-    .wc-md table {
-      display: table;
-      border-collapse: separate;
-      border-spacing: 0;
-      border: 1px solid var(--glass-stroke);
-      border-radius: 12px;
-      overflow: hidden;
-      font-variant-numeric: tabular-nums;
-      background: color-mix(in srgb, var(--glass-base) 30%, transparent);
-    }
-    .wc-md th, .wc-md td { border: 0; border-bottom: 1px solid var(--glass-stroke); padding: 8px 14px; }
-    .wc-md tr:last-child td { border-bottom: 0; }
-    .wc-md th { background: var(--glass-hover); color: var(--glass-fg-3); font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; text-align: left; }
-    .wc-md td + td, .wc-md th + th { border-left: 1px solid var(--glass-stroke); }
-    .wc-md pre, .md-copyable--block pre { border-radius: 12px; border: 1px solid var(--glass-stroke); background: color-mix(in srgb, var(--glass-base) 70%, transparent); }
-
-    .wc-tool {
-      border-radius: 12px;
-      border: 1px solid var(--glass-stroke);
-      background: var(--glass-sheen), var(--glass-2);
-      box-shadow: var(--glass-specular);
-      transition: border-color var(--glass-dur-fast), box-shadow var(--glass-dur);
-      overflow: hidden;
-    }
-    .wc-tool:hover, .wc-tool[open] { border-color: var(--glass-stroke-gold); box-shadow: var(--glass-specular), var(--glass-glow-soft); }
-    .wc-tool summary { padding: 8px 12px; gap: 10px; }
-    .wc-tool-ico {
-      width: 22px; height: 22px; justify-content: center; align-items: center;
-      border-radius: 7px;
-      background: var(--glass-gold-a10);
-      box-shadow: inset 0 0 0 1px var(--glass-stroke-gold);
-      color: var(--glass-gold);
-    }
-    .wc-tool-name { font-family: var(--glass-font-mono); font-size: 12px; font-weight: 500; color: var(--glass-fg); }
-    .wc-tool-state { flex: 1; display: inline-flex; }
-    .wc-tool-state:not(:empty) {
-      flex: 0 0 auto;
-      margin-right: auto;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 10.5px;
-      font-weight: 600;
-      color: #6fe3a4;
-      background: rgba(111, 227, 164, 0.1);
-      border: 1px solid rgba(111, 227, 164, 0.28);
-    }
-    .wc-tool--pending .wc-tool-state {
-      color: var(--glass-gold);
-      background: var(--glass-gold-a10);
-      border-color: var(--glass-stroke-gold);
-    }
-    .wc-tool--pending { border-color: var(--glass-stroke-gold); }
-    .wc-tool pre { border-radius: 10px; background: color-mix(in srgb, var(--glass-base) 70%, transparent); border: 1px solid var(--glass-stroke); }
-    .wc-typing i { background: var(--glass-gold); box-shadow: 0 0 8px var(--glass-gold-a40); }
-    .wc-caret { width: 2px; border-radius: 2px; background: var(--glass-gold); box-shadow: 0 0 10px var(--glass-gold); }
-
-    .wc-dock { position: relative; }
-    .wc-composer {
-      border-radius: 26px;
-      border: 1px solid var(--glass-stroke-strong);
-      background: var(--glass-sheen), var(--glass-2);
-      backdrop-filter: var(--glass-blur, none);
-      -webkit-backdrop-filter: var(--glass-blur, none);
-      box-shadow: var(--glass-elev-3);
-      transition: border-color var(--glass-dur) var(--glass-ease), box-shadow var(--glass-dur) var(--glass-ease);
-    }
-    .wc-composer:focus-within {
-      border-color: color-mix(in srgb, var(--glass-gold) 60%, transparent);
-      box-shadow: var(--glass-elev-3), var(--glass-focus-ring), 0 0 48px -14px var(--glass-gold-a40);
-    }
-    .wc-input { font-family: var(--glass-font); letter-spacing: -0.004em; color: var(--glass-fg); }
-    .wc-input::placeholder { color: var(--glass-fg-4); }
-    .wc-hint { color: var(--glass-fg-4); }
-    .wc-send {
-      background: var(--glass-gold-fill);
-      color: var(--glass-ink);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 6px 18px -6px var(--glass-gold-a40);
-      transition: transform var(--glass-dur-fast) var(--glass-spring), opacity var(--glass-dur-fast), box-shadow var(--glass-dur);
-    }
-    .wc-send:not(:disabled):hover { transform: translateY(-1px) scale(1.04); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 10px 24px -6px color-mix(in srgb, var(--glass-gold) 65%, transparent); }
-    .wc-send:disabled { opacity: 0.35; box-shadow: none; }
-    .wc-icon-btn { border-radius: var(--glass-radius-sm, 10px); transition: background-color var(--glass-dur-fast), color var(--glass-dur-fast), transform var(--glass-dur-fast) var(--glass-spring); }
-    .wc-icon-btn:hover { background: var(--glass-hover); color: var(--glass-gold); }
-    .wc-icon-btn:active { transform: scale(0.94); }
-    .wc-chip {
-      border-radius: var(--glass-radius, 14px);
-      background: var(--glass-sheen), var(--glass-2);
-      border-color: var(--glass-stroke);
-      box-shadow: var(--glass-elev-1);
-      transition: transform var(--glass-dur) var(--glass-spring), border-color var(--glass-dur-fast), box-shadow var(--glass-dur);
-    }
-    .wc-chip:hover { transform: var(--glass-lift); border-color: var(--glass-stroke-gold); box-shadow: var(--glass-elev-2), var(--glass-glow-soft); }
-    .wc-greet { font-family: var(--font-ui-display, inherit); letter-spacing: -0.025em; }
-    @media (max-width: 820px) {
-      .wc-asst-body { margin-left: 0; padding: 12px 14px; }
-      .wc-scroll .wc-col { gap: 20px; }
-    }
-    /* ── Transcript width + text zoom (chat/chat-view-prefs.ts) ────────
-       --chat-col-max: "none" (Full width) or a zoom-scaled prose cap
-       (Centered). --chat-tz scales transcript text via font-size only.
-       Phones (wc--mobile) keep the original column + padding. */
-    .wc:not(.wc--mobile) .wc-col {
-      max-width: var(--chat-col-max, 768px);
-      padding-left: clamp(20px, 2vw, 32px);
-      padding-right: clamp(20px, 2vw, 32px);
-    }
-    .wc--w-full:not(.wc--mobile) .wc-bubble { max-width: min(78%, calc(960px * var(--chat-tz, 1))); }
-    .wc--w-centered .wc-bubble { max-width: min(85%, calc(620px * var(--chat-tz, 1))); }
-    .wc-bubble, .wc-asst-body, .wc-edit { font-size: calc(14.5px * var(--chat-tz, 1)); }
-    .wc-asst-name { font-size: calc(13px * var(--chat-tz, 1)); }
-    .wc-asst-model { font-size: calc(11px * var(--chat-tz, 1)); }
-    .md-copyable--block pre { font-size: calc(12.5px * var(--chat-tz, 1)); }
-    .md-copy-button { font-size: calc(11px * var(--chat-tz, 1)); }
-    .wc-md th { font-size: calc(11px * var(--chat-tz, 1)); }
-    .wc-tool { font-size: calc(12.5px * var(--chat-tz, 1)); }
-    .wc-tool-name { font-size: calc(12px * var(--chat-tz, 1)); }
-    .wc-tool-state:not(:empty) { font-size: calc(10.5px * var(--chat-tz, 1)); }
-    .wc-tool-lbl { font-size: calc(10px * var(--chat-tz, 1)); }
-    .wc-tool pre { font-size: calc(11.5px * var(--chat-tz, 1)); max-height: calc(280px * var(--chat-tz, 1)); }
-    .wc-tool-ico svg { width: calc(14px * var(--chat-tz, 1)); height: calc(14px * var(--chat-tz, 1)); }
-    .wc-error { font-size: calc(13px * var(--chat-tz, 1)); }
-    .wc-input { font-size: calc(15px * var(--chat-tz, 1)); }
-    .wc-top ib-chat-view-controls { margin-left: auto; }
-    /* Phones: the squeezed session title collapses to a stray glyph — the zoom control takes its slot. */
-    .wc--mobile .wc-top-title { display: none; }
-    /* backdrop-filter makes the topbar the containing block for the model
-       picker's position:fixed bottom sheet, which then hangs off the topbar
-       (clipped under the nav) instead of the viewport. Phones: no topbar blur. */
-    .wc--mobile .wc-top { backdrop-filter: none; -webkit-backdrop-filter: none; }
-
-    @keyframes wc-msg-in { from { opacity: 0; transform: translateY(6px) scale(0.995); } to { opacity: 1; transform: none; } }
-
-    @keyframes wc-bounce { 0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; } 40% { transform: scale(1); opacity: 1; } }
-    @keyframes wc-blink { to { opacity: 0; } }
-    @keyframes wc-spin { to { transform: rotate(360deg); } }
-    @keyframes wc-pulse { 50% { opacity: 0.45; } }
-    @media (prefers-reduced-motion: reduce) {
-      .wc, .wc-side { transition: none; }
-      .wc-rt-spin, .wc-typing i, .wc-caret, .wc-skel div, .wc-tool--pending .wc-tool-ico svg, .wc-bubble, .wc-asst { animation: none; }
-    }
-  `;
+  static styles = [webchatStyles, embedStyles];
 }
 
 declare global {

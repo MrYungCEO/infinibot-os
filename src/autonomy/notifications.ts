@@ -5,6 +5,7 @@
 
 import { AutonomyNotification, NotificationLevel } from "./types.js";
 import { logAudit } from "./audit.js";
+import { resolveAlertChatId } from "../infra/alert-channels.js";
 
 // Notification queue for batching
 let notificationQueue: AutonomyNotification[] = [];
@@ -183,6 +184,16 @@ export function formatTelegramMessage(notification: AutonomyNotification): strin
 }
 
 /**
+ * Errors / blockers / cage alerts need the owner → owner DM. Progress noise
+ * (started, completed, info, success, warning, status) is background activity →
+ * "Agents: Activity" channel (alert-channels.json key "agents"), DM fallback.
+ */
+export function autonomyNotificationChatId(level: NotificationLevel, ownerChatId: string): string {
+  if (level === "error" || level === "cage_alert") return ownerChatId;
+  return resolveAlertChatId("agents", ownerChatId) ?? ownerChatId;
+}
+
+/**
  * Send notification via Telegram API directly
  */
 async function sendTelegramDirect(notification: AutonomyNotification): Promise<boolean> {
@@ -198,7 +209,7 @@ async function sendTelegramDirect(notification: AutonomyNotification): Promise<b
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        chat_id: telegramChatId,
+        chat_id: autonomyNotificationChatId(notification.level, telegramChatId),
         text: message,
         parse_mode: "HTML",
         disable_notification: notification.level === "info",

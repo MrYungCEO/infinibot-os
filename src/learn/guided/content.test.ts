@@ -122,20 +122,7 @@ describe("core guided tracks", () => {
 });
 
 describe("first-party plugin learn.json", () => {
-  const EXPECTED = [
-    "business-agency",
-    "infinitrade",
-    "solatrix",
-    "infinicode",
-    "robovoice",
-    "omniclinic",
-    "flypic",
-    "discipline",
-    "content-studio",
-    "products",
-    "whiteboard",
-    "canvas-library",
-  ];
+  const EXPECTED = ["business-agency", "discipline", "content-studio", "canvas-library"];
 
   it("every first-party plugin ships a track", () => {
     const ids = pluginLearnFiles().map((p) => p.id);
@@ -156,32 +143,4 @@ describe("first-party plugin learn.json", () => {
       }
     });
   }
-
-  it("trading and on-chain tracks never wait for an order / swap / signature", () => {
-    for (const p of pluginLearnFiles().filter((x) => ["infinitrade", "solatrix"].includes(x.id))) {
-      const parsed = parseLearnContribution(p.id, p.raw);
-      if (!parsed.ok) continue;
-      const practiced = parsed.learn.tracks.flatMap((t) =>
-        t.walkthroughs.flatMap((w) => w.steps.filter((s) => s.practice)),
-      );
-      expect(practiced.length, `${p.id} has explained (not performed) risky steps`).toBeGreaterThan(
-        0,
-      );
-      for (const t of parsed.learn.tracks)
-        for (const w of t.walkthroughs)
-          for (const s of w.steps)
-            if (
-              /\b(orders?|swaps?|sign|trades?|buy|sell|execute)\b/i.test(`${s.title}`) &&
-              s.action &&
-              s.action.kind !== "navigate"
-            )
-              expect(s.practice?.mode, `${t.id}/${w.id}/${s.id}`).toBe("sandbox");
-    }
-  });
-
-  it("OmniClinic track carries a medical disclaimer", () => {
-    const oc = pluginLearnFiles().find((p) => p.id === "omniclinic");
-    const parsed = oc && parseLearnContribution(oc.id, oc.raw);
-    expect(parsed && parsed.ok && parsed.learn.tracks[0]?.disclaimer).toMatch(/medical/i);
-  });
 });

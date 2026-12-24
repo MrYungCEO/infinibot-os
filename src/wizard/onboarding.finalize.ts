@@ -456,7 +456,16 @@ export async function finalizeOnboardingWizard(options: FinalizeOnboardingOption
     "Web search (optional)",
   );
 
-  await prompter.note("What now: https://infinibotos.com/docs (guides and examples).", "What now");
+  await prompter.note(
+    [
+      "InfiniBot is your AI team. Learn it, then it does the work.",
+      "Open the dashboard to finish the five short steps: your AI brain, your goal",
+      "(we start the matching course and show the matching plugin), a first win in",
+      "under 5 minutes, and your plan (Free, Starter $7, Pro $49 or Agency $199).",
+      "Guides: https://infinibotos.com/docs",
+    ].join("\n"),
+    "What now",
+  );
 
   // Ensure claude_coder skill+memory runtime paths exist and print banner.
   try {

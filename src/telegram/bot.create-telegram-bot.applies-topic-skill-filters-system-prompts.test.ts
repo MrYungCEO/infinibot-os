@@ -323,9 +323,9 @@ describe("createTelegramBot", () => {
     });
 
     createTelegramBot({ token: "tok" });
-    const verboseHandler = commandSpy.mock.calls.find((call) => call[0] === "verbose")?.[1] as
-      | ((ctx: Record<string, unknown>) => Promise<void>)
-      | undefined;
+    const verboseHandler = commandSpy.mock.calls.find((call) =>
+      [call[0]].flat().includes("verbose"),
+    )?.[1] as ((ctx: Record<string, unknown>) => Promise<void>) | undefined;
     if (!verboseHandler) throw new Error("verbose command handler missing");
 
     await verboseHandler({

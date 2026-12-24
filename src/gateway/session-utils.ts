@@ -29,6 +29,8 @@ import {
 import { normalizeSessionDeliveryFields } from "../utils/delivery-context.js";
 import { sanitizeIdentityEmoji } from "../shared/identity-emoji.js";
 import { findRemoteSessionBySessionKey } from "../federation/remote-session-registry.js";
+import { cleanTitleSource, heuristicTitle, isRawIdTitle } from "../shared/session-title.js";
+import { scheduleSessionAutoTitle } from "./session-autotitle.js";
 import {
   readFirstUserMessageFromTranscript,
   readLastMessagePreviewFromTranscript,
@@ -117,16 +119,6 @@ function resolveIdentityAvatarUrl(
   }
 }
 
-function formatSessionIdPrefix(sessionId: string, updatedAt?: number | null): string {
-  const prefix = sessionId.slice(0, 8);
-  if (updatedAt && updatedAt > 0) {
-    const d = new Date(updatedAt);
-    const date = d.toISOString().slice(0, 10);
-    return `${prefix} (${date})`;
-  }
-  return prefix;
-}
-
 function truncateTitle(text: string, maxLen: number): string {
   if (text.length <= maxLen) return text;
   const cut = text.slice(0, maxLen - 1);
@@ -149,13 +141,17 @@ export function deriveSessionTitle(
     return entry.subject.trim();
   }
 
-  if (firstUserMessage?.trim()) {
-    const normalized = firstUserMessage.replace(/\s+/g, " ").trim();
-    return truncateTitle(normalized, DERIVED_TITLE_MAX_LEN);
+  if (entry.autoTitle?.trim() && entry.autoTitleSessionId === entry.sessionId) {
+    return entry.autoTitle.trim();
   }
 
-  if (entry.sessionId) {
-    return formatSessionIdPrefix(entry.sessionId, entry.updatedAt);
+  if (firstUserMessage?.trim()) {
+    // A short readable summary of the first message (never a raw id or date).
+    const title = heuristicTitle(firstUserMessage);
+    if (title) return title;
+    const normalized = cleanTitleSource(firstUserMessage);
+    if (normalized && !isRawIdTitle(normalized))
+      return truncateTitle(normalized, DERIVED_TITLE_MAX_LEN);
   }
 
   return undefined;
@@ -694,19 +690,49 @@ export function listSessionsFromStore(params: {
   };
   const byUpdatedDesc = (a: number | null | undefined, b: number | null | undefined) =>
     (b ?? 0) - (a ?? 0);
+  // Opt-in (sessions.list { pinnedFirst: true }): pinned rows first, so a
+  // paged client gets every pinned chat on page one. Without the flag the
+  // order is unchanged (newest first).
+  const pinnedFirst = opts.pinnedFirst === true;
+  const byPinnedThenUpdated = (
+    a: { pinned?: boolean; updatedAt?: number | null } | undefined,
+    b: { pinned?: boolean; updatedAt?: number | null } | undefined,
+  ) => {
+    if (pinnedFirst && (a?.pinned === true) !== (b?.pinned === true)) {
+      return a?.pinned === true ? -1 : 1;
+    }
+    return byUpdatedDesc(a?.updatedAt, b?.updatedAt);
+  };
 
   // First-user-message titles are read lazily and cached so a title search and
   // the page's derivedTitle share one transcript read per session.
   const derivedTitleCache = new Map<string, string | undefined>();
-  const derivedTitleFor = (entry: SessionEntry | undefined): string | undefined => {
+  const derivedTitleFor = (entry: SessionEntry | undefined, key?: string): string | undefined => {
     if (!entry?.sessionId) return undefined;
     if (derivedTitleCache.has(entry.sessionId)) return derivedTitleCache.get(entry.sessionId);
-    const firstUserMsg = readFirstUserMessageFromTranscript(
-      entry.sessionId,
-      storePath,
-      entry.sessionFile,
-    );
+    const stored = entry.autoTitle?.trim() && entry.autoTitleSessionId === entry.sessionId;
+    const firstUserMsg =
+      stored || entry.displayName?.trim() || entry.subject?.trim()
+        ? null
+        : readFirstUserMessageFromTranscript(
+            entry.sessionId,
+            storePath,
+            entry.sessionFile,
+            // Combined stores have no single directory: resolve by the key's agent.
+            key ? parseAgentSessionKey(key)?.agentId : undefined,
+          );
     const title = deriveSessionTitle(entry, firstUserMsg);
+    // Lazy backfill: persist an auto-title for listed sessions that have none
+    // (fast-model summary for fresh sessions, the heuristic otherwise).
+    if (key && firstUserMsg && !entry.label?.trim()) {
+      scheduleSessionAutoTitle({
+        key,
+        sessionId: entry.sessionId,
+        updatedAt: entry.updatedAt,
+        firstUserMessage: firstUserMsg,
+        heuristic: title,
+      });
+    }
     derivedTitleCache.set(entry.sessionId, title);
     return title;
   };
@@ -725,14 +751,15 @@ export function listSessionsFromStore(params: {
   let total: number;
   if (search) {
     // Search matches derived fields (display name, title), so build every row.
-    sessions = matching.map(buildRow).sort((a, b) => byUpdatedDesc(a.updatedAt, b.updatedAt));
+    sessions = matching.map(buildRow).sort((a, b) => byPinnedThenUpdated(a, b));
     sessions = sessions.filter((s) => {
       const fields = [s.displayName, s.label, s.subject, s.sessionId, s.key];
       if (fields.some((f) => typeof f === "string" && f.toLowerCase().includes(search)))
         return true;
       // With titles requested, search what the user actually sees as the title.
       return (
-        includeDerivedTitles && (derivedTitleFor(s.entry)?.toLowerCase().includes(search) ?? false)
+        includeDerivedTitles &&
+        (derivedTitleFor(s.entry, s.key)?.toLowerCase().includes(search) ?? false)
       );
     });
     if (cutoff !== undefined) sessions = sessions.filter((s) => (s.updatedAt ?? 0) >= cutoff);
@@ -742,7 +769,7 @@ export function listSessionsFromStore(params: {
   } else {
     // Sort/filter/page on the raw entries and only build rows for the page:
     // the store holds thousands of sessions and the UI polls for ~30-50.
-    let page = matching.sort((a, b) => byUpdatedDesc(a[1]?.updatedAt, b[1]?.updatedAt));
+    let page = matching.sort((a, b) => byPinnedThenUpdated(a[1], b[1]));
     if (cutoff !== undefined) page = page.filter(([, e]) => (e?.updatedAt ?? 0) >= cutoff);
     total = page.length;
     if (offset > 0) page = page.slice(offset);
@@ -756,7 +783,7 @@ export function listSessionsFromStore(params: {
     let derivedTitle: string | undefined;
     let lastMessagePreview: string | undefined;
     if (entry?.sessionId) {
-      if (includeDerivedTitles) derivedTitle = derivedTitleFor(entry);
+      if (includeDerivedTitles) derivedTitle = derivedTitleFor(entry, rest.key);
       if (includeLastMessage) {
         const lastMsg = readLastMessagePreviewFromTranscript(
           entry.sessionId,

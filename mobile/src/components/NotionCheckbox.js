@@ -1,7 +1,8 @@
 import React, { useEffect, useRef } from 'react';
-import { TouchableOpacity, Animated, StyleSheet, View } from 'react-native';
+import { TouchableOpacity, Animated, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
 
 /**
  * Stylish Notion-style animated checkbox
@@ -91,7 +92,7 @@ export function NotionCheckbox({ checked, onChange, size = 22, disabled = false 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   box: {
     borderWidth: 2,
     alignItems: 'center',
@@ -107,4 +108,4 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.success + '11',
     zIndex: -1,
   },
-});
+}));

@@ -80,14 +80,14 @@ describe('auth failure copy + build credential offer', () => {
   const failure = { kind: 'auth', authMode: 'password', reason: 'password_mismatch', message: 'unauthorized' };
 
   test('headline names the host and the credential type', () => {
-    expect(describeAuthFailure(failure, profile)).toBe('Wrong gateway password for my-host.tailnet.ts.net');
+    expect(describeAuthFailure(failure, profile)).toBe('Wrong password for my-host.tailnet.ts.net');
     expect(describeAuthFailure({ ...failure, authMode: 'token', reason: 'token_missing' }, profile))
-      .toBe('my-host.tailnet.ts.net needs a gateway token');
+      .toBe('my-host.tailnet.ts.net needs a token');
     expect(describeAuthFailure({ kind: 'pairing' }, profile)).toMatch(/needs approval/);
   });
 
   test('offered only when the build URL host matches and the secret differs', () => {
-    const offer = buildCredentialOffer({ profile, failure, bakedUrl: 'ws://BIGCEO-MS-7E06.tailnet.ts.net:18789', bakedSecret: 'right' });
+    const offer = buildCredentialOffer({ profile, failure, bakedUrl: 'ws://MY-HOST.tailnet.ts.net:18789', bakedSecret: 'right' });
     expect(offer).toMatchObject({ id: profile.id, secret: 'right', authMode: 'password', gatewayUrl: profile.gatewayUrl });
     expect(buildCredentialOffer({ profile, failure, bakedUrl: 'ws://other-host:18789', bakedSecret: 'right' })).toBeNull();
     expect(buildCredentialOffer({ profile, failure, bakedUrl: profile.gatewayUrl, bakedSecret: 'old' })).toBeNull();

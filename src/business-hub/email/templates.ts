@@ -10,7 +10,15 @@ import { getContact } from "../contacts.js";
 import type { HubDb } from "../db.js";
 import { hubId, str } from "../util.js";
 import { getEmailSettings } from "./config.js";
-import { coerceString } from "../../shared/text/coerce.js";
+import {
+  applyLayout,
+  normalizeLayout,
+  renderString,
+  VAR_RE,
+  type EmailLayoutId,
+} from "./layout.js";
+
+export { escapeHtml, renderString } from "./layout.js";
 
 export type EmailTemplate = {
   id: string;
@@ -18,6 +26,10 @@ export type EmailTemplate = {
   subject: string;
   html: string;
   text: string;
+  /** Derived: `html` when the template has an HTML body, else plain `text`. */
+  format: "html" | "text";
+  /** Branded layout applied at render time (`none` = sent as written). */
+  layout: EmailLayoutId;
   createdAt: number;
   updatedAt: number;
 };
@@ -46,6 +58,8 @@ function rowToTemplate(r: Row): EmailTemplate {
     subject: r.subject as string,
     html: (r.html as string) ?? "",
     text: (r.text as string) ?? "",
+    format: ((r.html as string) ?? "").trim() ? "html" : "text",
+    layout: normalizeLayout(r.layout),
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number,
   };
@@ -66,7 +80,14 @@ export function getTemplate(db: HubDb, id: string): EmailTemplate | null {
 
 export function saveTemplate(
   db: HubDb,
-  input: { id?: string; name?: string; subject?: string; html?: string; text?: string },
+  input: {
+    id?: string;
+    name?: string;
+    subject?: string;
+    html?: string;
+    text?: string;
+    layout?: string;
+  },
 ): { template: EmailTemplate; lint: TemplateLint } {
   const now = Date.now();
   const cur = input.id ? getTemplate(db, input.id) : null;
@@ -75,19 +96,23 @@ export function saveTemplate(
   const subject = (input.subject ?? cur?.subject ?? "").trim().slice(0, 500);
   const html = (input.html ?? cur?.html ?? "").slice(0, 500_000);
   const text = (input.text ?? cur?.text ?? "").slice(0, 200_000);
+  if (input.layout !== undefined && input.layout !== "none" && input.layout !== "kv-premium")
+    throw new Error(`unknown layout: ${input.layout} (use "none" or "kv-premium")`);
+  const layout =
+    input.layout !== undefined ? normalizeLayout(input.layout) : (cur?.layout ?? "none");
   if (!name) throw new Error("name required");
   if (!subject) throw new Error("subject required");
   if (!html.trim() && !text.trim()) throw new Error("html or text body required");
   let id = cur?.id;
   if (cur) {
     db.prepare(
-      "UPDATE email_templates SET name=?, subject=?, html=?, text=?, updated_at=? WHERE id=?",
-    ).run(name, subject, html, text, now, cur.id);
+      "UPDATE email_templates SET name=?, subject=?, html=?, text=?, layout=?, updated_at=? WHERE id=?",
+    ).run(name, subject, html, text, layout, now, cur.id);
   } else {
     id = hubId("tpl");
     db.prepare(
-      "INSERT INTO email_templates(id,name,subject,html,text,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
-    ).run(id, name, subject, html, text, now, now);
+      "INSERT INTO email_templates(id,name,subject,html,text,layout,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+    ).run(id, name, subject, html, text, layout, now, now);
   }
   const template = getTemplate(db, id!)!;
   return { template, lint: lintTemplate(db, template) };
@@ -105,51 +130,6 @@ export function deleteTemplate(db: HubDb, id: string): void {
 }
 
 // ── Rendering ────────────────────────────────────────────────────────────────
-
-export function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-const VAR_RE = /\{\{\s*([a-zA-Z_][a-zA-Z0-9_.]*)\s*(?:\|\s*([^}]*?)\s*)?\}\}/g;
-
-/**
- * Render `{{name}}` / `{{name|default}}`. `custom.<key>` reads the custom
- * map. Values are HTML-escaped when `html` is true (defaults are escaped too).
- */
-export function renderString(
-  tpl: string,
-  vars: Record<string, unknown>,
-  custom: Record<string, unknown>,
-  opts: { html: boolean },
-): { out: string; unknown: string[] } {
-  const unknown = new Set<string>();
-  const out = tpl.replace(VAR_RE, (_m, rawName: string, def: string | undefined) => {
-    const name = rawName.toLowerCase();
-    let value: unknown;
-    if (name.startsWith("custom.")) {
-      const key = rawName.slice("custom.".length);
-      value = custom[key] ?? custom[key.toLowerCase()];
-    } else if (name in vars) {
-      value = vars[name];
-    } else {
-      unknown.add(rawName);
-    }
-    let s =
-      value === null || value === undefined || value === ""
-        ? (def ?? "")
-        : typeof value === "object"
-          ? JSON.stringify(value)
-          : coerceString(value);
-    if (opts.html) s = escapeHtml(s);
-    return s;
-  });
-  return { out, unknown: [...unknown] };
-}
 
 export type SenderVars = { senderName?: string | null; senderEmail?: string | null };
 
@@ -197,7 +177,7 @@ function hasUnsubscribeLink(html: string, text: string): boolean {
 
 export function lintTemplate(
   db: HubDb,
-  t: { subject: string; html: string; text: string },
+  t: { subject: string; html: string; text: string; layout?: EmailLayoutId },
 ): TemplateLint {
   const warnings: string[] = [];
   const known = new Set<string>(TEMPLATE_VARS);
@@ -208,7 +188,7 @@ export function lintTemplate(
         warnings.push(`unknown variable {{${m[1]}}} renders empty`);
     }
   }
-  const hasUnsubscribe = hasUnsubscribeLink(t.html, t.text);
+  const hasUnsubscribe = (t.layout ?? "none") !== "none" || hasUnsubscribeLink(t.html, t.text);
   if (!hasUnsubscribe)
     warnings.push(
       "no {{unsubscribe_url}} link — a compliant footer with an unsubscribe link is appended automatically",
@@ -273,10 +253,14 @@ export type RenderedEmail = {
   footerAppended: boolean;
 };
 
-/** Render a template for one contact: footer (when needed) → variables → text part. */
+/**
+ * Render a template for one contact: branded layout (when set) → footer (when
+ * needed) → variables → text part. A layout always carries its own footer
+ * with the unsubscribe link + postal address, so no second footer is added.
+ */
 export function renderEmail(
   db: HubDb,
-  t: { subject: string; html: string; text: string },
+  t: { subject: string; html: string; text: string; layout?: EmailLayoutId | string | null },
   contact: Contact | null,
   ctx: SenderVars & {
     unsubscribeUrl: string | null;
@@ -284,7 +268,9 @@ export function renderEmail(
     footer?: boolean;
   },
 ): RenderedEmail {
-  const footer = ctx.footer === false ? { ...t, appended: false } : withFooter(t);
+  const laid = applyLayout(normalizeLayout(t.layout), t);
+  const src = laid ? { html: laid.html, text: laid.text || htmlToText(laid.html) } : t;
+  const footer = laid || ctx.footer === false ? { ...src, appended: false } : withFooter(src);
   const { vars, custom } = contactVars(db, contact, ctx);
   const subject = renderString(t.subject, vars, custom, { html: false });
   const html = renderString(footer.html, vars, custom, { html: true });
@@ -307,6 +293,7 @@ export function previewTemplate(
     subject?: string;
     html?: string;
     text?: string;
+    layout?: string;
     contactId?: string;
   },
 ): RenderedEmail & { lint: TemplateLint } {
@@ -316,6 +303,7 @@ export function previewTemplate(
     subject: input.subject ?? tpl?.subject ?? "",
     html: input.html ?? tpl?.html ?? "",
     text: input.text ?? tpl?.text ?? "",
+    layout: input.layout !== undefined ? normalizeLayout(input.layout) : (tpl?.layout ?? "none"),
   };
   const contact: Contact | null = input.contactId
     ? getContact(db, input.contactId)
@@ -326,7 +314,7 @@ export function previewTemplate(
       };
   const r = renderEmail(db, t, contact, {
     unsubscribeUrl: "#unsubscribe-preview",
-    senderName: "Your Name",
+    senderName: "InfiniBot",
     senderEmail: "you@example.com",
   });
   return { ...r, lint: lintTemplate(db, t) };

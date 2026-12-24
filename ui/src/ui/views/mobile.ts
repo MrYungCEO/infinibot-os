@@ -23,11 +23,14 @@ import {
 import {
   type MobileState,
   type ExpoMode,
+  type ExpoState,
   type MobileTab,
   createInitialMobileState,
   loadMobileConfig,
   saveMobileConfig,
   refreshExpoStatus,
+  restartExpo,
+  sendExpoQrToTelegram,
   startExpo,
   stopExpo,
   loadEasWhoami,
@@ -480,44 +483,52 @@ function renderExpoTab<T extends MobileHost>(state: T, client: GatewayBrowserCli
           </div>
         </div>
 
+        ${renderExpoStatusLine(expo, starting)}
         ${!ready
           ? html`
               <div class="mob-actions" data-learn-id="mobile-start-metro">
                 <button
                   class="sg-btn sg-btn--primary mob-btn"
+                  data-testid="expo-start"
                   ?disabled=${starting}
                   @click=${() => void startExpo(state as never, client)}
                 >
-                  ${starting ? "Starting Metro…" : "Start Expo dev server"}
+                  ${starting ? "Starting Metro…" : expo?.status === "error" ? "Try again" : "Start Expo dev server"}
                 </button>
-                ${expo?.status === "error"
-                  ? html`<span class="sg-chip sg-chip--bad mob-tag">${expo.error ?? "error"}</span>`
-                  : expo?.status === "starting"
-                    ? html`<span class="sg-chip mob-tag">starting…</span>`
-                    : nothing}
+                ${starting || expo?.status === "error"
+                  ? html`<button class="sg-btn sg-btn--danger mob-btn" data-testid="expo-stop" @click=${() => void stopExpo(state as never, client)} ?disabled=${ms.stopping}>
+                      ${ms.stopping ? "Stopping…" : "Stop"}
+                    </button>`
+                  : nothing}
               </div>
+              ${expo?.status === "error" ? renderExpoError(expo) : nothing}
             `
           : html`
-              <div class="mob-qr-grid">
-                ${renderQr(expo!.url!)}
+              <div class="mob-qr-grid" data-testid="expo-ready">
+                ${renderQr(expo!.url!, expo!.qrSvg)}
                 <div class="mob-qr-side">
-                  <p class="mob-help"><b>URL:</b> <span class="mob-cmd"><code>${expo!.url}</code>${copyBtn(expo!.url!, "Copy Metro URL")}</span></p>
-                  ${expo!.devUrl ? html`<p class="mob-help"><b>Dev tools:</b> <a href="${expo!.devUrl}" target="_blank" rel="noreferrer">${expo!.devUrl}</a></p>` : nothing}
-                  <p class="mob-help"><b>Mode:</b> ${expo!.mode}</p>
+                  <p class="mob-help"><b>URL:</b> <span class="mob-cmd"><code data-testid="expo-url">${expo!.url}</code>${copyBtn(expo!.url!, "Copy Metro URL")}</span></p>
+                  <p class="mob-help"><b>Mode:</b> ${expo!.mode}${expo!.port ? html` &middot; port ${expo!.port}` : nothing}</p>
+                  ${expo!.reused
+                    ? html`<p class="mob-help" data-testid="expo-reused"><span class="sg-chip sg-chip--ok mob-tag">Reused</span> This dev server was already running, so Start reused it instead of launching a second Metro.</p>`
+                    : nothing}
                   <p class="mob-help"><b>Project dir:</b> <code>${expo!.projectDir}</code></p>
                   <div class="mob-actions">
-                    <button class="sg-btn sg-btn--danger mob-btn" @click=${() => void stopExpo(state as never, client)} ?disabled=${ms.stopping}>
-                      ${ms.stopping ? "Stopping…" : "Stop"}
+                    <button class="sg-btn sg-btn--primary mob-btn" data-testid="expo-send-qr" @click=${() => void sendExpoQrToTelegram(state as never, client)} ?disabled=${ms.sendingQr}>
+                      ${ms.sendingQr ? "Sending…" : "Send QR to Telegram"}
                     </button>
-                    <button class="sg-btn mob-btn" @click=${() => void refreshExpoStatus(state as never, client)}>
-                      Refresh
+                    <button class="sg-btn mob-btn" data-testid="expo-restart" @click=${() => void restartExpo(state as never, client)} ?disabled=${ms.starting || ms.stopping}>
+                      Restart
+                    </button>
+                    <button class="sg-btn sg-btn--danger mob-btn" data-testid="expo-stop" @click=${() => void stopExpo(state as never, client)} ?disabled=${ms.stopping}>
+                      ${ms.stopping ? "Stopping…" : "Stop"}
                     </button>
                   </div>
                 </div>
               </div>
             `}
 
-        ${expo?.notice
+        ${expo?.notice && expo.status !== "error"
           ? html`<p class="mob-help" role="status" data-testid="expo-notice"><span class="sg-chip sg-chip--bad mob-tag">Expo login</span> ${expo.notice}</p>`
           : nothing}
 
@@ -866,9 +877,66 @@ function renderWebTab() {
   `;
 }
 
+// ── Expo status ─────────────────────────────────────────────
+
+const EXPO_HINT_LABEL: Record<string, string> = {
+  "tailscale-down": "Tailscale down",
+  "port-busy": "Port busy",
+  "login-needed": "Expo login needed",
+  inotify: "Too many file watchers",
+  "node-version": "Node too old",
+  deps: "Dependencies missing",
+  timeout: "Timed out",
+  exited: "Expo exited",
+};
+
+function renderExpoStatusLine(expo: ExpoState | null, starting: boolean) {
+  const status = starting && expo?.status !== "ready" ? "starting" : (expo?.status ?? "stopped");
+  const label =
+    status === "ready"
+      ? "Ready"
+      : status === "starting"
+        ? "Starting…"
+        : status === "error"
+          ? "Error"
+          : status === "exited"
+            ? "Exited"
+            : "Stopped";
+  const tone = status === "ready" ? "sg-chip--ok" : status === "error" ? "sg-chip--bad" : "";
+  const since =
+    status === "starting" && expo?.startedAt ? ` · ${Math.max(0, Math.round((Date.now() - expo.startedAt) / 1000))} s` : "";
+  return html`<p class="mob-help" data-testid="expo-status" data-status=${status}>
+    <b>Status:</b> <span class="sg-chip ${tone} mob-tag">${label}${since}</span>
+    ${status === "starting" ? html`<span class="mob-card-sub">Waiting for Metro to serve its manifest…</span>` : nothing}
+  </p>`;
+}
+
+function renderExpoError(expo: ExpoState) {
+  const [head, ...rest] = (expo.error ?? "Expo couldn't start.").split("\n");
+  const detail = rest.join("\n").trim();
+  return html`
+    <div class="mob-expo-error" role="alert" data-testid="expo-error">
+      <p class="mob-help">
+        <span class="sg-chip sg-chip--bad mob-tag">${EXPO_HINT_LABEL[expo.failureKind ?? ""] ?? "Error"}</span>
+        ${head}
+      </p>
+      ${expo.hint ? html`<p class="mob-help" data-testid="expo-hint"><b>Fix:</b> ${expo.hint}</p>` : nothing}
+      ${detail ? html`<pre class="mob-expo-error-log">${detail}</pre>` : nothing}
+    </div>
+  `;
+}
+
 // ── QR rendering ────────────────────────────────────────────
 
-function renderQr(data: string) {
+function renderQr(data: string, svg?: string | null) {
+  if (svg) {
+    return html`
+      <div class="mob-qr-wrap">
+        <img src=${`data:image/svg+xml;utf8,${encodeURIComponent(svg)}`} alt="QR — ${data}" width="320" height="320" data-testid="expo-qr" />
+        <p class="mob-help">Scan with the camera (iOS) or the dev client / Expo Go "Scan QR code" button (Android).</p>
+      </div>
+    `;
+  }
   // Use a small public QR image generator. The encoded value is a
   // local exp:// URL — non-sensitive (no token included). For the
   // tunnel mode the URL is auto-generated by Expo and rotates per
@@ -1007,6 +1075,9 @@ const MOBILE_CSS = `
 .mob-cmd code { min-width: 0; }
 .mob-cmd .mob-copy { width: 24px; height: 24px; border-radius: 7px; }
 
+/* Expo error + hint */
+.mob-expo-error { margin-top: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(255, 90, 90, 0.35); background: rgba(255, 70, 70, 0.07); }
+.mob-expo-error-log { margin: 6px 0 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font-size: 11.5px; opacity: 0.85; }
 /* Expo QR */
 .mob-qr-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 20px; align-items: start; }
 .mob-qr-wrap, .mob-apk-qr {

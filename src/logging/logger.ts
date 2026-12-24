@@ -1,4 +1,3 @@
-import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,8 +26,6 @@ export const DEFAULT_LOG_FILE = path.join(DEFAULT_LOG_DIR, "infinibot.log"); // 
 const LOG_PREFIX = "infinibot";
 const LOG_SUFFIX = ".log";
 const MAX_LOG_AGE_MS = 24 * 60 * 60 * 1000; // 24h
-
-const requireConfig = createRequire(import.meta.url);
 
 export type LoggerSettings = {
   level?: LogLevel;
@@ -61,18 +58,12 @@ function attachExternalTransport(logger: TsLogger<LogObj>, transport: LogTranspo
 }
 
 function resolveSettings(): ResolvedSettings {
-  let cfg: InfinibotConfig["logging"] | undefined =
+  // readLoggingConfig() is cached by file stamp and already handles the
+  // `$include` case; the old per-call loadConfig() fallback here re-entered
+  // getLogger() via loadConfig()'s console warnings (unbounded recursion →
+  // RangeError) and cost a full config validation per log line.
+  const cfg: InfinibotConfig["logging"] | undefined =
     (loggingState.overrideSettings as LoggerSettings | null) ?? readLoggingConfig();
-  if (!cfg) {
-    try {
-      const loaded = requireConfig("../config/config.js") as {
-        loadConfig?: () => InfinibotConfig;
-      };
-      cfg = loaded.loadConfig?.().logging;
-    } catch {
-      cfg = undefined;
-    }
-  }
   const level = normalizeLogLevel(cfg?.level, "info");
   const file = cfg?.file ?? defaultRollingPathForToday();
   return { level, file };

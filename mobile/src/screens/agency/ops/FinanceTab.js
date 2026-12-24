@@ -7,7 +7,8 @@
  * revenue ledger.
  */
 import React, { useMemo, useState } from 'react';
-import { View, Text, ScrollView, useWindowDimensions } from 'react-native';
+import { View, Text, ScrollView } from 'react-native';
+import { useSceneDimensions } from '../../../lib/layout/use-layout';
 import { Button, Chip, Field, SegmentedControl, SPACE, useUIKit } from '../../../ui-kit';
 import { withAlpha } from '../../../theme/color-utils';
 import {
@@ -136,7 +137,7 @@ function ClientGrid({ ctx, clients, currency }) {
 function ClientKanban({ ctx, clients, currency }) {
   const { ops } = ctx;
   const { colors, type } = useUIKit();
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const columns = clientKanbanColumns(ops.state);
   const byCol = clientsByPipeline(ops.state, clients);
   const options = columns.map((l) => [l, l]);

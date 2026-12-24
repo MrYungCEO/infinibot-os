@@ -115,9 +115,9 @@ describe('inbox-model: strings + dates', () => {
 
 describe('inbox-model: accounts', () => {
   test('normalizeStatus (live gmail.status shape)', () => {
-    const s = normalizeStatus({ configured: true, accounts: [{ id: 'owner', email: 'y@gmail.com', isDefault: true }, null] });
+    const s = normalizeStatus({ configured: true, accounts: [{ id: 'primary', email: 'y@gmail.com', isDefault: true }, null] });
     expect(s.configured).toBe(true);
-    expect(s.accounts).toEqual([{ id: 'owner', email: 'y@gmail.com', isDefault: true, provider: null }]);
+    expect(s.accounts).toEqual([{ id: 'primary', email: 'y@gmail.com', isDefault: true, provider: null }]);
     expect(normalizeStatus(null)).toEqual({ configured: false, accounts: [] });
   });
   test('providerTag', () => {

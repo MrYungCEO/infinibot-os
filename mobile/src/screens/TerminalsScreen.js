@@ -21,18 +21,18 @@ import {
   Platform,
   ActivityIndicator,
   Alert,
-  Modal,
+
   Pressable,
-  Dimensions,
   Keyboard,
   TouchableWithoutFeedback,
 } from 'react-native';
+import { Modal, useLayout } from '../lib/layout/use-layout';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { METHOD, EVENT } from '../constants/gateway';
+import { LiveSessionsView, ViewToggle, useLiveSessions } from '../terminals/live';
 import {
   TERMINAL_COLORS as C,
   TERMINAL_FONTS as F,
@@ -43,19 +43,20 @@ import { XtermTerminal } from '../components/XtermTerminal';
 import { useFederatedTerminals } from '../hooks/useFederatedTerminals';
 import { FederationPicker } from '../components/FederationPicker';
 import { TerminalCallButton } from '../components/TerminalCallButton';
-import { DOCK_BOTTOM_SPACE } from '../components/FloatingDock';
 import { COLORS } from '../constants/theme';
 import { useTerminalPanels } from '../terminals/useTerminalPanels';
 import { FIRST_WORKSPACE } from '../terminals/panels';
+import { themedStyles } from '../theme/themed-styles';
+import { GlassLayer } from '../ui-kit/Glass';
+import { legible } from '../ui-kit/contrast';
 
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 // First-paint fallback height for the horizontal terminal pager, used only
 // until the flex:1 wrapper reports its real measured height via onLayout.
 // The screen no longer page-scrolls (that stole vertical drags away from the
 // terminal's own xterm scrollback) — the terminal area now flexes to fill the
 // space between the header and the input pill and owns all vertical gestures.
-const TERM_PAGE_HEIGHT = Math.max(SCREEN_HEIGHT - 300, 360);
+const TERM_PAGE_HEIGHT = 360;
 
 // ── Helpers ──────────────────────────────────────────────────
 
@@ -97,56 +98,37 @@ function generateTerminalId() {
 }
 
 // ── Glass Pill ───────────────────────────────────────────────
-// Layered glass: BlurView + dark tint + top highlight + gold-accented border.
-// Matches FloatingDock / ChatScreen GlassHeader visual language.
+// A floating pane of the shared chrome glass (same as the dock).
 
-function GlassPill({ children, style, radius = 18, blurIntensity: blurProp = 75 }) {
-  const intensity = Platform.OS === 'android' ? Math.min(blurProp, 65) : blurProp;
+function GlassPill({ children, style, radius = 18 }) {
   return (
     <View style={[gpStyles.shadow, { borderRadius: radius }, style]}>
       <View style={[gpStyles.clip, { borderRadius: radius }]}>
-        <BlurView intensity={intensity} tint="dark" style={StyleSheet.absoluteFill} />
-        <View style={[StyleSheet.absoluteFill, gpStyles.tint]} />
-        <LinearGradient
-          colors={['rgba(255,255,255,0.08)', 'rgba(255,255,255,0.00)']}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 0, y: 0.55 }}
-          style={StyleSheet.absoluteFill}
-          pointerEvents="none"
-        />
-        <View
-          style={[StyleSheet.absoluteFill, gpStyles.border, { borderRadius: radius }]}
-          pointerEvents="none"
-        />
+        <GlassLayer tier="chrome" radius={radius} />
         {children}
       </View>
     </View>
   );
 }
 
-const gpStyles = StyleSheet.create({
+const gpStyles = themedStyles(() => ({
   shadow: {
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.42,
-    shadowRadius: 18,
-    elevation: 12,
+    boxShadow: '0px 10px 24px -10px rgba(0,0,0,0.42)',
   },
   clip: {
     overflow: 'hidden',
-    backgroundColor: Platform.OS === 'android' ? 'rgba(10,10,16,0.88)' : 'transparent',
   },
   tint: {
-    backgroundColor: 'rgba(10,10,18,0.50)',
+    backgroundColor: COLORS.glassPanel,
   },
   border: {
     borderWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.12)',
-    borderLeftColor: 'rgba(255,255,255,0.05)',
-    borderRightColor: 'rgba(255,255,255,0.05)',
+    borderTopColor: COLORS.border,
+    borderLeftColor: COLORS.border,
+    borderRightColor: COLORS.border,
     borderBottomColor: COLORS.primaryMuted,
   },
-});
+}));
 
 // ── Create-Terminal Modal ────────────────────────────────────
 
@@ -281,7 +263,7 @@ function CreateTerminalModal({ visible, onClose, onCreate, recentDirs, nodes, de
               <Text style={modalStyles.btnSecondaryText}>CANCEL</Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={handleSubmit} style={modalStyles.btnPrimary}>
-              <Ionicons name="add" size={14} color={C.bg0} />
+              <Ionicons name="add" size={14} color={COLORS.onPrimary} />
               <Text style={modalStyles.btnPrimaryText}>SPAWN</Text>
             </TouchableOpacity>
           </View>
@@ -363,7 +345,7 @@ function AllTerminalsSheet({ visible, onClose, terminals, activeId, activeWorksp
                             { borderColor: `${cliInfo.color}40`, backgroundColor: `${cliInfo.color}14` },
                           ]}>
                             <MaterialCommunityIcons name={cliInfo.icon} size={10} color={cliInfo.color} />
-                            <Text style={[sheetStyles.cliBadgeText, { color: cliInfo.color }]}>
+                            <Text style={[sheetStyles.cliBadgeText, { color: legible(COLORS, cliInfo.color) }]}>
                               {cliInfo.label}
                             </Text>
                           </View>
@@ -394,9 +376,9 @@ function AllTerminalsSheet({ visible, onClose, terminals, activeId, activeWorksp
 // long-running agent can be parked in workspace 3 and left to run while the
 // user works in workspace 1.
 
-function WorkspaceBar({ workspaces, active, onSelect, countIn, nextWorkspace, onAddWorkspace }) {
+function WorkspaceBar({ compact, workspaces, active, onSelect, countIn, nextWorkspace, onAddWorkspace }) {
   return (
-    <View style={wsStyles.row}>
+    <View style={[wsStyles.row, compact && { paddingTop: 0 }]}>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -409,7 +391,7 @@ function WorkspaceBar({ workspaces, active, onSelect, countIn, nextWorkspace, on
             <TouchableOpacity
               key={n}
               onPress={() => onSelect(n)}
-              style={[wsStyles.chip, isActive && wsStyles.chipActive]}
+              style={[wsStyles.chip, compact && { height: 34 }, isActive && wsStyles.chipActive]}
               activeOpacity={0.75}
               hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }}
               accessibilityRole="tab"
@@ -441,20 +423,20 @@ function WorkspaceBar({ workspaces, active, onSelect, countIn, nextWorkspace, on
   );
 }
 
-const wsStyles = StyleSheet.create({
+const wsStyles = themedStyles(() => ({
   row: { paddingHorizontal: 14, paddingTop: 6 },
   content: { alignItems: 'center', gap: 6, paddingVertical: 2 },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    minWidth: 34,
-    height: 26,
-    paddingHorizontal: 9,
-    borderRadius: 13,
+    minWidth: 48,
+    height: 44,
+    paddingHorizontal: 12,
+    borderRadius: 22,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.10)',
-    backgroundColor: 'rgba(255,255,255,0.04)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
     justifyContent: 'center',
   },
   chipActive: {
@@ -462,20 +444,20 @@ const wsStyles = StyleSheet.create({
     backgroundColor: COLORS.primaryLight,
   },
   chipNum: { ...F.mono, fontSize: 12, color: C.textMuted },
-  chipNumActive: { color: C.gold },
+  chipNumActive: { color: COLORS.primaryOnTint },
   chipCount: { ...F.mono, fontSize: 12, color: C.textDim },
-  chipCountActive: { color: C.gold },
+  chipCountActive: { color: COLORS.primaryOnTint },
   addChip: {
-    width: 30,
-    height: 26,
-    borderRadius: 13,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     borderWidth: 1,
     borderStyle: 'dashed',
     borderColor: COLORS.primaryMuted,
     alignItems: 'center',
     justifyContent: 'center',
   },
-});
+}));
 
 // ── Send-to-Workspace Sheet ──────────────────────────────────
 // Mirrors the web popover: every existing workspace plus "New workspace N+1".
@@ -550,7 +532,7 @@ function SendToWorkspaceSheet({ visible, onClose, panel, workspaces, current, ne
   );
 }
 
-const sendStyles = StyleSheet.create({
+const sendStyles = themedStyles(() => ({
   hint: { ...F.body, fontSize: 12, color: C.textMuted, paddingHorizontal: 14, paddingBottom: 8 },
   list: { maxHeight: 320, paddingHorizontal: 8 },
   row: {
@@ -565,22 +547,22 @@ const sendStyles = StyleSheet.create({
   rowNew: {
     marginTop: 4,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.06)',
+    borderTopColor: COLORS.border,
   },
   num: {
     width: 24,
     height: 24,
     borderRadius: 7,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
     alignItems: 'center',
     justifyContent: 'center',
   },
   numText: { ...F.mono, fontSize: 12, color: C.gold },
   rowLabel: { ...F.body, fontSize: 13, color: C.text, flex: 1 },
   rowMeta: { ...F.mono, fontSize: 12, color: C.textDim },
-});
+}));
 
 // ── Main Screen ──────────────────────────────────────────────
 
@@ -599,8 +581,13 @@ export function TerminalsScreen({ navigation, gateway }) {
     nodeFor,
   } = fed;
   const selectedNodeId = federation.selectedNodeId;
+  const live = useLiveSessions(gateway, federation);
 
   const insets = useSafeAreaInsets();
+  // Landscape phone: one header row, keys beside the input, and only the
+  // terminal and the input while typing. The xterm view refits itself and its
+  // onResize tells the PTY the new columns.
+  const { width: pageW, compactHeight: compact } = useLayout();
 
   // ── Panel model ────────────────────────────────────────────
   // A PTY (owned by the gateway) and a panel (a view of it, owned by us) are
@@ -851,9 +838,9 @@ export function TerminalsScreen({ navigation, gateway }) {
     const idx = visibleTerminals.findIndex((t) => t.panelId === activeId);
     if (idx < 0) return;
     isScrollingRef.current = true;
-    pagerRef.current.scrollTo({ x: idx * SCREEN_WIDTH, animated: false });
+    pagerRef.current.scrollTo({ x: idx * pageW, animated: false });
     setTimeout(() => { isScrollingRef.current = false; }, 120);
-  }, [activeId, visibleTerminals.length]);
+  }, [activeId, visibleTerminals.length, pageW]);
 
   // ── Hydrate gateway-side scrollback for newly-seen terminals ──
   useEffect(() => {
@@ -1085,7 +1072,7 @@ export function TerminalsScreen({ navigation, gateway }) {
   }, [sendReq, nodeFor, invokeOnNodeId]);
 
   const xtermTheme = useMemo(() => ({
-    background: C.bg0,
+    background: 'rgba(0,0,0,0)', // see-through: XtermTerminal holds the colour
     foreground: C.text,
     cursor: C.gold,
     cursorAccent: C.bg0,
@@ -1111,17 +1098,20 @@ export function TerminalsScreen({ navigation, gateway }) {
 
   const onPagerScrollEnd = useCallback((e) => {
     if (isScrollingRef.current) return;
-    const idx = Math.round(e.nativeEvent.contentOffset.x / SCREEN_WIDTH);
+    const idx = Math.round(e.nativeEvent.contentOffset.x / pageW);
     const term = visibleTerminals[idx];
     if (term && term.panelId !== activeId) setActiveId(term.panelId);
-  }, [visibleTerminals, activeId]);
+  }, [visibleTerminals, activeId, pageW]);
 
   // The input pill is the last child of the flex column (no page scroll), so it
   // must clear the floating dock + safe area itself when idle, and hug the
   // keyboard top (tiny gap) while typing.
-  const bottomMargin = keyboardVisible ? 6 : DOCK_BOTTOM_SPACE + insets.bottom + 8;
+
 
   // ── Render ─────────────────────────────────────────────────
+  if (live.view !== 'terminals') {
+    return <LiveSessionsView live={live} gateway={gateway} navigation={navigation} federation={federation} panels={nodePanels} onSelectPanel={setActiveId} />;
+  }
   if (status !== 'connected') {
     return (
       <View style={styles.center}>
@@ -1175,41 +1165,37 @@ export function TerminalsScreen({ navigation, gateway }) {
         and the CLI label can no longer collide with FederationPicker or the
         trailing icon buttons.
       */}
-      <GlassPill style={styles.headerPill} radius={20}>
-        <View style={styles.headerCol}>
-          <View style={styles.headerRow}>
+      {compact && keyboardVisible ? null : <>
+      <GlassPill style={[styles.headerPill, compact && styles.headerPillCompact]} radius={compact ? 14 : 20}>
+        <View style={[styles.headerCol, compact && styles.headerColCompact]}>
+          <View style={[styles.headerRow, compact && styles.flex]}>
             <TouchableOpacity
               onPress={() => navigation?.goBack?.()}
               style={styles.iconBtn}
               hitSlop={8}
               activeOpacity={0.7}
             >
-              <Ionicons name="chevron-back" size={18} color={C.textMuted} />
+              <Ionicons name="chevron-back" size={20} color={C.textMuted} />
             </TouchableOpacity>
 
             <View style={styles.headerCenter}>
-              <Ionicons name="terminal" size={12} color={C.gold} />
-              <Text style={styles.headerTitle} numberOfLines={1}>TERMINALS</Text>
+              <Text style={styles.headerTitle} numberOfLines={1}>Terminals</Text>
 
               {visibleTerminals.length > 0 && (
                 <TouchableOpacity
                   onPress={() => setShowAllSheet(true)}
-                  style={styles.countBadge}
-                  hitSlop={6}
+                  style={styles.countTap}
                   activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Show all terminals, ${visibleTerminals.length} open`}
                 >
-                  <Ionicons name="list" size={10} color={C.gold} />
-                  <Text style={styles.countBadgeText}>{visibleTerminals.length}</Text>
+                  <View style={styles.countBadge}>
+                    <Ionicons name="list" size={12} color={C.gold} />
+                    <Text style={styles.countBadgeText}>{visibleTerminals.length}</Text>
+                  </View>
                 </TouchableOpacity>
               )}
 
-              {activeTerminal && (
-                <View style={[
-                  styles.statusLed,
-                  { backgroundColor: STATUS_COLORS[activeTerminal.status] || C.textDim },
-                  activeTerminal.status === 'running' && TERMINAL_SHADOWS.status,
-                ]} />
-              )}
             </View>
 
             {/* Federation node picker — controls which gateway's terminals
@@ -1220,6 +1206,77 @@ export function TerminalsScreen({ navigation, gateway }) {
               <FederationPicker federation={federation} compact />
             </View>
 
+            <TouchableOpacity
+              onPress={() => setShowCreate(true)}
+              accessibilityRole="button"
+              accessibilityLabel="New terminal"
+              testID="terminals-new"
+              style={styles.addBtn}
+              hitSlop={8}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="add" size={18} color={COLORS.onPrimary} />
+            </TouchableOpacity>
+          </View>
+
+          {activeTerminal && (
+            <>
+              {compact ? null : <View style={styles.metaDivider} />}
+              <View style={styles.actionsRow}>
+              <View style={[styles.metaStrip, compact && styles.metaStripCompact]}>
+                <View style={[
+                  styles.statusLed,
+                  { backgroundColor: STATUS_COLORS[activeTerminal.status] || C.textDim },
+                  activeTerminal.status === 'running' && TERMINAL_SHADOWS.status,
+                ]} />
+                {cliInfo && (
+                  <View style={[
+                    styles.cliBadge,
+                    { borderColor: `${cliInfo.color}40`, backgroundColor: `${cliInfo.color}14` },
+                  ]}>
+                    <MaterialCommunityIcons name={cliInfo.icon} size={10} color={cliInfo.color} />
+                    <Text style={[styles.cliBadgeText, { color: legible(COLORS, cliInfo.color) }]} numberOfLines={1}>
+                      {cliInfo.label}
+                    </Text>
+                  </View>
+                )}
+
+                {/* A mirror shares its PTY with another panel — say so, so the
+                    close button's "detach" behaviour is never a surprise. */}
+                {activeTerminal.isMirror && (
+                  <View style={styles.mirrorBadge}>
+                    <Ionicons name="copy-outline" size={9} color={C.gold} />
+                    <Text style={styles.mirrorBadgeText}>
+                      MIRROR · {activeTerminal.refs} PANELS
+                    </Text>
+                  </View>
+                )}
+
+                {!activeTerminal.isLocal && (
+                  <View style={[styles.nodePill, isActiveNodeStale && styles.nodePillStale]}>
+                    <Ionicons
+                      name={isActiveNodeStale ? 'cloud-offline' : 'cloud'}
+                      size={9}
+                      color={isActiveNodeStale ? C.danger : C.gold}
+                    />
+                    <Text
+                      style={[
+                        styles.nodePillText,
+                        isActiveNodeStale && { color: COLORS.error },
+                      ]}
+                      numberOfLines={1}
+                      ellipsizeMode="middle"
+                    >
+                      {activeTerminal.nodeName || activeTerminal.nodeId}
+                    </Text>
+                    {isActiveNodeStale && (
+                      <View style={styles.staleTag}>
+                        <Text style={styles.staleTagText}>STALE</Text>
+                      </View>
+                    )}
+                  </View>
+                )}
+              </View>
             {activeTerminal && (
               <TerminalCallButton
                 terminalSessionId={activeTerminal.id}
@@ -1290,94 +1347,34 @@ export function TerminalsScreen({ navigation, gateway }) {
                 <Ionicons
                   name={activeTerminal.refs > 1 ? 'remove-circle-outline' : 'close-circle-outline'}
                   size={16}
-                  color={activeTerminal.refs > 1 ? C.textMuted : C.danger}
+                  color={activeTerminal.refs > 1 ? C.textMuted : COLORS.error}
                 />
               </TouchableOpacity>
             )}
 
-            <TouchableOpacity
-              onPress={() => setShowCreate(true)}
-              accessibilityRole="button"
-              accessibilityLabel="New terminal"
-              testID="terminals-new"
-              style={styles.addBtn}
-              hitSlop={8}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="add" size={18} color={C.bg0} />
-            </TouchableOpacity>
-          </View>
-
-          {activeTerminal && (cliInfo || activeTerminal.isMirror || !activeTerminal.isLocal) && (
-            <>
-              <View style={styles.metaDivider} />
-              <View style={styles.metaStrip}>
-                {cliInfo && (
-                  <View style={[
-                    styles.cliBadge,
-                    { borderColor: `${cliInfo.color}40`, backgroundColor: `${cliInfo.color}14` },
-                  ]}>
-                    <MaterialCommunityIcons name={cliInfo.icon} size={10} color={cliInfo.color} />
-                    <Text style={[styles.cliBadgeText, { color: cliInfo.color }]} numberOfLines={1}>
-                      {cliInfo.label}
-                    </Text>
-                  </View>
-                )}
-
-                {/* A mirror shares its PTY with another panel — say so, so the
-                    close button's "detach" behaviour is never a surprise. */}
-                {activeTerminal.isMirror && (
-                  <View style={styles.mirrorBadge}>
-                    <Ionicons name="copy-outline" size={9} color={C.gold} />
-                    <Text style={styles.mirrorBadgeText}>
-                      MIRROR · {activeTerminal.refs} PANELS
-                    </Text>
-                  </View>
-                )}
-
-                {!activeTerminal.isLocal && (
-                  <View style={[styles.nodePill, isActiveNodeStale && styles.nodePillStale]}>
-                    <Ionicons
-                      name={isActiveNodeStale ? 'cloud-offline' : 'cloud'}
-                      size={9}
-                      color={isActiveNodeStale ? C.danger : C.gold}
-                    />
-                    <Text
-                      style={[
-                        styles.nodePillText,
-                        isActiveNodeStale && { color: C.danger },
-                      ]}
-                      numberOfLines={1}
-                      ellipsizeMode="middle"
-                    >
-                      {activeTerminal.nodeName || activeTerminal.nodeId}
-                    </Text>
-                    {isActiveNodeStale && (
-                      <View style={styles.staleTag}>
-                        <Text style={styles.staleTagText}>STALE</Text>
-                      </View>
-                    )}
-                  </View>
-                )}
               </View>
             </>
           )}
         </View>
       </GlassPill>
 
+      <ViewToggle live={live} terminals={nodePanels.length} style={{ marginHorizontal: S.md, marginTop: 6 }} />
+
       {/* ── Numbered workspaces (per node) ───────────────────── */}
-      <WorkspaceBar
+      {compact && workspaces.length < 2 ? null : <WorkspaceBar
+        compact={compact}
         workspaces={workspaces}
         active={activeWorkspace}
         onSelect={setActiveWorkspace}
         countIn={panelCountIn}
         nextWorkspace={nextWorkspace}
         onAddWorkspace={setActiveWorkspace}
-      />
+      />}
+      </>}
 
       {/* ── Page dots (2+ terminals) ─────────────────────────── */}
       {visibleTerminals.length > 1 && (
-        <View style={styles.dotsRow}>
+        <View style={[styles.dotsRow, compact && { paddingVertical: 2 }]}>
           {visibleTerminals.map((t, idx) => (
             <TouchableOpacity
               key={t.panelId}
@@ -1394,10 +1391,10 @@ export function TerminalsScreen({ navigation, gateway }) {
       {/* ── Error banner ────────────────────────────────────── */}
       {error && (
         <View style={styles.errorRow}>
-          <Ionicons name="warning-outline" size={13} color={C.danger} />
+          <Ionicons name="warning-outline" size={13} color={COLORS.error} />
           <Text style={styles.errorText} numberOfLines={2}>{error}</Text>
           <TouchableOpacity onPress={() => setError(null)} hitSlop={8}>
-            <Ionicons name="close" size={13} color={C.danger} />
+            <Ionicons name="close" size={13} color={COLORS.error} />
           </TouchableOpacity>
         </View>
       )}
@@ -1437,7 +1434,7 @@ export function TerminalsScreen({ navigation, gateway }) {
                           size={16}
                           color={opt.color}
                         />
-                        <Text style={[styles.cliPickerLabel, { color: opt.color }]}>
+                        <Text style={[styles.cliPickerLabel, { color: legible(COLORS, opt.color) }]}>
                           {opt.label}
                         </Text>
                       </TouchableOpacity>
@@ -1455,7 +1452,7 @@ export function TerminalsScreen({ navigation, gateway }) {
                       end={{ x: 1, y: 0 }}
                       style={styles.emptyBtnGrad}
                     >
-                      <Ionicons name="add" size={18} color={C.bg0} />
+                      <Ionicons name="add" size={18} color={COLORS.onPrimary} />
                       <Text style={styles.emptyBtnText}>NEW TERMINAL</Text>
                     </LinearGradient>
                   </TouchableOpacity>
@@ -1486,13 +1483,13 @@ export function TerminalsScreen({ navigation, gateway }) {
                 onMomentumScrollEnd={onPagerScrollEnd}
                 scrollEventThrottle={16}
                 style={styles.flex}
-                contentContainerStyle={{ width: SCREEN_WIDTH * visibleTerminals.length }}
+                contentContainerStyle={{ width: pageW * visibleTerminals.length }}
                 keyboardShouldPersistTaps="handled"
                 nestedScrollEnabled
                 directionalLockEnabled
               >
               {visibleTerminals.map((t) => (
-                <View key={t.panelId} style={[styles.termPage, { height: pagerHeight || TERM_PAGE_HEIGHT }]}>
+                <View key={t.panelId} style={[styles.termPage, { width: pageW, height: pagerHeight || TERM_PAGE_HEIGHT }]}>
                   {/* One xterm per PANEL (so mirrors each get a live view),
                       hydrated from the PTY's shared scrollback buffer. */}
                   <XtermTerminal
@@ -1520,9 +1517,10 @@ export function TerminalsScreen({ navigation, gateway }) {
 
         )}
 
+        <View style={compact ? [styles.controlsCompact, { paddingBottom: (keyboardVisible ? 0 : insets.bottom) + 2 }] : null}>
         {/* ── Quick keys glass pill ────────────────────────── */}
         {visibleTerminals.length > 0 && (
-          <GlassPill style={styles.keysPill} radius={14}>
+          <GlassPill style={[styles.keysPill, compact && styles.keysPillCompact]} radius={14}>
             <View style={styles.keysRow}>
               {keyboardVisible && (
                 <TouchableOpacity
@@ -1537,7 +1535,7 @@ export function TerminalsScreen({ navigation, gateway }) {
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.keysContent}
+                contentContainerStyle={[styles.keysContent, compact && { paddingVertical: 2 }]}
                 keyboardShouldPersistTaps="handled"
                 style={styles.flex}
               >
@@ -1545,7 +1543,7 @@ export function TerminalsScreen({ navigation, gateway }) {
                   <TouchableOpacity
                     key={k.label}
                     onPress={() => sendInput(k.bytes)}
-                    style={styles.keyBtn}
+                    style={[styles.keyBtn, compact && { minHeight: 40 }]}
                     activeOpacity={0.6}
                   >
                     <Text style={styles.keyText}>{k.label}</Text>
@@ -1557,11 +1555,12 @@ export function TerminalsScreen({ navigation, gateway }) {
         )}
 
         {/* ── Input glass pill ─────────────────────────────── */}
-        <GlassPill style={[styles.inputPill, { marginBottom: bottomMargin }]} radius={18}>
-          <View style={styles.inputRow}>
+        <GlassPill style={[styles.inputPill, { marginBottom: compact ? 2 : (keyboardVisible ? 0 : insets.bottom) + 8 }, compact && styles.inputPillCompact]} radius={18}>
+          <View style={[styles.inputRow, compact && styles.inputRowCompact]}>
             <Ionicons name="chevron-forward" size={16} color={C.gold} />
             <TextInput
-              style={styles.input}
+              disableFullscreenUI
+              style={[styles.input, compact && { minHeight: 40 }]}
               value={input}
               onChangeText={setInput}
               placeholder={visibleTerminals.length > 0 ? 'Type a command…' : 'Spawn a terminal first'}
@@ -1586,11 +1585,12 @@ export function TerminalsScreen({ navigation, gateway }) {
               <Ionicons
                 name="arrow-up"
                 size={16}
-                color={visibleTerminals.length === 0 || !input ? C.textDim : C.bg0}
+                color={visibleTerminals.length === 0 || !input ? C.textDim : COLORS.onPrimary}
               />
             </TouchableOpacity>
           </View>
         </GlassPill>
+        </View>
       </KeyboardAvoidingView>
 
       <CreateTerminalModal
@@ -1635,15 +1635,14 @@ export default TerminalsScreen;
 
 // ── Styles ───────────────────────────────────────────────────
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: C.bg0 },
+const styles = themedStyles(() => ({
+  container: { flex: 1 },
   flex: { flex: 1 },
 
   center: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: C.bg0,
     padding: 40,
   },
   emptyText: { ...F.panelTitle, color: C.textMuted, marginTop: 12 },
@@ -1653,12 +1652,12 @@ const styles = StyleSheet.create({
   // below the chrome row without breaking the GlassPill shape.
   headerPill: {
     marginHorizontal: S.md,
-    marginTop: S.sm,
+    marginTop: S.xs,
     marginBottom: S.xs,
   },
   headerCol: {
-    paddingHorizontal: 8,
-    paddingVertical: 7,
+    paddingHorizontal: 6,
+    paddingVertical: 0,
   },
   headerRow: {
     flexDirection: 'row',
@@ -1666,16 +1665,16 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   iconBtn: {
-    width: 30,
-    height: 30,
+    width: 44,
+    height: 44,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   addBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
+    width: 44,
+    height: 44,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: C.gold,
@@ -1696,14 +1695,18 @@ const styles = StyleSheet.create({
   headerTitle: {
     ...F.panelTitle,
     color: C.textMuted,
-    letterSpacing: 1.5,
+    fontSize: 14,
+    letterSpacing: 0,
+    textTransform: 'none',
     flexShrink: 1,
   },
   // FederationPicker compact already caps itself at 160dp; this slot lets it
   // shrink when the row is tight without pushing the trailing icon buttons.
   fedSlot: {
     flexShrink: 1,
+    maxWidth: 96,
   },
+  countTap: { minWidth: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   countBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1726,12 +1729,14 @@ const styles = StyleSheet.create({
   // ── Header meta strip (row 2) ──
   metaDivider: {
     height: 1,
-    marginTop: 7,
-    marginBottom: 7,
+    marginTop: 4,
     marginHorizontal: 2,
     backgroundColor: C.panelBorder,
   },
+  actionsRow: { flexDirection: 'row', alignItems: 'center' },
   metaStrip: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
@@ -1747,7 +1752,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1,
   },
-  cliBadgeText: { ...F.status, fontSize: 9, fontWeight: '700' },
+  cliBadgeText: { ...F.status, fontSize: 12, fontWeight: '700' },
   // A panel that shares its PTY with another panel. Gold hairline, no fill —
   // gold is edges, not area (design-system/MASTER.md rule 3).
   mirrorBadge: {
@@ -1783,7 +1788,7 @@ const styles = StyleSheet.create({
   },
   nodePillText: {
     ...F.status,
-    fontSize: 9,
+    fontSize: 12,
     color: C.gold,
     flexShrink: 1,
   },
@@ -1802,8 +1807,8 @@ const styles = StyleSheet.create({
   },
   staleTagText: {
     ...F.status,
-    fontSize: 8,
-    color: C.danger,
+    fontSize: 12,
+    color: COLORS.error,
     letterSpacing: 0.6,
     fontWeight: '800',
   },
@@ -1848,7 +1853,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(239,68,68,0.20)',
   },
-  errorText: { ...F.small, color: C.danger, flex: 1 },
+  errorText: { ...F.small, color: COLORS.error, flex: 1 },
 
   // ── Pager ──
   // Flexes to fill the space between the header and the input pill; its
@@ -1858,8 +1863,6 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   termPage: {
-    width: SCREEN_WIDTH,
-    backgroundColor: C.bg0,
   },
 
   // ── Spawning overlay ──
@@ -1948,7 +1951,7 @@ const styles = StyleSheet.create({
   },
   emptyBtnText: {
     ...F.panelTitle,
-    color: C.bg0,
+    color: COLORS.onPrimary,
     fontWeight: '800',
     letterSpacing: 1.5,
     fontSize: 12,
@@ -1965,13 +1968,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   kbDismissBtn: {
-    width: 32,
-    height: 28,
+    width: 44,
+    height: 44,
     marginLeft: 6,
     borderRadius: 6,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.10)',
+    borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1983,20 +1986,30 @@ const styles = StyleSheet.create({
   },
   keyBtn: {
     paddingHorizontal: 10,
-    paddingVertical: 5,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    minHeight: 44,
+    justifyContent: 'center',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.10)',
+    borderColor: COLORS.border,
     borderRadius: 6,
-    minWidth: 36,
+    minWidth: 46,
     alignItems: 'center',
   },
   keyText: {
     fontFamily: 'monospace',
-    fontSize: 11,
+    fontSize: 13,
     color: C.gold,
     fontWeight: '700',
   },
+
+  // ── Landscape phone ──
+  headerPillCompact: { marginTop: 2, marginBottom: 2 },
+  headerColCompact: { flexDirection: 'row', alignItems: 'center', paddingVertical: 0 },
+  metaStripCompact: { flex: undefined, flexShrink: 1, flexWrap: 'nowrap', marginLeft: 8 },
+  controlsCompact: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: S.md, gap: 6 },
+  keysPillCompact: { flex: 1.25, marginHorizontal: 0, marginTop: 2, marginBottom: 2 },
+  inputPillCompact: { flex: 1, marginHorizontal: 0, marginTop: 2 },
+  inputRowCompact: { paddingVertical: 2 },
 
   // ── Input pill ──
   inputPill: {
@@ -2020,17 +2033,18 @@ const styles = StyleSheet.create({
     ...F.code,
     color: C.text,
     fontFamily: 'monospace',
-    backgroundColor: 'rgba(255,255,255,0.04)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.10)',
+    borderColor: COLORS.border,
     borderRadius: 8,
     paddingHorizontal: 10,
-    paddingVertical: Platform.OS === 'ios' ? 8 : 4,
+    minHeight: 44,
+    fontSize: 16,
   },
   sendBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+    width: 44,
+    height: 44,
+    borderRadius: 12,
     backgroundColor: C.gold,
     alignItems: 'center',
     justifyContent: 'center',
@@ -2041,23 +2055,26 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   sendBtnDisabled: {
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
+    borderColor: COLORS.border,
     shadowOpacity: 0,
-    elevation: 0,
   },
-});
+}));
 
 // ── Modal styles ─────────────────────────────────────────────
 
-const modalStyles = StyleSheet.create({
+const modalStyles = themedStyles(() => ({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.7)',
     justifyContent: 'flex-end',
   },
   sheet: {
+    width: '100%',
+    maxWidth: 640,
+    alignSelf: 'center',
+    maxHeight: '96%',
     backgroundColor: C.bg1,
     borderTopWidth: 1,
     borderTopColor: C.gold,
@@ -2107,7 +2124,7 @@ const modalStyles = StyleSheet.create({
     ...F.code,
     color: C.text,
     fontFamily: 'monospace',
-    backgroundColor: C.inputBg,
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
     borderColor: C.inputBorder,
     borderRadius: 6,
@@ -2149,12 +2166,12 @@ const modalStyles = StyleSheet.create({
     borderRadius: 6,
     ...TERMINAL_SHADOWS.glow,
   },
-  btnPrimaryText: { ...F.status, color: C.bg0, fontWeight: '800' },
-});
+  btnPrimaryText: { ...F.status, color: COLORS.onPrimary, fontWeight: '800' },
+}));
 
 // ── All-Terminals Sheet styles ───────────────────────────────
 
-const sheetStyles = StyleSheet.create({
+const sheetStyles = themedStyles(() => ({
   hint: {
     ...F.small,
     color: C.textDim,
@@ -2217,7 +2234,7 @@ const sheetStyles = StyleSheet.create({
   },
   cliBadgeText: {
     ...F.status,
-    fontSize: 9,
+    fontSize: 12,
     fontWeight: '700',
   },
   empty: {
@@ -2229,10 +2246,10 @@ const sheetStyles = StyleSheet.create({
     ...F.panelTitle,
     color: C.textMuted,
     letterSpacing: 1.5,
-    fontSize: 11,
+    fontSize: 12,
   },
   emptyHint: {
     ...F.small,
     color: C.textDim,
   },
-});
+}));

@@ -103,6 +103,13 @@ Other vendored components (license kept next to the files)
                                              Seongwoo Jun (apple-device-
                                              identifiers); see NOTICE.md
 - scripts/vendor/globe.gl.min.js             globe.gl by Vasco Asturiano (MIT)
+- ui/public/hand-control/hand_landmarker.task
+                                             MediaPipe Hand Landmarker model by Google
+                                             (Apache-2.0); the matching runtime is the
+                                             @mediapipe/tasks-vision npm package
+- ui/public/backgrounds/, mobile/assets/backgrounds/
+                                             photos from Unsplash (Unsplash License);
+                                             see ui/public/backgrounds/CREDITS.md
 - ui/public/vad/                             onnxruntime-web (MIT, Microsoft)
                                              and Silero VAD (MIT, Silero Team)
 
@@ -113,3 +120,10 @@ Dependencies
 Packages installed through npm/pnpm, pip, Gradle, CocoaPods, Swift Package
 Manager and similar tools keep their own licenses. They are listed in
 THIRD_PARTY_LICENSES.md.
+
+Interface icons in ui/src/ui/icons.ts and src/projects/thumbnail.ts include icons
+from Lucide (ISC License), Copyright (c) Lucide Contributors, https://lucide.dev.
+
+ui/src/ui/views/office3d/native/font-atlas.ts is a glyph atlas baked from the
+Inter typeface, licensed under the SIL Open Font License 1.1; see
+ui/src/ui/views/office3d/native/INTER-LICENSE.txt.

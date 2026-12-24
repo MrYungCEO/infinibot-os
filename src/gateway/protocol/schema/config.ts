@@ -48,6 +48,7 @@ export const UpdateRunParamsSchema = Type.Object(
     note: Type.Optional(Type.String()),
     restartDelayMs: Type.Optional(Type.Integer({ minimum: 0 })),
     timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
+    manualBackupToken: Type.Optional(Type.String()),
   },
   { additionalProperties: false },
 );

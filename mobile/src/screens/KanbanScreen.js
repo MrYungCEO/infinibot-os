@@ -1,22 +1,23 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  FlatList, RefreshControl, Modal, TextInput, ActivityIndicator,
-  Animated, Dimensions, Vibration, Alert, Platform,
-  useWindowDimensions, Switch, Linking,
+  FlatList, RefreshControl, TextInput, ActivityIndicator,
+  Animated, Vibration, Alert, Platform,
+  Linking,
 } from 'react-native';
-import { BlurView } from 'expo-blur';
+import { Switch } from '../ui-kit/Switch';
+import { Modal, useDockSpace, useLayout, useSceneDimensions } from '../lib/layout/use-layout';
 import { LinearGradient } from 'expo-linear-gradient';
-import { Ionicons, MaterialCommunityIcons, Feather } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { GlassCard } from '../components/GlassCard';
 import { GlassSurface } from '../components/GlassSurface';
 import { GlowButton } from '../components/GlowButton';
 import { NotionCheckbox } from '../components/NotionCheckbox';
 import { SwipeableTaskCard } from '../components/SwipeableTaskCard';
-import { ViewToggle } from '../components/ViewToggle';
-import { DOCK_BOTTOM_SPACE } from '../components/FloatingDock';
-import { FONTS, SPACING, DEPTH, GLASS_TINT } from '../constants/theme';
+import { boardColumnWidth, columnsFor } from '../lib/layout/layout';
+import { ProjectLead, StatFilter, TaskControls } from './tasks/TaskControls';
+import { FONTS, SPACING, DEPTH } from '../constants/theme';
 import { useTheme } from '../theme/ThemeProvider';
 import { useKanban } from '../hooks/useKanban';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -33,18 +34,28 @@ import { useClientCatalog } from '../lib/useClientCatalog';
 import { findClient } from '../lib/client-picker-model';
 import { splitWhen } from '../lib/date-pick';
 import { useSecureMode } from '../secure/useSecureMode';
-import { SecureModeBar, secureFrameStyle } from '../secure/SecureControls';
+import { SecureModeBar, SecureToggle, secureFrameStyle } from '../secure/SecureControls';
 import { SecureBoard } from '../secure/SecureBoard';
+import { ModalGlass, GlassLayer } from '../ui-kit/Glass';
+import { pillPlate } from '../ui-kit/contrast';
 
 const PAGE_MODE_KEY = '@infinibot/kanban_page_mode';
 const VIEW_MODE_KEY = (pm) => `@infinibot/kanban_view_mode.${pm || 'tasks'}`;
 const VALID_VIEW_MODES = ['board', 'gallery', 'list'];
 const HIDE_SUB_PROJECTS_KEY = '@infinibot/hide_sub_projects';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const COLUMN_WIDTH = SCREEN_WIDTH * 0.78;
-// Two-column gallery: (screen - outer margin*2 - inter-card gap) / 2
-const GALLERY_CARD_WIDTH = (SCREEN_WIDTH - SPACING.md * 2 - SPACING.sm) / 2;
+/** Board and gallery sizes for the current window (two gallery columns in portrait). */
+function useBoardSizes() {
+  const { width, landscape, compactHeight } = useLayout();
+  const galleryCols = landscape ? columnsFor(width - SPACING.md * 2, 180, { gap: SPACING.sm, least: 2, max: 5 }) : 2;
+  return {
+    compactHeight,
+    columnWidth: boardColumnWidth(width, landscape),
+    groupWidth: boardColumnWidth(width, landscape, 0.72),
+    galleryCols,
+    galleryCardWidth: (width - SPACING.md * 2 - SPACING.sm * (galleryCols - 1)) / galleryCols,
+  };
+}
 
 function fmtRelativeShort(ts) {
   if (!ts) return '';
@@ -132,71 +143,6 @@ function TopHighlight({ radius = 16, opacity = 0.08 }) {
   );
 }
 
-function GlassChip({ active, onPress, children, accent, depth = 1, style }) {
-  const ringColor = accent || 'rgba(255,255,255,0.18)';
-  const depthCfg  = DEPTH[depth];
-  const blurI     = Platform.OS === 'android' ? 35 : 45;
-  return (
-    <TouchableOpacity
-      onPress={onPress}
-      activeOpacity={0.75}
-      style={[chipStyles.touch, depthCfg.shadow, style]}
-    >
-      <View style={chipStyles.clip}>
-        <BlurView intensity={blurI} tint="dark" style={StyleSheet.absoluteFill} />
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: GLASS_TINT.dark }]} />
-        <LinearGradient
-          colors={['rgba(255,255,255,0.10)', 'rgba(255,255,255,0)']}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 0, y: 1 }}
-          style={StyleSheet.absoluteFill}
-        />
-        <View
-          style={[
-            StyleSheet.absoluteFill,
-            {
-              borderRadius: 999,
-              borderWidth: active ? 1.4 : StyleSheet.hairlineWidth,
-              borderTopColor:    active ? ringColor : 'rgba(255,255,255,0.16)',
-              borderLeftColor:   active ? withAlpha(ringColor, 0.7) : 'rgba(255,255,255,0.06)',
-              borderRightColor:  active ? withAlpha(ringColor, 0.7) : 'rgba(255,255,255,0.06)',
-              borderBottomColor: active ? withAlpha(ringColor, 0.5) : 'rgba(255,255,255,0.04)',
-            },
-          ]}
-        />
-        {active && (
-          <View
-            pointerEvents="none"
-            style={[
-              StyleSheet.absoluteFill,
-              { backgroundColor: withAlpha(ringColor, 0.18), borderRadius: 999 },
-            ]}
-          />
-        )}
-        <View style={chipStyles.row}>{children}</View>
-      </View>
-    </TouchableOpacity>
-  );
-}
-
-const chipStyles = StyleSheet.create({
-  touch: {
-    borderRadius: 999,
-    marginRight: 8,
-  },
-  clip: {
-    borderRadius: 999,
-    overflow: 'hidden',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-});
-
 // ─── pulsing dot for empty states ───────────────────────────────────────────
 function PulseIcon({ icon, color, size = 36 }) {
   const pulse = useRef(new Animated.Value(0)).current;
@@ -278,7 +224,7 @@ function TaskCard({ task, onPress, onToggleDone, onLongPress, index, showProject
               {task.title}
             </Text>
           </View>
-          <View style={[styles.priorityPill, { borderColor: withAlpha(priorityColor, 0.4), backgroundColor: withAlpha(priorityColor, 0.14) }]}>
+          <View style={[styles.priorityPill, { borderColor: withAlpha(priorityColor, 0.4), backgroundColor: pillPlate(colors) }]}>
             <Ionicons
               name={PRIORITY_ICONS[task.priority] || 'remove-circle-outline'}
               size={11}
@@ -386,29 +332,7 @@ function TaskEditModal({ task, visible, onClose, onStatusChange, onPriorityChang
         <TouchableOpacity activeOpacity={1} style={styles.sheetContent} onPress={() => { /* swallow */ }}>
           <View style={[styles.sheetCard, DEPTH[3].shadow]}>
             <View style={styles.sheetClip}>
-              <BlurView intensity={blurI} tint="dark" style={StyleSheet.absoluteFill} />
-              <View style={[StyleSheet.absoluteFill, { backgroundColor: GLASS_TINT.dark }]} />
-              <LinearGradient
-                colors={['rgba(255,255,255,0.10)', 'rgba(255,255,255,0)']}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 0, y: 0.4 }}
-                style={StyleSheet.absoluteFill}
-              />
-              <View
-                pointerEvents="none"
-                style={[
-                  StyleSheet.absoluteFill,
-                  {
-                    borderTopLeftRadius:  24,
-                    borderTopRightRadius: 24,
-                    borderWidth: 1,
-                    borderTopColor:    'rgba(255,255,255,0.14)',
-                    borderLeftColor:   'rgba(255,255,255,0.05)',
-                    borderRightColor:  'rgba(255,255,255,0.05)',
-                    borderBottomColor: 'rgba(255,255,255,0.03)',
-                  },
-                ]}
-              />
+              <ModalGlass radius={24} />
               <View style={styles.sheetInner}>
                 {/* Drag handle */}
                 <View style={styles.sheetGrabber} />
@@ -614,29 +538,7 @@ function GlassModalScaffold({ title, children, colors }) {
   return (
     <View style={[styles.sheetCard, DEPTH[3].shadow]}>
       <View style={styles.sheetClip}>
-        <BlurView intensity={blurI} tint="dark" style={StyleSheet.absoluteFill} />
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: GLASS_TINT.dark }]} />
-        <LinearGradient
-          colors={['rgba(255,255,255,0.10)', 'rgba(255,255,255,0)']}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 0, y: 0.4 }}
-          style={StyleSheet.absoluteFill}
-        />
-        <View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            {
-              borderTopLeftRadius:  24,
-              borderTopRightRadius: 24,
-              borderWidth: 1,
-              borderTopColor:    'rgba(255,255,255,0.14)',
-              borderLeftColor:   'rgba(255,255,255,0.05)',
-              borderRightColor:  'rgba(255,255,255,0.05)',
-              borderBottomColor: 'rgba(255,255,255,0.03)',
-            },
-          ]}
-        />
+        <ModalGlass radius={24} />
         <View style={styles.sheetInner}>
           <View style={styles.sheetGrabber} />
           <Text style={styles.modalTitle}>{title}</Text>
@@ -822,10 +724,10 @@ function CreateProjectModal({ visible, onClose, onCreate }) {
               ))}
             </View>
 
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: SPACING.md, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1, borderColor: active ? COLORS.primaryStrong : 'rgba(255,255,255,0.06)', backgroundColor: active ? COLORS.primaryDim : 'transparent' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: SPACING.md, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1, borderColor: active ? COLORS.primaryStrong : COLORS.border, backgroundColor: active ? COLORS.primaryDim : 'transparent' }}>
               <View>
                 <Text style={{ fontSize: 13, fontWeight: '600', color: colors.text }}>Active Client Project</Text>
-                <Text style={{ fontSize: 11, color: colors.textMuted, marginTop: 2 }}>Surface on Business Command Center</Text>
+                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>Surface on Business Command Center</Text>
               </View>
               <Switch
                 value={active}
@@ -902,14 +804,14 @@ function ProjectCard({ project, onSelect, onLongPress, index, isMoving }) {
         </View>
 
         <View style={styles.projectBadgeRow}>
-          <View style={[styles.statusBadge, { backgroundColor: withAlpha(statusColor, 0.16), borderColor: withAlpha(statusColor, 0.32) }]}>
+          <View style={[styles.statusBadge, { backgroundColor: pillPlate(colors), borderColor: withAlpha(statusColor, 0.32) }]}>
             <View style={[styles.statusDotSmall, { backgroundColor: statusColor }]} />
             <Text style={[styles.statusBadgeText, { color: statusColor }]}>
               {project.status}
             </Text>
           </View>
           {project.priority ? (
-            <View style={[styles.priorityBadgeSmall, { backgroundColor: withAlpha(priorityColor, 0.16), borderColor: withAlpha(priorityColor, 0.32) }]}>
+            <View style={[styles.priorityBadgeSmall, { backgroundColor: pillPlate(colors), borderColor: withAlpha(priorityColor, 0.32) }]}>
               <Ionicons name="flag" size={10} color={priorityColor} />
               <Text style={[styles.priorityBadgeText, { color: priorityColor }]}>
                 {project.priority}
@@ -947,6 +849,7 @@ function ProjectCard({ project, onSelect, onLongPress, index, isMoving }) {
 // ─── BoardColumn ────────────────────────────────────────────────────────────
 function BoardColumn({ column, tasks, onTaskPress, onToggleDone, onLongPress, onColumnPress, onStatusChange, onDragEnd, showProject, projects, movingTask, columnHeight }) {
   const { colors } = useTheme();
+  const sizes = useBoardSizes();
   const styles = useMemo(() => makeStyles(colors), [colors]);
 
   const count = tasks.length;
@@ -975,6 +878,7 @@ function BoardColumn({ column, tasks, onTaskPress, onToggleDone, onLongPress, on
       radius={18}
       style={[
         styles.boardColumn,
+        { width: sizes.columnWidth },
         columnHeight && { height: columnHeight },
         isTarget && {
           shadowColor: colors.primary,
@@ -1002,7 +906,7 @@ function BoardColumn({ column, tasks, onTaskPress, onToggleDone, onLongPress, on
         <View style={[styles.columnIndicator, { backgroundColor: column.color }]} />
         <Ionicons name={column.icon} size={16} color={column.color} style={{ marginRight: 6 }} />
         <Text style={styles.columnLabel}>{column.label}</Text>
-        <View style={[styles.countBadge, { backgroundColor: withAlpha(column.color, 0.18), borderColor: withAlpha(column.color, 0.32) }]}>
+        <View style={[styles.countBadge, { backgroundColor: pillPlate(colors), borderColor: withAlpha(column.color, 0.32) }]}>
           <Text style={[styles.countText, { color: column.color }]}>{count}</Text>
         </View>
         {isTarget && (
@@ -1040,14 +944,25 @@ function BoardColumn({ column, tasks, onTaskPress, onToggleDone, onLongPress, on
  * (secure.kanban.*) under an accent frame; off → the normal board, unchanged.
  */
 export function KanbanScreen(props) {
-  const { gateway } = props;
+  const { gateway, navigation, route } = props;
   const { colors } = useTheme();
   const connected = gateway?.status === 'connected';
   const secure = useSecureMode(gateway?.sendReq, gateway?.subscribeEvent, { connected });
   const on = secure.enabled;
+  // Off: the switch sits in the title bar. On: the full bar says so on the page.
+  const inTitle = Boolean(secure.supported && !on && !secure.error && navigation?.setOptions && (route?.name === 'Board' || route?.name === 'Kanban'));
+  const { busy, setEnabled } = secure;
+  useEffect(() => {
+    if (!navigation?.setOptions) return;
+    navigation.setOptions({
+      headerRight: inTitle
+        ? () => <SecureToggle compact value={false} busy={busy} disabled={!connected} onChange={(v) => void setEnabled(v)} style={{ borderWidth: 0, backgroundColor: 'transparent' }} />
+        : undefined,
+    });
+  }, [inTitle, busy, connected, setEnabled, navigation]);
   return (
     <View style={[{ flex: 1 }, secureFrameStyle(colors, on)]} testID="kanban-screen">
-      <SecureModeBar secure={secure} connected={connected} />
+      {inTitle ? null : <SecureModeBar secure={secure} connected={connected} />}
       {on ? (
         <ScrollView
           style={{ flex: 1 }}
@@ -1057,7 +972,7 @@ export function KanbanScreen(props) {
           <SecureBoard sendReq={gateway?.sendReq} subscribeEvent={gateway?.subscribeEvent} connected={connected} />
         </ScrollView>
       ) : (
-        <KanbanBoardScreen {...props} extraChrome={secure.supported ? SECURE_BAR_HEIGHT : 0} />
+        <KanbanBoardScreen {...props} extraChrome={secure.supported && !inTitle ? SECURE_BAR_HEIGHT : 0} />
       )}
     </View>
   );
@@ -1083,12 +998,14 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
     createProject, updateProjectStatus,
   } = kanban;
 
-  const { height: screenHeight } = useWindowDimensions();
+  const { height: screenHeight } = useSceneDimensions();
+  const sizes = useBoardSizes();
+  const dock = useDockSpace();
   const insets = useSafeAreaInsets() || { top: 0, bottom: 0, left: 0, right: 0 };
 
-  const HEADER_HEIGHT = 56;
-  const FILTER_BAR_HEIGHT = 56;
-  const BOARD_HEADER_HEIGHT = 60;
+  const HEADER_HEIGHT = 44;
+  const FILTER_BAR_HEIGHT = 48;
+  const BOARD_HEADER_HEIGHT = 0;
   const DETAIL_PANEL_HEIGHT = 44;
 
   const [pageMode, setPageModeRaw] = useState('tasks'); // 'tasks' | 'projects'
@@ -1096,6 +1013,13 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
   const [view, setView] = useState('projects');
   const [viewMode, setViewModeRaw] = useState('board');
   const [detailOpen, setDetailOpen] = useState(false);
+  const [boardH, setBoardH] = useState(0); // measured; used when height is scarce
+
+  // The side rail already says "Tasks": give the board the title bar's height.
+  const hideTitle = sizes.compactHeight && route?.name === 'Board';
+  useEffect(() => {
+    if (route?.name === 'Board') navigation?.setOptions?.({ headerShown: !hideTitle });
+  }, [hideTitle]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Restore persisted page mode once
   useEffect(() => {
@@ -1173,13 +1097,13 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
       movingBannerHeight +
       insets.top +
       extraChrome +
-      DOCK_BOTTOM_SPACE;
+      dock.bottom;
     const detailH = view === 'board'
       ? DETAIL_PANEL_HEIGHT + (detailOpen ? 260 : 0)
       : 0;
     const projectViewDeduction = view === 'board' ? BOARD_HEADER_HEIGHT : 0;
     return Math.max(280, screenHeight - chrome - projectViewDeduction - detailH);
-  }, [screenHeight, insets.top, extraChrome, movingTask, view, detailOpen]);
+  }, [screenHeight, insets.top, extraChrome, movingTask, view, detailOpen, dock.bottom]);
 
   useEffect(() => {
     Animated.timing(fadeAnim, { toValue: 1, duration: 300, useNativeDriver: true }).start();
@@ -1452,7 +1376,8 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
   }, [filteredTasksList, COLUMNS]);
 
   const getColumnTasks = useCallback((columnKey) => {
-    let list = tasks.filter(t => t.status === columnKey);
+    const q = taskSearch.trim().toLowerCase();
+    let list = tasks.filter(t => t.status === columnKey && (!q || t.title?.toLowerCase().includes(q)));
     if (priorityFilter !== 'All') {
       list = list.filter(t => t.priority === priorityFilter.toLowerCase());
     }
@@ -1465,7 +1390,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
       list.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
     }
     return list;
-  }, [tasks, priorityFilter, sortBy]);
+  }, [tasks, priorityFilter, sortBy, taskSearch]);
 
   const selectedProject = projects.find(p => p.id === selectedProjectId);
 
@@ -1473,10 +1398,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
   // related or connected to it — graph.global.snapshot { projectId, hops }).
   const openProjectGraph = useCallback((project) => {
     if (!project?.id) return;
-    navigation?.navigate?.('MainTabs', {
-      screen: 'Knowledge',
-      params: { screen: 'KnowledgeGraph', initial: false, params: { project: project.id, projectName: project.name, _ts: Date.now() } },
-    });
+    navigation?.navigate?.('KnowledgeGraphModal', { project: project.id, projectName: project.name, _ts: Date.now() });
   }, [navigation]);
 
   const allTasksFiltered = useMemo(() => {
@@ -1531,6 +1453,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
   // ─── PROJECTS PAGE MODE — dashboard mirrors WebUI projects-dashboard.ts ──
   if (pageMode === 'projects') {
     return (
+      <>
       <ProjectsDashboardView
         gateway={gateway}
         navigation={navigation}
@@ -1546,11 +1469,18 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
         fadeAnim={fadeAnim}
         hideSubProjects={hideSubProjects}
         onToggleHideSub={toggleHideSub}
+        onAdd={() => setShowCreateProjectModal(true)}
         onSelectProject={(projectId) => {
           setPageMode('tasks');
           handleSelectProject(projectId);
         }}
       />
+      <CreateProjectModal
+        visible={showCreateProjectModal}
+        onClose={() => setShowCreateProjectModal(false)}
+        onCreate={handleCreateProject}
+      />
+      </>
     );
   }
 
@@ -1558,48 +1488,16 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
   if (view === 'projects') {
     return (
       <Animated.View style={[styles.container, { opacity: fadeAnim }]}>
-        <PageModeToggle pageMode={pageMode} setPageMode={setPageMode} colors={colors} styles={styles} />
-          <View style={styles.filterBar}>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={styles.filterScrollContent}>
-              {PROJECT_FILTERS.map(f => {
-                const isActive = projectFilter === f.key;
-                return (
-                  <GlassChip
-                    key={f.key}
-                    active={isActive}
-                    onPress={() => setProjectFilter(f.key)}
-                    accent={colors.primary}
-                  >
-                    <Text style={[styles.filterChipText, isActive && { color: colors.primary, fontWeight: '700' }]}>
-                      {f.label}
-                    </Text>
-                  </GlassChip>
-                );
-              })}
-            </ScrollView>
-            <ViewToggle viewMode={viewMode} setViewMode={setViewMode} accent={colors.primary} muted={colors.textMuted} />
-            <FAB small onPress={() => setShowCreateProjectModal(true)} colors={colors} styles={styles} />
-          </View>
-
-          <View style={styles.hideSubRow}>
-            <Text style={styles.hideSubLabel}>Hide Sub-Projects</Text>
-            <Switch
-              value={hideSubProjects}
-              onValueChange={toggleHideSub}
-              trackColor={{ false: 'rgba(255,255,255,0.10)', true: withAlpha(colors.primary, 0.4) }}
-              thumbColor={hideSubProjects ? colors.primary : colors.textMuted}
-            />
-          </View>
-
-          {viewMode !== 'board' && (
-            <ListSearchBar
-              value={projectSearch}
-              onChange={setProjectSearch}
-              colors={colors}
-              styles={styles}
-              placeholder="Search projects…"
-            />
-          )}
+        <TaskControls
+          pageMode={pageMode}
+          setPageMode={setPageMode}
+          search={{ value: projectSearch, onChange: setProjectSearch, placeholder: 'Search projects' }}
+          view={{ value: viewMode, onChange: setViewMode }}
+          groups={[{ key: 'filter', title: 'Show', options: PROJECT_FILTERS, value: projectFilter, defaultValue: 'all', onChange: setProjectFilter }]}
+          toggles={[{ key: 'sub', label: 'Hide sub-projects', hint: 'Show only top-level projects', value: hideSubProjects, onChange: toggleHideSub }]}
+          onAdd={() => setShowCreateProjectModal(true)}
+          addLabel="New project"
+        />
 
           {viewMode === 'list' ? (
             <FlatList
@@ -1616,12 +1514,12 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
                       <View style={styles.listProjectMain}>
                         <Text style={styles.listProjectName} numberOfLines={1}>{item.name}</Text>
                         <View style={styles.listProjectBadges}>
-                          <View style={[styles.listBadge, { backgroundColor: withAlpha(sc, 0.18), borderColor: withAlpha(sc, 0.3) }]}>
+                          <View style={[styles.listBadge, { backgroundColor: pillPlate(colors), borderColor: withAlpha(sc, 0.3) }]}>
                             <View style={[styles.listDot, { backgroundColor: sc }]} />
                             <Text style={[styles.listBadgeText, { color: sc }]}>{item.status}</Text>
                           </View>
                           {item.priority ? (
-                            <View style={[styles.listBadge, { backgroundColor: withAlpha(pc, 0.18), borderColor: withAlpha(pc, 0.3) }]}>
+                            <View style={[styles.listBadge, { backgroundColor: pillPlate(colors), borderColor: withAlpha(pc, 0.3) }]}>
                               <Ionicons name="flag" size={9} color={pc} />
                               <Text style={[styles.listBadgeText, { color: pc }]}>{item.priority}</Text>
                             </View>
@@ -1652,13 +1550,14 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
               ListEmptyComponent={
                 <EmptyState colors={colors} styles={styles} icon="folder-open-outline" title="No projects found" hint="Try a different filter or create a project" />
               }
-              contentContainerStyle={{ paddingBottom: DOCK_BOTTOM_SPACE + 16 }}
+              contentContainerStyle={{ paddingBottom: dock.bottom + 16 }}
             />
           ) : viewMode === 'gallery' ? (
             <FlatList
               data={filteredProjects}
               keyExtractor={p => p.id}
-              numColumns={2}
+              key={`gallery-${sizes.galleryCols}`}
+          numColumns={sizes.galleryCols}
               refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} progressBackgroundColor={colors.surface} />}
               renderItem={({ item, index }) => {
                 const sc = item.status === 'Completed' ? colors.success : item.status === 'In progress' ? colors.primary : item.status === 'Paused' ? colors.warning : colors.textMuted;
@@ -1670,7 +1569,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
                     onLongPress={() => { Vibration.vibrate(50); handleProjectLongPress?.(item); }}
                     activeOpacity={0.75}
                     delayLongPress={400}
-                    style={{ width: GALLERY_CARD_WIDTH }}
+                    style={{ width: sizes.galleryCardWidth }}
                   >
                     <GlassCard style={[styles.galleryProjectCard, { borderTopColor: sc }]} animated delay={index * 30}>
                       <TopHighlight />
@@ -1681,12 +1580,12 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
                         )}
                       </View>
                       <View style={styles.galleryProjectBadges}>
-                        <View style={[styles.galleryStatusChip, { backgroundColor: withAlpha(sc, 0.18), borderColor: withAlpha(sc, 0.32) }]}>
+                        <View style={[styles.galleryStatusChip, { backgroundColor: pillPlate(colors), borderColor: withAlpha(sc, 0.32) }]}>
                           <View style={[styles.statusDotSmall, { backgroundColor: sc }]} />
                           <Text style={[styles.galleryStatusText, { color: sc }]} numberOfLines={1}>{item.status}</Text>
                         </View>
                         {item.priority ? (
-                          <View style={[styles.galleryStatusChip, { backgroundColor: withAlpha(pc, 0.18), borderColor: withAlpha(pc, 0.32) }]}>
+                          <View style={[styles.galleryStatusChip, { backgroundColor: pillPlate(colors), borderColor: withAlpha(pc, 0.32) }]}>
                             <Ionicons name="flag" size={9} color={pc} />
                             <Text style={[styles.galleryStatusText, { color: pc }]} numberOfLines={1}>{item.priority}</Text>
                           </View>
@@ -1719,7 +1618,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
                 );
               }}
               columnWrapperStyle={styles.galleryRow}
-              contentContainerStyle={styles.galleryGrid}
+              contentContainerStyle={[styles.galleryGrid, { paddingBottom: dock.bottom + 16 }]}
               ListHeaderComponent={loading && projects.length === 0 ? (
                 <ActivityIndicator color={colors.primary} size="large" style={{ marginTop: 40 }} />
               ) : null}
@@ -1734,7 +1633,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
                   tintColor={colors.primary} colors={[colors.primary]}
                   progressBackgroundColor={colors.surface} />
               }
-              contentContainerStyle={[styles.galleryContent, { paddingBottom: DOCK_BOTTOM_SPACE + 16 }]}
+              contentContainerStyle={[styles.galleryContent, { paddingBottom: dock.bottom + 16 }]}
             >
               {loading && projects.length === 0 && (
                 <ActivityIndicator color={colors.primary} size="large" style={{ marginTop: 40 }} />
@@ -1782,7 +1681,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
                             key={group.key}
                             depth={2}
                             radius={18}
-                            style={[styles.statusGroupColumn, isTarget && { shadowColor: colors.primary, shadowOpacity: 0.5, shadowRadius: 16 }]}
+                            style={[styles.statusGroupColumn, { width: sizes.groupWidth, height: columnHeight }, isTarget && { shadowColor: colors.primary, shadowOpacity: 0.5, shadowRadius: 16 }]}
                           >
                             <LinearGradient
                               colors={[withAlpha(group.color, 0.6), withAlpha(group.color, 0)]}
@@ -1800,7 +1699,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
                               <View style={[styles.statusGroupIndicator, { backgroundColor: group.color }]} />
                               <Ionicons name={group.icon} size={16} color={group.color} style={{ marginRight: 6 }} />
                               <Text style={[styles.statusGroupLabel, { color: group.color }]}>{group.label}</Text>
-                              <View style={[styles.statusGroupCount, { backgroundColor: withAlpha(group.color, 0.18), borderColor: withAlpha(group.color, 0.32) }]}>
+                              <View style={[styles.statusGroupCount, { backgroundColor: pillPlate(colors), borderColor: withAlpha(group.color, 0.32) }]}>
                                 <Text style={[styles.statusGroupCountText, { color: group.color }]}>{group.projects.length}</Text>
                               </View>
                               {isTarget && (
@@ -1846,88 +1745,28 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
 
   return (
     <View style={styles.container}>
-      <PageModeToggle pageMode={pageMode} setPageMode={setPageMode} colors={colors} styles={styles} />
-      {/* Sticky glass board header */}
-      <View style={[styles.boardHeader, DEPTH[1].shadow]}>
-        <View style={styles.boardHeaderClip}>
-          <BlurView intensity={Platform.OS === 'android' ? 45 : 65} tint="dark" style={StyleSheet.absoluteFill} />
-          <LinearGradient
-            colors={[
-              withAlpha(colors.primary, 0.22),
-              withAlpha(colors.primary, 0.06),
-              'rgba(0,0,0,0.4)',
-            ]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 0 }}
-            style={StyleSheet.absoluteFill}
+      <TaskControls
+        lead={(
+          <ProjectLead
+            name={selectedProject?.name || 'Board'}
+            meta={selectedProject?._totalTasks != null
+              ? `${selectedProject._doneTasks || 0} of ${selectedProject._totalTasks} done`
+              : `${doneTasks} of ${totalTasks} done`}
+            onBack={handleBackToProjects}
           />
-          <LinearGradient
-            colors={['rgba(255,255,255,0.07)', 'rgba(255,255,255,0)']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 0, y: 0.6 }}
-            style={StyleSheet.absoluteFill}
-          />
-          <View style={[StyleSheet.absoluteFill, { borderWidth: 1, borderRadius: 0, borderColor: withAlpha(colors.primary, 0.18) }]} />
-          <View style={styles.boardHeaderRow}>
-            <TouchableOpacity onPress={handleBackToProjects} style={styles.headerIconBtn}>
-              <Ionicons name="chevron-back" size={18} color={colors.primary} />
-              <Text style={styles.headerBackText}>Projects</Text>
-            </TouchableOpacity>
-            <View style={styles.boardTitleWrap}>
-              <Text style={styles.boardTitle} numberOfLines={1}>
-                {selectedProject?.name || 'Board'}
-              </Text>
-              <View style={styles.boardStatsRow}>
-                <View style={[styles.boardStatsPill, { borderColor: withAlpha(colors.primary, 0.32), backgroundColor: withAlpha(colors.primary, 0.12) }]}>
-                  <Ionicons name="checkmark-circle-outline" size={11} color={colors.primary} />
-                  <Text style={styles.boardStatsText}>{doneTasks}/{totalTasks}</Text>
-                </View>
-                {selectedProject?._doneTasks != null && (
-                  <Text style={styles.boardStatsHint}>
-                    ({selectedProject._doneTasks}/{selectedProject._totalTasks} tracked)
-                  </Text>
-                )}
-              </View>
-            </View>
-            {selectedProject ? (
-              <TouchableOpacity
-                onPress={() => openProjectGraph(selectedProject)}
-                style={[styles.headerIconBtn, { paddingHorizontal: SPACING.sm - 1 }]}
-                accessibilityRole="button"
-                accessibilityLabel="Knowledge Graph"
-                accessibilityHint={`Only what's connected to ${selectedProject.name}`}
-                testID="project-kg-btn"
-              >
-                <Ionicons name="git-network-outline" size={17} color={colors.primary} />
-              </TouchableOpacity>
-            ) : null}
-            <ViewToggle viewMode={viewMode} setViewMode={setViewMode} accent={colors.primary} muted={colors.textMuted} />
-            <FAB small onPress={() => setShowCreateModal(true)} colors={colors} styles={styles} />
-          </View>
-        </View>
-      </View>
-
-      {viewMode !== 'board' && (
-        <ListSearchBar
-          value={taskSearch}
-          onChange={setTaskSearch}
-          colors={colors}
-          styles={styles}
-          placeholder="Search tasks…"
-        />
-      )}
-
-      <FilterBar
-        colors={colors}
-        styles={styles}
-        priorityFilter={priorityFilter}
-        setPriorityFilter={setPriorityFilter}
-        sortBy={sortBy}
-        setSortBy={setSortBy}
-        PRIORITY_COLORS={PRIORITY_COLORS}
-        viewMode={viewMode}
-        setViewMode={null}
-        onCreate={null}
+        )}
+        actions={selectedProject ? [{ key: 'kg', icon: 'git-network-outline', label: `Knowledge graph of ${selectedProject.name}`, onPress: () => openProjectGraph(selectedProject) }] : []}
+        search={{ value: taskSearch, onChange: setTaskSearch, placeholder: 'Search tasks' }}
+        onAdd={() => setShowCreateModal(true)}
+        addLabel="New task"
+        view={{ value: viewMode, onChange: setViewMode }}
+        groups={[
+          {
+            key: 'priority', title: 'Priority', value: priorityFilter, defaultValue: 'All', onChange: setPriorityFilter,
+            options: PRIORITY_FILTERS.map((p) => ({ key: p, label: p, icon: PRIORITY_ICONS[p.toLowerCase()], color: PRIORITY_COLORS[p.toLowerCase()] })),
+          },
+          { key: 'sort', title: 'Sort by', counts: false, value: sortBy, defaultValue: 'Priority', onChange: setSortBy, options: SORT_OPTIONS.map((o) => ({ key: o, label: o })) },
+        ]}
       />
 
       {error && (
@@ -1948,7 +1787,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
                 <View style={[styles.columnIndicator, { backgroundColor: section.color }]} />
                 <Ionicons name={section.icon} size={14} color={section.color} style={{ marginRight: 4 }} />
                 <Text style={[styles.columnLabel, { color: section.color }]}>{section.title}</Text>
-                <View style={[styles.countBadge, { backgroundColor: withAlpha(section.color, 0.18), borderColor: withAlpha(section.color, 0.32) }]}>
+                <View style={[styles.countBadge, { backgroundColor: pillPlate(colors), borderColor: withAlpha(section.color, 0.32) }]}>
                   <Text style={[styles.countText, { color: section.color }]}>{section.data.length}</Text>
                 </View>
               </View>
@@ -1995,19 +1834,20 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
               onToggle={() => setDetailOpen(d => !d)}
             />
           }
-          contentContainerStyle={{ paddingBottom: DOCK_BOTTOM_SPACE + 16 }}
+          contentContainerStyle={{ paddingBottom: dock.bottom + 16 }}
         />
       ) : viewMode === 'gallery' ? (
         <FlatList
           data={filteredTasksList}
           keyExtractor={(t) => t.id}
-          numColumns={2}
+          key={`gallery-${sizes.galleryCols}`}
+          numColumns={sizes.galleryCols}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} progressBackgroundColor={colors.surface} />}
           renderItem={({ item: task, index }) => {
             const pc = PRIORITY_COLORS[task.priority] || colors.textMuted;
             const section = COLUMNS.find(c => c.key === task.status) || COLUMNS[0];
             return (
-              <TouchableOpacity onPress={() => handleTaskPress(task)} activeOpacity={0.75} style={{ width: GALLERY_CARD_WIDTH }}>
+              <TouchableOpacity onPress={() => handleTaskPress(task)} activeOpacity={0.75} style={{ width: sizes.galleryCardWidth }}>
                 <GlassCard style={[styles.galleryTaskCard, { borderLeftColor: pc }]} animated delay={index * 20}>
                   <TopHighlight />
                   <View style={styles.galleryTaskHead}>
@@ -2016,7 +1856,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
                       {task.title}
                     </Text>
                   </View>
-                  <View style={[styles.galleryStatusChip, { backgroundColor: withAlpha(section.color, 0.18), borderColor: withAlpha(section.color, 0.32) }]}>
+                  <View style={[styles.galleryStatusChip, { backgroundColor: pillPlate(colors), borderColor: withAlpha(section.color, 0.32) }]}>
                     <View style={[styles.statusDotSmall, { backgroundColor: section.color }]} />
                     <Text style={[styles.galleryStatusText, { color: section.color }]} numberOfLines={1}>{section.label}</Text>
                   </View>
@@ -2034,7 +1874,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
             );
           }}
           columnWrapperStyle={styles.galleryRow}
-          contentContainerStyle={styles.galleryGrid}
+          contentContainerStyle={[styles.galleryGrid, { paddingBottom: dock.bottom + 16 }]}
           ListEmptyComponent={
             <EmptyState colors={colors} styles={styles} icon="checkbox-outline" title="No tasks yet" hint="Tap + to create your first task" />
           }
@@ -2055,7 +1895,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
         />
       ) : (
         <>
-        <GestureHandlerRootView style={[styles.boardScrollWrapper, { height: columnHeight }]}>
+        <GestureHandlerRootView style={styles.boardScrollWrapper} onLayout={(e) => setBoardH(e.nativeEvent.layout.height)}>
           <ScrollView
             horizontal
             pagingEnabled={false}
@@ -2065,7 +1905,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
             directionalLockEnabled
             scrollEventThrottle={16}
             decelerationRate="fast"
-            snapToInterval={COLUMN_WIDTH + SPACING.xs * 2}
+            snapToInterval={sizes.columnWidth + SPACING.xs * 2}
             snapToAlignment="start"
             bounces
             nestedScrollEnabled
@@ -2082,7 +1922,7 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
                 onStatusChange={handleStatusChange}
                 projects={projects}
                 movingTask={movingTask}
-                columnHeight={columnHeight - 50}
+                columnHeight={Math.max(140, (boardH || columnHeight) - 8)}
               />
             ))}
           </ScrollView>
@@ -2099,10 +1939,9 @@ function KanbanBoardScreen({ gateway, navigation, route, extraChrome = 0 }) {
           open={detailOpen}
           onToggle={() => setDetailOpen(d => !d)}
         />
+        <View style={{ height: dock.bottom }} />
         </>
       )}
-
-      <FAB large onPress={() => setShowCreateModal(true)} colors={colors} styles={styles} insetBottom={DOCK_BOTTOM_SPACE} />
 
       <TaskEditModal
         task={selectedTask}
@@ -2135,28 +1974,7 @@ function MovingBanner({ colors, styles, onPress, label }) {
     <TouchableOpacity onPress={onPress} activeOpacity={0.8}>
       <View style={[styles.movingBanner, DEPTH[1].shadow]}>
         <View style={styles.movingBannerClip}>
-          <BlurView intensity={Platform.OS === 'android' ? 40 : 55} tint="dark" style={StyleSheet.absoluteFill} />
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: withAlpha(colors.primary, 0.12) }]} />
-          <LinearGradient
-            colors={['rgba(255,255,255,0.08)', 'rgba(255,255,255,0)']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 0, y: 1 }}
-            style={StyleSheet.absoluteFill}
-          />
-          <View
-            pointerEvents="none"
-            style={[
-              StyleSheet.absoluteFill,
-              {
-                borderRadius: 14,
-                borderWidth: 1,
-                borderTopColor:    withAlpha(colors.primary, 0.4),
-                borderLeftColor:   withAlpha(colors.primary, 0.18),
-                borderRightColor:  withAlpha(colors.primary, 0.18),
-                borderBottomColor: withAlpha(colors.primary, 0.12),
-              },
-            ]}
-          />
+          <GlassLayer radius={14} tone={colors.primary} />
           <View style={styles.movingBannerRow}>
             <Ionicons name="move" size={16} color={colors.primary} />
             <Text style={styles.movingBannerText} numberOfLines={1}>{label}</Text>
@@ -2171,188 +1989,12 @@ function MovingBanner({ colors, styles, onPress, label }) {
   );
 }
 
-function FilterBar({ colors, styles, priorityFilter, setPriorityFilter, sortBy, setSortBy, PRIORITY_COLORS, viewMode, setViewMode, onCreate }) {
-  return (
-    <View style={styles.boardFilterBar}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={styles.filterScrollContent}>
-        {PRIORITY_FILTERS.map(p => {
-          const isActive = priorityFilter === p;
-          const chipColor = p === 'All' ? colors.primary : (PRIORITY_COLORS[p.toLowerCase()] || colors.textMuted);
-          return (
-            <GlassChip
-              key={p}
-              active={isActive}
-              accent={chipColor}
-              onPress={() => setPriorityFilter(p)}
-            >
-              {p !== 'All' && (
-                <Ionicons name={PRIORITY_ICONS[p.toLowerCase()]} size={11} color={isActive ? chipColor : colors.textMuted} />
-              )}
-              <Text style={[styles.filterChipText, isActive && { color: chipColor, fontWeight: '700' }]}>
-                {p}
-              </Text>
-            </GlassChip>
-          );
-        })}
-        <View style={styles.sortDivider} />
-        {SORT_OPTIONS.map(s => {
-          const isActive = sortBy === s;
-          return (
-            <GlassChip
-              key={s}
-              active={isActive}
-              accent={colors.primary}
-              onPress={() => setSortBy(s)}
-            >
-              <Feather name={s === 'Priority' ? 'flag' : s === 'Date' ? 'clock' : 'type'} size={11} color={isActive ? colors.primary : colors.textMuted} />
-              <Text style={[styles.filterChipText, isActive && { color: colors.primary, fontWeight: '700' }]}>
-                {s}
-              </Text>
-            </GlassChip>
-          );
-        })}
-      </ScrollView>
-      {setViewMode && <ViewToggle viewMode={viewMode} setViewMode={setViewMode} accent={colors.primary} muted={colors.textMuted} />}
-      {onCreate && <FAB small onPress={onCreate} colors={colors} styles={styles} />}
-    </View>
-  );
-}
-
-function FAB({ small, large, onPress, colors, styles, insetBottom }) {
-  if (large) {
-    return (
-      <TouchableOpacity
-        style={[styles.fab, { bottom: (insetBottom || 0) + SPACING.lg }, DEPTH[2].shadow]}
-        onPress={onPress}
-        activeOpacity={0.85}
-      >
-        <View style={styles.fabClip}>
-          <BlurView intensity={Platform.OS === 'android' ? 55 : 70} tint="dark" style={StyleSheet.absoluteFill} />
-          <LinearGradient
-            colors={[colors.primary, withAlpha(colors.primary, 0.78)]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={StyleSheet.absoluteFill}
-          />
-          <View
-            pointerEvents="none"
-            style={[
-              StyleSheet.absoluteFill,
-              {
-                borderRadius: 28,
-                borderWidth: 1,
-                borderTopColor: 'rgba(255,255,255,0.42)',
-                borderLeftColor: 'rgba(255,255,255,0.18)',
-                borderRightColor: 'rgba(255,255,255,0.18)',
-                borderBottomColor: 'rgba(0,0,0,0.18)',
-              },
-            ]}
-          />
-          <Ionicons name="add" size={28} color={colors.background} />
-        </View>
-      </TouchableOpacity>
-    );
-  }
-  return (
-    <TouchableOpacity
-      onPress={onPress}
-      activeOpacity={0.85}
-      style={[styles.fabSmall, DEPTH[1].shadow, { marginLeft: 8 }]}
-    >
-      <View style={styles.fabSmallClip}>
-        <LinearGradient
-          colors={[colors.primary, withAlpha(colors.primary, 0.8)]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={StyleSheet.absoluteFill}
-        />
-        <View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            {
-              borderRadius: 16,
-              borderWidth: 1,
-              borderTopColor: 'rgba(255,255,255,0.4)',
-              borderLeftColor: 'rgba(255,255,255,0.18)',
-              borderRightColor: 'rgba(255,255,255,0.18)',
-              borderBottomColor: 'rgba(0,0,0,0.2)',
-            },
-          ]}
-        />
-        <Ionicons name="add" size={20} color={colors.background} />
-      </View>
-    </TouchableOpacity>
-  );
-}
-
-function ListSearchBar({ value, onChange, colors, styles, placeholder }) {
-  return (
-    <View style={[styles.listSearchBar, DEPTH[1].shadow]}>
-      <View style={styles.listSearchClip}>
-        <BlurView intensity={Platform.OS === 'android' ? 40 : 50} tint="dark" style={StyleSheet.absoluteFill} />
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: GLASS_TINT.dark }]} />
-        <View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            {
-              borderRadius: 12,
-              borderWidth: 1,
-              borderTopColor: 'rgba(255,255,255,0.10)',
-              borderLeftColor: 'rgba(255,255,255,0.04)',
-              borderRightColor: 'rgba(255,255,255,0.04)',
-              borderBottomColor: 'rgba(255,255,255,0.02)',
-            },
-          ]}
-        />
-        <View style={styles.listSearchRow}>
-          <Ionicons name="search-outline" size={14} color={colors.textMuted} />
-          <TextInput
-            style={styles.listSearchInput}
-            value={value}
-            onChangeText={onChange}
-            placeholder={placeholder}
-            placeholderTextColor={colors.textMuted}
-          />
-          {value ? (
-            <TouchableOpacity onPress={() => onChange('')}>
-              <Ionicons name="close-circle" size={14} color={colors.textMuted} />
-            </TouchableOpacity>
-          ) : null}
-        </View>
-      </View>
-    </View>
-  );
-}
-
 function EmptyState({ colors, styles, icon, title, hint }) {
   return (
     <View style={styles.emptyState}>
       <View style={[styles.emptyCluster, DEPTH[1].shadow]}>
         <View style={styles.emptyClusterClip}>
-          <BlurView intensity={Platform.OS === 'android' ? 35 : 50} tint="dark" style={StyleSheet.absoluteFill} />
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: GLASS_TINT.dark }]} />
-          <LinearGradient
-            colors={['rgba(255,255,255,0.07)', 'rgba(255,255,255,0)']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 0, y: 1 }}
-            style={StyleSheet.absoluteFill}
-          />
-          <View
-            pointerEvents="none"
-            style={[
-              StyleSheet.absoluteFill,
-              {
-                borderRadius: 18,
-                borderWidth: 1,
-                borderTopColor: 'rgba(255,255,255,0.10)',
-                borderLeftColor: 'rgba(255,255,255,0.04)',
-                borderRightColor: 'rgba(255,255,255,0.04)',
-                borderBottomColor: 'rgba(255,255,255,0.02)',
-              },
-            ]}
-          />
+          <GlassLayer radius={18} />
           <View style={styles.emptyClusterInner}>
             <PulseIcon icon={icon} color={colors.textMuted} size={36} />
             <Text style={styles.emptyText}>{title}</Text>
@@ -2364,41 +2006,12 @@ function EmptyState({ colors, styles, icon, title, hint }) {
   );
 }
 
-// ─── PageModeToggle — top-level TASKS / PROJECTS pill ─────────────────────
-function PageModeToggle({ pageMode, setPageMode, colors, styles }) {
-  return (
-    <View style={styles.pageModeBar}>
-      <View style={styles.pageModeClip}>
-        <BlurView intensity={Platform.OS === 'android' ? 40 : 60} tint="dark" style={StyleSheet.absoluteFill} />
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.35)' }]} />
-        <View style={[StyleSheet.absoluteFill, { borderWidth: 1, borderColor: withAlpha(colors.primary, 0.18) }]} />
-        <View style={styles.pageModeRow}>
-          <TouchableOpacity
-            style={[styles.pageModeBtn, pageMode === 'tasks' && { backgroundColor: withAlpha(colors.primary, 0.18) }]}
-            onPress={() => setPageMode('tasks')}
-            activeOpacity={0.75}
-          >
-            <Ionicons name="checkbox-outline" size={14} color={pageMode === 'tasks' ? colors.primary : colors.textMuted} />
-            <Text style={[styles.pageModeText, pageMode === 'tasks' && { color: colors.primary, fontWeight: '700' }]}>TASKS</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.pageModeBtn, pageMode === 'projects' && { backgroundColor: withAlpha(colors.primary, 0.18) }]}
-            onPress={() => setPageMode('projects')}
-            activeOpacity={0.75}
-          >
-            <Ionicons name="albums-outline" size={14} color={pageMode === 'projects' ? colors.primary : colors.textMuted} />
-            <Text style={[styles.pageModeText, pageMode === 'projects' && { color: colors.primary, fontWeight: '700' }]}>PROJECTS</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-    </View>
-  );
-}
-
 // ─── ProjectsDashboardView — mobile port of WebUI projects-dashboard ──────
 // Reuses the kanban projects list from useKanban (already populated upstream).
 // Cards mirror projects-dashboard.ts: name, status pill, progress bar, task
 // counts, recent activity. Tap → opens per-project board in KanbanScreen.
+const STATUS_OF = { running: 'In progress', paused: 'Paused', notStarted: 'Not started' };
+
 function ProjectsDashboardView({
   gateway,
   navigation,
@@ -2413,9 +2026,11 @@ function ProjectsDashboardView({
   styles,
   fadeAnim,
   onSelectProject,
+  onAdd,
   hideSubProjects,
   onToggleHideSub,
 }) {
+  const dock = useDockSpace();
   const insets = useSafeAreaInsets() || { top: 0, bottom: 0, left: 0, right: 0 };
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
@@ -2426,6 +2041,8 @@ function ProjectsDashboardView({
       list = list.filter(p => ['In progress', 'Not started', 'Reviewing'].includes(p.status));
     } else if (statusFilter === 'completed') {
       list = list.filter(p => p.status === 'Completed');
+    } else if (STATUS_OF[statusFilter]) {
+      list = list.filter(p => p.status === STATUS_OF[statusFilter]);
     } else if (statusFilter === 'stale') {
       const fortyEightHoursAgo = Date.now() - 48 * 3600 * 1000;
       list = list.filter(p => p.updatedAt && p.updatedAt < fortyEightHoursAgo && p.status !== 'Completed');
@@ -2441,13 +2058,14 @@ function ProjectsDashboardView({
   }, [projects, statusFilter, search, hideSubProjects]);
 
   const stats = useMemo(() => {
-    const s = { total: projects.length, running: 0, paused: 0, completed: 0, stale: 0, notStarted: 0 };
+    const s = { total: projects.length, running: 0, paused: 0, completed: 0, stale: 0, notStarted: 0, reviewing: 0 };
     const fortyEightHoursAgo = Date.now() - 48 * 3600 * 1000;
     projects.forEach(p => {
       if (p.status === 'Completed') s.completed++;
       else if (p.status === 'Paused') s.paused++;
       else if (p.status === 'In progress') s.running++;
       else if (p.status === 'Not started') s.notStarted++;
+      else if (p.status === 'Reviewing') s.reviewing++;
       if (p.status !== 'Completed' && p.updatedAt && p.updatedAt < fortyEightHoursAgo) s.stale++;
     });
     return s;
@@ -2478,90 +2096,26 @@ function ProjectsDashboardView({
   };
 
   const FILTERS = [
-    { key: 'all',       label: 'All',        n: stats.total },
-    { key: 'active',    label: 'Active',     n: stats.running + stats.notStarted },
-    { key: 'completed', label: 'Done',       n: stats.completed },
-    { key: 'stale',     label: 'Stale',      n: stats.stale },
+    { key: 'all', label: 'All', count: stats.total, color: colors.text },
+    { key: 'running', label: 'Running', count: stats.running, color: colors.primary },
+    { key: 'active', label: 'Open', count: stats.running + stats.notStarted + stats.reviewing, color: colors.primary },
+    { key: 'paused', label: 'Paused', count: stats.paused, color: colors.warning },
+    { key: 'stale', label: 'Stale', count: stats.stale, color: colors.warning },
+    { key: 'completed', label: 'Done', count: stats.completed, color: colors.success },
+    { key: 'notStarted', label: 'Not started', count: stats.notStarted, color: colors.textMuted },
   ];
 
   return (
     <Animated.View style={[styles.container, { opacity: fadeAnim }]}>
-      <PageModeToggle pageMode={pageMode} setPageMode={setPageMode} colors={colors} styles={styles} />
-
-      {/* Stats strip */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.dashStatsRow}
-      >
-        {[
-          { label: 'TOTAL',    value: stats.total,        color: colors.text },
-          { label: 'RUNNING',  value: stats.running,      color: colors.primary },
-          { label: 'PAUSED',   value: stats.paused,       color: colors.warning },
-          { label: 'STALE',    value: stats.stale,        color: colors.warning },
-          { label: 'DONE',     value: stats.completed,    color: colors.success },
-          { label: 'NOT STARTED', value: stats.notStarted, color: colors.textMuted },
-        ].map(s => (
-          <View key={s.label} style={styles.dashStatCell}>
-            <Text style={[styles.dashStatValue, { color: s.color }]}>{s.value}</Text>
-            <Text style={styles.dashStatLabel}>{s.label}</Text>
-          </View>
-        ))}
-      </ScrollView>
-
-      {/* Filter chips */}
-      <View style={styles.dashFilterBar}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={styles.filterScrollContent}>
-          {FILTERS.map(f => {
-            const isActive = statusFilter === f.key;
-            return (
-              <GlassChip
-                key={f.key}
-                active={isActive}
-                onPress={() => setStatusFilter(f.key)}
-                accent={colors.primary}
-              >
-                <Text style={[styles.filterChipText, isActive && { color: colors.primary, fontWeight: '700' }]}>
-                  {f.label}
-                </Text>
-                <View style={[styles.dashChipCount, isActive && { backgroundColor: withAlpha(colors.primary, 0.20), borderColor: withAlpha(colors.primary, 0.32) }]}>
-                  <Text style={[styles.dashChipCountText, isActive && { color: colors.primary }]}>{f.n}</Text>
-                </View>
-              </GlassChip>
-            );
-          })}
-        </ScrollView>
-      </View>
-
-      {/* Hide sub-projects toggle */}
-      <View style={styles.hideSubRow}>
-        <Text style={styles.hideSubLabel}>Hide Sub-Projects</Text>
-        <Switch
-          value={hideSubProjects}
-          onValueChange={onToggleHideSub}
-          trackColor={{ false: 'rgba(255,255,255,0.10)', true: withAlpha(colors.primary, 0.4) }}
-          thumbColor={hideSubProjects ? colors.primary : colors.textMuted}
-        />
-      </View>
-
-      {/* Search */}
-      <View style={styles.dashSearchWrap}>
-        <View style={styles.listSearchRow}>
-          <Ionicons name="search-outline" size={14} color={colors.textMuted} />
-          <TextInput
-            style={styles.listSearchInput}
-            value={search}
-            onChangeText={setSearch}
-            placeholder="Search projects…"
-            placeholderTextColor={colors.textMuted}
-          />
-          {search ? (
-            <TouchableOpacity onPress={() => setSearch('')}>
-              <Ionicons name="close-circle" size={14} color={colors.textMuted} />
-            </TouchableOpacity>
-          ) : null}
-        </View>
-      </View>
+      <TaskControls
+        pageMode={pageMode}
+        setPageMode={setPageMode}
+        search={{ value: search, onChange: setSearch, placeholder: 'Search projects' }}
+        toggles={[{ key: 'sub', label: 'Hide sub-projects', hint: 'Show only top-level projects', value: hideSubProjects, onChange: onToggleHideSub }]}
+        onAdd={onAdd}
+        addLabel="New project"
+      />
+      <StatFilter options={FILTERS} value={statusFilter} onChange={setStatusFilter} />
 
       {error && (
         <View style={styles.errorRow}>
@@ -2578,7 +2132,7 @@ function ProjectsDashboardView({
           styles={styles}
           icon="folder-open-outline"
           title="No projects"
-          hint={statusFilter === 'all' ? 'Create one from the Tasks view' : `No ${statusFilter} projects right now`}
+          hint={statusFilter === 'all' ? 'Create one from the Tasks view' : 'No projects match this filter'}
         />
       ) : (
         <FlatList
@@ -2592,7 +2146,7 @@ function ProjectsDashboardView({
               progressBackgroundColor={colors.surface}
             />
           }
-          contentContainerStyle={{ paddingHorizontal: SPACING.md, paddingTop: SPACING.sm, paddingBottom: DOCK_BOTTOM_SPACE + SPACING.lg, gap: SPACING.sm }}
+          contentContainerStyle={{ paddingHorizontal: SPACING.md, paddingTop: SPACING.sm, paddingBottom: dock.bottom + SPACING.lg, gap: SPACING.sm }}
           renderItem={({ item: p, index }) => {
             const sc = statusColorFor(p.status);
             const progress = Math.max(0, Math.min(100, Math.round(p.progress || 0)));
@@ -2609,7 +2163,7 @@ function ProjectsDashboardView({
                   <TopHighlight />
 
                   <View style={styles.dashCardHeader}>
-                    <View style={[styles.statusBadge, { borderColor: withAlpha(sc, 0.4), backgroundColor: withAlpha(sc, 0.12) }]}>
+                    <View style={[styles.statusBadge, { borderColor: withAlpha(sc, 0.4), backgroundColor: pillPlate(colors) }]}>
                       <View style={[styles.statusDotSmall, { backgroundColor: sc }]} />
                       <Text style={[styles.statusBadgeText, { color: sc }]}>{p.status || 'Unknown'}</Text>
                     </View>
@@ -2757,12 +2311,12 @@ function ProjectDetailPanel({ project, tasks, gateway, colors, styles, open, onT
       <TouchableOpacity style={styles.detailPanelToggle} onPress={onToggle} activeOpacity={0.7}>
         <View style={styles.detailPanelToggleLeft}>
           <Ionicons name="information-circle-outline" size={14} color={colors.primary} />
-          <Text style={styles.detailPanelToggleText}>Project Details</Text>
-          <View style={[styles.detailStatPill, { backgroundColor: withAlpha(statusColor, 0.14), borderColor: withAlpha(statusColor, 0.28) }]}>
+          <Text style={styles.detailPanelToggleText} numberOfLines={1}>Details</Text>
+          <View style={[styles.detailStatPill, { backgroundColor: pillPlate(colors), borderColor: withAlpha(statusColor, 0.28) }]}>
             <View style={[styles.detailStatDot, { backgroundColor: statusColor }]} />
             <Text style={[styles.detailStatPillText, { color: statusColor }]}>{project.status || 'Unknown'}</Text>
           </View>
-          <Text style={styles.detailMiniStat}>{openTasks.length} open · {doneTasks.length} done</Text>
+          <Text style={styles.detailMiniStat} numberOfLines={1}>{openTasks.length} open · {doneTasks.length} done</Text>
         </View>
         <Ionicons name={open ? 'chevron-down' : 'chevron-forward'} size={14} color={colors.textMuted} />
       </TouchableOpacity>
@@ -2870,7 +2424,7 @@ function ProjectDetailPanel({ project, tasks, gateway, colors, styles, open, onT
                         <Text style={styles.subProjectDesc} numberOfLines={1}>{sp.description}</Text>
                       ) : null}
                     </View>
-                    <View style={[styles.subProjectMeta, { borderColor: withAlpha(sc, 0.28), backgroundColor: withAlpha(sc, 0.10) }]}>
+                    <View style={[styles.subProjectMeta, { borderColor: withAlpha(sc, 0.28), backgroundColor: pillPlate(colors) }]}>
                       <View style={[styles.statusDotSmall, { backgroundColor: sc }]} />
                       <Text style={[styles.subProjectMetaText, { color: sc }]}>{sp.status || '—'}</Text>
                     </View>
@@ -2915,7 +2469,7 @@ function makeStyles(colors) {
       marginHorizontal: SPACING.md,
       marginBottom: SPACING.xs,
       borderRadius: 14,
-      backgroundColor: withAlpha(colors.surface, 0.85),
+      backgroundColor: colors.glassPanel,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: withAlpha(colors.primary, 0.18),
       overflow: 'hidden',
@@ -2983,7 +2537,7 @@ function makeStyles(colors) {
       paddingHorizontal: SPACING.xs,
       marginBottom: SPACING.xs,
       borderRadius: 10,
-      backgroundColor: withAlpha(colors.surface, 0.6),
+      backgroundColor: colors.glassThin,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: withAlpha(colors.primary, 0.12),
       gap: SPACING.sm,
@@ -3003,53 +2557,6 @@ function makeStyles(colors) {
     subProjectMetaText: { ...FONTS.tiny, fontWeight: '600' },
 
     // Filter bar (Projects/Tasks)
-    filterBar: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      maxHeight: 56,
-      paddingHorizontal: SPACING.md,
-      paddingVertical: SPACING.sm,
-    },
-    filterScrollContent: {
-      alignItems: 'center',
-      paddingRight: SPACING.sm,
-    },
-    boardFilterBar: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingHorizontal: SPACING.sm + SPACING.xs,
-      paddingVertical: SPACING.sm,
-    },
-    filterChipText: {
-      ...FONTS.tiny,
-      color: colors.textSecondary,
-      letterSpacing: 0.2,
-    },
-    hideSubRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      paddingHorizontal: SPACING.md,
-      paddingVertical: SPACING.xs,
-      marginHorizontal: SPACING.md,
-      marginBottom: SPACING.xs,
-      borderRadius: 10,
-      backgroundColor: withAlpha(colors.surface, 0.5),
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: withAlpha(colors.primary, 0.12),
-    },
-    hideSubLabel: {
-      ...FONTS.small,
-      color: colors.text,
-      fontWeight: '600',
-    },
-    sortDivider: {
-      width: 1,
-      height: 18,
-      backgroundColor: withAlpha(colors.text, 0.12),
-      marginHorizontal: SPACING.xs + 2,
-      alignSelf: 'center',
-    },
 
     // Status group columns (projects-by-status board)
     statusGroupsRow: {
@@ -3058,7 +2565,6 @@ function makeStyles(colors) {
       paddingBottom: SPACING.xl,
     },
     statusGroupColumn: {
-      width: SCREEN_WIDTH * 0.72,
       marginHorizontal: SPACING.xs + 2,
       height: 460,
     },
@@ -3098,7 +2604,7 @@ function makeStyles(colors) {
       paddingVertical: 2,
       borderWidth: StyleSheet.hairlineWidth,
     },
-    statusGroupCountText: { ...FONTS.mono, fontSize: 11, fontWeight: '700' },
+    statusGroupCountText: { ...FONTS.mono, fontSize: 12, fontWeight: '700' },
 
     // Project list view
     galleryContent: { paddingBottom: SPACING.xl },
@@ -3148,48 +2654,6 @@ function makeStyles(colors) {
     projectTaskCount: { ...FONTS.tiny, color: colors.textMuted },
 
     // Board header (sticky glass at top of board view)
-    boardHeader: {
-      marginHorizontal: SPACING.md,
-      marginTop: SPACING.sm,
-      borderRadius: 18,
-    },
-    boardHeaderClip: {
-      borderRadius: 18,
-      overflow: 'hidden',
-    },
-    boardHeaderRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingHorizontal: SPACING.md,
-      paddingVertical: SPACING.sm + 2,
-      gap: SPACING.sm,
-    },
-    headerIconBtn: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingHorizontal: SPACING.sm,
-      paddingVertical: SPACING.xs + 2,
-      borderRadius: 12,
-      backgroundColor: withAlpha(colors.primary, 0.10),
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: withAlpha(colors.primary, 0.22),
-      gap: SPACING.xs,
-    },
-    headerBackText: { color: colors.primary, ...FONTS.small, fontWeight: '700' },
-    boardTitleWrap: { flex: 1, alignItems: 'flex-start' },
-    boardTitle: { ...FONTS.heading, color: colors.text, fontWeight: '700', fontSize: 16 },
-    boardStatsRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.xs + 2, marginTop: 2 },
-    boardStatsPill: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-      paddingHorizontal: SPACING.xs + 2,
-      paddingVertical: 2,
-      borderRadius: 999,
-      borderWidth: StyleSheet.hairlineWidth,
-    },
-    boardStatsText: { ...FONTS.tiny, color: colors.primary, fontWeight: '700' },
-    boardStatsHint: { ...FONTS.tiny, color: colors.textMuted },
 
     // Moving banner
     movingBanner: {
@@ -3230,7 +2694,7 @@ function makeStyles(colors) {
     },
 
     // Board horizontal scroll wrapper
-    boardScrollWrapper: { flex: 1 },
+    boardScrollWrapper: { flex: 1, minHeight: 0 },
     boardContainer: {
       paddingHorizontal: SPACING.sm,
       paddingBottom: SPACING.lg,
@@ -3239,7 +2703,6 @@ function makeStyles(colors) {
 
     // Board column — glass panel
     boardColumn: {
-      width: COLUMN_WIDTH,
       marginHorizontal: SPACING.xs,
     },
     columnAccent: {
@@ -3382,6 +2845,9 @@ function makeStyles(colors) {
     sheetOverlay: { flex: 1, backgroundColor: overlayDark, justifyContent: 'flex-end' },
     sheetContent: { paddingBottom: SPACING.xl },
     sheetCard: {
+      width: '100%',
+      maxWidth: 640,
+      alignSelf: 'center',
       borderTopLeftRadius: 24,
       borderTopRightRadius: 24,
     },
@@ -3409,7 +2875,7 @@ function makeStyles(colors) {
       ...FONTS.regular,
       color: colors.text,
       fontWeight: '700',
-      backgroundColor: 'rgba(255,255,255,0.04)',
+      backgroundColor: COLORS.glassThin,
       borderRadius: 10,
       padding: SPACING.sm + 2,
       borderWidth: 1,
@@ -3429,7 +2895,7 @@ function makeStyles(colors) {
       marginBottom: SPACING.sm,
       marginTop: SPACING.md,
       textTransform: 'uppercase',
-      fontSize: 10,
+      fontSize: 12,
     },
     sheetActions: { gap: 6 },
     sheetBtn: {
@@ -3440,7 +2906,7 @@ function makeStyles(colors) {
       paddingVertical: SPACING.sm + 4,
       borderRadius: 12,
       borderWidth: 1,
-      backgroundColor: 'rgba(255,255,255,0.04)',
+      backgroundColor: COLORS.glassThin,
     },
     sheetBtnText: { ...FONTS.small, color: colors.textMuted, flex: 1 },
     sheetCloseBtn: {
@@ -3463,7 +2929,7 @@ function makeStyles(colors) {
       borderRadius: 10,
       borderWidth: 1,
       borderColor: withAlpha(colors.text, 0.08),
-      backgroundColor: 'rgba(255,255,255,0.03)',
+      backgroundColor: COLORS.glassThin,
     },
     prioritySelectorText: { ...FONTS.tiny, color: colors.textMuted },
 
@@ -3503,14 +2969,14 @@ function makeStyles(colors) {
       justifyContent: 'center',
     },
     fabSmall: {
-      width: 36,
-      height: 36,
-      borderRadius: 18,
+      width: 44,
+      height: 44,
+      borderRadius: 22,
     },
     fabSmallClip: {
-      width: 36,
-      height: 36,
-      borderRadius: 18,
+      width: 44,
+      height: 44,
+      borderRadius: 22,
       overflow: 'hidden',
       alignItems: 'center',
       justifyContent: 'center',
@@ -3526,7 +2992,7 @@ function makeStyles(colors) {
       letterSpacing: 0.3,
     },
     modalInput: {
-      backgroundColor: 'rgba(255,255,255,0.04)',
+      backgroundColor: COLORS.glassThin,
       borderRadius: 12,
       padding: SPACING.md,
       color: colors.text,
@@ -3544,7 +3010,7 @@ function makeStyles(colors) {
       marginBottom: SPACING.sm,
       textTransform: 'uppercase',
       letterSpacing: 1.5,
-      fontSize: 10,
+      fontSize: 12,
     },
     priorityRow: { flexDirection: 'row', gap: SPACING.sm },
     priorityBtn: {
@@ -3555,7 +3021,7 @@ function makeStyles(colors) {
       gap: 4,
       borderWidth: 1,
       borderColor: withAlpha(colors.text, 0.08),
-      backgroundColor: 'rgba(255,255,255,0.03)',
+      backgroundColor: COLORS.glassThin,
     },
     priorityBtnText: { ...FONTS.tiny, color: colors.textSecondary, textTransform: 'capitalize' },
     statusRow: { flexDirection: 'row', gap: SPACING.sm },
@@ -3569,7 +3035,7 @@ function makeStyles(colors) {
       gap: 4,
       borderWidth: 1,
       borderColor: withAlpha(colors.text, 0.08),
-      backgroundColor: 'rgba(255,255,255,0.03)',
+      backgroundColor: COLORS.glassThin,
     },
     statusBtnText: { ...FONTS.tiny, color: colors.textSecondary },
     statusDot: { width: 8, height: 8, borderRadius: 4 },
@@ -3588,24 +3054,6 @@ function makeStyles(colors) {
     },
 
     // Search bar (glass)
-    listSearchBar: {
-      marginHorizontal: SPACING.md,
-      marginTop: SPACING.xs,
-      marginBottom: SPACING.xs,
-      borderRadius: 12,
-    },
-    listSearchClip: {
-      borderRadius: 12,
-      overflow: 'hidden',
-    },
-    listSearchRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: SPACING.xs + 2,
-      paddingHorizontal: SPACING.sm + 2,
-      paddingVertical: SPACING.xs + 2,
-    },
-    listSearchInput: { flex: 1, color: colors.text, ...FONTS.tiny, padding: 0 },
 
     // Project list row (alt view)
     listProjectRow: {
@@ -3628,7 +3076,7 @@ function makeStyles(colors) {
       borderWidth: StyleSheet.hairlineWidth,
     },
     listDot: { width: 5, height: 5, borderRadius: 3 },
-    listBadgeText: { ...FONTS.tiny, fontWeight: '700', fontSize: 9 },
+    listBadgeText: { ...FONTS.tiny, fontWeight: '700', fontSize: 12 },
     listProjectRight: {
       alignItems: 'flex-end',
       justifyContent: 'center',
@@ -3644,7 +3092,7 @@ function makeStyles(colors) {
       overflow: 'hidden',
     },
     listProgressFill: { height: 4, borderRadius: 2 },
-    listProgressText: { ...FONTS.tiny, color: colors.textMuted, fontSize: 9 },
+    listProgressText: { ...FONTS.tiny, color: colors.textMuted, fontSize: 12 },
     listTaskCount: { flexDirection: 'row', alignItems: 'center', gap: 2 },
     listTaskCountText: { ...FONTS.tiny, color: colors.textMuted },
 
@@ -3659,13 +3107,13 @@ function makeStyles(colors) {
     listTaskTitle: { ...FONTS.small, color: colors.text, fontWeight: '500', flex: 1 },
     listTaskMeta: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginTop: 4 },
     listTaskAssignee: { ...FONTS.tiny, color: colors.textSecondary, maxWidth: 100 },
-    listTaskDate: { ...FONTS.tiny, color: colors.textMuted, fontSize: 9 },
+    listTaskDate: { ...FONTS.tiny, color: colors.textMuted, fontSize: 12 },
 
     // ─── Gallery (2-column grid) ──────────────────────────────────────────
     galleryGrid: {
       paddingHorizontal: SPACING.md,
       paddingTop: SPACING.xs,
-      paddingBottom: DOCK_BOTTOM_SPACE + 16,
+      paddingBottom: 16,
     },
     galleryRow: {
       justifyContent: 'space-between',
@@ -3713,7 +3161,7 @@ function makeStyles(colors) {
     galleryProgressText: {
       ...FONTS.tiny,
       color: colors.textMuted,
-      fontSize: 9,
+      fontSize: 12,
     },
     galleryProjectFoot: {
       flexDirection: 'row',
@@ -3729,12 +3177,12 @@ function makeStyles(colors) {
     galleryTaskCountText: {
       ...FONTS.tiny,
       color: colors.textMuted,
-      fontSize: 10,
+      fontSize: 12,
     },
     galleryUpdated: {
       ...FONTS.tiny,
       color: colors.textMuted,
-      fontSize: 9,
+      fontSize: 12,
     },
     galleryTaskCard: {
       width: '100%',
@@ -3771,7 +3219,7 @@ function makeStyles(colors) {
     galleryStatusText: {
       ...FONTS.tiny,
       fontWeight: '700',
-      fontSize: 9,
+      fontSize: 12,
     },
     galleryTaskFoot: {
       flexDirection: 'row',
@@ -3782,7 +3230,7 @@ function makeStyles(colors) {
     },
     galleryTaskMeta: {
       ...FONTS.tiny,
-      fontSize: 9,
+      fontSize: 12,
       flex: 1,
     },
     galleryDueRow: {
@@ -3793,86 +3241,14 @@ function makeStyles(colors) {
     galleryDueText: {
       ...FONTS.tiny,
       color: colors.textMuted,
-      fontSize: 9,
+      fontSize: 12,
     },
 
     // ─── Page-mode toggle (TASKS / PROJECTS pill) ────────────────────────
-    pageModeBar: {
-      marginHorizontal: SPACING.md,
-      marginTop: SPACING.sm,
-      borderRadius: 14,
-    },
-    pageModeClip: {
-      borderRadius: 14,
-      overflow: 'hidden',
-    },
-    pageModeRow: {
-      flexDirection: 'row',
-      paddingHorizontal: SPACING.xs,
-      paddingVertical: SPACING.xs,
-    },
-    pageModeBtn: {
-      flex: 1,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 6,
-      paddingVertical: SPACING.sm,
-      margin: 2,
-      borderRadius: 10,
-    },
-    pageModeText: {
-      ...FONTS.tiny,
-      color: colors.textMuted,
-      letterSpacing: 1,
-      fontWeight: '600',
-    },
 
     // ─── Projects dashboard view (PROJECTS page mode) ────────────────────
-    dashStatsRow: {
-      paddingHorizontal: SPACING.md,
-      paddingTop: SPACING.sm,
-      gap: SPACING.sm,
-    },
-    dashStatCell: {
-      minWidth: 72,
-      paddingHorizontal: SPACING.md,
-      paddingVertical: SPACING.sm,
-      borderRadius: 10,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: withAlpha(colors.text, 0.10),
-      backgroundColor: withAlpha(colors.text, 0.04),
-      alignItems: 'center',
-    },
-    dashStatValue: { ...FONTS.regular, fontSize: 18, fontWeight: '700' },
-    dashStatLabel: {
-      ...FONTS.tiny,
-      color: colors.textMuted,
-      letterSpacing: 1,
-      marginTop: 2,
-    },
 
-    dashFilterBar: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingHorizontal: SPACING.md,
-      paddingTop: SPACING.sm,
-    },
-    dashChipCount: {
-      marginLeft: SPACING.xs,
-      borderRadius: 10,
-      paddingHorizontal: 6,
-      paddingVertical: 1,
-      backgroundColor: withAlpha(colors.text, 0.08),
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: withAlpha(colors.text, 0.1),
-    },
-    dashChipCountText: { ...FONTS.tiny, color: colors.textMuted, fontWeight: '700' },
 
-    dashSearchWrap: {
-      paddingHorizontal: SPACING.md,
-      paddingTop: SPACING.sm,
-    },
 
     dashProjectCard: {
       padding: SPACING.md,

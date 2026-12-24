@@ -1,6 +1,6 @@
 {
   "name": "infinibot-desktop",
-  "version": "2026.11.1",
+  "version": "2026.12.19",
   "description": "InfiniBot",
   "license": "FSL-1.1-ALv2",
   "homepage": "https://github.com/MrYungCEO/infinibot-os",
@@ -29,19 +29,29 @@
       "preload.js",
       "launcher.js",
       "license.js",
+      "accounts.js",
+      "data-locator.js",
       "desktop-update.js",
       "external-links.js",
       "kv-browser-flow.js",
       "kv-deep-link.js",
       "provider-models.js",
+      "gpu-mode.js",
+      "master-proxy.js",
       "satellite.js",
+      "gateway-supervisor.js",
       "config-io.js",
       "satellite-status.html",
       "satellite-status.js",
+      "gpu-mode.js",
       "index.html",
       "renderer.js",
       "wizard.html",
       "wizard.js",
+      "orb-window.js",
+      "orb-preload.js",
+      "lasso-preload.js",
+      "lasso.html",
       "components/**/*",
       "!components/*.test.js",
       "assets/**/*"
@@ -256,7 +266,11 @@
         }
       ],
       "icon": "assets/icon.icns",
-      "category": "public.app-category.developer-tools"
+      "category": "public.app-category.developer-tools",
+      "extendInfo": {
+        "NSCameraUsageDescription": "InfiniBot uses your camera only when you turn on Hand control, to track your hand on this device. Frames never leave your computer.",
+        "NSMicrophoneUsageDescription": "InfiniBot uses your microphone for voice chat and voice calls with your agents."
+      }
     },
     "linux": {
       "target": [
@@ -280,7 +294,7 @@
       "maintainer": "InfiniBot <MrYungCEO@users.noreply.github.com>",
       "vendor": "InfiniBot",
       "synopsis": "InfiniBot Desktop — local gateway + web UI",
-      "description": "InfiniBot Desktop bundles the InfiniBot gateway and serves its web UI in a native window. Mobile devices connect to the same gateway over your LAN. Voice runs on Robovoice — link it from the Voice page or with `infinibot robovoice login`.",
+      "description": "InfiniBot Desktop bundles the InfiniBot gateway and serves its web UI in a native window. Mobile devices connect to the same gateway over your LAN. Voice runs on this computer or on your own provider keys — set it up in Setup › Voice.",
       "desktop": {
         "Name": "InfiniBot",
         "Comment": "Local AI agent gateway + web UI",

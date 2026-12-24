@@ -18,6 +18,7 @@ import { GoogleMapsScraper } from "./scrapers/google-maps-scraper.js";
 import { WebSearchScraper } from "./scrapers/web-search-scraper.js";
 import { ApolloScraper, HunterScraper } from "./scrapers/apollo-scraper.js";
 import { BaseScraper } from "./scrapers/base-scraper.js";
+import { getNotionApiKeyForImport } from "../../databases/notion-config.js";
 
 // ============================================================
 // Lead Service
@@ -68,7 +69,7 @@ export class LeadService {
       }),
     );
 
-    this.notionApiKey = config.notionApiKey || process.env.NOTION_API_KEY;
+    this.notionApiKey = config.notionApiKey || getNotionApiKeyForImport() || undefined;
   }
 
   // ============================================================

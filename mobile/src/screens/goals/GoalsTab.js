@@ -18,6 +18,7 @@ import {
   Section, Collapsible, Pre, Msg, Label, TextBox, NumBox, Select, ToggleRow, Dot, MetaLine, LoadState,
   confirmAsync, usePersistentDraft, useFlash, useGatewayEvents, useInterval, targetOptions, st,
 } from './shared';
+import { themedStyles } from '../../theme/themed-styles';
 
 const DRAFT_KEY = 'infinibot.goals.draft.v1';
 
@@ -668,7 +669,7 @@ function IterationRow({ it, run, now, open, log, onToggle, navigation }) {
   );
 }
 
-const s = StyleSheet.create({
+const s = themedStyles(() => ({
   pad: { padding: SPACE.md, paddingBottom: SPACE.xxl * 2 },
   split: { flex: 1, flexDirection: 'row' },
   colLeft: { flex: 1, maxWidth: 520 },
@@ -679,6 +680,6 @@ const s = StyleSheet.create({
   spark: { flexDirection: 'row', gap: 2, alignItems: 'flex-end', height: 12, marginLeft: 16 },
   sparkBar: { width: 6, height: 12, borderRadius: 2 },
   iter: { borderLeftWidth: 2, paddingLeft: SPACE.sm, marginBottom: SPACE.sm },
-});
+}));
 
 export default GoalsTab;

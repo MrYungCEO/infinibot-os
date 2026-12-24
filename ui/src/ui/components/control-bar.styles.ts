@@ -78,8 +78,8 @@ header.topbar[data-cb] [data-cb-item="brand"][data-cb-level="1"] { gap: 0; }
 
 /* Icon-only buttons: hide the text, square the button. Works for bare text
    nodes too (font-size: 0), SVG sizes come from their attributes. */
-header.topbar[data-cb] :is([data-cb-item="restart"], [data-cb-item="canvas"], [data-cb-item="chart"], [data-cb-item="chat"], [data-cb-item="live"])[data-cb-level="1"] :is(button, .pill),
-header.topbar[data-cb] :is([data-cb-item="live"], [data-cb-item="chat"])[data-cb-level="1"]:is(button, .pill) {
+header.topbar[data-cb] :is([data-cb-item="restart"], [data-cb-item="canvas"], [data-cb-item="chart"], [data-cb-item="chat"], [data-cb-item="live"], [data-cb-item="jet"])[data-cb-level="1"] :is(button, .pill),
+header.topbar[data-cb] :is([data-cb-item="live"], [data-cb-item="chat"], [data-cb-item="jet"])[data-cb-level="1"]:is(button, .pill) {
   font-size: 0;
   gap: 0;
   padding: 0;

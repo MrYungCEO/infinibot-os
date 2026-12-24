@@ -12,10 +12,16 @@
  * feeding each step every upstream output; outputs and status land in the
  * group transcript tagged with the run id.
  *
- * Concurrency: rounds are serialized per group; turns are serialized per
- * member session (a member never runs two turns at once). The user can always
- * interject — the message is recorded immediately and answered after the
- * current round, and agents still speaking see it on their next turn.
+ * Concurrency: a round runs in waves. Every member of a wave starts together
+ * (at most ROUND_CONCURRENCY at once) with the transcript as it stands when its
+ * own turn starts, so one slow member never blocks the rest of the room.
+ * @mention handoffs from a settled wave form the next wave. Turns are
+ * serialized per member session (a member never runs two turns at once), and
+ * every turn races a deadline so a hung member can't pin the round.
+ * The user can always interject: a new user round starts at once; turns already
+ * running finish and still post, members of the older round that have not
+ * started yet and are covered by the newer round are dropped (the newer turn
+ * sees the older message through the member's cursor).
  */
 import { getSecureModeRuntime } from "../../secure-mode/runtime.js";
 import { isSecureSessionKey, SECURE_GROUP_PREFIX } from "../../secure-mode/session-key.js";
@@ -28,6 +34,8 @@ import {
   type ParsedGroupCommand,
 } from "../../shared/group-chat/commands.js";
 
+import { isCliMemberId } from "../../shared/group-chat/cli-members.js";
+import { groupChatTitle, heuristicTitle } from "../../shared/session-title.js";
 import {
   groupChatKey,
   groupMemberKey,
@@ -90,6 +98,8 @@ export type AgentTurnResult = {
   panels?: ChatPanelRef[];
   /** "provider/model" the run used, when known. */
   model?: string;
+  /** CLI members: the CLI session the turn ran in (resumed on the next turn). */
+  cliSessionId?: string;
 };
 
 export type AgentTurnRunner = (params: {
@@ -106,6 +116,8 @@ export type AgentTurnRunner = (params: {
   settings: GroupRunSettings;
   /** Images the user attached to the message this turn answers. */
   images?: GroupImageBlock[];
+  /** CLI members: the member's CLI session to resume (absent = first turn, new session). */
+  cliResumeId?: string | null;
 }) => Promise<AgentTurnResult>;
 
 /** Per-member settings patches keyed by agent id (`null` drops the override). */
@@ -134,6 +146,8 @@ export type GroupChatServiceDeps = {
    * against the catalog/allowlist exactly like sessions.patch). Throw to reject.
    */
   checkSettings?: (patch: GroupRunSettingsPatch, agentId?: string) => Promise<void> | void;
+  /** Per-turn deadline in ms (default 8 min). On expiry only that member's turn is aborted. */
+  turnDeadlineMs?: number;
 };
 
 export type PostResult = {
@@ -146,16 +160,53 @@ export type PostResult = {
 const MAX_RUNS_KEPT = 20;
 const OUTPUT_PREVIEW_CHARS = 600;
 const MAX_MEMBERS = 12;
+/** Members of one wave that run at the same time (the host is often memory-tight). */
+const ROUND_CONCURRENCY = 3;
+export const DEFAULT_TURN_DEADLINE_MS = 8 * 60_000;
+const ANSWER_CUE =
+  "The user asked the whole group. Answer your part in a short reply. Do not reply NO_REPLY.";
+
+type RoundEntry = { seq: number; agents: Set<string> };
 
 type GroupRuntime = {
-  /** Tail of the serialized round queue. */
-  tail: Promise<void>;
+  /** Rounds still running (idle() waits for them). */
+  rounds: Set<Promise<void>>;
+  /** Planned members of every running user round, by sequence (newer rounds supersede). */
+  roundPlans: RoundEntry[];
+  roundSeq: number;
   /** Bumped by abort(); queued work from an older generation is dropped. */
   generation: number;
   controllers: Set<AbortController>;
   pendingRounds: number;
   activeTurns: Map<string, { agentId: string; memberKey: string; workflowRunId?: string }>;
 };
+
+/** A user message that asks the room something (a pass on it should not be silent). */
+export function isUserRequest(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (t.includes("?")) return true;
+  return /\b(need|needs|why|post|report|each|all of you|your slice)\b/i.test(t);
+}
+
+/** Counting semaphore: at most `limit` holders at once (FIFO). */
+class Semaphore {
+  private active = 0;
+  private readonly waiters: Array<() => void> = [];
+  constructor(private readonly limit: number) {}
+  async acquire(): Promise<void> {
+    if (this.active < this.limit) {
+      this.active += 1;
+      return;
+    }
+    await new Promise<void>((resolve) => this.waiters.push(resolve));
+  }
+  release(): void {
+    const next = this.waiters.shift();
+    if (next) next();
+    else this.active -= 1;
+  }
+}
 
 export class GroupChatError extends Error {
   constructor(
@@ -205,10 +256,11 @@ export class GroupChatService {
     const memberPatch = this.parseMemberSettings(params.memberSettings);
     await this.checkAll(settingsPatch, memberPatch);
     const named = this.deps.store.resolveMembers(members);
+    const userTitle = params.title?.trim().slice(0, 120) ?? "";
+    const autoTitle = !params.secure && !userTitle;
     const title = params.secure
       ? "Secure group"
-      : params.title?.trim().slice(0, 120) ||
-        `${named.map((m) => m.name).join(", ")}`.slice(0, 120);
+      : userTitle || groupChatTitle(named.map((m) => m.name));
     const key = groupChatKey(
       params.ownerAgentId,
       params.secure ? `${SECURE_GROUP_PREFIX}${newGroupId()}` : newGroupId(),
@@ -226,6 +278,7 @@ export class GroupChatService {
       workflows: [],
       runs: [],
       ...(binding ? { binding } : {}),
+      ...(autoTitle ? { autoTitle: true } : {}),
       createdAt: Date.now(),
     };
     const settings = applySettingsPatch(undefined, settingsPatch);
@@ -348,8 +401,28 @@ export class GroupChatService {
           : null,
       busy: Boolean(rt && (rt.pendingRounds > 0 || rt.activeTurns.size > 0)),
       activeTurns: rt ? [...rt.activeTurns.entries()].map(([runId, t]) => ({ runId, ...t })) : [],
+      /** Photo version (cache-buster for groupchat.photo.get); null = member collage. */
+      photo: rec.meta.photo?.v ?? null,
       updatedAt: rec.updatedAt,
     };
+  }
+
+  /**
+   * Record (v = version) or clear (null) the group's photo. The bytes are
+   * stored by the caller (photo-store.ts); every client refetches on the
+   * `meta` event because the version changed.
+   */
+  async setPhotoVersion(key: string, v: number | null): Promise<number | null> {
+    this.getGroup(key);
+    const rec = await this.deps.store.updateGroup(key, (meta) => {
+      if (v) meta.photo = { v, updatedAt: Date.now() };
+      else delete meta.photo;
+      return { meta };
+    });
+    if (!rec) throw new GroupChatError("Group chat not found", "NOT_FOUND");
+    this.deps.emit({ type: "meta", groupKey: key });
+    this.deps.onSessionsChanged?.(key, "patch");
+    return rec.meta.photo?.v ?? null;
   }
 
   async updateGroup(
@@ -450,6 +523,8 @@ export class GroupChatService {
     try {
       if (group.model || group.thinkingLevel) await check(group);
       for (const [id, p] of Object.entries(members)) {
+        // CLI members run their CLI's own model; agent settings don't apply.
+        if (isCliMemberId(id)) continue;
         if (p && (p.model || p.thinkingLevel)) await check(p, id);
       }
     } catch (err) {
@@ -487,6 +562,7 @@ export class GroupChatService {
       }),
     );
     this.deps.emit({ type: "message", groupKey: key, message });
+    if (rec.meta.autoTitle) await this.applyTopicTitle(key, body);
     this.deps.onSessionsChanged?.(key, "message");
 
     const members = this.deps.store.resolveMembers(rec.meta.members);
@@ -506,6 +582,29 @@ export class GroupChatService {
     const cue = plan.reason === "mention" ? "You were @mentioned by the user." : undefined;
     void this.enqueueRound(key, plan.agents, cue, images.length ? images : undefined);
     return { message, agents: plan.agents };
+  }
+
+  /**
+   * First real user message of a group that still has its default title:
+   * add the topic ("Claude Code + Codex" → "Claude Code + Codex · Fix login bug").
+   * A title the user set in the meantime (rename) is kept.
+   */
+  private async applyTopicTitle(key: string, body: string): Promise<void> {
+    const topic = heuristicTitle(body, 5, 40);
+    try {
+      await this.deps.store.updateGroup(key, (meta, entry) => {
+        if (!meta.autoTitle) return;
+        delete meta.autoTitle;
+        const names = this.deps.store.resolveMembers(meta.members).map((m) => m.name);
+        const current = (entry.label ?? "").trim();
+        const isDefault = !current || current === groupChatTitle(names) || current === "Group chat";
+        if (!topic || !isDefault) return { meta };
+        return { meta, label: groupChatTitle(names, topic) };
+      });
+      this.deps.emit({ type: "meta", groupKey: key });
+    } catch (err) {
+      this.deps.log?.warn(`groupchat auto-title failed: ${String(err)}`);
+    }
   }
 
   /** A group slash command: record it, apply it, answer with a status line. */
@@ -585,7 +684,9 @@ export class GroupChatService {
     let rt = this.runtimes.get(key);
     if (!rt) {
       rt = {
-        tail: Promise.resolve(),
+        rounds: new Set(),
+        roundPlans: [],
+        roundSeq: 0,
         generation: 0,
         controllers: new Set(),
         pendingRounds: 0,
@@ -596,6 +697,11 @@ export class GroupChatService {
     return rt;
   }
 
+  /**
+   * Start a user round now. It does not wait for earlier rounds: their running
+   * turns finish and post, their not-yet-started members that this round also
+   * plans are dropped (this round's turn sees the older message via the cursor).
+   */
   private enqueueRound(
     key: string,
     agents: string[],
@@ -604,84 +710,155 @@ export class GroupChatService {
   ): Promise<void> {
     const rt = this.runtime(key);
     const gen = rt.generation;
+    const entry: RoundEntry = { seq: ++rt.roundSeq, agents: new Set(agents) };
+    rt.roundPlans.push(entry);
     rt.pendingRounds += 1;
-    const run = async () => {
+    const p = (async () => {
       try {
-        if (rt.generation !== gen) return;
-        await this.runRound(key, agents, gen, cue, images);
+        await this.runRound(key, agents, gen, entry.seq, cue, images);
       } catch (err) {
         this.deps.log?.warn(`groupchat round failed (${key}): ${String(err)}`);
       } finally {
         rt.pendingRounds -= 1;
+        rt.roundPlans = rt.roundPlans.filter((r) => r !== entry);
       }
-    };
-    rt.tail = rt.tail.then(run, run);
-    return rt.tail;
+    })();
+    rt.rounds.add(p);
+    void p.finally(() => rt.rounds.delete(p));
+    return p;
+  }
+
+  /** A newer user round plans this member, so the older round's not-started turn is dropped. */
+  private supersededFor(rt: GroupRuntime, seq: number, agentId: string): boolean {
+    return rt.roundPlans.some((r) => r.seq > seq && r.agents.has(agentId));
   }
 
   /** Resolves when every queued round/turn for the group has finished (tests, shutdown). */
   async idle(key: string): Promise<void> {
     const rt = this.runtimes.get(key);
     if (!rt) return;
-    let prev: Promise<void> | null = null;
-    while (prev !== rt.tail) {
-      prev = rt.tail;
-      await prev;
+    while (rt.rounds.size > 0 || this.memberLocks.size > 0) {
+      await Promise.all([...rt.rounds, ...this.memberLocks.values()]);
     }
-    await Promise.all(this.memberLocks.values());
   }
 
   private async runRound(
     key: string,
     initial: string[],
     gen: number,
+    seq: number,
     cue?: string,
     images?: GroupImageBlock[],
   ): Promise<void> {
     const rt = this.runtime(key);
-    const queue = [...initial];
+    let wave = initial.slice(0, MAX_TURNS_PER_ROUND);
     const cues = new Map<string, string | undefined>(initial.map((id) => [id, cue]));
     let turns = 0;
-    this.deps.emit({ type: "round.start", groupKey: key, agents: [...queue] });
+    const slots = new Semaphore(ROUND_CONCURRENCY);
+    this.deps.emit({ type: "round.start", groupKey: key, agents: [...wave] });
     try {
-      while (queue.length > 0 && turns < MAX_TURNS_PER_ROUND) {
+      while (wave.length > 0 && turns < MAX_TURNS_PER_ROUND) {
         if (rt.generation !== gen) return;
-        const agentId = queue.shift()!;
         const rec = this.deps.store.getGroup(key);
-        if (!rec || !rec.meta.members.includes(agentId)) continue;
-        turns += 1;
-        const reply = await this.runConversationTurn(key, rec, agentId, cues.get(agentId), images);
-        if (!reply || rt.generation !== gen) continue;
+        if (!rec) return;
+        const planned = wave.filter((id) => rec.meta.members.includes(id));
+        turns += planned.length;
+        const replies = await Promise.all(
+          planned.map((agentId) =>
+            this.runConversationTurn(key, rec, agentId, cues.get(agentId), images, {
+              gen,
+              seq,
+              slots,
+            }),
+          ),
+        );
+        if (rt.generation !== gen) return;
         const members = this.deps.store.resolveMembers(rec.meta.members);
-        const handoffs = handoffsFromReply({
-          reply,
-          speakerId: agentId,
-          members,
-          queued: queue,
-          turnsSoFar: turns,
-        });
-        for (const id of handoffs) {
-          queue.push(id);
+        const next: string[] = [];
+        planned.forEach((agentId, i) => {
+          const reply = replies[i];
+          if (!reply) return;
+          const handoffs = handoffsFromReply({
+            reply,
+            speakerId: agentId,
+            members,
+            queued: next,
+            turnsSoFar: turns,
+          });
           const speaker = members.find((m) => m.id === agentId)?.name ?? agentId;
-          cues.set(id, `${speaker} handed you the floor with an @mention.`);
-        }
+          for (const id of handoffs) {
+            next.push(id);
+            cues.set(id, `${speaker} handed you the floor with an @mention.`);
+          }
+        });
+        wave = next;
       }
     } finally {
       this.deps.emit({ type: "round.end", groupKey: key });
     }
   }
 
-  /** One conversational turn; returns the reply text (null when the agent passed or failed). */
+  /** One conversational turn; returns the reply text (null when the agent passed, failed or was dropped). */
   private async runConversationTurn(
     key: string,
     rec: GroupRecord,
     agentId: string,
     cue?: string,
     images?: GroupImageBlock[],
+    round?: { gen: number; seq: number; slots: Semaphore },
   ): Promise<string | null> {
     const members = this.deps.store.resolveMembers(rec.meta.members);
     const self = members.find((m) => m.id === agentId) ?? { id: agentId, name: agentId };
+    const memberKey = groupMemberKey(agentId, groupIdOf(key));
+    // Take a round slot only while the member is free, so a member busy in an
+    // older round never holds a slot the rest of this round needs.
+    if (round) {
+      for (;;) {
+        await this.memberIdle(memberKey);
+        await round.slots.acquire();
+        if (!this.memberLocks.has(memberKey)) break;
+        round.slots.release();
+      }
+    }
+    try {
+      return await this.conversationTurnLocked(
+        key,
+        rec,
+        agentId,
+        self,
+        members,
+        cue,
+        images,
+        round,
+      );
+    } finally {
+      round?.slots.release();
+    }
+  }
+
+  /** Wait until no turn holds (or queues on) the member's lock. */
+  private async memberIdle(memberKey: string): Promise<void> {
+    for (let lock = this.memberLocks.get(memberKey); lock; lock = this.memberLocks.get(memberKey)) {
+      await lock;
+    }
+  }
+
+  private async conversationTurnLocked(
+    key: string,
+    rec: GroupRecord,
+    agentId: string,
+    self: GroupMember,
+    members: GroupMember[],
+    cue?: string,
+    images?: GroupImageBlock[],
+    round?: { gen: number; seq: number },
+  ): Promise<string | null> {
+    const rt = this.runtime(key);
     return await this.withMemberLock(groupMemberKey(agentId, groupIdOf(key)), async () => {
+      // Not started yet: drop the turn after a /stop, or when a newer user round covers it.
+      if (round && rt.generation !== round.gen) return null;
+      if (round && this.supersededFor(rt, round.seq, agentId)) return null;
+      // The transcript as it stands now (same-wave replies may not be in it yet).
       const all = this.deps.store.readMessages(key);
       const cursor = Math.min(
         this.deps.store.getGroup(key)?.meta.cursors?.[agentId] ?? 0,
@@ -693,20 +870,37 @@ export class GroupChatService {
         // Slash commands configure the group; as context their text would be
         // re-parsed as inline directives (/think, /model) by the agent pipeline.
         .filter((m) => !m.groupChat?.command);
-      const prompt = buildTurnPrompt({
-        groupTitle: rec.title,
-        self,
-        members,
-        unseen,
-        firstTurn: cursor === 0,
-        cue,
-      });
+      const lastUser = [...unseen].reverse().find((m) => m.groupChat?.kind === "user");
+      const asked = Boolean(lastUser && isUserRequest(messageText(lastUser)));
+      const promptFor = (extraCue?: string) =>
+        buildTurnPrompt({
+          groupTitle: rec.title,
+          self,
+          members,
+          unseen,
+          firstTurn: cursor === 0,
+          cue: [cue, extraCue].filter(Boolean).join(" ") || undefined,
+        });
+      let prompt = promptFor();
       const ctx = this.memberContext(this.deps.store.getGroup(key) ?? rec, self);
-      const result = await this.executeTurn(key, rec, self, prompt, undefined, ctx, images);
+      let result = await this.executeTurn(key, rec, self, prompt, undefined, ctx, images);
       await this.deps.store.updateGroup(key, (meta) => {
         meta.cursors = { ...meta.cursors, [agentId]: all.length };
         return { meta };
       });
+      // The user asked the room and the member passed cleanly: ask it once more.
+      let retried = false;
+      if (
+        asked &&
+        !result.error &&
+        !result.panels?.length &&
+        isPassReply(result.text) &&
+        (!round || rt.generation === round.gen)
+      ) {
+        retried = true;
+        prompt = promptFor(ANSWER_CUE);
+        result = await this.executeTurn(key, rec, self, prompt, undefined, ctx, images);
+      }
       const review = this.reviewReply(key, self, prompt, ctx.systemPrompt, result);
       if (result.error) {
         this.appendAgentMessage(key, self, `Could not reply: ${result.error}`, {
@@ -728,6 +922,8 @@ export class GroupChatService {
           });
         // An agent that only showed a panel still contributed something.
         if (extra.panels) this.appendAgentMessage(key, self, "", { ...review, ...extra });
+        // A pass on a real user question is visible (and clears the typing bubble).
+        else if (retried) this.appendStatus(key, `${self.name} passed.`, { agentId: self.id });
         return null;
       }
       this.appendAgentMessage(key, self, result.text, { ...review, ...extra });
@@ -806,16 +1002,22 @@ export class GroupChatService {
       workflowRunId,
     });
     let ok = false;
+    let timedOut = false;
+    const isCli = isCliMemberId(self.id);
     try {
-      await this.deps.store
-        .ensureMemberSession(memberKey, `${rec.title} · ${self.name}`)
-        .catch((err) =>
-          this.deps.log?.warn(`groupchat member session label failed: ${String(err)}`),
-        );
+      // CLI members keep their state in the CLI's own session store (no gateway member session).
+      if (!isCli) {
+        await this.deps.store
+          .ensureMemberSession(memberKey, `${rec.title} · ${self.name}`)
+          .catch((err) =>
+            this.deps.log?.warn(`groupchat member session label failed: ${String(err)}`),
+          );
+      }
       // Settings are read fresh: a /model or picker change applies to the very next turn.
       const latest = this.deps.store.getGroup(key)?.meta ?? rec.meta;
       const { source: _source, ...settings } = effectiveSettings(latest, self.id);
-      const res = await this.deps.runTurn({
+      const cliResumeId = isCli ? (latest.cliSessions?.[self.id] ?? null) : undefined;
+      const running = this.deps.runTurn({
         sessionKey: memberKey,
         agentId: self.id,
         message: prompt,
@@ -824,11 +1026,40 @@ export class GroupChatService {
         ...(ctx ? { systemPrompt: ctx.systemPrompt, ...(ctx.cwd ? { cwd: ctx.cwd } : {}) } : {}),
         settings,
         ...(images?.length ? { images } : {}),
+        ...(isCli ? { cliResumeId } : {}),
       });
+      // A hung member must not pin the round: race a deadline and abort only this turn.
+      const deadlineMs = this.deps.turnDeadlineMs ?? DEFAULT_TURN_DEADLINE_MS;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), deadlineMs);
+        timer.unref?.();
+      });
+      let res: AgentTurnResult;
+      try {
+        const raced = await Promise.race([running, deadline]);
+        if (raced === "timeout") {
+          timedOut = true;
+          controller.abort();
+          return { text: "", error: "timed out" };
+        }
+        res = raced;
+      } finally {
+        clearTimeout(timer);
+      }
+      if (isCli && res.cliSessionId && res.cliSessionId !== cliResumeId) {
+        await this.deps.store
+          .updateGroup(key, (meta) => {
+            meta.cliSessions = { ...meta.cliSessions, [self.id]: res.cliSessionId as string };
+            return { meta };
+          })
+          .catch((err) => this.deps.log?.warn(`groupchat cli session save failed: ${String(err)}`));
+      }
       if (controller.signal.aborted) return { text: "", error: "stopped" };
       ok = !res.error;
       return res;
     } catch (err) {
+      if (timedOut) return { text: "", error: "timed out" };
       if (controller.signal.aborted) return { text: "", error: "stopped" };
       return { text: "", error: err instanceof Error ? err.message : String(err) };
     } finally {

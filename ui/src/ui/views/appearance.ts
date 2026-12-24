@@ -1,4 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
+import { renderLearningTipsToggle } from "../learn-content/free-nudge-view";
 import "../components/pair-invite-panel.js";
 import type { AppViewState } from "../app-view-state.js";
 import type { GatewayBrowserClient } from "../gateway.js";
@@ -20,12 +21,36 @@ import {
   type BackgroundStyle,
 } from "../controllers/app-branding.js";
 import { setGateEnabled, markGateUnpassed } from "../profiles.js";
+import {
+  BUILTIN_BACKGROUNDS,
+  getAppearance,
+  getAppearanceError,
+  getEffectiveScrim,
+  hasCustomPhoto,
+  onAppearanceChange,
+  photoUrl,
+  resetAppearance,
+  setAppearance,
+  thumbUrl,
+  uploadAppearancePhoto,
+  type AppearanceRecord,
+} from "../controllers/appearance-background.js";
 import { loadChatFollowPrefs, saveChatFollowPrefs, type ChatFollowPrefs } from "../chat/chat-follow-nav.js";
 import {
   clearSetupSnoozes,
   isSetupHighlightEnabled,
   setSetupHighlightEnabled,
 } from "../controllers/nav-setup-status.js";
+import {
+  GPU_MODE_EVENT,
+  GPU_MODE_PREFS,
+  describeLocalLlm,
+  getGpuModeState,
+  liveWebglContextCount,
+  setGpuModePref,
+  type GpuModePref,
+} from "../perf/gpu-mode.js";
+import { GPU_MODE_LABELS } from "../components/gpu-mode-chip.js";
 import {
   isLowEndDevice,
   refreshPerfMode,
@@ -48,6 +73,99 @@ const PERF_MODE_OPTIONS: Array<{ id: PerfModeSetting; label: string; hint: strin
   { id: "on", label: "On", hint: "Always tone down heavy visual passes" },
   { id: "off", label: "Off", hint: "Full fidelity (high-end devices)" },
 ];
+
+type DesktopGpuInfo = { hardwareAcceleration: boolean; restartRequired: boolean };
+let desktopGpu: DesktopGpuInfo | null = null;
+let desktopGpuAsked = false;
+
+function desktopGpuBridge():
+  | { get?: () => Promise<DesktopGpuInfo>; relaunch?: () => Promise<unknown> }
+  | undefined {
+  return (window as unknown as { infinibotGpu?: { get?: () => Promise<DesktopGpuInfo>; relaunch?: () => Promise<unknown> } })
+    .infinibotGpu;
+}
+
+function refreshDesktopGpu(state: AppViewState): void {
+  const b = desktopGpuBridge();
+  if (!b?.get) return;
+  void b
+    .get()
+    .then((info) => {
+      desktopGpu = info;
+      state.requestUpdate?.();
+    })
+    .catch(() => undefined);
+}
+
+/** GPU mode (auto | full | low | none) — perf/gpu-mode.ts. */
+function renderGpuModeCard(state: AppViewState): TemplateResult {
+  const s = getGpuModeState();
+  if (!desktopGpuAsked) {
+    desktopGpuAsked = true;
+    refreshDesktopGpu(state);
+    // Auto flips (local LLM starts/stops) re-render this card.
+    window.addEventListener(GPU_MODE_EVENT, () => {
+      document.querySelector<HTMLElement & { requestUpdate?: () => void }>("infinibot-app")?.requestUpdate?.();
+      refreshDesktopGpu(state);
+    });
+  }
+  const llm = s.localLlm?.active ? describeLocalLlm(s.localLlm) : null;
+  const now =
+    s.mode === "full" ? "Full effects" : s.mode === "low" ? "Low-VRAM" : "No-VRAM";
+  const why =
+    s.reason === "local-llm"
+      ? `because ${llm} is using the GPU`
+      : s.reason === "override"
+        ? `(you overrode auto while ${llm} runs)`
+        : s.reason === "device"
+          ? "because this device looks light on resources"
+          : s.reason === "user"
+            ? "(your choice)"
+            : "";
+  const webgl = liveWebglContextCount();
+  return html`
+    <div class="sg-panel ap-card" data-gpu-mode-card>
+      <h2><span class="ap-h-ico">${sgIcon("bolt", 16)}</span>GPU mode<small>${sgChip(now, s.mode === "full" ? "ok" : "warn", true)}</small></h2>
+      <p class="ap-note">
+        How much graphics memory (VRAM) this window may use. Local AI models
+        (llama.cpp, vLLM, Ollama) share the same GPU, so every MB the UI holds
+        is context the model can't load. <strong>Auto</strong> switches to
+        Low-VRAM while a local model is on the GPU and back when it stops.
+      </p>
+      <div class="sg-seg ap-seg" role="group" aria-label="GPU mode">
+        ${GPU_MODE_PREFS.map(
+          (p: GpuModePref) => html`
+            <button
+              class="ap-btn ${s.pref === p ? "ap-btn--primary active" : ""}"
+              aria-pressed=${s.pref === p ? "true" : "false"}
+              data-gpu-pref=${p}
+              title=${GPU_MODE_LABELS[p].hint}
+              @click=${() => {
+                setGpuModePref(p);
+                if (desktopGpuBridge()) setTimeout(() => refreshDesktopGpu(state), 150);
+                state.requestUpdate?.();
+              }}
+            >
+              ${GPU_MODE_LABELS[p].label}
+            </button>
+          `,
+        )}
+      </div>
+      <p class="ap-mode-hint">${GPU_MODE_LABELS[s.pref].hint}</p>
+      <p class="ap-mode-hint">
+        Now: <strong>${now}</strong> ${why} · ${webgl} live WebGL context${webgl === 1 ? "" : "s"} · Ctrl+Shift+G cycles modes.
+      </p>
+      ${desktopGpu?.restartRequired
+        ? html`<p class="ap-note" data-gpu-restart>
+            Desktop app: ${desktopGpu.hardwareAcceleration
+              ? "restart to turn hardware acceleration off and release the GPU fully."
+              : "restart to turn hardware acceleration back on."}
+            <button class="ap-btn ap-btn--primary" @click=${() => void desktopGpuBridge()?.relaunch?.()}>Restart app</button>
+          </p>`
+        : nothing}
+    </div>
+  `;
+}
 
 function renderPerformanceCard(state: AppViewState): TemplateResult {
   const current: PerfModeSetting = state.settings.performanceMode ?? "auto";
@@ -274,6 +392,30 @@ function styles(): TemplateResult {
       .sg-appearance .ap-palette__mode { color: var(--sg-fg-3); font-size: 9.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
       .sg-appearance .ap-palette__check { position: absolute; top: 16px; right: 16px; z-index: 2; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; color: var(--glass-ink, #0b0906); background: var(--glass-gold-fill, var(--sg-gold)); box-shadow: 0 4px 12px -2px var(--glass-gold-a40); }
 
+      /* background photo card */
+      .sg-appearance .ap-bgcard__lede { margin: -4px 0 14px; max-width: 64ch; }
+      .sg-appearance .ap-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 12px; }
+      .sg-appearance .ap-photo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 0; border: 0; background: none; color: var(--sg-fg); font: inherit; text-align: left; cursor: pointer; min-width: 0; }
+      .sg-appearance .ap-photo__thumb { position: relative; display: grid; place-items: center; width: 100%; min-width: 0; aspect-ratio: 16 / 10; border-radius: 16px; background: center / cover no-repeat, linear-gradient(160deg, #1b1b20, #0b0b0e); box-shadow: inset 0 0 0 1px var(--glass-stroke), 0 6px 18px -12px rgba(0, 0, 0, 0.6); transition: transform var(--glass-dur-fast, 140ms) var(--glass-spring, ease), box-shadow var(--glass-dur, 240ms) var(--glass-ease, ease); }
+      .sg-appearance .ap-photo:hover .ap-photo__thumb { transform: translateY(-2px); box-shadow: inset 0 0 0 1px var(--glass-stroke-strong), 0 14px 28px -16px rgba(0, 0, 0, 0.7); }
+      .sg-appearance .ap-photo:focus-visible { outline: none; }
+      .sg-appearance .ap-photo:focus-visible .ap-photo__thumb { box-shadow: var(--glass-focus-ring); }
+      .sg-appearance .ap-photo--on .ap-photo__thumb { box-shadow: 0 0 0 2px var(--glass-fg), 0 0 0 5px rgba(255, 255, 255, 0.16), 0 14px 28px -16px rgba(0, 0, 0, 0.7); }
+      .sg-appearance .ap-photo__none { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: var(--glass-fg-2); background: var(--glass-selected); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16); }
+      .sg-appearance .ap-photo__thumb--upload { background: var(--glass-thin); box-shadow: inset 0 0 0 1px var(--glass-stroke-strong); border: 1px dashed transparent; }
+      .sg-appearance .ap-photo__check { position: absolute; top: 7px; right: 7px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: #0b0b0e; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35); }
+      .sg-appearance .ap-photo__label { display: flex; flex-direction: column; gap: 1px; font-size: 12.5px; font-weight: 600; letter-spacing: -0.005em; padding-left: 2px; }
+      .sg-appearance .ap-photo__label small { font-size: 11px; font-weight: 500; color: var(--glass-fg-3); }
+      .sg-appearance .ap-bgsliders { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 22px; margin-top: 18px; padding: 16px 18px 6px; border-radius: 18px; background: var(--glass-thin); box-shadow: var(--glass-thin-shadow), inset 0 0 0 1px var(--glass-stroke); }
+      .sg-appearance .ap-bgs[data-disabled] { opacity: 0.5; }
+      .sg-appearance .ap-bgs__hint { margin: 6px 0 0; font-size: 11.5px; line-height: 1.4; color: var(--glass-fg-3); }
+      .sg-appearance .ap-bgcard__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
+      .sg-appearance .ap-bgcard__foot .ap-note { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+      @media (max-width: 720px) {
+        .sg-appearance .ap-photos { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+        .sg-appearance .ap-bgsliders { grid-template-columns: 1fr; padding: 14px 14px 4px; }
+        .sg-appearance .ap-photo__thumb { border-radius: 13px; }
+      }
       /* background effect tiles */
       .sg-appearance .ap-bg-feature { display: grid; grid-template-columns: minmax(0, 1fr); margin-bottom: 14px; }
       .sg-appearance .ap-bg-preview { position: relative; display: block; width: 100%; padding: 0; overflow: hidden; border-radius: var(--sg-radius-md); cursor: pointer; box-shadow: inset 0 0 0 1px var(--glass-stroke-strong), var(--glass-elev-1, none); transition: box-shadow var(--sg-dur) var(--sg-ease), transform var(--sg-dur) var(--sg-spring); }
@@ -339,6 +481,15 @@ function styles(): TemplateResult {
       /* sticky save bar */
       .sg-appearance .ap-actions { position: sticky; bottom: 14px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 18px;
         background: var(--glass-sheen, none), var(--glass-4, rgba(18, 17, 15, 0.92)); box-shadow: var(--glass-elev-3, 0 20px 50px -18px rgba(0, 0, 0, 0.8)); }
+      /* Only float the bar while there is something to save. */
+      .sg-appearance .ap-actions:not(.ap-actions--dirty) { position: relative; bottom: auto; }
+      .sg-appearance :is(input, button, select, textarea) { font-family: inherit; }
+      @media (max-width: 799px) {
+        .sg-appearance .ap-slider { height: 44px; margin: 0; border-radius: 0; background-size: 100% 6px; background-position: center; background-repeat: no-repeat; }
+        .sg-appearance :is(.ap-btn, .ap-mode-chip, .sg-btn, .sg-input, .ap-input) { min-height: 44px; }
+        .sg-appearance .sg-btn--sm { min-width: 44px; }
+        .sg-appearance .ap-color-swatch { min-width: 44px; min-height: 44px; }
+      }
       .sg-appearance .ap-actions__msg { display: inline-flex; align-items: center; gap: 8px; color: var(--sg-fg-2); font-size: 13px; margin-right: auto; }
       .sg-appearance .ap-seg > button { min-width: 64px; justify-content: center; }
 
@@ -710,6 +861,169 @@ function renderSlider(
   `;
 }
 
+
+// ── Background photo (per-user, server-side; controllers/appearance-background) ──
+
+let bgBoundState: AppViewState | null = null;
+let bgUploadBusy = false;
+let bgUploadError: string | null = null;
+
+function bindBackgroundUpdates(state: AppViewState): void {
+  if (bgBoundState === state) return;
+  bgBoundState = state;
+  onAppearanceChange(() => bgBoundState?.requestUpdate?.());
+}
+
+function bgSlider(
+  state: AppViewState,
+  label: string,
+  hint: string,
+  key: "backgroundBlur" | "backgroundDim" | "glassClarity",
+  max: number,
+  unit: string,
+  rec: AppearanceRecord,
+  disabled = false,
+): TemplateResult {
+  const value = rec[key];
+  const pct = (value / max) * 100;
+  return html`
+    <div class="ap-field ap-bgs" ?data-disabled=${disabled}>
+      <div class="ap-slider-head">
+        <label class="ap-label" for=${`ap-bg-${key}`}>${label}</label>
+        <div class="ap-slider__value" data-bg-value=${key}>${value}${unit}</div>
+      </div>
+      <input
+        id=${`ap-bg-${key}`}
+        type="range"
+        class="ap-slider"
+        aria-label=${label}
+        aria-describedby=${`ap-bg-${key}-hint`}
+        style=${`--p:${pct}%`}
+        min="0"
+        max=${max}
+        step="1"
+        ?disabled=${disabled}
+        .value=${String(value)}
+        @input=${(e: Event) => {
+          const input = e.target as HTMLInputElement;
+          const v = Number(input.value);
+          input.style.setProperty("--p", `${(v / max) * 100}%`);
+          void setAppearance({ [key]: v } as Partial<AppearanceRecord>);
+          state.requestUpdate?.();
+        }}
+      />
+      <p class="ap-bgs__hint" id=${`ap-bg-${key}-hint`}>${hint}</p>
+    </div>
+  `;
+}
+
+function renderBackgroundPhotoCard(state: AppViewState): TemplateResult {
+  bindBackgroundUpdates(state);
+  const rec = getAppearance();
+  const current = rec.backgroundPhoto;
+  const custom = hasCustomPhoto() ? photoUrl("custom") : null;
+  const effective = Math.round(getEffectiveScrim() * 100);
+  const raised = current && effective > rec.backgroundDim + 1;
+  const err = bgUploadError ?? getAppearanceError();
+  const pick = (ref: string | null) => {
+    void setAppearance({ backgroundPhoto: ref }, { debounceMs: 0 });
+    state.requestUpdate?.();
+  };
+  const tile = (ref: string | null, label: string, thumb: string | null, extra?: TemplateResult) => {
+    const on = current === ref;
+    return html`
+      <button
+        type="button"
+        class="ap-photo ${on ? "ap-photo--on" : ""}"
+        role="radio"
+        aria-checked=${on ? "true" : "false"}
+        data-bg-choice=${ref ?? "none"}
+        title=${label}
+        @click=${() => pick(ref)}
+      >
+        <span class="ap-photo__thumb" style=${thumb ? `background-image:url("${thumb}")` : ""}>
+          ${thumb ? nothing : html`<span class="ap-photo__none">${sgIcon("layers", 18)}</span>`}
+          ${on ? html`<span class="ap-photo__check">${sgIcon("check", 12)}</span>` : nothing}
+        </span>
+        <span class="ap-photo__label">${label}${extra ?? nothing}</span>
+      </button>
+    `;
+  };
+  return html`
+    <section class="sg-panel ap-card ap-bgcard sg-enter" data-ap-background>
+      ${cardHead("eye", "Background", current ? "Photo on" : "Ambient")}
+      <p class="ap-note ap-bgcard__lede">
+        Put a photo behind InfiniBot and tune the glass. Saved to your account, so it follows you on desktop, Cloud and
+        your phone.
+      </p>
+      <div class="ap-photos" role="radiogroup" aria-label="Background photo">
+        ${tile(null, "Ambient", null, html`<small>Default</small>`)}
+        ${BUILTIN_BACKGROUNDS.map((b) => tile(`builtin:${b.id}`, b.label, thumbUrl(b.id)))}
+        ${custom ? tile("custom", "Your photo", custom) : nothing}
+        <label class="ap-photo ap-photo--upload" title="Upload a photo from this device" data-bg-upload>
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
+            hidden
+            @change=${async (e: Event) => {
+              const input = e.target as HTMLInputElement;
+              const file = input.files?.[0];
+              input.value = "";
+              if (!file) return;
+              bgUploadBusy = true;
+              bgUploadError = null;
+              state.requestUpdate?.();
+              try {
+                await uploadAppearancePhoto(file);
+              } catch (err) {
+                bgUploadError = String((err as Error)?.message ?? err);
+              } finally {
+                bgUploadBusy = false;
+                state.requestUpdate?.();
+              }
+            }}
+          />
+          <span class="ap-photo__thumb ap-photo__thumb--upload">
+            <span class="ap-photo__none">${sgIcon(bgUploadBusy ? "refresh" : "upload", 18)}</span>
+          </span>
+          <span class="ap-photo__label">${bgUploadBusy ? "Uploading…" : "Upload"}<small>JPEG · PNG · WebP</small></span>
+        </label>
+      </div>
+      ${err ? html`<div class="ap-status ap-status--error" role="alert">${sgIcon("alert", 16)}${err}</div>` : nothing}
+      <div class="ap-bgsliders">
+        ${bgSlider(state, "Background blur", "0 px is a sharp photo; 40 px is soft colour.", "backgroundBlur", 40, " px", rec, !current)}
+        ${bgSlider(
+          state,
+          "Dim",
+          raised
+            ? `Raised to ${effective}% on this photo so text stays readable.`
+            : "Darkens the photo (lightens it in Light mode).",
+          "backgroundDim",
+          80,
+          "%",
+          rec,
+          !current,
+        )}
+        ${bgSlider(state, "Glass clarity", "Higher = clearer panels. Text contrast is protected.", "glassClarity", 100, "%", rec)}
+      </div>
+      <div class="ap-bgcard__foot">
+        <span class="ap-note">${sgIcon("shield", 13)} Uploads stay on your gateway, never a third-party host.</span>
+        <button
+          class="sg-btn sg-btn--ghost ap-btn"
+          data-bg-reset
+          @click=${async () => {
+            bgUploadError = null;
+            await resetAppearance();
+            state.requestUpdate?.();
+          }}
+        >
+          ${sgIcon("refresh", 15)} Reset to default
+        </button>
+      </div>
+    </section>
+  `;
+}
+
 function cardHead(icon: SgIconName, title: string, aside?: string): TemplateResult {
   return html`<h2><span class="ap-h-ico">${sgIcon(icon, 16)}</span>${title}${aside ? html`<small>${aside}</small>` : nothing}</h2>`;
 }
@@ -826,8 +1140,8 @@ export function renderAppearance(
       ${sgAurora()}
       ${sgHero({
         eyebrow: "Settings",
-        title: "",
-        accent: "Appearance",
+        title: "Appearance &",
+        accent: "background",
         icon: "palette",
         sub: html`Theme, colours, glass intensity, app name and logo. Changes preview live and save to the gateway.
           <span class="ap-hero-chips">
@@ -849,6 +1163,8 @@ export function renderAppearance(
       ${s.successMessage
         ? html`<div class="ap-status ap-status--success" role="status">${sgIcon("check", 16)}${s.successMessage}</div>`
         : nothing}
+
+      ${renderBackgroundPhotoCard(state)}
 
       <section class="sg-panel ap-card sg-enter">
         ${cardHead("sun", "Theme", "Applies instantly")}
@@ -965,12 +1281,13 @@ export function renderAppearance(
 
         ${renderChatFollowCard(state)}
 
+        ${renderGpuModeCard(state)}
         ${renderPerformanceCard(state)}
 
         <pair-invite-panel></pair-invite-panel>
       </div>
 
-      <div class="sg-glass ap-actions">
+      <div class="sg-glass ap-actions ${dirty ? "ap-actions--dirty" : ""}">
         <span class="ap-actions__msg">
           ${dirty ? html`${sgLed("warn")} You have unsaved changes` : html`${sgLed("ok")} All changes saved`}
         </span>
@@ -988,6 +1305,10 @@ export function renderAppearance(
         >
           ${sgIcon("check", 15)} ${s.saving ? "Saving…" : dirty ? "Save changes" : "Saved"}
         </button>
+      </div>
+      ${/* Free builds promote Starter (free-to-starter-1128): the member's own switch. */ ""}
+      <div class="sg-panel" data-learning-tips-panel style="margin-top:16px">
+        ${renderLearningTipsToggle(() => state.requestUpdate?.())}
       </div>
     </div>
   `;

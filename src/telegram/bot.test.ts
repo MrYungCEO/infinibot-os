@@ -143,10 +143,10 @@ vi.mock("grammy", () => ({
 
 const sequentializeMiddleware = vi.fn();
 const sequentializeSpy = vi.fn(() => sequentializeMiddleware);
-let sequentializeKey: ((ctx: unknown) => string) | undefined;
+let _sequentializeKey: ((ctx: unknown) => string) | undefined;
 vi.mock("@grammyjs/runner", () => ({
   sequentialize: (keyFn: (ctx: unknown) => string) => {
-    sequentializeKey = keyFn;
+    _sequentializeKey = keyFn;
     return sequentializeSpy();
   },
 }));
@@ -207,7 +207,7 @@ describe("createTelegramBot", () => {
     middlewareUseSpy.mockReset();
     sequentializeSpy.mockReset();
     botCtorSpy.mockReset();
-    sequentializeKey = undefined;
+    _sequentializeKey = undefined;
   });
   afterEach(() => {
     process.env.TZ = ORIGINAL_TZ;
@@ -340,9 +340,10 @@ describe("createTelegramBot", () => {
 
   it("sequentializes updates by chat and thread", () => {
     createTelegramBot({ token: "tok" });
-    expect(sequentializeSpy).toHaveBeenCalledTimes(1);
-    expect(middlewareUseSpy).toHaveBeenCalledWith(sequentializeSpy.mock.results[0]?.value);
-    expect(sequentializeKey).toBe(getTelegramSequentialKey);
+    // Lanes use the timed sequentializer (src/telegram/reliability.ts) keyed by
+    // getTelegramSequentialKey, not @grammyjs/runner's unbounded sequentialize.
+    expect(sequentializeSpy).not.toHaveBeenCalled();
+    expect(middlewareUseSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(getTelegramSequentialKey({ message: { chat: { id: 123 } } })).toBe("telegram:123");
     expect(
       getTelegramSequentialKey({
@@ -592,7 +593,7 @@ describe("createTelegramBot", () => {
     expect(sendMessageSpy).toHaveBeenCalledTimes(1);
     expect(sendMessageSpy.mock.calls[0]?.[0]).toBe(1234);
     expect(String(sendMessageSpy.mock.calls[0]?.[1])).toContain("Your Telegram user id: 999");
-    expect(String(sendMessageSpy.mock.calls[0]?.[1])).toContain("Pairing code:");
+    expect(String(sendMessageSpy.mock.calls[0]?.[1])).toContain("Request code:");
     expect(String(sendMessageSpy.mock.calls[0]?.[1])).toContain("PAIRME12");
   });
 
@@ -2270,9 +2271,9 @@ describe("createTelegramBot", () => {
     readTelegramAllowFromStore.mockResolvedValueOnce(["12345"]);
 
     createTelegramBot({ token: "tok" });
-    const handler = commandSpy.mock.calls.find((call) => call[0] === "status")?.[1] as
-      | ((ctx: Record<string, unknown>) => Promise<void>)
-      | undefined;
+    const handler = commandSpy.mock.calls.find((call) =>
+      [call[0]].flat().includes("status"),
+    )?.[1] as ((ctx: Record<string, unknown>) => Promise<void>) | undefined;
     if (!handler) throw new Error("status command handler missing");
 
     await handler({
@@ -2311,9 +2312,9 @@ describe("createTelegramBot", () => {
     readTelegramAllowFromStore.mockResolvedValueOnce(["12345"]);
 
     createTelegramBot({ token: "tok" });
-    const handler = commandSpy.mock.calls.find((call) => call[0] === "status")?.[1] as
-      | ((ctx: Record<string, unknown>) => Promise<void>)
-      | undefined;
+    const handler = commandSpy.mock.calls.find((call) =>
+      [call[0]].flat().includes("status"),
+    )?.[1] as ((ctx: Record<string, unknown>) => Promise<void>) | undefined;
     if (!handler) throw new Error("status command handler missing");
 
     await handler({
@@ -2353,9 +2354,9 @@ describe("createTelegramBot", () => {
     readTelegramAllowFromStore.mockResolvedValueOnce([]);
 
     createTelegramBot({ token: "tok" });
-    const handler = commandSpy.mock.calls.find((call) => call[0] === "status")?.[1] as
-      | ((ctx: Record<string, unknown>) => Promise<void>)
-      | undefined;
+    const handler = commandSpy.mock.calls.find((call) =>
+      [call[0]].flat().includes("status"),
+    )?.[1] as ((ctx: Record<string, unknown>) => Promise<void>) | undefined;
     if (!handler) throw new Error("status command handler missing");
 
     await handler({
@@ -2398,9 +2399,9 @@ describe("createTelegramBot", () => {
     });
 
     createTelegramBot({ token: "tok" });
-    const verboseHandler = commandSpy.mock.calls.find((call) => call[0] === "verbose")?.[1] as
-      | ((ctx: Record<string, unknown>) => Promise<void>)
-      | undefined;
+    const verboseHandler = commandSpy.mock.calls.find((call) =>
+      [call[0]].flat().includes("verbose"),
+    )?.[1] as ((ctx: Record<string, unknown>) => Promise<void>) | undefined;
     if (!verboseHandler) throw new Error("verbose command handler missing");
 
     await verboseHandler({

@@ -34,6 +34,8 @@ const log = createSubsystemLogger("agents/model-catalog");
 
 export const REFERENCE_TTL_MS = 6 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 8000;
+/** Ceiling on one whole reference refresh (all providers, key lookups included). */
+const REFRESH_DEADLINE_MS = 20_000;
 const CACHE_VERSION = 1;
 
 const MODELS_DEV_URL = "https://models.dev/api.json";
@@ -81,6 +83,8 @@ export type ReferenceLoadOptions = {
   now?: () => number;
   cachePath?: string;
   ttlMs?: number;
+  /** Ceiling on the whole refresh before the cached lists are used instead. */
+  deadlineMs?: number;
 };
 
 let memo: CatalogReference | null = null;
@@ -421,7 +425,9 @@ export async function loadCatalogReference(
 ): Promise<CatalogReference | null> {
   if (referenceDisabled(opts)) return null;
   if (inflight) return inflight;
-  inflight = refresh(opts)
+  const deadlineMs = opts.deadlineMs ?? REFRESH_DEADLINE_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const run = refresh(opts)
     .then((ref) => {
       memo = ref ?? memo;
       return memo;
@@ -429,10 +435,25 @@ export async function loadCatalogReference(
     .catch((err) => {
       log.debug(`model reference refresh failed: ${String(err)}`);
       return memo;
-    })
-    .finally(() => {
-      inflight = null;
     });
+  // A refresh that never settles (a credential lookup or socket that hangs)
+  // must not stay the shared in-flight promise forever — every later catalog
+  // build would await it and hang too. Past the deadline, answer from the last
+  // known reference (memory, else the disk cache) and let the next call retry.
+  const deadline = new Promise<CatalogReference | null>((resolve) => {
+    timer = setTimeout(() => {
+      log.warn(
+        `model reference refresh still pending after ${deadlineMs}ms — using the cached lists`,
+      );
+      resolve(getCatalogReferenceSync(opts.cachePath));
+    }, deadlineMs);
+    timer.unref?.();
+  });
+  const current: Promise<CatalogReference | null> = Promise.race([run, deadline]).finally(() => {
+    clearTimeout(timer);
+    if (inflight === current) inflight = null;
+  });
+  inflight = current;
   return inflight;
 }
 

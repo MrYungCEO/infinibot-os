@@ -1,0 +1,130 @@
+{
+ "summaries": [
+  {
+   "id": "sample id 48",
+   "projectId": "sample id 48",
+   "name": "sample name 9",
+   "status": "pending",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795920676000
+  },
+  {
+   "id": "sample id 49",
+   "projectId": "sample id 49",
+   "name": "sample name 10",
+   "status": "pending",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795962147000
+  },
+  {
+   "id": "sample id 50",
+   "projectId": "sample id 50",
+   "name": "sample name 10",
+   "status": "pending",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795961178000
+  },
+  {
+   "id": "sample id 51",
+   "projectId": "sample id 51",
+   "name": "sample name 11",
+   "status": "completed",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795962916000
+  },
+  {
+   "id": "sample id 52",
+   "projectId": "sample id 52",
+   "name": "sample name 12",
+   "status": "pending",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795923466000
+  },
+  {
+   "id": "sample id 53",
+   "projectId": "sample id 53",
+   "name": "sample name 13",
+   "status": "pending",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795943976000
+  },
+  {
+   "id": "sample id 54",
+   "projectId": "sample id 54",
+   "name": "sample name 14",
+   "status": "running",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795943976000
+  },
+  {
+   "id": "sample id 55",
+   "projectId": "sample id 55",
+   "name": "sample name 15",
+   "status": "pending",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795924918000
+  },
+  {
+   "id": "sample id 56",
+   "projectId": "sample id 56",
+   "name": "sample name 16",
+   "status": "pending",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795924918000
+  },
+  {
+   "id": "sample id 57",
+   "projectId": "sample id 57",
+   "name": "sample name 17",
+   "status": "pending",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795924918000
+  },
+  {
+   "id": "sample id 58",
+   "projectId": "sample id 58",
+   "name": "sample name 18",
+   "status": "pending",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795924918000
+  },
+  {
+   "id": "sample id 59",
+   "projectId": "sample id 59",
+   "name": "sample name 19",
+   "status": "pending",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795925354000
+  },
+  {
+   "id": "sample id 60",
+   "projectId": "sample id 60",
+   "name": "sample name 19",
+   "status": "pending",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795918661000
+  },
+  {
+   "id": "sample id 61",
+   "projectId": "sample id 61",
+   "name": "sample name 20",
+   "status": "pending",
+   "agentId": "kanban",
+   "percent": 0,
+   "lastActivityAt": 1795918661000
+  }
+ ]
+}

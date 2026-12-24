@@ -537,7 +537,7 @@ describe("reviewer scope", () => {
         items: [
           {
             kind: "claim",
-            ref: "Live checkout has foreign uncommitted changes ← git -C IB-live-release status",
+            ref: "Live checkout has foreign uncommitted changes ← git -C live-release status",
             status: "fail",
             detail: "exit 128",
           },

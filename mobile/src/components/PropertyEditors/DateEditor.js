@@ -1,9 +1,8 @@
 import React, { useState, useMemo } from 'react';
-import {
-  View, Text, StyleSheet, TouchableOpacity, TextInput, ScrollView, Platform,
-} from 'react-native';
+import { View, Text, TouchableOpacity, TextInput, ScrollView } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -248,7 +247,7 @@ export function DateEditor({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {},
   containerDisabled: {
     opacity: 0.6,
@@ -257,7 +256,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassPanel,
     padding: SPACING.md,
     borderRadius: 8,
     marginBottom: SPACING.sm,
@@ -306,7 +305,7 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.md,
   },
   quickBtn: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.xs,
     borderRadius: 6,
@@ -318,7 +317,7 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
   },
   calendar: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassPanel,
     borderRadius: 8,
     padding: SPACING.sm,
   },
@@ -380,4 +379,4 @@ const styles = StyleSheet.create({
     color: COLORS.primary,
     fontWeight: '600',
   },
-});
+}));

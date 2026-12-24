@@ -1,4 +1,8 @@
 import type { AnyAgentTool } from "./pi-tools.types.js";
+import {
+  providerSchemaProblems,
+  toProviderSafeInputSchema,
+} from "./schema/anthropic-tool-schema.js";
 import { cleanSchemaForGemini } from "./schema/clean-for-gemini.js";
 
 function extractEnumValues(schema: unknown): unknown[] | undefined {
@@ -47,6 +51,20 @@ function mergePropertySchemas(existing: unknown, incoming: unknown): unknown {
 }
 
 export function normalizeToolParameters(tool: AnyAgentTool): AnyAgentTool {
+  const out = normalizeToolParametersInner(tool);
+  // Final guard (Anthropic + OpenAI): top-level type "object" and no
+  // top-level oneOf/anyOf/allOf, whatever path above produced the schema.
+  const params = out.parameters as unknown;
+  if (params && typeof params === "object" && providerSchemaProblems(params).length > 0) {
+    return {
+      ...out,
+      parameters: cleanSchemaForGemini(toProviderSafeInputSchema(params).schema),
+    } as AnyAgentTool;
+  }
+  return out;
+}
+
+function normalizeToolParametersInner(tool: AnyAgentTool): AnyAgentTool {
   const schema =
     tool.parameters && typeof tool.parameters === "object"
       ? (tool.parameters as Record<string, unknown>)

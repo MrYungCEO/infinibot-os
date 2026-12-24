@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   AGENT_ROUTE,
+  pickDefaultCli,
   adoptDraftRoute,
   backendInfoFromRouting,
   claudeBridgeNotice,
@@ -95,10 +96,10 @@ describe("route persistence", () => {
 describe("slash commands", () => {
   it("/cli <backend> [folder]", () => {
     expect(parseRouteCommand("/cli codex")).toEqual({ kind: "cli", backend: "codex" });
-    expect(parseRouteCommand("/cli claude ~/Desktop/Development/InfiniBot-fresh")).toEqual({
+    expect(parseRouteCommand("/cli claude ~/Desktop/Development/my-app")).toEqual({
       kind: "cli",
       backend: "claude-code",
-      cwd: "~/Desktop/Development/InfiniBot-fresh",
+      cwd: "~/Desktop/Development/my-app",
     });
     expect(parseRouteCommand("  /CLI  Gemini  ")).toEqual({ kind: "cli", backend: "gemini" });
   });
@@ -171,7 +172,24 @@ describe("routing helpers", () => {
   });
 
   it("folderName", () => {
-    expect(folderName("/home/u/Desktop/Development/InfiniBot-fresh/")).toBe("InfiniBot-fresh");
+    expect(folderName("/home/u/Desktop/Development/my-app/")).toBe("my-app");
     expect(folderName(undefined)).toBe("Home");
+  });
+});
+
+describe("pickDefaultCli (the CLI \"CLI\" opens on)", () => {
+  const ready = (id: "claude-code" | "codex" | "grok") => ({ id, label: id, status: "ready" as const });
+  it("follows the gateway's default coder (the onboarding pick), not the first ready CLI", () => {
+    expect(pickDefaultCli("codex", [ready("claude-code"), ready("codex")])).toBe("codex");
+  });
+  it("uses the pick before its status has loaded", () => {
+    expect(pickDefaultCli("grok", [])).toBe("grok");
+  });
+  it("falls back to the first ready CLI when the pick can't run here", () => {
+    expect(
+      pickDefaultCli("codex", [ready("claude-code"), { id: "codex", label: "Codex", status: "unavailable" }]),
+    ).toBe("claude-code");
+    expect(pickDefaultCli(null, [ready("claude-code")])).toBe("claude-code");
+    expect(pickDefaultCli(null, [])).toBeNull();
   });
 });

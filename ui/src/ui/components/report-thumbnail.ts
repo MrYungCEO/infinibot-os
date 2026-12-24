@@ -110,7 +110,10 @@ async function getPdfjs(): Promise<typeof import("pdfjs-dist")> {
       /* falls back to fake worker (slower but functional) */
     }
     return pdfjs;
-  })();
+  })().catch((err) => {
+    _pdfjs = null; // failed chunk: retry on the next thumbnail
+    throw err;
+  });
   return _pdfjs;
 }
 

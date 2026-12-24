@@ -1,6 +1,8 @@
 import { html } from "lit";
 
 import type { ConfigUiHints } from "../types";
+import { icons } from "../icons";
+import { openChannelSetup } from "../components/channels-setup-hub";
 import type { ChannelsProps } from "./channels.types";
 import {
   analyzeConfigSchema,
@@ -152,48 +154,26 @@ export function renderChannelConfigForm(props: ChannelConfigFormProps) {
   `;
 }
 
+/**
+ * The card's "Configuration" row: opens the full setup sheet (credentials,
+ * test, every option, save & apply) instead of an inline schema dump.
+ */
 export function renderChannelConfigSection(params: {
   channelId: string;
   props: ChannelsProps;
 }) {
-  const { channelId, props } = params;
-  const disabled = props.configSaving || props.configSchemaLoading;
+  const { channelId } = params;
   return html`
     <div class="channel-config-divider"></div>
-    <div class="channel-config-title">Configuration</div>
-    <div>
-      ${props.configSchemaLoading
-        ? html`<div class="channel-config-skeleton" role="status" aria-label="Loading channel configuration">
-            <span></span><span></span><span></span>
-          </div>`
-        : renderChannelConfigForm({
-            channelId,
-            configValue: props.configForm,
-            schema: props.configSchema,
-            uiHints: props.configUiHints,
-            disabled,
-            onPatch: props.onConfigPatch,
-            onRetry: () => props.onConfigReload(),
-          })}
-      <div class="channel-actions channel-config-actions">
-        <button
-          class="btn channel-btn primary"
-          ?disabled=${disabled || !props.configFormDirty}
-          @click=${() => props.onConfigSave()}
-        >
-          ${props.configSaving ? "Saving…" : "Save"}
-        </button>
-        <button
-          class="btn channel-btn"
-          ?disabled=${disabled}
-          @click=${() => props.onConfigReload()}
-        >
-          Reload
-        </button>
-        ${!props.configFormDirty && !props.configSaving
-          ? html`<span class="channel-config-saved" role="status">Configuration synced</span>`
-          : null}
-      </div>
+    <div class="channel-actions channel-config-actions">
+      <button
+        class="btn channel-btn primary"
+        data-testid=${`channel-setup-open-${channelId}`}
+        data-ib-target=${`control:channels/${channelId}/setup`}
+        @click=${() => openChannelSetup(channelId)}
+      >
+        ${icons.settings} Set up &amp; settings
+      </button>
     </div>
   `;
 }

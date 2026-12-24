@@ -1,5 +1,5 @@
 /**
- * workspace-model — pure data mapping for the native Workspace page.
+ * workspace-model — pure data mapping for the native App Builder page.
  *
  * Mirrors the web controller (ui/src/ui/controllers/workspace.ts) so both
  * surfaces read the same gateway data the same way: the directory registry
@@ -475,7 +475,21 @@ export function frameworkLabel(detection, projectMode) {
  *      (served by /api/workspace/preview/<id>/<rel>)
  * Returns { kind: 'url'|'gateway', url } or null.
  */
-export function previewTarget({ devUrl, server, route, workspace, activeTab, nonce }) {
+/** The site's entry page for a static app: index.html at the root, else in public/ dist/ build/ src/. */
+export function entryHtml(tree) {
+  const kids = (tree && tree.children) || [];
+  const file = (list, name) => list.find((c) => !c.isDirectory && String(c.name).toLowerCase() === name);
+  const top = file(kids, 'index.html');
+  if (top) return { name: top.name, path: top.path };
+  for (const dir of ['public', 'dist', 'build', 'src', 'site', 'www']) {
+    const d = kids.find((c) => c.isDirectory && c.name === dir);
+    const hit = d && file(d.children || [], 'index.html');
+    if (hit) return { name: hit.name, path: hit.path };
+  }
+  return null;
+}
+
+export function previewTarget({ devUrl, server, route, workspace, activeTab, nonce, tree, hasDevServer = false }) {
   const bust = (url) => (nonce ? `${url}${url.includes('?') ? '&' : '?'}_n=${nonce}` : url);
   if (devUrl) return { kind: 'url', url: bust(devUrl) };
   if (server?.status === 'ready' && server.previewPath) {
@@ -483,12 +497,30 @@ export function previewTarget({ devUrl, server, route, workspace, activeTab, non
     const r = String(route || '/').trim().replace(/^\/+/, '');
     return { kind: 'gateway', url: bust(`${base}${r}`) };
   }
-  if (!workspace || !activeTab || !isHtmlFile(activeTab.name)) return null;
-  const rel = relativeToRoot(activeTab.path, workspace.path);
+  if (!workspace) return null;
+  // Static site with no HTML file open: show its own index.html. An app that
+  // runs on a dev server keeps the Start / error card instead: its raw
+  // index.html is a blank page until the bundler serves it.
+  const page = activeTab && isHtmlFile(activeTab.name) ? activeTab : hasDevServer ? null : entryHtml(tree);
+  if (!page) return null;
+  const rel = relativeToRoot(page.path, workspace.path);
   if (rel === null) return null;
   const safe = rel.split('/').map((s) => encodeURIComponent(s)).join('/');
   return { kind: 'gateway', url: bust(`/api/workspace/preview/${encodeURIComponent(workspace.id)}/${safe}`), html: true };
 }
+
+/** Whether the app needs its dev server to render (unknown while detecting). */
+export function needsDevServer(detection, loading) {
+  return detection ? Boolean(detection.devCmd) : Boolean(loading);
+}
+
+/** Width the page is laid out at. "Phone" on a phone is the real width, 1:1. */
+export function previewWidth(device, width) {
+  if (device === 'mobile' && width < 600) return width;
+  return DEVICE_WIDTHS[device] || width;
+}
+
+export const nextDevice = (device) => ({ mobile: 'tablet', tablet: 'desktop', desktop: 'mobile' })[device] || 'mobile';
 
 export function normalizeRoute(route) {
   const r = String(route || '').trim();

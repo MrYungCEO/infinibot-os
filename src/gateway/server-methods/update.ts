@@ -5,6 +5,7 @@ import {
   type RestartSentinelPayload,
   writeRestartSentinel,
 } from "../../infra/restart-sentinel.js";
+import { offerManualBackup, redeemManualBackup } from "../../infra/manual-backup.js";
 import { runGatewayUpdate } from "../../infra/update-runner.js";
 import {
   ErrorCodes,
@@ -15,7 +16,7 @@ import {
 import type { GatewayRequestHandlers } from "./types.js";
 
 export const updateHandlers: GatewayRequestHandlers = {
-  "update.run": async ({ params, respond }) => {
+  "update.run": async ({ params, respond, client }) => {
     if (!validateUpdateRunParams(params)) {
       respond(
         false,
@@ -58,6 +59,11 @@ export const updateHandlers: GatewayRequestHandlers = {
         timeoutMs,
         cwd: root,
         argv1: process.argv[1],
+        manualBackupConfirmed: redeemManualBackup(
+          client,
+          "source",
+          (params as { manualBackupToken?: unknown }).manualBackupToken,
+        ),
       });
     } catch (err) {
       result = {
@@ -67,6 +73,17 @@ export const updateHandlers: GatewayRequestHandlers = {
         steps: [],
         durationMs: 0,
       };
+    }
+
+    if (result.reason === "backup-failed") {
+      // Nothing was changed: no restart, just the reason (and, for a person, the way on).
+      const manualBackup = offerManualBackup(client, "source");
+      respond(
+        true,
+        { ok: false, result, restart: null, ...(manualBackup ? { manualBackup } : {}) },
+        undefined,
+      );
+      return;
     }
 
     const payload: RestartSentinelPayload = {

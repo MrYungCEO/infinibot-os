@@ -12,7 +12,8 @@
  * Logic: daily/useAgencyDaily.js (RPCs) + daily/daily-model.js (pure).
  */
 import React from 'react';
-import { View, Text, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, Text } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 import {
   Screen,
   AppHeader,
@@ -39,6 +40,7 @@ import {
   WorkforcePanel,
 } from './daily/Panels';
 import { StagePrompt, ComposerSheet, WorkItemSheet, HandoffSheet, TaskDetailSheet } from './daily/Overlays';
+import { themedStyles } from '../../theme/themed-styles';
 
 function LoopStrip({ state, actions }) {
   const { colors, type } = useUIKit();
@@ -105,7 +107,7 @@ function OpsSwitch({ state, actions }) {
 
 export function AgencyDailyScreen({ navigation, gateway }) {
   const { colors, type } = useUIKit();
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const wide = width >= 700;
   const { state, actions, connected } = useAgencyDaily(gateway);
   const kpiCols = width >= 1000 ? 5 : width >= 640 ? 3 : 2;
@@ -326,7 +328,7 @@ export function AgencyDailyScreen({ navigation, gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, alignItems: 'center' },
   loop: { padding: SPACE.md, gap: SPACE.sm },
   loopFoot: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
@@ -337,6 +339,6 @@ const styles = StyleSheet.create({
   half: { flex: 1, minWidth: 0 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.md },
   gridItem: { width: '48.9%' },
-});
+}));
 
 export default AgencyDailyScreen;

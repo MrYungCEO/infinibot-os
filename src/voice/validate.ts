@@ -17,45 +17,92 @@ export type KeyValidation = { ok: boolean; message: string };
 /** Injectable fetch so this is testable. */
 export type FetchLike = typeof fetch;
 
+/** Cloud voice providers a key can be validated for (plus keyless Edge). */
+export type ValidatableVoiceProvider = VoiceCloudTtsProvider | "groq" | "deepgram" | "cartesia";
+
 /**
- * Validate a managed-provider API key by hitting a cheap authenticated
- * endpoint (`/v1/voices` or `/v1/models`). Edge TTS needs no key.
+ * Free, authenticated endpoints that only LIST things (models / voices /
+ * projects) — validating a key never spends credits.
+ */
+export function validationRequest(
+  provider: Exclude<ValidatableVoiceProvider, "edge">,
+  key: string,
+): { url: string; headers: Record<string, string> } {
+  switch (provider) {
+    case "elevenlabs":
+      return { url: "https://api.elevenlabs.io/v1/voices", headers: { "xi-api-key": key } };
+    case "groq":
+      return {
+        url: "https://api.groq.com/openai/v1/models",
+        headers: { Authorization: `Bearer ${key}` },
+      };
+    case "deepgram":
+      return {
+        url: "https://api.deepgram.com/v1/projects",
+        headers: { Authorization: `Token ${key}` },
+      };
+    case "cartesia":
+      return {
+        url: "https://api.cartesia.ai/voices?limit=1",
+        headers: { "X-API-Key": key, "Cartesia-Version": "2024-06-10" },
+      };
+    case "openai":
+    default:
+      return {
+        url: "https://api.openai.com/v1/models",
+        headers: { Authorization: `Bearer ${key}` },
+      };
+  }
+}
+
+const PROVIDER_LABEL: Record<string, string> = {
+  openai: "OpenAI",
+  elevenlabs: "ElevenLabs",
+  groq: "Groq",
+  deepgram: "Deepgram",
+  cartesia: "Cartesia",
+};
+
+/**
+ * Validate a cloud voice API key with a cheap authenticated listing call.
+ * Edge TTS needs no key. The key is never logged or echoed back.
  */
 export async function validateCloudVoiceKey(
-  provider: VoiceCloudTtsProvider,
+  provider: ValidatableVoiceProvider,
   apiKey: string,
   fetchImpl: FetchLike = fetch,
 ): Promise<KeyValidation> {
   if (provider === "edge") return { ok: true, message: "Edge TTS needs no API key" };
+  const name = PROVIDER_LABEL[provider] ?? provider;
   const key = apiKey?.trim();
   if (!key) return { ok: false, message: "API key is empty" };
 
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 8000);
+    const { url, headers } = validationRequest(provider, key);
     let res: Response;
-    if (provider === "elevenlabs") {
-      res = await fetchImpl("https://api.elevenlabs.io/v1/voices", {
-        headers: { "xi-api-key": key },
-        signal: ctrl.signal,
-      });
-    } else {
-      // openai
-      res = await fetchImpl("https://api.openai.com/v1/models", {
-        headers: { Authorization: `Bearer ${key}` },
-        signal: ctrl.signal,
-      });
+    try {
+      res = await fetchImpl(url, { headers, signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
     }
-    clearTimeout(timer);
     if (res.status === 401 || res.status === 403) {
-      return { ok: false, message: `${provider} rejected the key (${res.status})` };
+      return {
+        ok: false,
+        message: `${name} rejected the key (${res.status}). Check you copied all of it.`,
+      };
+    }
+    if (res.status === 429) {
+      // Rate limited still proves the key is accepted.
+      return { ok: true, message: `${name} key works (rate limited right now)` };
     }
     if (!res.ok) {
-      return { ok: false, message: `${provider} returned ${res.status}` };
+      return { ok: false, message: `${name} returned ${res.status}` };
     }
-    return { ok: true, message: `${provider} key validated` };
+    return { ok: true, message: `${name} key works` };
   } catch (err) {
-    return { ok: false, message: `could not reach ${provider}: ${(err as Error).message}` };
+    return { ok: false, message: `could not reach ${name}: ${(err as Error).message}` };
   }
 }
 

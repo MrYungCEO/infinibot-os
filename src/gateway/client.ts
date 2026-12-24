@@ -67,6 +67,12 @@ export type GatewayClientOptions = {
   permissions?: Record<string, boolean>;
   pathEnv?: string;
   deviceIdentity?: DeviceIdentity;
+  /**
+   * Present the shared token even when a device token is stored for this
+   * device. The gateway's own loopback calls on a hosted (SaaS) tenant need
+   * this: there a device token never grants operator access.
+   */
+  preferSharedToken?: boolean;
   minProtocol?: number;
   maxProtocol?: number;
   tlsFingerprint?: string;
@@ -199,8 +205,9 @@ export class GatewayClient {
     const storedToken = this.opts.deviceIdentity
       ? loadDeviceAuthToken({ deviceId: this.opts.deviceIdentity.deviceId, role })?.token
       : null;
-    const authToken = storedToken ?? this.opts.token ?? undefined;
-    const canFallbackToShared = Boolean(storedToken && this.opts.token);
+    const sharedFirst = Boolean(this.opts.preferSharedToken && this.opts.token);
+    const authToken = (sharedFirst ? this.opts.token : storedToken) ?? this.opts.token ?? undefined;
+    const canFallbackToShared = !sharedFirst && Boolean(storedToken && this.opts.token);
     const auth =
       authToken || this.opts.password
         ? {

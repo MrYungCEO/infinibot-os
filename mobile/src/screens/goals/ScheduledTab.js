@@ -19,6 +19,7 @@ import {
   Section, Collapsible, Pre, Msg, Label, TextBox, Select, ToggleRow, MetaLine, LoadState,
   confirmAsync, useFlash, useGatewayEvents, useInterval, targetOptions, st,
 } from './shared';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function ScheduledTab({ gateway, focusId, wide, registerBack, navigation, reloadSignal }) {
   const { colors, type } = useUIKit();
@@ -772,7 +773,7 @@ function TaskForm({ d, agents, busy, setDraft, setRepo, onCancel, onSave }) {
   );
 }
 
-const s = StyleSheet.create({
+const s = themedStyles(() => ({
   pad: { padding: SPACE.md, paddingBottom: SPACE.xxl * 2 },
   split: { flex: 1, flexDirection: 'row' },
   colLeft: { flex: 1, maxWidth: 460 },
@@ -785,6 +786,6 @@ const s = StyleSheet.create({
   step: { flex: 1, gap: 2 },
   stepBar: { height: 3, borderRadius: 2 },
   run: { borderTopWidth: StyleSheet.hairlineWidth, paddingVertical: SPACE.sm, gap: SPACE.xs },
-});
+}));
 
 export default ScheduledTab;

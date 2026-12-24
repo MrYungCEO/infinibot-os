@@ -230,6 +230,46 @@ describe("initSessionState reset policy", () => {
     }
   });
 
+  it("never daily-resets an agent contact chat (agent:<id>:contact keeps its history)", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 18, 9, 0, 0));
+    try {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "infinibot-reset-contact-"));
+      const storePath = path.join(root, "sessions.json");
+      const sessionKey = "agent:main:contact";
+      const existingSessionId = "contact-session-id";
+
+      await saveSessionStore(storePath, {
+        [sessionKey]: {
+          sessionId: existingSessionId,
+          updatedAt: new Date(2026, 0, 16, 21, 0, 0).getTime(),
+        },
+      });
+
+      const cfg = {
+        session: { store: storePath, reset: { mode: "idle", idleMinutes: 5 } },
+      } as InfinibotConfig;
+      const result = await initSessionState({
+        ctx: { Body: "hello", SessionKey: sessionKey },
+        cfg,
+        commandAuthorized: true,
+      });
+
+      expect(result.isNewSession).toBe(false);
+      expect(result.sessionId).toBe(existingSessionId);
+
+      const reset = await initSessionState({
+        ctx: { Body: "/new", SessionKey: sessionKey },
+        cfg,
+        commandAuthorized: true,
+      });
+      expect(reset.isNewSession).toBe(true);
+      expect(reset.sessionId).not.toBe(existingSessionId);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("treats sessions as stale before the daily reset when updated before yesterday's boundary", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 0, 18, 3, 0, 0));

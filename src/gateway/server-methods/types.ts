@@ -14,6 +14,8 @@ type SubsystemLogger = ReturnType<typeof createSubsystemLogger>;
 
 export type GatewayClient = {
   connect: ConnectParams;
+  /** Set when this is a paired satellite's own window showing this gateway's UI. */
+  federationSatelliteId?: string;
   /**
    * Verified identity attached by the WebSocket handshake. Tailscale Serve
    * connections carry the login returned by `tailscale whois`; password and

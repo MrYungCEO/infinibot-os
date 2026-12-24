@@ -5,13 +5,14 @@
  * Credits screen's TokenDonut.
  */
 import React, { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, Text, View } from 'react-native';
 
 import { SegmentedControl, SPACE, StatCard, useUIKit } from '../../../ui-kit';
 import { TokenDonut } from '../../../components/credits/TokenDonut';
 import { navigateToScreen } from '../../../navigation/screen-registry';
 import { compactNumber, creditsModel, fmtUsd } from '../grid-data';
 import { MiniLabel, PanelError, PanelLoading, PanelOpen, ShareBar, useRpc, withTimeout } from '../panel-kit';
+import { themedStyles } from '../../../theme/themed-styles';
 
 const PERIODS = [{ key: 'day', label: 'Today' }, { key: 'week', label: 'Week' }, { key: 'month', label: 'Month' }];
 
@@ -58,7 +59,7 @@ export function CreditsPanel({ gateway, navigation, refreshSignal }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   flex: { flex: 1 },
   seg: { margin: SPACE.sm },
@@ -67,4 +68,4 @@ const styles = StyleSheet.create({
   donut: { marginTop: SPACE.md },
   prov: { gap: SPACE.xs, marginBottom: SPACE.sm },
   provHead: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 24 },
-});
+}));

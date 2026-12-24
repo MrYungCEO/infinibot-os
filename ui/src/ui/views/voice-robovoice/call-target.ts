@@ -1,8 +1,8 @@
 /**
- * Which chat a Robovoice call belongs to.
+ * Which chat a voice call belongs to.
  *
  * A call started from a chat surface (webchat, the chat sidebar, a Grid chat
- * panel, a plugin chat) is bound to THAT chat's session key, so the plugin
+ * panel, a plugin chat) is bound to THAT chat's session key, so the gateway
  * runs every turn on it and the replies land in that chat — not in the
  * agent's main session. Session keys look like `agent:<agentId>:<rest>`.
  */
@@ -55,7 +55,7 @@ export function sessionLabel(sessionKey: string | null | undefined, titles?: Rec
   return key;
 }
 
-/** What the tab's current call looks like to a chat surface (the `infinibot:robovoice-call` event detail). */
+/** What the tab's current call looks like to a chat surface (the `infinibot:voice-call-state` event detail). */
 export type CallBinding = { phase?: string; agentId?: string | null; sessionKey?: string | null; error?: string | null };
 
 const LIVE_PHASES = new Set(["starting", "connecting", "active", "ending"]);
@@ -80,11 +80,9 @@ function boundTo(sessionKey: string, call: CallBinding): boolean {
 export function chatCallFailure(sessionKey: string, call: CallBinding | null): string | null {
   if (call?.phase !== "failed" || !boundTo(sessionKey, call)) return null;
   const raw = (call.error ?? "").trim();
-  if (/not linked to a character|has no Robovoice voice/i.test(raw)) return "This agent has no Robovoice voice yet. Turn it on under Voice, Voice agents.";
-  if (/isn't one of .*agents|not in this organization|foreign_character/i.test(raw)) return "This agent's character isn't in your Robovoice organization. Pick one of your own agents under Voice.";
-  if (/not linked|unlinked|connect robovoice/i.test(raw)) return "Connect Robovoice on the Voice page to call.";
-  // Cloud voice is free: a refusal is "busy", with the switch to local voice on the Voice page.
-  if (/cloud_voice_busy|cloud voice is busy|insufficient_balance|credits exhausted|out of .*credit|top up/i.test(raw))
-    return "Cloud voice is busy right now. Switch to local voice (Voice › Settings) to keep talking.";
+  if (/notallowederror|permission denied|microphone.*(denied|blocked)/i.test(raw))
+    return "Allow the microphone for this site, then call again.";
+  if (/not (set up|configured)|no (stt|tts|speech)|voice_unavailable|speech-to-text|text-to-speech|requires an api key/i.test(raw))
+    return "Voice isn't ready. Start local voice or add a key in Setup › Voice.";
   return raw ? `Call failed: ${raw.slice(0, 140)}` : "Call failed.";
 }

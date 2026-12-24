@@ -5,8 +5,11 @@
 import fs from 'fs';
 import path from 'path';
 
+import { isCoreEntry } from '../navigation/web-routes';
 import {
+  APP_UTILITIES,
   BUSINESS_STACK_SCREENS,
+  CORE_PAGES,
   MORE_SECTIONS,
   SCREEN_ROUTES,
   SCREEN_SECTIONS,
@@ -86,16 +89,27 @@ describe('catalogue integrity', () => {
 });
 
 describe('sections', () => {
-  test('mirror the web sidebar groups, in order', () => {
-    expect(MORE_SECTIONS.map((s) => s.title)).toEqual([
-      'Home', 'Chat & Voice', 'Work', 'Agents', 'Business & Agency', 'Content', 'Plugins', 'Settings',
-    ]);
+  const CORE = ['chat', 'agents', 'voice', 'tasks', 'memory', 'business', 'builder', 'files', 'inbox', 'schedule', 'terminals', 'content'];
+
+  test('the menus hold the 12 core pages and the way into the full web app, nothing else', () => {
+    expect(all.map((e) => e.key).sort()).toEqual([...CORE, 'fullweb'].sort());
+    expect(MORE_SECTIONS).toBe(SCREEN_SECTIONS);
+    expect(CORE_PAGES).toHaveLength(12);
   });
 
-  test('More omits the tab destinations; the Launchpad keeps them', () => {
-    expect(flattenScreens(MORE_SECTIONS).some((e) => e.key.startsWith('tab'))).toBe(false);
-    expect(SCREEN_SECTIONS[0].launchpadOnly).toBe(true);
-    expect(SCREEN_SECTIONS[0].items.map((e) => e.tab)).toEqual(['Chat', 'Board', 'Dashboard', 'Business', 'Knowledge', 'More']);
+  test('core pages are native; only Full InfiniBot is a web page', () => {
+    expect(CORE_PAGES.filter((e) => e.webPath)).toEqual([]);
+    for (const e of CORE_PAGES) expect({ key: e.key, core: isCoreEntry(e) }).toEqual({ key: e.key, core: true });
+    expect(all.filter((e) => e.webPath).map((e) => e.key)).toEqual(['fullweb']);
+  });
+
+  test('app controls stay native', () => {
+    for (const e of APP_UTILITIES) {
+      const calls = [];
+      navigateToScreen({ navigate: (...a) => calls.push(a) }, e);
+      expect(calls[0][0]).not.toBe('WebSurfaceModal');
+      expect(registeredRoutes.has(calls[0][0])).toBe(true);
+    }
   });
 });
 
@@ -104,9 +118,9 @@ describe('search', () => {
     const keys = (q) => filterScreens(q, MORE_SECTIONS).flat.map((e) => e.key);
     expect(keys('terminal')).toContain('terminals');
     expect(keys('shells')).toContain('terminals'); // description
-    expect(keys('settings')).toEqual(expect.arrayContaining(['settings', 'connections', 'plugins', 'credits'])); // section
-    expect(keys('ntfc')).toContain('notifications'); // subsequence on the title
-    expect(keys('zzzz')).toEqual([]);
+    expect(keys('everything else')).toEqual(['fullweb']); // section
+    expect(keys('fltd')).toEqual([]);
+    expect(keys('schdl')).toContain('schedule'); // subsequence on the title
     expect(keys('  ')).toHaveLength(flattenScreens(MORE_SECTIONS).length);
   });
 
@@ -117,8 +131,8 @@ describe('search', () => {
   });
 
   test('empty sections are dropped from results', () => {
-    const { sections } = filterScreens('robovoice', MORE_SECTIONS);
-    expect(sections.map((s) => s.title)).toEqual(['Chat & Voice']);
+    const { sections } = filterScreens('email', MORE_SECTIONS);
+    expect(sections.map((x) => x.title)).toEqual(['Pages']);
   });
 });
 
@@ -127,12 +141,38 @@ describe('navigateToScreen', () => {
     const calls = [];
     return { calls, navigate: (...a) => calls.push(a) };
   };
-  const byKey = (k) => all.find((e) => e.key === k);
 
   test('a tab-nested screen keeps the tab home underneath (Back works)', () => {
     const n = nav();
-    expect(navigateToScreen(n, byKey('notes'))).toBe(true);
-    expect(n.calls).toEqual([['MainTabs', { screen: 'Knowledge', params: { initial: false, screen: 'Notes' } }, { pop: true }]]);
+    expect(navigateToScreen(n, { tab: 'Business', params: { screen: 'Clients' } })).toBe(true);
+    expect(n.calls).toEqual([['MainTabs', { screen: 'Business', params: { initial: false, screen: 'Clients' } }, { pop: true }]]);
+  });
+
+  test('pages that are not core open in the in-app browser', () => {
+    for (const [entry, path] of [
+      [{ businessScreen: 'Risks' }, '/risks'],
+      [{ tab: 'Knowledge', params: { screen: 'Notes' } }, '/notes'],
+      [{ tab: 'Dashboard' }, '/dashboard'],
+    ]) {
+      const n = nav();
+      expect(navigateToScreen(n, entry)).toBe(true);
+      expect(n.calls[0][0]).toBe('WebSurfaceModal');
+      expect(n.calls[0][1].path).toBe(path);
+    }
+  });
+
+  test('agent pages open the Agents hub on the right tab', () => {
+    for (const [screen, tab, params] of [
+      ['WorkflowsScreen', 'workflows'],
+      ['OversightScreen', 'reviews', { runId: 'r1' }],
+      ['NeuralMeshScreen', 'mesh'],
+      ['AutonomyScreen', 'autonomy'],
+    ]) {
+      const n = nav();
+      expect(navigateToScreen(n, { screen, params })).toBe(true);
+      expect(n.calls[0][0]).toBe('MainTabs');
+      expect(n.calls[0][1]).toMatchObject({ screen: 'Agents', params: { tab, ...params } });
+    }
   });
 
   test('a chat deep link opens the session, then the Chat tab', () => {
@@ -141,12 +181,6 @@ describe('navigateToScreen', () => {
     navigateToScreen(n, { tab: 'Chat', sessionKey: 'agent:main:webchat-abc', params: { sessionKey: 'agent:main:webchat-abc' } }, { switchSession: (k) => opened.push(k) });
     expect(opened).toEqual(['agent:main:webchat-abc']);
     expect(n.calls[0][0]).toBe('MainTabs');
-  });
-
-  test('business screens stay inside the Business tab', () => {
-    const n = nav();
-    navigateToScreen(n, byKey('kisrisks'));
-    expect(n.calls).toEqual([['MainTabs', { screen: 'Business', params: { screen: 'Risks', initial: false, params: undefined } }, { pop: true }]]);
   });
 
   test('tab destinations pop back to the existing tabs instead of stacking a second copy', () => {
@@ -160,7 +194,8 @@ describe('navigateToScreen', () => {
   test('a native screen this build lacks falls back to its web page', () => {
     const n = nav();
     expect(navigateToScreen(n, { screen: 'NoSuchScreen', webFallback: '/reviews', title: 'Reviews' })).toBe(true);
-    expect(n.calls).toEqual([['WebSurfaceModal', { path: '/reviews', title: 'Reviews', embed: true }]]);
+    expect(n.calls[0][0]).toBe('WebSurfaceModal');
+    expect(n.calls[0][1]).toMatchObject({ path: '/reviews', title: 'Reviews' });
     expect(navigateToScreen(nav(), { screen: 'NoSuchScreen' })).toBe(false);
   });
 });

@@ -1,3 +1,4 @@
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -33,6 +34,7 @@ import {
 import { runMcpServer } from "../mcp/server.js";
 import { startMCPServers } from "../mcp/client.js";
 import {
+  foreignGatewayEntryUrl,
   isInfinibotRegisteredInClaudeCode,
   registerInfinibotInClaudeCode,
 } from "../mcp/claude-code-register.js";
@@ -55,6 +57,21 @@ import { telegramBotRouter } from "../telegram/bot-router.js";
 import { startWorkflowEngine } from "./workflow-engine.js";
 
 /** True when Claude Code's user config (current or legacy path) already lists infinibot. */
+/** True when something accepts connections at this ws:// URL. */
+async function gatewayAnswers(url: string): Promise<boolean> {
+  return await new Promise<boolean>((resolve) => {
+    const { hostname, port } = new URL(url);
+    const socket = net.connect({ host: hostname, port: Number(port) || 80 });
+    const done = (ok: boolean) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(1_000, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+}
+
 function claudeCodeEntryExists(): boolean {
   try {
     if (isInfinibotRegisteredInClaudeCode().registered) return true;
@@ -110,6 +127,14 @@ export async function startGatewaySidecars(params: {
     params.logHooks.info("telegram completion notifier started");
   } catch (err) {
     params.log.warn(`telegram completion notifier failed to start: ${String(err)}`);
+  }
+  try {
+    // Workflow triggers: schedules, polls and app-event subscriptions.
+    const { startWorkflowTriggers } = await import("../workflows/triggers/runtime.js");
+    startWorkflowTriggers();
+    params.logHooks.info("workflow triggers started");
+  } catch (err) {
+    params.log.warn(`workflow triggers failed to start: ${String(err)}`);
   }
   try {
     startKanbanDueSweep();
@@ -169,7 +194,9 @@ export async function startGatewaySidecars(params: {
   try {
     const stateDir = process.env.INFINIBOT_STATE_DIR ?? "state";
     const { initAutonomy } = await import("../autonomy/index.js");
-    const chatIdRaw = params.cfg.channels?.telegram?.allowFrom?.[0];
+    // Owner chat = defaultChatId (allowFrom[0] may be another allowed user → "chat not found").
+    const chatIdRaw =
+      params.cfg.channels?.telegram?.defaultChatId ?? params.cfg.channels?.telegram?.allowFrom?.[0];
     const telegramConfig =
       params.cfg.channels?.telegram?.botToken && chatIdRaw
         ? {
@@ -340,6 +367,16 @@ export async function startGatewaySidecars(params: {
 
   let pluginServices: PluginServicesHandle | null = null;
   try {
+    // A plugin whose version changed since its data was last migrated
+    // (updated through a restart) migrates before its services start.
+    const { runStartupMigrations } = await import("../plugins/hot-reload.js");
+    for (const m of await runStartupMigrations(params.pluginRegistry)) {
+      if (m.error) params.log.warn(`plugin ${m.id}: ${m.error}`);
+    }
+  } catch (err) {
+    params.log.warn(`plugin migrations failed: ${String(err)}`);
+  }
+  try {
     pluginServices = await startPluginServices({
       registry: params.pluginRegistry,
       config: params.cfg,
@@ -409,19 +446,27 @@ export async function startGatewaySidecars(params: {
       const tlsEnabled = params.cfg.gateway?.tls?.enabled === true;
       const protocol = tlsEnabled ? "wss" : "ws";
       const authMode = params.resolvedAuth?.mode;
-      const result = registerInfinibotInClaudeCode({
-        gatewayUrl: `${protocol}://127.0.0.1:${gatewayPort}`,
-        gatewayToken:
-          authMode === "token"
-            ? params.resolvedAuth?.token || params.cfg.gateway?.auth?.token
-            : undefined,
-        gatewayPassword:
-          authMode === "password"
-            ? params.resolvedAuth?.password || params.cfg.gateway?.auth?.password
-            : undefined,
-      });
-      if (result.changed) {
-        params.logHooks.info(`auto-registered infinibot MCP entry at ${result.path}`);
+      const gatewayUrl = `${protocol}://127.0.0.1:${gatewayPort}`;
+      const foreign = isTruthyEnvValue(process.env.INFINIBOT_CLAUDE_CODE_REGISTER)
+        ? null
+        : foreignGatewayEntryUrl(gatewayUrl);
+      if (foreign && (await gatewayAnswers(foreign))) {
+        params.logHooks.info(`Claude Code's infinibot MCP entry belongs to ${foreign}; left as is`);
+      } else {
+        const result = registerInfinibotInClaudeCode({
+          gatewayUrl,
+          gatewayToken:
+            authMode === "token"
+              ? params.resolvedAuth?.token || params.cfg.gateway?.auth?.token
+              : undefined,
+          gatewayPassword:
+            authMode === "password"
+              ? params.resolvedAuth?.password || params.cfg.gateway?.auth?.password
+              : undefined,
+        });
+        if (result.changed) {
+          params.logHooks.info(`auto-registered infinibot MCP entry at ${result.path}`);
+        }
       }
     } catch (err) {
       params.log.warn(`claude-code MCP auto-register failed: ${String(err)}`);

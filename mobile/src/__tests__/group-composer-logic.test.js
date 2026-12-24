@@ -58,12 +58,14 @@ describe('model sheet rows', () => {
       { id: 'off', name: 'Offline', provider: 'groq', unconfigured: true },
     ],
   };
-  test('allowlist first, rest by provider, unconfigured hidden, refs are provider/model', () => {
+  test('local engines first, then allowlist, rest by provider, unconfigured hidden, refs are provider/model', () => {
     const r = C.modelRows(res);
+    expect(r.local.map((m) => m.id)).toEqual(['ollama/local-1']);
     expect(r.mine.map((m) => m.id)).toEqual(['mock/mock-fast']);
-    expect(r.groups.map((g) => g.provider)).toEqual(['ollama', 'openai']);
+    expect(r.groups.map((g) => g.provider)).toEqual(['openai']);
     expect(r.total).toBe(3);
-    expect(C.needsAllowlistAdd(r.groups[1].models[0])).toBe(true);
+    expect(C.needsAllowlistAdd(r.groups[0].models[0])).toBe(true);
+    expect(C.needsAllowlistAdd(r.local[0])).toBe(true);
     expect(C.modelRows(res, 'local').total).toBe(1);
   });
   test('thinking options + patch value', () => {

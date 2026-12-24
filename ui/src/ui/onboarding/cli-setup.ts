@@ -19,7 +19,9 @@
 import type { ReactiveController, ReactiveControllerHost } from "lit";
 
 import {
+  closePreopened,
   openCliTerminal,
+  preopenSignInWindow,
   signedIn,
   type CliConnectResult,
   type CliRoutingBackendView,
@@ -110,6 +112,8 @@ export class CliSetupRunner implements ReactiveController {
   private signinAt = 0;
   private run = 0;
   private tick: ReturnType<typeof setInterval> | null = null;
+  /** Tab opened during the click, handed to the sign-in step (popup blockers allow it). */
+  private preopened: Window | null = null;
 
   constructor(
     private readonly host: ReactiveControllerHost,
@@ -163,8 +167,43 @@ export class CliSetupRunner implements ReactiveController {
     this.changed();
   }
 
+  private dropPreopened(): void {
+    closePreopened(this.preopened);
+    this.preopened = null;
+  }
+
+  /**
+   * Whether picking this card will need a browser sign-in: then a tab is
+   * opened during the click. Unknown backends (status not loaded yet) count
+   * as yes; the tab closes by itself when it turns out not to be needed.
+   */
+  needsBrowserSignIn(id: string): boolean {
+    const b = this.model.backend(id);
+    if (!b) return true;
+    if (signedIn(b) || b.auth === "unknown") return false;
+    return b.loginMode === "browser";
+  }
+
+  /**
+   * start() for a click handler: opens the sign-in tab synchronously, inside
+   * the click, then runs install → sign in → connect. Use this from every
+   * button; start() alone may be popup-blocked when the link arrives.
+   */
+  startFromClick(id: string): Promise<void> {
+    if (this.demo) return this.start(id);
+    this.dropPreopened();
+    if (this.needsBrowserSignIn(id)) {
+      const b = this.model.backend(id);
+      this.preopened = preopenSignInWindow(b?.account ?? "your account");
+    }
+    // Status not read yet (a sheet opened from a cold page): read it, then go.
+    if (!this.model.backend(id)) return this.model.load(true).then(() => this.start(id));
+    return this.start(id);
+  }
+
   private fail(e: CliSetupError): void {
     this.stopTick();
+    this.dropPreopened();
     this.phase = "error";
     this.error = e;
     this.showDetails = false;
@@ -176,6 +215,7 @@ export class CliSetupRunner implements ReactiveController {
     if (this.demo) return this.applyDemo("pick");
     this.run++;
     this.stopTick();
+    this.dropPreopened();
     if (this.backendId) void this.model.cancelLogin(this.backendId);
     this.phase = "pick";
     this.error = null;
@@ -194,7 +234,14 @@ export class CliSetupRunner implements ReactiveController {
     this.error = null;
     this.reply = null;
     let b = this.model.backend(id);
-    if (!b) return;
+    if (!b) {
+      return this.fail({
+        code: "connect_unavailable",
+        message: "InfiniBot couldn't read your AI accounts just now.",
+        details: this.model.error ?? undefined,
+        fix: { id: "retry", label: "Try again" },
+      });
+    }
     this.installedAtStart = b.installed;
     this.signedInAtStart = signedIn(b);
     if (!b.installed) {
@@ -223,7 +270,10 @@ export class CliSetupRunner implements ReactiveController {
       b = this.model.backend(id) ?? b;
     }
     // "unknown" sign-in: try connecting; a signed-out answer comes back as an error with "Sign in again".
-    if (signedIn(b) || b.auth === "unknown") return this.connectStep(my);
+    if (signedIn(b) || b.auth === "unknown") {
+      this.dropPreopened();
+      return this.connectStep(my);
+    }
     return this.signinStep(my);
   }
 
@@ -235,8 +285,10 @@ export class CliSetupRunner implements ReactiveController {
     this.signinAt = Date.now();
     this.startTick();
     this.changed();
+    const preopened = this.preopened;
+    this.preopened = null;
     try {
-      await this.model.login(b, { showTerminal: false });
+      await this.model.login(b, { showTerminal: false, preopened });
     } catch (err) {
       if (my !== this.run) return;
       this.fail({
@@ -302,18 +354,22 @@ export class CliSetupRunner implements ReactiveController {
   fix(id: CliFixId): void {
     if (this.demo) return this.applyDemo(id === "relogin" ? "signin" : "connecting");
     const b = this.model.backend(this.backendId);
-    if (id === "google") return void this.start(GOOGLE_ID);
+    if (id === "google") return void this.startFromClick(GOOGLE_ID);
     if (id === "apikey") {
       this.reset();
       this.hooks.onUseApiKey?.(b);
       return;
     }
-    if (id === "relogin") return void this.signinStep();
+    if (id === "relogin") {
+      this.dropPreopened();
+      if (b?.loginMode === "browser") this.preopened = preopenSignInWindow(b.account);
+      return void this.signinStep();
+    }
     if (id === "guide" && b) {
       window.open(b.installUrl, "_blank");
       return;
     }
-    if (this.backendId) void this.start(this.backendId);
+    if (this.backendId) void this.startFromClick(this.backendId);
   }
 
   /** Primary button while signing in. */
@@ -325,7 +381,11 @@ export class CliSetupRunner implements ReactiveController {
     const bid = this.backendId;
     if (!bid) return;
     if (id === "reopen") {
-      if (!this.model.reopenLogin(bid)) void this.signinStep();
+      if (!this.model.reopenLogin(bid)) {
+        const b = this.model.backend(bid);
+        if (b?.loginMode === "browser") this.preopened = preopenSignInWindow(b.account);
+        void this.signinStep();
+      }
       return;
     }
     if (id === "terminal") {
@@ -343,6 +403,9 @@ export class CliSetupRunner implements ReactiveController {
       this.changed();
       return;
     }
+    const b = this.model.backend(this.backendId);
+    this.dropPreopened();
+    if (b?.loginMode === "browser") this.preopened = preopenSignInWindow(b.account);
     void this.signinStep();
   }
 

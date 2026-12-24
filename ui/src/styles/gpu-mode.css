@@ -1,0 +1,64 @@
+/*
+ * GPU mode (ui/perf/gpu-mode.ts) — <html data-gpu-mode="full|low|none">.
+ *
+ * low / none also carry the legacy `low-power` class, so low-power.css already
+ * kills animations, transitions, backdrop-filter and will-change. This file
+ * adds what that file can't: solid translucent glass fills (so panels stay
+ * readable without the blur), no layer promotion, paused media, and — for
+ * `none` — the near-flat compositing a plain document has.
+ *
+ * Custom properties use !important because theme-glass writes its tokens as
+ * inline styles on :root.
+ */
+
+:root[data-gpu-mode="low"],
+:root[data-gpu-mode="none"] {
+  /* Blur tokens off (theme-glass --g-*, glass system --glass-*). */
+  --g-blur: none !important;
+  --g-blur-heavy: none !important;
+  --glass-blur-sm: none !important;
+  --glass-blur: none !important;
+  --glass-blur-lg: none !important;
+  --glass-noise-opacity: 0 !important;
+  /* Frosted tiers → near-solid translucent fills on the same warm black, so
+     surfaces keep their depth order and gold hairlines without the blur pass. */
+  --glass-1: rgba(17, 16, 14, 0.86) !important;
+  --glass-2: rgba(19, 18, 15, 0.9) !important;
+  --glass-3: rgba(24, 22, 19, 0.92) !important;
+  --glass-4: rgba(16, 15, 13, 0.96) !important;
+  --g-surface: rgba(20, 19, 16, 0.86) !important;
+  --g-surface-strong: rgba(26, 24, 20, 0.92) !important;
+  --g-surface-hover: rgba(32, 29, 24, 0.92) !important;
+  --glass-dur-fast: 0ms !important;
+  --glass-dur: 0ms !important;
+  --glass-dur-slow: 0ms !important;
+  --glass-lift: none !important;
+}
+
+/* The always-on aurora / glow layers are big blurred composited surfaces. */
+:root[data-gpu-mode="low"] :is(.hud-aurora, .hud-top-glow, .sg-aurora, .bzg-aurora, .aurora, [class*="aurora-layer"]),
+:root[data-gpu-mode="none"] :is(.hud-aurora, .hud-top-glow, .sg-aurora, .bzg-aurora, .aurora, [class*="aurora-layer"]) {
+  display: none !important;
+}
+
+/* Animated WebGL/canvas backgrounds: the JS owners tear down; this hides any
+   element that mounted before the switch. */
+:root[data-gpu-mode="low"] :is(lightning-background, terminal-background, .lightning-bg, #terminal-bg, canvas[data-bg-canvas]),
+:root[data-gpu-mode="none"] :is(lightning-background, terminal-background, .lightning-bg, #terminal-bg, canvas[data-bg-canvas]) {
+  display: none !important;
+}
+
+/* none: no layer promotion or blending passes anywhere. Filters are kept on
+   images/SVG (logo tinting) but dropped on boxes, where they are almost always
+   decorative glow/blur. */
+:root[data-gpu-mode="none"] *:not(img):not(svg):not(svg *):not(video),
+:root[data-gpu-mode="none"] *::before,
+:root[data-gpu-mode="none"] *::after {
+  filter: none !important;
+  mix-blend-mode: normal !important;
+  perspective: none !important;
+}
+:root[data-gpu-mode="none"] video {
+  /* Paused on the poster frame; no GPU video overlay plane while idle. */
+  filter: none !important;
+}

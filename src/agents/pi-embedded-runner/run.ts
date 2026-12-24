@@ -13,6 +13,7 @@ import { enqueueCommandInLane } from "../../process/command-queue.js";
 import { resolveUserPath } from "../../utils.js";
 import { isMarkdownCapableMessageChannel } from "../../utils/message-channel.js";
 import { resolveInfiniBotAgentDir } from "../agent-paths.js";
+import { localContextOverride } from "../../local-runtimes/runtime.js";
 import {
   isProfileInCooldown,
   markAuthProfileFailure,
@@ -61,9 +62,12 @@ import type { RunEmbeddedPiAgentParams } from "./run/params.js";
 import { buildEmbeddedRunPayloads } from "./run/payloads.js";
 import type { EmbeddedPiAgentMeta, EmbeddedPiRunResult } from "./types.js";
 import { describeUnknownError } from "./utils.js";
-import { withLocalRuntimeForRun } from "../../local-runtimes/run-gate.js";
+import { emitAgentEvent, hasTerminalLifecycle } from "../../infra/agent-events.js";
+import { getLocalRunHold, withLocalRuntimeForRun } from "../../local-runtimes/run-gate.js";
+import { planTruncatedToolCallRetry } from "../../local-runtimes/context-budget.js";
 import { captureCompletion } from "../skills/cumulative/index.js";
 import { isLocalModelTurn } from "../local-model-turn.js";
+import { humanizeProviderError } from "../provider-error-messages.js";
 import { resolveTurnTimeoutMs } from "../timeout.js";
 import { beginInteractiveTurn } from "../../ocr/interactive-gate.js";
 import {
@@ -246,6 +250,9 @@ async function runEmbeddedPiAgentInner(
             code: "MODEL_NOT_FOUND",
           },
         );
+
+      const localContext = localContextOverride(params.config, provider, modelId);
+      if (localContext) model.contextWindow = localContext;
 
       const ctxInfo = resolveContextWindowInfo({
         cfg: params.config,
@@ -452,7 +459,16 @@ async function runEmbeddedPiAgentInner(
           : null;
 
       let overflowCompactionAttempted = false;
+      // An attempt that ended on a context overflow holds back its lifecycle
+      // "end" (see handleAgentEnd) so the chat UI does not flash the error
+      // before the compact-and-retry answers. If the run then returns without
+      // a retry, the held-back end is emitted here. Thrown errors leave it to
+      // the caller (model fallback / the reply runner's terminal error event).
+      let deferredLifecycleEnd = false;
+      let runThrew = false;
       try {
+        let truncatedToolRetryDone = false;
+        let retryNudge: string | undefined;
         while (true) {
           attemptedThinking.add(thinkLevel);
           await fs.mkdir(resolvedWorkspace, { recursive: true });
@@ -509,14 +525,40 @@ async function runEmbeddedPiAgentInner(
             onReasoningStream: params.onReasoningStream,
             onToolResult: params.onToolResult,
             onAgentEvent: params.onAgentEvent,
-            extraSystemPrompt: params.extraSystemPrompt,
+            extraSystemPrompt: retryNudge
+              ? [params.extraSystemPrompt, retryNudge].filter(Boolean).join("\n\n")
+              : params.extraSystemPrompt,
             streamParams: params.streamParams,
             ownerNumbers: params.ownerNumbers,
             enforceFinalTag: params.enforceFinalTag,
           });
 
           const { aborted, promptError, timedOut, sessionIdUsed, lastAssistant } = attempt;
-          const compactForOverflow = () =>
+          deferredLifecycleEnd = attempt.deferredLifecycleEnd === true;
+          // Overflow compaction shows in chat as a quiet "Compacting context…"
+          // status (stream "compaction"), not as an error.
+          const compactForOverflow = async () => {
+            emitAgentEvent({
+              runId: params.runId,
+              stream: "compaction",
+              data: { phase: "start", reason: "overflow" },
+            });
+            // UI broadcast only: onAgentEvent consumers count a compaction
+            // "end" without retry as a completed auto-compaction.
+            let retrying = false;
+            try {
+              const result = await compactOverflowSession();
+              retrying = result.compacted;
+              return result;
+            } finally {
+              emitAgentEvent({
+                runId: params.runId,
+                stream: "compaction",
+                data: { phase: "end", willRetry: retrying, reason: "overflow" },
+              });
+            }
+          };
+          const compactOverflowSession = () =>
             compactEmbeddedPiSessionDirect({
               sessionId: params.sessionId,
               sessionKey: params.sessionKey,
@@ -561,9 +603,10 @@ async function runEmbeddedPiAgentInner(
               return {
                 payloads: [
                   {
-                    text:
-                      "Context overflow: prompt too large for the model. " +
-                      "Try again with less input or a larger-context model.",
+                    text: (() => {
+                      const h = humanizeProviderError(errorText, { provider, model: modelId });
+                      return `${h.message} ${h.resolution ?? ""}`.trim();
+                    })(),
                     isError: true,
                   },
                 ],
@@ -643,6 +686,31 @@ async function runEmbeddedPiAgentInner(
               });
             }
             throw promptError;
+          }
+
+          // Local llama.cpp: a tool call cut off by max_tokens (thinking ate the
+          // reply budget) — retry once with lower thinking and a smaller step.
+          if (!aborted && !truncatedToolRetryDone && getLocalRunHold(params.runId)) {
+            const blocks = (
+              lastAssistant as
+                | { content?: Array<{ type?: string; arguments?: unknown }> }
+                | undefined
+            )?.content;
+            const hasToolCall = Array.isArray(blocks) && blocks.some((b) => b?.type === "toolCall");
+            const plan =
+              lastAssistant?.stopReason === "length" &&
+              (hasToolCall || !blocks?.some((b) => b?.type === "text"))
+                ? planTruncatedToolCallRetry({ stopReason: "length", attempt: 0, thinkLevel })
+                : null;
+            if (plan) {
+              truncatedToolRetryDone = true;
+              log.warn(
+                `truncated tool call on ${provider}/${modelId} (thinking=${thinkLevel}); retrying once with thinking=${plan.thinkLevel}`,
+              );
+              thinkLevel = plan.thinkLevel as typeof thinkLevel;
+              retryNudge = plan.nudge;
+              continue;
+            }
           }
 
           const fallbackThinking = pickFallbackThinkingLevel({
@@ -900,6 +968,7 @@ async function runEmbeddedPiAgentInner(
               durationMs: Date.now() - started,
               agentMeta,
               aborted,
+              loopGuarded: attempt.loopGuarded,
               systemPromptReport: attempt.systemPromptReport,
               // Handle client tool calls (OpenResponses hosted tools)
               stopReason: attempt.clientToolCall ? "tool_calls" : undefined,
@@ -918,10 +987,28 @@ async function runEmbeddedPiAgentInner(
             messagingToolSentTargets: attempt.messagingToolSentTargets,
           };
         }
+      } catch (err) {
+        runThrew = true;
+        throw err;
       } finally {
+        if (deferredLifecycleEnd && !runThrew) {
+          emitDeferredLifecycleEnd(params.runId, params.onAgentEvent);
+        }
         releaseGpuHold?.();
         process.chdir(prevCwd);
       }
     }),
   );
+}
+
+/** Emit the lifecycle "end" an overflow attempt held back, unless something
+ * already ended the run. Exported for tests. */
+export function emitDeferredLifecycleEnd(
+  runId: string,
+  onAgentEvent?: RunEmbeddedPiAgentParams["onAgentEvent"],
+): boolean {
+  if (hasTerminalLifecycle(runId)) return false;
+  emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end", endedAt: Date.now() } });
+  void onAgentEvent?.({ stream: "lifecycle", data: { phase: "end" } });
+  return true;
 }

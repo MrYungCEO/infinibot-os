@@ -22,8 +22,12 @@ import { AUTH_STORE_VERSION } from "../auth-profiles/constants.js";
 import { resolveAuthStorePath } from "../auth-profiles/paths.js";
 import { ensureAuthProfileStore, saveAuthProfileStore } from "../auth-profiles/store.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
+import { isTenantAuthScope } from "./scoped-auth-store.js";
+import { cliLoginOnDisk, workspaceCredentialEnv } from "./workspace-credentials.js";
 import type { CoderBackendId } from "../coder-backend/types.js";
+import { applySmallMachineNodeCap } from "../machine-memory.js";
 import { apiKeyEnvVars, coderForBackend, getCoderEntry, type CoderId } from "./catalog.js";
+import { openCoderKey, sealCoderKey } from "./key-seal.js";
 
 const PROFILE_PREFIX = "coder-cli:";
 const PROVIDER = "coder-cli";
@@ -60,11 +64,12 @@ function keyAgentDir(): string | undefined {
  * as a plain file: ensureAuthProfileStore(agentDir) would inherit and merge the
  * main agent's profiles, i.e. hand the operator's keys to a tenant.
  */
-function openStore(): { store: AuthProfileStore; save: () => void } {
+function openStore(): { store: AuthProfileStore; save: () => void; dir: string } {
   const dir = keyAgentDir();
+  const storeDir = path.dirname(resolveAuthStorePath(dir));
   if (!dir) {
     const store = ensureAuthProfileStore();
-    return { store, save: () => saveAuthProfileStore(store) };
+    return { store, save: () => saveAuthProfileStore(store), dir: storeDir };
   }
   let store: AuthProfileStore = { version: AUTH_STORE_VERSION, profiles: {} };
   try {
@@ -73,7 +78,7 @@ function openStore(): { store: AuthProfileStore; save: () => void } {
   } catch {
     /* no store yet */
   }
-  return { store, save: () => saveAuthProfileStore(store, dir) };
+  return { store, save: () => saveAuthProfileStore(store, dir), dir: storeDir };
 }
 
 function profileId(id: CoderId, envVar: string): string {
@@ -93,8 +98,10 @@ export function setCoderKey(id: CoderId, envVar: string, key: string): void {
     throw new Error(`${envVar} is not a key variable for ${id}`);
   }
   const value = validateKey(key);
-  const { store, save } = openStore();
-  store.profiles[profileId(id, envVar)] = { type: "api_key", provider: PROVIDER, key: value };
+  const { store, save, dir } = openStore();
+  // Hosted workspaces store it sealed (key-seal.ts); local installs as before.
+  const pid = profileId(id, envVar);
+  store.profiles[pid] = { type: "api_key", provider: PROVIDER, key: sealCoderKey(dir, pid, value) };
   save();
 }
 
@@ -115,17 +122,20 @@ export function clearCoderKey(id: CoderId, envVar?: string): number {
 /** Stored key values by env var. Internal: never return this over RPC. */
 export function coderKeyEnv(id: CoderId): Record<string, string> {
   const out: Record<string, string> = {};
-  let store;
+  let opened;
   try {
-    store = openStore().store;
+    opened = openStore();
   } catch {
     return out;
   }
   const prefix = `${PROFILE_PREFIX}${id}:`;
-  for (const [pid, cred] of Object.entries(store.profiles)) {
+  for (const [pid, cred] of Object.entries(opened.store.profiles)) {
     if (!pid.startsWith(prefix) || cred.provider !== PROVIDER || cred.type !== "api_key") continue;
     const envVar = pid.slice(prefix.length);
-    if (allowedKeyEnvVars(id).includes(envVar) && cred.key) out[envVar] = cred.key;
+    if (!allowedKeyEnvVars(id).includes(envVar) || !cred.key) continue;
+    // A sealed value that doesn't open in this workspace is treated as absent.
+    const value = openCoderKey(opened.dir, pid, cred.key);
+    if (value) out[envVar] = value;
   }
   return out;
 }
@@ -145,8 +155,24 @@ export function applyCoderSpawnEnv(
   backend: CoderBackendId,
   env: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
+  // Small machines (< 8 GB, e.g. 2 GB cloud tenants): cap the V8 heap of node
+  // CLIs and of the MCP servers they start, so one runaway child can't push
+  // the gateway into the OOM killer.
+  applySmallMachineNodeCap(env);
   const entry = coderForBackend(backend);
   if (!entry) return env;
-  for (const [k, v] of Object.entries(coderKeyEnv(entry.id))) env[k] = v;
+  const stored = coderKeyEnv(entry.id);
+  for (const [k, v] of Object.entries(stored)) env[k] = v;
+  // No stored coder key and no CLI login on disk (typical on a cloud tenant):
+  // use the workspace's own model-provider key from its auth-profile store.
+  if (Object.keys(stored).length === 0 && !cliLoginOnDisk(backend)) {
+    // Locally a key the operator already exported wins; on a tenant the
+    // workspace's own key wins over whatever the gateway process inherited.
+    const tenant = isTenantAuthScope();
+    for (const [k, v] of Object.entries(workspaceCredentialEnv(backend))) {
+      if (!tenant && env[k]?.trim()) continue;
+      env[k] = v;
+    }
+  }
   return env;
 }

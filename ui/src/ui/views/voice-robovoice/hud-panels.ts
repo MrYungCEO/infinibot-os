@@ -18,6 +18,8 @@
  * scripts/voice-hud-overlap-check.mjs can assert the no-overlap contract.
  */
 
+import { detectSttCaps, SttSession, type SttSessionState } from "../../lib/stt/stt-service.js";
+import { renderSttMeter, sttStatusStyles } from "../../lib/stt/stt-status.js";
 import { LitElement, css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { repeat } from "lit/directives/repeat.js";
@@ -139,22 +141,6 @@ function rectOf(el: Element | null): DOMRect | null {
   return r.width > 0 && r.height > 0 ? r : null;
 }
 
-type SpeechCtor = new () => {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onend: (() => void) | null;
-  onerror: (() => void) | null;
-  start(): void;
-  stop(): void;
-};
-
-function speechCtor(): SpeechCtor | null {
-  const w = window as unknown as { SpeechRecognition?: SpeechCtor; webkitSpeechRecognition?: SpeechCtor };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-}
-
 @customElement("voice-hud-panels")
 export class VoiceHudPanels extends LitElement {
   @property({ attribute: false }) client: GatewayBrowserClient | null = null;
@@ -176,7 +162,9 @@ export class VoiceHudPanels extends LitElement {
   private ro: ResizeObserver | null = null;
   private chromeRo: ResizeObserver | null = null;
   private watched = new WeakSet<Element>();
-  private recognizer: InstanceType<SpeechCtor> | null = null;
+  /** Shared speech-to-text (same engines, meter and errors as every other mic). */
+  private stt: SttSession | null = null;
+  @state() private sttView: SttSessionState | null = null;
   private readonly onResize = () => this.measure();
 
   connectedCallback(): void {
@@ -206,7 +194,8 @@ export class VoiceHudPanels extends LitElement {
     this.ro = this.chromeRo = null;
     this.watched = new WeakSet();
     try {
-      this.recognizer?.stop();
+      this.stt?.dispose();
+      this.stt = null;
     } catch {
       /* already stopped */
     }
@@ -323,42 +312,21 @@ export class VoiceHudPanels extends LitElement {
   }
 
   private toggleDictation(): void {
-    const Ctor = speechCtor();
-    if (!Ctor) return;
-    if (this.dictating) {
-      try {
-        this.recognizer?.stop();
-      } catch {
-        /* noop */
-      }
+    this.stt ??= new SttSession((st) => {
+      this.sttView = st;
+      this.dictating = st.phase === "recording" || st.phase === "requesting" || st.phase === "transcribing";
+      if (st.phase === "error" && st.error) this.captureMsg = { tone: "warn", text: st.error.help ? `${st.error.message} ${st.error.help}` : st.error.message };
+    });
+    if (this.stt.state.phase === "recording") {
+      const before = this.captureText;
+      void this.stt.stop().then((said) => {
+        if (said) this.captureText = before ? `${before} ${said}` : said;
+      });
       return;
     }
-    const rec = new Ctor();
-    rec.lang = navigator.language || "en-US";
-    rec.interimResults = false;
-    rec.continuous = false;
-    const before = this.captureText;
-    rec.onresult = (e) => {
-      const said = Array.from(e.results)
-        .map((r) => r[0]?.transcript ?? "")
-        .join(" ")
-        .trim();
-      if (said) this.captureText = before ? `${before} ${said}` : said;
-    };
-    rec.onend = () => {
-      this.dictating = false;
-      this.recognizer = null;
-    };
-    rec.onerror = () => {
-      this.captureMsg = { tone: "warn", text: "Dictation unavailable — type instead" };
-    };
-    try {
-      rec.start();
-      this.recognizer = rec;
-      this.dictating = true;
-    } catch {
-      this.captureMsg = { tone: "warn", text: "Dictation unavailable — type instead" };
-    }
+    if (this.stt.busy) return;
+    this.captureMsg = null;
+    void this.stt.start();
   }
 
   /** "Ask" → send the question to the main agent's quick chat and open it. */
@@ -648,7 +616,7 @@ export class VoiceHudPanels extends LitElement {
   }
 
   private renderActions() {
-    const canDictate = speechCtor() != null;
+    const canDictate = detectSttCaps().mic;
     const body = html`
       <div class="cap">
         <div class="cap-row">
@@ -662,6 +630,9 @@ export class VoiceHudPanels extends LitElement {
             ? html`<button class="ibtn ${this.dictating ? "on" : ""}" type="button" title=${this.dictating ? "Stop dictation" : "Dictate"} aria-label="Dictate" @click=${() => this.toggleDictation()}>${icons.mic}</button>`
             : nothing}
         </div>
+        ${this.sttView && (this.sttView.phase === "recording" || this.sttView.phase === "transcribing")
+          ? html`<div class="cap-stt">${renderSttMeter(this.sttView, () => this.stt?.cancel())}</div>`
+          : nothing}
         <div class="cap-btns">
           ${(["note", "idea", "task"] as const).map(
             (k) => html`<button class="btn" type="button" ?disabled=${!this.captureText.trim() || this.captureBusy} @click=${() => void this.capture(k)}>
@@ -702,7 +673,7 @@ export class VoiceHudPanels extends LitElement {
     </div>`;
   }
 
-  static styles = css`
+  static styles = [sttStatusStyles, css`
     :host {
       --g: #f5c84b;
       --g-soft: rgba(245, 200, 75, 0.22);
@@ -1198,7 +1169,8 @@ export class VoiceHudPanels extends LitElement {
       .spin { animation: none; }
       .mic-fill { transition: none; }
     }
-  `;
+    .cap-stt { padding: 6px 2px 0; }
+  `];
 }
 
 declare global {

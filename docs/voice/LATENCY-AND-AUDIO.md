@@ -1,5 +1,7 @@
 # Voice: latency and audio output
 
+> **Note (2026-11):** the Robovoice plugin was removed from InfiniBot. Sections comparing against Robovoice are historical. Current setup: [LOCAL-DEFAULT.md](LOCAL-DEFAULT.md).
+
 How a Robovoice call's turn gets its answer from InfiniBot quickly, how the
 agent's voice reaches the right speaker, and how to see what went wrong when a
 turn is slow or silent.

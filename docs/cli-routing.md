@@ -56,7 +56,7 @@ sends every model turn the gateway runs through the CLIs in `providers`, falling
 
 - every agent, including agents on a local model and agents with `cliRouting: false`;
 - every ingress: web control UI and desktop chat, mobile, Telegram / Discord / Slack / the other
-  channels, voice (Robovoice, web voice and the voice-call plugin), group chat, follow-up messages
+  channels, voice (web voice, mobile voice and the voice-call plugin), group chat, follow-up messages
   queued behind a running turn, sub-agents, cron jobs, heartbeats, the OpenAI-compatible HTTP API
   and federated nodes' chat (each node applies its own config);
 - runs pinned to an API model: a sub-agent / cron / heartbeat model, the voice brain picker, a model

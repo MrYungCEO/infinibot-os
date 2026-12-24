@@ -1,635 +1,214 @@
 /**
- * MemoryScreen — AI Memory Management
- * View the default agent's identity/memory files.
+ * MemoryScreen — what InfiniBot remembers: the knowledge graph, a search over
+ * everything in it, and the agent's own memory files.
  *
- * Backed by `agent.identity.files.list` / `agent.identity.files.read` (the same
- * RPCs the web Agent Identity view uses). The gateway has no memory.* RPCs and
- * no semantic memory search over the socket, so the search box filters the
- * file list by name only.
+ * Files come from `agent.identity.files.list` / `.read` (the RPCs the web Agent
+ * Identity view uses). Search is `kg.search`; a result opens on the graph,
+ * focused on that node. File names are matched on the phone.
  */
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import {
-  View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  ActivityIndicator, RefreshControl, TextInput, Modal,
-  useWindowDimensions
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
-import { COLORS } from '../constants/theme';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 
-// Memory file types
-const FILE_TYPES = {
-  memory: { icon: 'document-text', color: '#22c55e', label: 'MEMORY' },
-  soul: { icon: 'heart', color: '#ec4899', label: 'SOUL' },
-  user: { icon: 'person', color: '#3b82f6', label: 'USER' },
-  tools: { icon: 'construct', color: '#f59e0b', label: 'TOOLS' },
-  agents: { icon: 'people', color: '#8b5cf6', label: 'AGENTS' },
-  identity: { icon: 'finger-print', color: '#06b6d4', label: 'IDENTITY' },
-  heartbeat: { icon: 'pulse', color: '#ef4444', label: 'HEARTBEAT' },
-  daily: { icon: 'calendar', color: '#a1a1aa', label: 'DAILY' },
+import { AppHeader, EmptyState, HIT, RADIUS, SkeletonRow, SPACE, useUIKit } from '../ui-kit';
+import { useGatewayResource } from '../hooks/useGatewayResource';
+import { withAlpha } from '../theme/color-utils';
+import { ModalPage } from '../components/ScreenBackdrop';
+
+const FILES = [
+  [/soul/i, 'heart-outline', 'Personality and tone'],
+  [/memory/i, 'albums-outline', 'Long-term memory'],
+  [/user/i, 'person-outline', 'What it knows about you'],
+  [/tools/i, 'construct-outline', 'Tools and how to use them'],
+  [/agents/i, 'people-outline', 'Working rules'],
+  [/identity/i, 'finger-print-outline', 'Name and role'],
+  [/heartbeat/i, 'pulse-outline', 'Background routine'],
+  [/\d{4}-\d{2}-\d{2}/, 'calendar-outline', 'Daily notes'],
+];
+export function describeMemoryFile(name) {
+  const hit = FILES.find(([re]) => re.test(name));
+  return { icon: hit?.[1] || 'document-text-outline', about: hit?.[2] || 'Memory file' };
+}
+
+const KIND_ICON = {
+  project: 'folder-outline', task: 'checkbox-outline', note: 'document-text-outline', idea: 'bulb-outline', report: 'reader-outline',
+  agent: 'person-circle-outline', person: 'person-outline', client: 'business-outline', file: 'document-outline', session: 'chatbubble-outline',
+  issue: 'bug-outline', decision: 'git-branch-outline', skill: 'sparkles-outline',
 };
 
-function getFileType(filename) {
-  const lower = filename.toLowerCase();
-  if (lower.includes('memory')) return 'memory';
-  if (lower.includes('soul')) return 'soul';
-  if (lower.includes('user')) return 'user';
-  if (lower.includes('tools')) return 'tools';
-  if (lower.includes('agents')) return 'agents';
-  if (lower.includes('identity')) return 'identity';
-  if (lower.includes('heartbeat')) return 'heartbeat';
-  if (/\d{4}-\d{2}-\d{2}/.test(lower)) return 'daily';
-  return 'memory';
-}
-
-function MemoryFileCard({ file, onPress }) {
-  const fileType = FILE_TYPES[getFileType(file.name)] || FILE_TYPES.memory;
-  const sizeKb = file.size ? Math.round(file.size / 1024 * 10) / 10 : 0;
-  
-  return (
-    <TouchableOpacity style={styles.fileCard} onPress={() => onPress(file)} activeOpacity={0.8}>
-      <View style={[styles.fileIcon, { backgroundColor: fileType.color + '15' }]}>
-        <Ionicons name={fileType.icon} size={22} color={fileType.color} />
-      </View>
-      <View style={styles.fileInfo}>
-        <Text style={styles.fileName}>{file.name}</Text>
-        <View style={styles.fileMeta}>
-          <View style={[styles.fileTypeBadge, { backgroundColor: fileType.color + '20' }]}>
-            <Text style={[styles.fileTypeText, { color: fileType.color }]}>{fileType.label}</Text>
-          </View>
-          <Text style={styles.fileSize}>{file.size > 0 ? `${sizeKb} KB` : 'Empty'}</Text>
-          {file.modified > 0 && (
-            <Text style={styles.fileModified}>
-              {new Date(file.modified).toLocaleDateString()}
-            </Text>
-          )}
-        </View>
-      </View>
-      <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
-    </TouchableOpacity>
-  );
-}
-
-function FileViewerModal({ visible, file, content, loading, error, onRetry, onClose }) {
-  if (!file) return null;
-
-  const fileType = FILE_TYPES[getFileType(file.name)] || FILE_TYPES.memory;
-
-  return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <SafeAreaView style={styles.viewerContainer}>
-        {/* Header */}
-        <View style={styles.viewerHeader}>
-          <TouchableOpacity onPress={onClose} style={styles.viewerClose}>
-            <Ionicons name="close" size={24} color={COLORS.textMuted} />
-          </TouchableOpacity>
-          <View style={styles.viewerTitleRow}>
-            <Ionicons name={fileType.icon} size={18} color={fileType.color} />
-            <Text style={styles.viewerTitle} numberOfLines={1}>{file.name}</Text>
-          </View>
-          <View style={{ width: 40 }} />
-        </View>
-
-        {/* Content */}
-        {loading ? (
-          <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#22c55e" />
-            <Text style={styles.loadingText}>Loading file...</Text>
-          </View>
-        ) : error ? (
-          <View style={styles.emptyState}>
-            <Ionicons name="warning-outline" size={36} color="#ef4444" />
-            <Text style={styles.emptyTitle}>Could not load file</Text>
-            <Text style={styles.emptyText}>{error}</Text>
-            <TouchableOpacity style={styles.retryBtn} onPress={onRetry}>
-              <Ionicons name="refresh" size={14} color="#22c55e" />
-              <Text style={styles.retryBtnText}>Retry</Text>
-            </TouchableOpacity>
-          </View>
-        ) : content ? (
-          <ScrollView style={styles.viewerContent}>
-            <Text style={styles.viewerText}>{content}</Text>
-          </ScrollView>
-        ) : (
-          <View style={styles.emptyState}>
-            <Ionicons name="document-outline" size={36} color={COLORS.textMuted} />
-            <Text style={styles.emptyTitle}>Empty file</Text>
-            <Text style={styles.emptyText}>This file has no content yet</Text>
-          </View>
-        )}
-      </SafeAreaView>
-    </Modal>
-  );
-}
+const selectFiles = (res) => ({
+  agentId: res?.agentId || null,
+  files: (Array.isArray(res?.files) ? res.files : []).filter((f) => f?.exists && f.filename).map((f) => ({ name: f.filename, size: f.size || 0, modified: f.modified || 0 })),
+});
+const selectGraph = (res) => ({ nodes: res?.totals?.nodes ?? res?.nodes?.length ?? 0, edges: res?.totals?.edges ?? res?.edges?.length ?? 0 });
 
 export function MemoryScreen({ navigation, gateway }) {
-  const { width } = useWindowDimensions();
-  
-  const [files, setFiles] = useState([]);
-  const [agentId, setAgentId] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [fileContent, setFileContent] = useState('');
-  const [fileLoading, setFileLoading] = useState(false);
-  const [fileError, setFileError] = useState(null);
-  const [showViewer, setShowViewer] = useState(false);
-  const readSeq = useRef(0);
+  const { colors } = useUIKit();
+  const insets = useSafeAreaInsets();
+  const s = useMemo(() => makeStyles(colors), [colors]);
+  const live = gateway?.status === 'connected';
+  const files = useGatewayResource(gateway?.sendReq, { method: 'agent.identity.files.list', select: selectFiles, enabled: live, initial: null });
+  const graph = useGatewayResource(gateway?.sendReq, { method: 'graph.summary', select: selectGraph, enabled: live, initial: null });
 
-  const loadMemory = useCallback(async () => {
-    if (!gateway?.sendReq) return;
-    setLoading(true);
-    setError(null);
-
-    try {
-      // -> { agentId, workspace, files: [{ filename, exists, size, modified, readOnly }] }
-      const result = await gateway.sendReq('agent.identity.files.list', {});
-      const rows = Array.isArray(result?.files) ? result.files : [];
-      setAgentId(result?.agentId || null);
-      setFiles(
-        rows
-          .filter((f) => f && f.exists && f.filename)
-          .map((f) => ({ name: f.filename, size: f.size || 0, modified: f.modified || 0 })),
-      );
-    } catch (err) {
-      setFiles([]);
-      setError(err?.message || 'Could not load memory files');
-    } finally {
-      setLoading(false);
-    }
-  }, [gateway]);
-
+  // ── search ──
+  const [query, setQuery] = useState('');
+  const q = query.trim();
+  const [found, setFound] = useState({ q: '', hits: null, error: null });
   useEffect(() => {
-    loadMemory();
-  }, [loadMemory]);
+    if (q.length < 2 || !live) { setFound({ q: '', hits: null, error: null }); return undefined; }
+    let alive = true;
+    const t = setTimeout(async () => {
+      try {
+        const res = await gateway.sendReq('kg.search', { query: q, limit: 25 });
+        if (alive) setFound({ q, hits: Array.isArray(res?.hits) ? res.hits : [], error: null });
+      } catch (e) {
+        if (alive) setFound({ q, hits: [], error: e?.message || 'Search failed' });
+      }
+    }, 280);
+    return () => { alive = false; clearTimeout(t); };
+  }, [q, live, gateway]);
+  const fileHits = useMemo(() => (files.items?.files || []).filter((f) => !q || f.name.toLowerCase().includes(q.toLowerCase())), [files.items, q]);
 
-  const handleViewFile = useCallback(async (file) => {
-    if (!gateway?.sendReq) return;
-    const seq = ++readSeq.current;
-    setSelectedFile(file);
-    setFileContent('');
-    setFileError(null);
-    setFileLoading(true);
-    setShowViewer(true);
+  const openGraph = useCallback((focus) => navigation.navigate('KnowledgeGraphModal', { ...(focus ? { focus } : {}), _ts: Date.now() }), [navigation]);
 
+  // ── file viewer ──
+  const [viewer, setViewer] = useState(null); // { file, loading, content, error }
+  const seq = useRef(0);
+  const openFile = useCallback(async (file) => {
+    const n = ++seq.current;
+    setViewer({ file, loading: true });
     try {
-      // -> { agentId, content: string | null, filename, exists, size, modified }
-      const params = { filename: file.name };
-      if (agentId) params.agentId = agentId;
-      const result = await gateway.sendReq('agent.identity.files.read', params);
-      if (seq !== readSeq.current) return;
-      setFileContent(typeof result?.content === 'string' ? result.content : '');
-    } catch (err) {
-      if (seq !== readSeq.current) return;
-      setFileError(err?.message || 'Request failed');
-    } finally {
-      if (seq === readSeq.current) setFileLoading(false);
+      const agentId = files.items?.agentId;
+      const res = await gateway.sendReq('agent.identity.files.read', { filename: file.name, ...(agentId ? { agentId } : {}) });
+      if (n === seq.current) setViewer({ file, content: typeof res?.content === 'string' ? res.content : '' });
+    } catch (e) {
+      if (n === seq.current) setViewer({ file, error: e?.message || 'Request failed' });
     }
-  }, [gateway, agentId]);
+  }, [gateway, files.items]);
+  const closeFile = () => { seq.current += 1; setViewer(null); };
 
-  const visibleFiles = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return files;
-    return files.filter((f) => f.name.toLowerCase().includes(q));
-  }, [files, searchQuery]);
-
-  // Group files by type
-  const groupedFiles = visibleFiles.reduce((acc, file) => {
-    const type = getFileType(file.name);
-    if (!acc[type]) acc[type] = [];
-    acc[type].push(file);
-    return acc;
-  }, {});
-  
-  // Reorder groups
-  const groupOrder = ['memory', 'soul', 'user', 'identity', 'agents', 'tools', 'heartbeat', 'daily'];
-  const orderedGroups = groupOrder.filter(g => groupedFiles[g]?.length > 0);
-  
-  const totalSize = files.reduce((sum, f) => sum + (f.size || 0), 0);
-  const totalSizeKb = Math.round(totalSize / 1024);
-  
-  return (
-    <SafeAreaView style={styles.container} edges={['left', 'right']}>
-      {/* Hero Header */}
-      <View style={styles.heroHeader}>
-        <LinearGradient
-          colors={['rgba(34,197,94,0.08)', 'transparent']}
-          style={styles.heroGradient}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-        />
-        
-        <View style={styles.heroContent}>
-          <View style={styles.heroBadge}>
-            <MaterialCommunityIcons name="brain" size={14} color="#22c55e" />
-            <Text style={[styles.heroBadgeText, { color: '#22c55e' }]}>MEMORY</Text>
-          </View>
-          <Text style={styles.heroTitle}>Agent Memory</Text>
-          <Text style={styles.heroSubtitle}>
-            {agentId ? `Identity and memory files for @${agentId}` : 'Long-term memory, identity, and context files'}
-          </Text>
-        </View>
-        
-        {/* Stats */}
-        <View style={styles.heroStats}>
-          <View style={styles.heroStat}>
-            <Text style={[styles.heroStatValue, { color: '#22c55e' }]}>{files.length}</Text>
-            <Text style={styles.heroStatLabel}>Files</Text>
-          </View>
-          <View style={styles.heroStatDivider} />
-          <View style={styles.heroStat}>
-            <Text style={[styles.heroStatValue, { color: '#22c55e' }]}>{totalSizeKb}</Text>
-            <Text style={styles.heroStatLabel}>KB Total</Text>
-          </View>
-        </View>
-        
-        {/* Search */}
-        <View style={styles.searchContainer}>
-          <Ionicons name="search" size={18} color={COLORS.textMuted} />
-          <TextInput
-            style={styles.searchInput}
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            placeholder="Filter files by name..."
-            placeholderTextColor={COLORS.textMuted}
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-          {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <Ionicons name="close-circle" size={18} color={COLORS.textMuted} />
-            </TouchableOpacity>
-          )}
-        </View>
+  const row = ({ key, icon, title, sub, onPress }) => (
+    <Pressable key={key} onPress={onPress} accessibilityRole="button" accessibilityLabel={title} style={({ pressed }) => [s.row, pressed && s.pressed]}>
+      <Ionicons name={icon} size={21} color={colors.textSecondary} />
+      <View style={s.rowText}>
+        <Text style={s.title} numberOfLines={1}>{title}</Text>
+        {sub ? <Text style={s.sub} numberOfLines={1}>{sub}</Text> : null}
       </View>
-      
-      {/* Error */}
-      {error && (
-        <View style={styles.errorBanner}>
-          <Ionicons name="warning-outline" size={14} color="#ef4444" />
-          <Text style={[styles.errorText, { flex: 1 }]}>{error}</Text>
-          <TouchableOpacity style={styles.retryBtnInline} onPress={loadMemory}>
-            <Text style={styles.retryBtnText}>Retry</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-      
-      {/* Content */}
+      <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+    </Pressable>
+  );
+
+  return (
+    <View style={s.root}>
+      <AppHeader variant="nav" title="Memory" leftIcon="chevron-back" leftLabel="Back" onLeftPress={() => (navigation.canGoBack() ? navigation.goBack() : navigation.navigate('MainTabs'))} />
       <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.content}
-        refreshControl={
-          <RefreshControl refreshing={loading} onRefresh={loadMemory} tintColor="#22c55e" />
-        }
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        contentContainerStyle={{ padding: SPACE.lg, paddingLeft: SPACE.lg + insets.left, paddingRight: SPACE.lg + insets.right, paddingBottom: insets.bottom + SPACE.xl }}
+        refreshControl={<RefreshControl refreshing={Boolean(files.loading && files.items)} onRefresh={() => { files.refresh(); graph.refresh(); }} tintColor={colors.primary} colors={[colors.primary]} progressBackgroundColor={colors.surface} />}
       >
-        {loading && files.length === 0 ? (
-          <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#22c55e" />
-            <Text style={styles.loadingText}>Loading memory files...</Text>
-          </View>
+        <View style={s.search}>
+          <Ionicons name="search" size={18} color={colors.textMuted} />
+          <TextInput
+            value={query} onChangeText={setQuery} placeholder="Search everything it remembers" placeholderTextColor={colors.textMuted}
+            autoCapitalize="none" autoCorrect={false} returnKeyType="search" accessibilityLabel="Search memory" style={s.input}
+          />
+          {query ? (
+            <Pressable onPress={() => setQuery('')} style={s.clear} accessibilityRole="button" accessibilityLabel="Clear search">
+              <Ionicons name="close-circle" size={18} color={colors.textMuted} />
+            </Pressable>
+          ) : null}
+        </View>
+
+        {!live ? (
+          <EmptyState icon="cloud-offline-outline" title="Not connected" message="Memory loads as soon as this phone reaches your InfiniBot." />
+        ) : q.length >= 2 ? (
+          <>
+            <Text style={s.section} accessibilityRole="header">In the knowledge graph</Text>
+            {found.q !== q && !found.hits ? <SkeletonRow /> : found.error ? (
+              <Text style={s.note}>{found.error}</Text>
+            ) : found.hits?.length ? (
+              <View style={s.panel}>
+                {found.hits.map((h) => row({ key: h.id, icon: KIND_ICON[h.kind] || 'ellipse-outline', title: h.label || h.id, sub: h.degree ? `${h.kind}, ${h.degree} ${h.degree === 1 ? 'link' : 'links'}` : h.kind, onPress: () => openGraph(h.id) }))}
+              </View>
+            ) : <Text style={s.note}>Nothing in the graph matches “{q}”.</Text>}
+          </>
         ) : (
-          <View style={styles.filesList}>
-            {orderedGroups.map(group => (
-              <View key={group} style={styles.fileGroup}>
-                <View style={styles.groupHeader}>
-                  <Ionicons 
-                    name={FILE_TYPES[group].icon} 
-                    size={16} 
-                    color={FILE_TYPES[group].color} 
-                  />
-                  <Text style={[styles.groupTitle, { color: FILE_TYPES[group].color }]}>
-                    {FILE_TYPES[group].label}
-                  </Text>
-                  <View style={styles.groupCount}>
-                    <Text style={styles.groupCountText}>{groupedFiles[group].length}</Text>
-                  </View>
-                </View>
-                
-                {groupedFiles[group].map((file, i) => (
-                  <MemoryFileCard
-                    key={`${file.name}-${i}`}
-                    file={file}
-                    onPress={handleViewFile}
-                  />
-                ))}
-              </View>
-            ))}
-            
-            {visibleFiles.length === 0 && (
-              <View style={styles.emptyState}>
-                <MaterialCommunityIcons name="brain" size={48} color={COLORS.textMuted} />
-                <Text style={styles.emptyTitle}>
-                  {error ? 'Memory unavailable' : files.length > 0 ? 'No matching files' : 'No Memory Files'}
-                </Text>
-                <Text style={styles.emptyText}>
-                  {error
-                    ? 'The gateway did not return the memory files'
-                    : files.length > 0
-                      ? 'No file name matches your filter'
-                      : 'This agent has no identity or memory files yet'}
-                </Text>
-              </View>
-            )}
-          </View>
+          <Pressable onPress={() => openGraph()} accessibilityRole="button" accessibilityLabel="Open the knowledge graph" style={({ pressed }) => [s.graph, pressed && s.pressed]}>
+            <Ionicons name="git-network-outline" size={28} color={colors.primary} />
+            <View style={s.rowText}>
+              <Text style={s.graphTitle}>Knowledge graph</Text>
+              <Text style={s.sub}>{graph.items ? `${graph.items.nodes.toLocaleString()} items, ${graph.items.edges.toLocaleString()} links` : 'Projects, notes, people and how they connect'}</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={colors.primary} />
+          </Pressable>
         )}
+
+        {live ? (
+          <>
+            <Text style={s.section} accessibilityRole="header">{files.items?.agentId ? `Memory files of ${files.items.agentId}` : 'Memory files'}</Text>
+            {!files.items && files.error ? (
+              <EmptyState compact tone="danger" icon="alert-circle-outline" title="Couldn't load the files" message={files.error} actionLabel="Try again" onAction={() => files.refresh()} />
+            ) : !files.items ? (
+              [0, 1, 2, 3].map((i) => <SkeletonRow key={i} />)
+            ) : fileHits.length ? (
+              <View style={s.panel}>
+                {fileHits.map((f) => {
+                  const d = describeMemoryFile(f.name);
+                  const size = f.size >= 1024 ? `${(f.size / 1024).toFixed(1)} KB` : `${f.size} bytes`;
+                  return row({ key: f.name, icon: d.icon, title: f.name, sub: `${d.about}, ${f.size ? size : 'empty'}`, onPress: () => openFile(f) });
+                })}
+              </View>
+            ) : <Text style={s.note}>{q ? `No file name contains “${q}”.` : 'This agent has no memory files yet.'}</Text>}
+          </>
+        ) : null}
       </ScrollView>
-      
-      {/* File Viewer */}
-      <FileViewerModal
-        visible={showViewer}
-        file={selectedFile}
-        content={fileContent}
-        loading={fileLoading}
-        error={fileError}
-        onRetry={() => selectedFile && handleViewFile(selectedFile)}
-        onClose={() => setShowViewer(false)}
-      />
-    </SafeAreaView>
+
+      <Modal visible={Boolean(viewer)} animationType="slide" onRequestClose={closeFile}>
+<ModalPage>
+        <View style={[s.root, { paddingTop: insets.top }]}>
+          <View style={s.viewerHead}>
+            <Pressable onPress={closeFile} style={s.clear} accessibilityRole="button" accessibilityLabel="Close file"><Ionicons name="close" size={24} color={colors.text} /></Pressable>
+            <Text style={[s.title, s.viewerTitle]} numberOfLines={1}>{viewer?.file.name}</Text>
+            <View style={{ width: HIT.min }} />
+          </View>
+          {viewer?.loading ? <ActivityIndicator color={colors.primary} style={{ marginTop: 48 }} /> : viewer?.error ? (
+            <EmptyState tone="danger" icon="alert-circle-outline" title="Couldn't open this file" message={viewer.error} actionLabel="Try again" onAction={() => openFile(viewer.file)} />
+          ) : viewer?.content ? (
+            <ScrollView contentContainerStyle={{ padding: SPACE.lg, paddingBottom: insets.bottom + SPACE.xl }}>
+              <Text selectable style={s.body}>{viewer.content}</Text>
+            </ScrollView>
+          ) : <EmptyState icon="document-outline" title="Empty file" message="Nothing has been written here yet." />}
+        </View>
+      </ModalPage>
+</Modal>
+    </View>
   );
 }
 
-const styles = StyleSheet.create({
-  retryBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 16,
-    paddingVertical: 8,
-    paddingHorizontal: 16,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: 'rgba(34,197,94,0.35)',
-    backgroundColor: 'rgba(34,197,94,0.1)',
-  },
-  retryBtnInline: {
-    paddingVertical: 4,
-    paddingHorizontal: 10,
-  },
-  retryBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#22c55e',
-  },
-  container: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-  },
-  
-  // Hero
-  heroHeader: {
-    padding: 20,
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(34,197,94,0.15)',
-    position: 'relative',
-  },
-  heroGradient: {
-    ...StyleSheet.absoluteFillObject,
-  },
-  heroContent: {
-    marginBottom: 16,
-  },
-  heroBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    alignSelf: 'flex-start',
-    paddingVertical: 4,
-    paddingHorizontal: 10,
-    backgroundColor: 'rgba(34,197,94,0.1)',
-    borderWidth: 1,
-    borderColor: 'rgba(34,197,94,0.2)',
-    borderRadius: 4,
-    marginBottom: 12,
-  },
-  heroBadgeText: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1.5,
-  },
-  heroTitle: {
-    fontSize: 24,
-    fontWeight: '700',
-    color: COLORS.text,
-    marginBottom: 4,
-  },
-  heroSubtitle: {
-    fontSize: 13,
-    color: COLORS.textMuted,
-  },
-  heroStats: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 20,
-    marginBottom: 16,
-  },
-  heroStat: {
-    alignItems: 'center',
-  },
-  heroStatValue: {
-    fontSize: 24,
-    fontWeight: '700',
-  },
-  heroStatLabel: {
-    fontSize: 10,
-    color: COLORS.textMuted,
-    letterSpacing: 1,
-    textTransform: 'uppercase',
-  },
-  heroStatDivider: {
-    width: 1,
-    height: 28,
-    backgroundColor: 'rgba(34,197,94,0.2)',
-  },
-  
-  // Search
-  searchContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(0,0,0,0.4)',
-    borderWidth: 1,
-    borderColor: 'rgba(34,197,94,0.15)',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    gap: 10,
-  },
-  searchInput: {
-    flex: 1,
-    paddingVertical: 12,
-    fontSize: 14,
-    color: COLORS.text,
-  },
-  
-  // Error
-  errorBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    padding: 12,
-    backgroundColor: 'rgba(239,68,68,0.1)',
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(239,68,68,0.2)',
-  },
-  errorText: {
-    fontSize: 12,
-    color: '#f87171',
-  },
-  
-  // Content
-  scrollView: {
-    flex: 1,
-  },
-  content: {
-    padding: 16,
-  },
-  loadingContainer: {
-    alignItems: 'center',
-    paddingVertical: 60,
-  },
-  loadingText: {
-    marginTop: 12,
-    fontSize: 12,
-    color: COLORS.textMuted,
-  },
-  
-  // Files
-  filesList: {
-    gap: 20,
-  },
-  fileGroup: {
-    gap: 8,
-  },
-  groupHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 4,
-  },
-  groupTitle: {
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 1.5,
-  },
-  groupCount: {
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-  },
-  groupCountText: {
-    fontSize: 10,
-    color: COLORS.textMuted,
-  },
-  fileCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(10,10,10,0.9)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.05)',
-    borderRadius: 12,
-    padding: 12,
-    gap: 12,
-  },
-  fileIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  fileInfo: {
-    flex: 1,
-  },
-  fileName: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: COLORS.text,
-    marginBottom: 4,
-  },
-  fileMeta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  fileTypeBadge: {
-    paddingVertical: 2,
-    paddingHorizontal: 6,
-    borderRadius: 4,
-  },
-  fileTypeText: {
-    fontSize: 9,
-    fontWeight: '700',
-    letterSpacing: 0.5,
-  },
-  fileSize: {
-    fontSize: 11,
-    color: COLORS.textMuted,
-  },
-  fileModified: {
-    fontSize: 11,
-    color: COLORS.textMuted,
-  },
-  
-  // Search Results
-  emptyState: {
-    alignItems: 'center',
-    paddingVertical: 60,
-  },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: COLORS.text,
-    marginTop: 16,
-  },
-  emptyText: {
-    fontSize: 13,
-    color: COLORS.textMuted,
-    marginTop: 4,
-  },
-  
-  // Viewer Modal
-  viewerContainer: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-  },
-  viewerHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.08)',
-  },
-  viewerClose: {
-    width: 40,
-    height: 40,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  viewerTitleRow: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  viewerTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: COLORS.text,
-    maxWidth: 200,
-  },
-  viewerContent: {
-    flex: 1,
-    padding: 16,
-  },
-  viewerText: {
-    fontSize: 13,
-    color: COLORS.text,
-    lineHeight: 22,
-    fontFamily: 'monospace',
-  },
-});
+function makeStyles(colors) {
+  const line = withAlpha(colors.text, 0.08);
+  return StyleSheet.create({
+    root: { flex: 1 },
+    search: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingLeft: SPACE.md, minHeight: 48, borderRadius: RADIUS.md, borderWidth: 1, borderColor: withAlpha(colors.text, 0.14), backgroundColor: withAlpha(colors.text, 0.05) },
+    input: { flex: 1, minWidth: 0, minHeight: 46, fontSize: 16, color: colors.text, outlineStyle: 'none' },
+    clear: { width: HIT.min, height: HIT.min, alignItems: 'center', justifyContent: 'center' },
+    graph: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md, minHeight: 80, marginTop: SPACE.lg, paddingHorizontal: SPACE.lg, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: withAlpha(colors.primary, 0.4), backgroundColor: withAlpha(colors.primary, 0.1) },
+    graphTitle: { fontSize: 17, lineHeight: 23, fontWeight: '600', color: colors.text },
+    section: { fontSize: 16, lineHeight: 22, fontWeight: '600', color: colors.text, marginTop: SPACE.xl, marginBottom: SPACE.sm },
+    panel: { borderRadius: RADIUS.lg, borderWidth: 1, borderColor: line, overflow: 'hidden', backgroundColor: colors.glassPanel },
+    row: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md, minHeight: 60, paddingHorizontal: SPACE.lg, paddingVertical: SPACE.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: line },
+    pressed: { backgroundColor: withAlpha(colors.text, 0.08) },
+    rowText: { flex: 1, minWidth: 0 },
+    title: { fontSize: 15, lineHeight: 21, fontWeight: '600', color: colors.text },
+    sub: { fontSize: 13, lineHeight: 18, color: colors.textSecondary },
+    note: { fontSize: 14, lineHeight: 20, color: colors.textSecondary },
+    viewerHead: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: SPACE.xs, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: line },
+    viewerTitle: { flex: 1, textAlign: 'center' },
+    body: { fontSize: 14, lineHeight: 22, color: colors.text },
+  });
+}
 
 export default MemoryScreen;

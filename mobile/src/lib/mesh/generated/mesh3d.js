@@ -3,6 +3,518 @@
 // mesh3d: the web Agent Mesh 3D world (model + scene), shared with <mesh-world-3d>.
 
 
+// src/ui/views/office3d/types.ts
+var OFFICE_RPC = {
+  layoutGet: "office.layout.get",
+  layoutList: "office.layout.list",
+  layoutSave: "office.layout.save",
+  layoutActivate: "office.layout.activate",
+  layoutDelete: "office.layout.delete",
+  presetsList: "office.presets.list",
+  assetUpload: "office.asset.upload",
+  assetGenerate: "office.asset.generate",
+  meshGet: "mesh.customization.get",
+  meshSave: "mesh.customization.save"
+};
+
+// src/ui/views/agent-ops/cli-characters.ts
+var CLI_BACKENDS = ["claude-code", "codex", "opencode", "grok", "gemini"];
+var CHARACTER_SPRITES = ["claude", "opencode", "codex", "gemini", "default"];
+var CHARACTER_MODELS_3D = ["bot", "helmet"];
+var CHARACTER_OUTFITS = ["suit", "hoodie", "casual", "lab", "streetwear", "robe"];
+var CHARACTER_ACCESSORIES = ["none", "glasses", "headset", "cap", "chain", "watch"];
+var IDLE_ANIMS = ["breathe", "look", "still", "bounce"];
+var WORK_ANIMS = ["type", "think", "pulse", "bounce"];
+var PROFILE_FIELDS = [
+  "displayName",
+  "title",
+  "sprite",
+  "model3d",
+  "bodyColor",
+  "outfit",
+  "hair",
+  "accessory",
+  "glowColor",
+  "imageUrl",
+  "badge",
+  "tagColor",
+  "idleAnim",
+  "workAnim",
+  "homeZone",
+  "voiceId"
+];
+var MAX_RUN_PROFILES = 200;
+var MAX_LABEL_PROFILES = 50;
+var MAX_PINNED_PROFILES = 100;
+function emptyCliCharacters() {
+  return { backends: {}, runs: {}, labels: {}, pinned: {} };
+}
+var HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+var has = (list, v) => typeof v === "string" && list.includes(v);
+var text = (v, max) => typeof v === "string" && v.trim() ? v.trim().replace(/\s+/g, " ").slice(0, max) : void 0;
+function safeImage(v) {
+  if (typeof v !== "string") return void 0;
+  const u = v.trim();
+  if (!u || u.length > 4e6) return void 0;
+  if (u.startsWith("/") && !u.startsWith("//")) return u;
+  if (/^https?:\/\//i.test(u)) return u;
+  return /^data:image\/(png|jpe?g|webp|gif|avif);base64,/i.test(u) ? u : void 0;
+}
+function isCliBackend(v) {
+  return has(CLI_BACKENDS, v);
+}
+function normalizeBackend(v) {
+  if (typeof v !== "string") return null;
+  const k = v.trim().toLowerCase().replace(/[\s_]+/g, "-").replace(/-coder$/, "");
+  if (isCliBackend(k)) return k;
+  if (k === "claude" || k === "claude-coder" || k === "claudecode") return "claude-code";
+  if (k === "open-code") return "opencode";
+  return null;
+}
+function normalizeProfile(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  const p = {};
+  const dn = text(r.displayName, 40);
+  if (dn) p.displayName = dn;
+  const ti = text(r.title, 60);
+  if (ti) p.title = ti;
+  if (has(CHARACTER_SPRITES, r.sprite)) p.sprite = r.sprite;
+  if (has(CHARACTER_MODELS_3D, r.model3d)) p.model3d = r.model3d;
+  for (const k of ["bodyColor", "hair", "glowColor", "tagColor"]) {
+    const v = r[k];
+    if (typeof v === "string" && HEX.test(v.trim())) p[k] = v.trim().toLowerCase();
+  }
+  if (has(CHARACTER_OUTFITS, r.outfit)) p.outfit = r.outfit;
+  if (has(CHARACTER_ACCESSORIES, r.accessory)) p.accessory = r.accessory;
+  const img = safeImage(r.imageUrl);
+  if (img) p.imageUrl = img;
+  if (typeof r.badge === "boolean") p.badge = r.badge;
+  if (has(IDLE_ANIMS, r.idleAnim)) p.idleAnim = r.idleAnim;
+  if (has(WORK_ANIMS, r.workAnim)) p.workAnim = r.workAnim;
+  const hz = text(r.homeZone, 80);
+  if (hz && /^[a-z0-9:_-]+$/i.test(hz)) p.homeZone = hz;
+  const vid = text(r.voiceId, 120);
+  if (vid) p.voiceId = vid;
+  return Object.keys(p).length ? p : null;
+}
+var KEY_RE = /^[^\0]{1,160}$/;
+function normalizeMap(raw, max, keyOk = (k) => KEY_RE.test(k)) {
+  const out = {};
+  if (!raw || typeof raw !== "object") return out;
+  const entries = Object.entries(raw);
+  for (const [k, v] of entries.slice(Math.max(0, entries.length - max))) {
+    const key = k.trim();
+    if (!key || !keyOk(key)) continue;
+    const p = normalizeProfile(v);
+    if (p) out[key] = p;
+  }
+  return out;
+}
+function normalizeCliCharacters(raw) {
+  const base = emptyCliCharacters();
+  if (!raw || typeof raw !== "object") return base;
+  const r = raw;
+  if (r.backends && typeof r.backends === "object") {
+    for (const [k, v] of Object.entries(r.backends)) {
+      const b = normalizeBackend(k);
+      const p = normalizeProfile(v);
+      if (b && p) base.backends[b] = p;
+    }
+  }
+  base.runs = normalizeMap(r.runs, MAX_RUN_PROFILES);
+  base.labels = normalizeMap(r.labels, MAX_LABEL_PROFILES, (k) => k.length <= 80);
+  base.pinned = normalizeMap(r.pinned, MAX_PINNED_PROFILES, (k) => k.length <= 120);
+  return base;
+}
+function isEmptyCliCharacters(c) {
+  return !c || !Object.keys(c.backends).length && !Object.keys(c.runs).length && !Object.keys(c.labels).length && !Object.keys(c.pinned).length;
+}
+function mergeProfile(cur, patch) {
+  if (patch === null) return null;
+  const next = { ...cur };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null || v === "" || v === void 0) delete next[k];
+    else next[k] = v;
+  }
+  return normalizeProfile(next);
+}
+function mergeMap(cur, patch) {
+  if (!patch) return cur;
+  const next = { ...cur };
+  for (const [k, v] of Object.entries(patch)) {
+    const key = k.trim();
+    if (!key) continue;
+    const m = mergeProfile(next[key], v);
+    delete next[key];
+    if (m) next[key] = m;
+  }
+  return next;
+}
+function mergeCliCharacters(cur, patch) {
+  var _a;
+  const base = patch.reset ? emptyCliCharacters() : normalizeCliCharacters(cur);
+  const backends = { ...base.backends };
+  for (const [k, v] of Object.entries((_a = patch.backends) != null ? _a : {})) {
+    const b = normalizeBackend(k);
+    if (!b) continue;
+    const m = mergeProfile(backends[b], v != null ? v : null);
+    if (m) backends[b] = m;
+    else delete backends[b];
+  }
+  return normalizeCliCharacters({
+    backends,
+    runs: mergeMap(base.runs, patch.runs),
+    labels: mergeMap(base.labels, patch.labels),
+    pinned: mergeMap(base.pinned, patch.pinned)
+  });
+}
+var globCache = /* @__PURE__ */ new Map();
+function globToRegExp(pattern) {
+  let re = globCache.get(pattern);
+  if (re) return re;
+  const p = pattern.trim();
+  const body = p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+  re = new RegExp(`^${body}${/[*?]/.test(p) ? "" : ".*"}$`, "i");
+  if (globCache.size > 500) globCache.clear();
+  globCache.set(pattern, re);
+  return re;
+}
+function matchesLabelPattern(pattern, label) {
+  if (!label || !pattern.trim()) return false;
+  return globToRegExp(pattern).test(label.trim());
+}
+function patternSpecificity(pattern) {
+  return pattern.replace(/[*?]/g, "").length;
+}
+var NO_CHARACTER = Object.freeze({ sources: [], sig: "", backend: null });
+function subjectBackend(s) {
+  var _a, _b;
+  return (_b = normalizeBackend((_a = s.coderBackend) != null ? _a : "")) != null ? _b : s.isBuild ? "claude-code" : null;
+}
+function isCliSubject(s) {
+  return !!(s.coderBackend || s.isBuild);
+}
+function characterLayers(c, s) {
+  const out = [];
+  if (!c) return out;
+  const backend = subjectBackend(s);
+  const cli = isCliSubject(s);
+  if (backend && cli && c.backends[backend]) out.push({ source: `backend:${backend}`, level: "backend", profile: c.backends[backend] });
+  if (s.agentId && (s.pinned || !cli) && c.pinned[s.agentId]) out.push({ source: `pinned:${s.agentId}`, level: "pinned", profile: c.pinned[s.agentId] });
+  if (s.label) {
+    const hits = Object.keys(c.labels).filter((p) => matchesLabelPattern(p, s.label)).sort((a, b) => patternSpecificity(a) - patternSpecificity(b) || a.localeCompare(b));
+    for (const p of hits) out.push({ source: `label:${p}`, level: "label", profile: c.labels[p] });
+  }
+  const run = s.runId && c.runs[s.runId] || s.sessionKey && c.runs[s.sessionKey];
+  if (run) out.push({ source: `run:${s.runId && c.runs[s.runId] ? s.runId : s.sessionKey}`, level: "run", profile: run });
+  return out;
+}
+function resolveCliCharacter(c, s) {
+  const layers = characterLayers(c, s);
+  const backend = subjectBackend(s);
+  if (!layers.length) return backend ? { sources: [], sig: "", backend } : NO_CHARACTER;
+  const out = { sources: [], sig: "", backend };
+  for (const l of layers) {
+    Object.assign(out, l.profile);
+    out.sources.push(l.source);
+  }
+  const parts = [];
+  for (const k of PROFILE_FIELDS) if (out[k] !== void 0) parts.push(`${k}=${String(out[k]).slice(0, 120)}`);
+  out.sig = parts.join(";");
+  return out;
+}
+var CharacterResolver = class {
+  constructor() {
+    this.version = 0;
+    this.value = emptyCliCharacters();
+    this.cache = /* @__PURE__ */ new Map();
+    this.valueSig = "";
+  }
+  get characters() {
+    return this.value;
+  }
+  /** Swap the source value; bumps `version` only when something changed. */
+  set(next) {
+    const v = next != null ? next : emptyCliCharacters();
+    const sig = JSON.stringify(v);
+    if (sig === this.valueSig) return false;
+    this.valueSig = sig;
+    this.value = v;
+    this.cache.clear();
+    this.version++;
+    return true;
+  }
+  resolve(s) {
+    var _a, _b, _c, _d, _e;
+    const key = `${(_a = s.runId) != null ? _a : ""}${(_b = s.sessionKey) != null ? _b : ""}${(_c = s.label) != null ? _c : ""}${(_d = s.agentId) != null ? _d : ""}${(_e = s.coderBackend) != null ? _e : ""}${s.isBuild ? 1 : 0}${s.pinned ? 1 : 0}`;
+    let r = this.cache.get(key);
+    if (!r) {
+      r = resolveCliCharacter(this.value, s);
+      if (this.cache.size > 2e3) this.cache.clear();
+      this.cache.set(key, r);
+    }
+    return r;
+  }
+};
+function hexInt(hex) {
+  if (!hex || !HEX.test(hex)) return null;
+  let h = hex.slice(1);
+  if (h.length === 3) h = h.split("").map((ch) => ch + ch).join("");
+  return parseInt(h, 16);
+}
+
+// src/ui/views/agent-ops/mesh-customization.ts
+function emptyCustomization() {
+  return { version: 1, agentImages: {}, roomOverrides: {}, decorations: [], updatedAt: 0 };
+}
+var MAX_URL = 4e6;
+var MAX_DECORATIONS = 60;
+function isSafeImageUrl(url) {
+  if (typeof url !== "string") return false;
+  const u = url.trim();
+  if (!u || u.length > MAX_URL) return false;
+  if (u.startsWith("/") && !u.startsWith("//")) return true;
+  if (/^https?:\/\//i.test(u)) return true;
+  return /^data:image\/(png|jpe?g|webp|gif|avif);base64,/i.test(u);
+}
+var HEX2 = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+var clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+var finite = (v, d) => typeof v === "number" && Number.isFinite(v) ? v : d;
+function normalizeDecoration(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  if (!isSafeImageUrl(r.imageUrl)) return null;
+  const id = typeof r.id === "string" && r.id.trim() ? r.id.trim().slice(0, 64) : "";
+  if (!id) return null;
+  return {
+    id,
+    imageUrl: r.imageUrl.trim(),
+    x: clamp(finite(r.x, 0), -2e4, 2e4),
+    y: clamp(finite(r.y, 0), -2e4, 2e4),
+    scale: clamp(finite(r.scale, 1), 0.1, 8)
+  };
+}
+function normalizeRoomOverride(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  const out = {};
+  if (typeof r.name === "string" && r.name.trim()) out.name = r.name.trim().slice(0, 40);
+  if (typeof r.color === "string" && HEX2.test(r.color.trim())) out.color = r.color.trim().toLowerCase();
+  if (isSafeImageUrl(r.imageUrl)) out.imageUrl = r.imageUrl.trim();
+  return Object.keys(out).length ? out : null;
+}
+function normalizeCustomization(raw) {
+  const base = emptyCustomization();
+  if (!raw || typeof raw !== "object") return base;
+  const r = raw;
+  if (typeof r.themeId === "string" && r.themeId.trim()) base.themeId = r.themeId.trim().slice(0, 40);
+  if (isSafeImageUrl(r.backgroundUrl)) base.backgroundUrl = r.backgroundUrl.trim();
+  if (r.agentImages && typeof r.agentImages === "object") {
+    for (const [id, url] of Object.entries(r.agentImages)) {
+      if (id && isSafeImageUrl(url)) base.agentImages[id] = url.trim();
+    }
+  }
+  if (r.roomOverrides && typeof r.roomOverrides === "object") {
+    for (const [id, ov] of Object.entries(r.roomOverrides)) {
+      const n = normalizeRoomOverride(ov);
+      if (id && n) base.roomOverrides[id] = n;
+    }
+  }
+  if (Array.isArray(r.decorations)) {
+    const seen = /* @__PURE__ */ new Set();
+    for (const d of r.decorations) {
+      const n = normalizeDecoration(d);
+      if (n && !seen.has(n.id)) {
+        seen.add(n.id);
+        base.decorations.push(n);
+      }
+      if (base.decorations.length >= MAX_DECORATIONS) break;
+    }
+  }
+  if (r.cliCharacters && typeof r.cliCharacters === "object") {
+    const chars = normalizeCliCharacters(r.cliCharacters);
+    if (!isEmptyCliCharacters(chars)) base.cliCharacters = chars;
+  }
+  base.updatedAt = finite(r.updatedAt, 0);
+  if (typeof r.updatedBy === "string" && r.updatedBy) base.updatedBy = r.updatedBy.slice(0, 80);
+  return base;
+}
+function mergeCustomization(base, patch, now = Date.now()) {
+  var _a, _b, _c;
+  const next = {
+    ...base,
+    agentImages: { ...base.agentImages },
+    roomOverrides: { ...base.roomOverrides },
+    decorations: [...(_a = base.decorations) != null ? _a : []]
+  };
+  if ("themeId" in patch) {
+    if (patch.themeId) next.themeId = patch.themeId;
+    else delete next.themeId;
+  }
+  if ("backgroundUrl" in patch) {
+    if (patch.backgroundUrl) next.backgroundUrl = patch.backgroundUrl;
+    else delete next.backgroundUrl;
+  }
+  for (const [id, url] of Object.entries((_b = patch.agentImages) != null ? _b : {})) {
+    if (url) next.agentImages[id] = url;
+    else delete next.agentImages[id];
+  }
+  for (const [id, ov] of Object.entries((_c = patch.roomOverrides) != null ? _c : {})) {
+    if (!ov) {
+      delete next.roomOverrides[id];
+      continue;
+    }
+    const merged = { ...next.roomOverrides[id], ...ov };
+    for (const k of Object.keys(merged)) if (!merged[k]) delete merged[k];
+    next.roomOverrides[id] = merged;
+  }
+  if (patch.decorations) next.decorations = [...patch.decorations];
+  if (patch.cliCharacters) next.cliCharacters = mergeCliCharacters(base.cliCharacters, patch.cliCharacters);
+  if (patch.updatedBy) next.updatedBy = patch.updatedBy;
+  next.updatedAt = now;
+  return normalizeCustomization(next);
+}
+
+// src/ui/views/agent-ops/mesh-customization-client.ts
+var characterResolver = new CharacterResolver();
+var MESH_CUSTOMIZATION_EVENT = "mesh.customization.changed";
+var MESH_CUSTOMIZATION_STORAGE_KEY = "infinibot.mesh.customization.v1";
+var UNKNOWN_METHOD = /unknown method|method not found|not implemented|no handler/i;
+var errText = (e) => e instanceof Error ? e.message : String(e != null ? e : "");
+var isUnknownMethod = (e) => UNKNOWN_METHOD.test(errText(e));
+function readLocal() {
+  try {
+    const raw = localStorage.getItem(MESH_CUSTOMIZATION_STORAGE_KEY);
+    return raw ? normalizeCustomization(JSON.parse(raw)) : emptyCustomization();
+  } catch {
+    return emptyCustomization();
+  }
+}
+function writeLocal(c) {
+  try {
+    localStorage.setItem(MESH_CUSTOMIZATION_STORAGE_KEY, JSON.stringify(c));
+    return true;
+  } catch {
+    return false;
+  }
+}
+var MeshCustomizationStore = class {
+  constructor() {
+    this.value = (() => {
+      const v = readLocal();
+      characterResolver.set(v.cliCharacters);
+      return v;
+    })();
+    this.listeners = /* @__PURE__ */ new Set();
+    /** null = not probed yet; false = gateway lacks mesh.customization.* (local mode). */
+    this.gatewayBacked = null;
+    this.client = null;
+    this.unsubEvent = null;
+    this.loading = null;
+    this.storageHooked = false;
+  }
+  get() {
+    return this.value;
+  }
+  subscribe(fn) {
+    this.listeners.add(fn);
+    this.hookStorage();
+    return () => this.listeners.delete(fn);
+  }
+  /** Replace the value (from gateway/event/storage) and notify. */
+  set(next) {
+    this.value = next;
+    characterResolver.set(next.cliCharacters);
+    writeLocal(next);
+    for (const fn of [...this.listeners]) {
+      try {
+        fn(next);
+      } catch (err) {
+        console.warn("[mesh-customization] listener failed", err);
+      }
+    }
+  }
+  /** Attach a gateway client: load once and follow mesh.customization.changed. */
+  attach(client) {
+    var _a, _b;
+    if (!client) return Promise.resolve(this.value);
+    if (client !== this.client) {
+      this.client = client;
+      (_a = this.unsubEvent) == null ? void 0 : _a.call(this);
+      this.unsubEvent = typeof client.subscribe === "function" ? client.subscribe((evt) => {
+        if ((evt == null ? void 0 : evt.event) !== MESH_CUSTOMIZATION_EVENT) return;
+        const p = evt.payload;
+        if (p && p.customization) this.set(normalizeCustomization(p.customization));
+        else void this.reload();
+      }) : null;
+      this.loading = null;
+    }
+    return (_b = this.loading) != null ? _b : this.loading = this.reload();
+  }
+  async reload() {
+    var _a;
+    const client = this.client;
+    if (!client) return this.value;
+    try {
+      const res = await client.request(OFFICE_RPC.meshGet, {});
+      this.gatewayBacked = true;
+      const next = normalizeCustomization((_a = res == null ? void 0 : res.customization) != null ? _a : res);
+      this.set(next);
+    } catch (err) {
+      if (isUnknownMethod(err)) this.gatewayBacked = false;
+      else console.warn("[mesh-customization] get failed — using the local copy", err);
+    }
+    return this.value;
+  }
+  /** Save a patch: gateway when available, else local. Optimistic either way. */
+  async save(patch) {
+    var _a;
+    const prev = this.value;
+    const optimistic = mergeCustomization(prev, { updatedBy: "user", ...patch });
+    this.set(optimistic);
+    const client = this.client;
+    if (!client || this.gatewayBacked === false) return optimistic;
+    try {
+      const res = await client.request(OFFICE_RPC.meshSave, { patch: { updatedBy: "user", ...patch } });
+      this.gatewayBacked = true;
+      const next = normalizeCustomization((_a = res == null ? void 0 : res.customization) != null ? _a : res);
+      if (next.updatedAt) this.set(next);
+      return this.value;
+    } catch (err) {
+      if (isUnknownMethod(err)) {
+        this.gatewayBacked = false;
+        return optimistic;
+      }
+      this.set(prev);
+      throw err;
+    }
+  }
+  hookStorage() {
+    if (this.storageHooked || typeof window === "undefined") return;
+    this.storageHooked = true;
+    window.addEventListener("storage", (e) => {
+      if (e.key !== MESH_CUSTOMIZATION_STORAGE_KEY || this.gatewayBacked) return;
+      this.value = readLocal();
+      characterResolver.set(this.value.cliCharacters);
+      for (const fn of [...this.listeners]) fn(this.value);
+    });
+  }
+  /** Test hook. */
+  _reset() {
+    var _a;
+    this.value = emptyCustomization();
+    characterResolver.set(null);
+    this.listeners.clear();
+    (_a = this.unsubEvent) == null ? void 0 : _a.call(this);
+    this.unsubEvent = null;
+    this.client = null;
+    this.loading = null;
+    this.gatewayBacked = null;
+  }
+};
+var meshCustomizationStore = new MeshCustomizationStore();
+
 // src/ui/views/agent-ops/resting-completed.ts
 var MAX_RESTING_COMPLETED = 10;
 
@@ -100,8 +612,8 @@ function domainForToolKind(kind, isCoder) {
   if (/write|edit|multiedit|create|update|patch|apply|insert|mkdir|notebook/.test(k)) return isCoder ? "code" : "files";
   return null;
 }
-function domainForText(text) {
-  const t = (text || "").toLowerCase();
+function domainForText(text2) {
+  const t = (text2 || "").toLowerCase();
   if (!t.trim()) return null;
   for (const [domain, re] of TEXT_RULES) if (re.test(t)) return domain;
   return null;
@@ -856,9 +1368,9 @@ function activitySourceFromPlugin(p) {
     agentIds: ((_h = p.rosterAgentIds) != null ? _h : []).map(lower).filter(Boolean)
   };
 }
-function activityTokens(text) {
-  if (!text) return [];
-  return text.toLowerCase().split(/[\s,;()"'`<>{}|]+/).map((t) => t.replace(/^[^a-z0-9#/\[]+|[^a-z0-9\]\/]+$/g, "")).filter((t) => t.length >= 2);
+function activityTokens(text2) {
+  if (!text2) return [];
+  return text2.toLowerCase().split(/[\s,;()"'`<>{}|]+/).map((t) => t.replace(/^[^a-z0-9#/\[]+|[^a-z0-9\]\/]+$/g, "")).filter((t) => t.length >= 2);
 }
 var WORD_BOUNDARY = (s) => new RegExp(`(^|[^a-z0-9])${s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^a-z0-9])`, "i");
 var PluginActivityIndex = class {
@@ -931,9 +1443,9 @@ var PluginActivityIndex = class {
     return null;
   }
   /** Plugin mentioned by whole-word name or id in free text, else null. */
-  pluginMentioned(text) {
-    if (!text) return null;
-    for (const { re, id } of this.nameRes) if (re.test(text)) return id;
+  pluginMentioned(text2) {
+    if (!text2) return null;
+    for (const { re, id } of this.nameRes) if (re.test(text2)) return id;
     return null;
   }
   /**
@@ -1508,7 +2020,7 @@ var MeshWorldModel = class {
       }
     };
     const inputs = working.map((a) => {
-      var _a2;
+      var _a2, _b2, _c2;
       const t = this.tools.get(a.sessionKey);
       return {
         key: a.sessionKey,
@@ -1518,7 +2030,7 @@ var MeshWorldModel = class {
         backend: (_a2 = a.coderBackend) != null ? _a2 : a.isBuild ? "claude-code" : null,
         toolKind: t == null ? void 0 : t.kind,
         toolAt: t == null ? void 0 : t.at,
-        wantSector: this.roomFor(a, now)
+        wantSector: (_c2 = (_b2 = this.roomFor(a, now)) != null ? _b2 : characterResolver.resolve(a).homeZone) != null ? _c2 : null
       };
     });
     const plan = this.planner.update(inputs, now);
@@ -1777,7 +2289,7 @@ function createGlowScene(opts) {
     triangles: renderer.info.render.triangles
   });
   const dispose = () => {
-    controls.dispose();
+    if (container) controls.dispose();
     composer == null ? void 0 : composer.dispose();
     bloomPass == null ? void 0 : bloomPass.dispose();
     target == null ? void 0 : target.dispose();
@@ -2464,6 +2976,49 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.arcTo(x, y + h, x, y, r);
   ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
+}
+
+// src/ui/views/office3d/run-phase.ts
+var isGoodVerdict = (v) => v === "VERIFIED" || v === "ACCEPTED" || v === "DONE";
+var VERDICT_CSS = {
+  VERIFIED: "#3ddc84",
+  ACCEPTED: "#3ddc84",
+  DONE: "#3ddc84",
+  UNVERIFIED: "#ffb547",
+  NEEDS_OWNER: "#ff7ad9",
+  BLOCKED: "#ffb547",
+  FAILED: "#ff4d4d",
+  REJECTED: "#ff4d4d"
+};
+
+// src/ui/components/mesh-world-3d/world-comms.ts
+var AUDIT_HEX = 11832319;
+var REPORT_HEX = 16106818;
+var CHANNEL_HEX = { subagent_message: 16752451, agent_bus: 16020150, sessions_send: 16020150, review: AUDIT_HEX };
+function worldCommsVisuals(sig, place) {
+  var _a, _b, _c, _d;
+  switch (sig.kind) {
+    case "reviewing": {
+      const at2 = place(sig.key);
+      return at2 ? [{ kind: "ring", at: at2, color: AUDIT_HEX, scale: 2.4, label: `${(_a = sig.label) != null ? _a : "Run"} → Auditor` }] : [];
+    }
+    case "verdict": {
+      const at2 = place(sig.key);
+      if (!at2) return [];
+      const out = [{ kind: "ring", at: at2, color: Number.parseInt(VERDICT_CSS[sig.verdict].slice(1), 16), scale: 3, label: `${(_b = sig.label) != null ? _b : "Run"}: ${sig.verdict}` }];
+      const to = isGoodVerdict(sig.verdict) ? place(sig.parentKey) : void 0;
+      if (to && to !== at2) out.push({ kind: "beam", from: at2, to, color: REPORT_HEX, lift: 1.8, label: `Report → spawner` });
+      return out;
+    }
+    case "message": {
+      const from = (_c = place(sig.from)) != null ? _c : "__core";
+      const to = place(sig.to);
+      if (!to || from === to) return [];
+      return [{ kind: "beam", from, to, color: (_d = CHANNEL_HEX[sig.via]) != null ? _d : CHANNEL_HEX.agent_bus, lift: 1.3, label: sig.text.slice(0, 60) }];
+    }
+    default:
+      return [];
+  }
 }
 
 // src/ui/components/mesh-world-3d/quality.ts
@@ -3253,12 +3808,105 @@ function avatarGeometries() {
       at(new THREE16.CylinderGeometry(0.055, 0.055, 0.02, 16), 0, 0.36, 0.155, Math.PI / 2),
       at(new THREE16.BoxGeometry(0.3, 0.025, 0.02), 0, 0.13, 0.128)
     ]),
+    // Character accessories / outfit pieces (configurable CLI characters).
+    // Head pieces live in the head pivot space, torso pieces in torso space.
+    accCap: merge([
+      at(new THREE16.SphereGeometry(0.29, 18, 8, 0, Math.PI * 2, 0, Math.PI * 0.42), 0, 0.33, 0, 0, 0, 0, [1.02, 0.95, 1.02]),
+      at(rbox(0.3, 0.035, 0.2, 0.015), 0, 0.42, 0.22)
+    ]),
+    accGlasses: merge([
+      at(rbox(0.13, 0.08, 0.025, 0.02), -0.085, 0.29, 0.27),
+      at(rbox(0.13, 0.08, 0.025, 0.02), 0.085, 0.29, 0.27),
+      at(new THREE16.BoxGeometry(0.05, 0.015, 0.02), 0, 0.3, 0.27)
+    ]),
+    accHeadset: merge([
+      at(new THREE16.TorusGeometry(0.3, 0.022, 6, 22, Math.PI), 0, 0.29, 0, 0, 0, 0),
+      at(new THREE16.CylinderGeometry(0.08, 0.08, 0.07, 14), -0.3, 0.27, 0, 0, 0, Math.PI / 2),
+      at(new THREE16.CylinderGeometry(0.08, 0.08, 0.07, 14), 0.3, 0.27, 0, 0, 0, Math.PI / 2),
+      at(new THREE16.CylinderGeometry(0.012, 0.012, 0.2, 5), -0.27, 0.19, 0.1, 1.1, 0, 0)
+    ]),
+    accHood: merge([
+      at(new THREE16.SphereGeometry(0.33, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.62), 0, 0.25, -0.04, 0, 0, 0, [1, 1.02, 1.05])
+    ]),
+    accChain: merge([
+      at(new THREE16.TorusGeometry(0.15, 0.018, 6, 20), 0, 0.42, 0.11, 1.25, 0, 0),
+      at(new THREE16.SphereGeometry(0.04, 8, 6), 0, 0.3, 0.17)
+    ]),
+    accTie: merge([
+      at(new THREE16.BoxGeometry(0.07, 0.26, 0.02), 0, 0.33, 0.16)
+    ]),
+    accCoat: merge([
+      at(rbox(0.48, 0.5, 0.33, 0.1, 2), 0, 0.27, 0, 0, 0, 0, [1, 1, 1])
+    ]),
     // Picking volume (feet at 0).
     hit: at(new THREE16.BoxGeometry(0.85, 1.6, 0.8), 0, 0.8, 0)
   };
 }
-var PARTS = ["leg", "torso", "arm", "headSession", "headBot", "visorSession", "visorBot", "badge"];
-var PER_AGENT = { leg: 2, torso: 1, arm: 2, headSession: 1, headBot: 1, visorSession: 1, visorBot: 1, badge: 1 };
+var PARTS = ["leg", "torso", "arm", "headSession", "headBot", "visorSession", "visorBot", "badge", "accCap", "accGlasses", "accHeadset", "accHood", "accChain", "accTie", "accCoat"];
+var PER_AGENT = {
+  leg: 2,
+  torso: 1,
+  arm: 2,
+  headSession: 1,
+  headBot: 1,
+  visorSession: 1,
+  visorBot: 1,
+  badge: 1,
+  accCap: 1,
+  accGlasses: 1,
+  accHeadset: 1,
+  accHood: 1,
+  accChain: 1,
+  accTie: 1,
+  accCoat: 1
+};
+var ACC = { cap: 1, glasses: 2, headset: 4, hood: 8, chain: 16, tie: 32, coat: 64 };
+var HEAD_ACC = [[ACC.hood, "accHood"], [ACC.cap, "accCap"], [ACC.glasses, "accGlasses"], [ACC.headset, "accHeadset"]];
+var TORSO_ACC = [[ACC.coat, "accCoat"], [ACC.chain, "accChain"], [ACC.tie, "accTie"]];
+function applyCharacterLook(cols, ch, avatarBody, glow, tmp) {
+  var _a, _b, _c;
+  const body = hexInt(ch.bodyColor);
+  if (body !== null) cols.body.setHex(body).lerp(tmp.setHex(avatarBody), 0.15);
+  const hair = hexInt(ch.hair);
+  if (hair !== null) cols.shell.lerp(tmp.setHex(hair), 0.65);
+  const acc = (_a = cols.acc) != null ? _a : cols.acc = new THREE16.Color();
+  const cloth = (_b = cols.cloth) != null ? _b : cols.cloth = new THREE16.Color();
+  cloth.copy(cols.body);
+  switch (ch.outfit) {
+    case "hoodie":
+      cols.limb.copy(cols.body).multiplyScalar(0.7);
+      break;
+    case "lab":
+      cloth.setHex(15659510);
+      cols.limb.setHex(14278116);
+      break;
+    case "robe":
+      cloth.copy(cols.body).multiplyScalar(0.85);
+      cols.limb.copy(cols.body).multiplyScalar(0.8);
+      break;
+    case "streetwear":
+      cols.limb.setHex(2303532);
+      break;
+    case "casual":
+      cols.limb.setHex(3820138);
+      break;
+    default:
+      break;
+  }
+  const tag = hexInt(ch.tagColor);
+  acc.setHex(ch.accessory === "chain" || ch.accessory === "watch" ? 15123546 : ch.outfit === "suit" ? tag != null ? tag : 9383738 : (_c = tag != null ? tag : glow) != null ? _c : 1316378);
+}
+function accessoryFlags(accessory, outfit) {
+  let f = 0;
+  if (accessory === "cap") f |= ACC.cap;
+  else if (accessory === "glasses") f |= ACC.glasses;
+  else if (accessory === "headset") f |= ACC.headset;
+  else if (accessory === "chain") f |= ACC.chain;
+  if (outfit === "hoodie" && !(f & ACC.cap)) f |= ACC.hood;
+  if (outfit === "suit") f |= ACC.tie;
+  if (outfit === "lab" || outfit === "robe") f |= ACC.coat;
+  return f;
+}
 var GLOW_PARTS = /* @__PURE__ */ new Set(["visorSession", "visorBot", "badge"]);
 var AvatarRig = class {
   constructor(capacity, shadows) {
@@ -3376,7 +4024,8 @@ var AvatarRig = class {
    * scale). `bot` picks the coder head. `outline` (hover / selected) draws the
    * inverted hull in that colour.
    */
-  push(key, root, pose, bot, c, outline, hitScale, hitPos) {
+  push(key, root, pose, bot, c, outline, hitScale, hitPos, acc = 0) {
+    var _a, _b, _c, _d;
     if (this.hitN >= this.cap) return;
     const mr = this.mRoot.copy(root);
     if (pose.bob) mr.multiply(this.local(0, pose.bob, 0, 0, 0, 0));
@@ -3389,6 +4038,11 @@ var AvatarRig = class {
     this.mPart.multiplyMatrices(mt, this.local(0, 0, 0, 0, 0, 0, pose.breathe));
     this.put("torso", this.mPart, c.body, outline);
     this.put("badge", this.mPart, c.badge, null);
+    if (acc) {
+      for (const [bit, part] of TORSO_ACC) {
+        if (acc & bit) this.put(part, this.mPart, part === "accCoat" ? (_a = c.cloth) != null ? _a : c.body : (_b = c.acc) != null ? _b : c.badge, null);
+      }
+    }
     const sh = 0.48 * pose.breathe;
     for (const side of [-1, 1]) {
       const pitch = side < 0 ? pose.armL : pose.armR;
@@ -3399,6 +4053,11 @@ var AvatarRig = class {
     this.mPart.multiplyMatrices(mt, this.local(0, 0.56 * pose.breathe, 0, pose.headPitch, pose.headYaw, pose.headRoll));
     this.put(bot ? "headBot" : "headSession", this.mPart, c.shell, outline);
     this.put(bot ? "visorBot" : "visorSession", this.mPart, c.visor, null);
+    if (acc) {
+      for (const [bit, part] of HEAD_ACC) {
+        if (acc & bit) this.put(part, this.mPart, part === "accHood" ? (_c = c.cloth) != null ? _c : c.body : part === "accGlasses" ? c.visor : (_d = c.acc) != null ? _d : c.shell, null);
+      }
+    }
     this.mPart.compose(hitPos, this.q.identity(), this.s.setScalar(hitScale));
     this.hit.setMatrixAt(this.hitN, this.mPart);
     this.hitKeys[this.hitN] = key;
@@ -5049,7 +5708,58 @@ var DroneSet = class {
   }
 };
 
+// src/ui/components/mesh-world-3d/pinned-world.ts
+var CONTACT_ONLINE_MS = 15 * 6e4;
+var CONTACT_STATUS_COLOR = {
+  "in-call": 2278750,
+  working: 16106577,
+  online: 3718648,
+  idle: 10130568,
+  offline: 4934485
+};
+var PINNED_PLAZA_ID = "pinned-plaza";
+function placePinnedLabels(items, ops, maxTags) {
+  const out = /* @__PURE__ */ new Map();
+  let tags = 0;
+  for (const c of [...items].sort((a, b) => a.order - b.order)) {
+    if (tags < maxTags && ops.tryTag(c)) {
+      tags++;
+      out.set(c, "tag");
+      continue;
+    }
+    if (!ops.tryChip(c)) ops.forceChip(c);
+    out.set(c, "chip");
+  }
+  return out;
+}
+function initials(name) {
+  var _a;
+  const words = (name || "").trim().split(/[\s_-]+/).filter(Boolean);
+  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+  const w = (_a = words[0]) != null ? _a : "?";
+  return w.slice(0, 2).toUpperCase();
+}
+
 // src/ui/components/mesh-world-3d/world-scene.ts
+var portraitCache = /* @__PURE__ */ new Map();
+function portraitFor(url, onReady) {
+  if (!url) return null;
+  const hit = portraitCache.get(url);
+  if (hit && hit !== "loading" && hit !== "failed") return hit;
+  if (!hit) {
+    portraitCache.set(url, "loading");
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.decoding = "async";
+    img.onload = () => {
+      portraitCache.set(url, img);
+      onReady();
+    };
+    img.onerror = () => portraitCache.set(url, "failed");
+    img.src = url;
+  }
+  return null;
+}
 var STATE_COLOR = { ...worldThemeFrom().state };
 function hash322(s) {
   let h = 2166136261;
@@ -5074,6 +5784,7 @@ var AGENT_SCALE = 1.6;
 var BASE_LABEL_FAR = 85;
 var BASE_PANEL_FAR = 80;
 var AGENT_TAG = { w: 216, h: 40 };
+var PIN_CHIP = { w: 46, h: 34 };
 var ZONE_SIGN = { w: 264, h: 50 };
 var MeshWorldScene = class {
   constructor(opts, cb = {}) {
@@ -5108,6 +5819,8 @@ var MeshWorldScene = class {
     this.picked = [];
     /** Screen rects (canvas px) the host's HUD covers — labels keep out of them. */
     this.labelAvoid = [];
+    /** Pinned agents (sidebar contacts) by avatar key: status ring, unread, call pulse. */
+    this.pinned = /* @__PURE__ */ new Map();
     /** Agent whose overlay panel the pointer is on (host-reported) — expanded + pinned. */
     this.panelHover = null;
     this.panelBox = { w: 232, h: 92, ew: 300, eh: 250 };
@@ -5217,15 +5930,15 @@ var MeshWorldScene = class {
       this.setAutoRotate(false);
     };
     this.onPointerUp = (e) => {
-      var _a, _b, _c, _d, _e;
+      var _a, _b, _c, _d, _e, _f;
       const d = this.down;
       this.down = null;
       if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 7 || performance.now() - d.t > 600) return;
       this.onPointerMove(e);
       const hit = this.raycast();
-      const agent = (_a = hit.agent) != null ? _a : e.pointerType === "mouse" ? this.nearestAgentOnScreen(this.pointerScreen, 10) : this.nearestAgentOnScreen(this.pointerScreen, 28);
-      if (agent) (_c = (_b = this.cb).onAgentClick) == null ? void 0 : _c.call(_b, agent);
-      else if (hit.zone) (_e = (_d = this.cb).onZoneClick) == null ? void 0 : _e.call(_d, hit.zone);
+      const agent = (_b = (_a = hit.agent) != null ? _a : this.labelAt(this.pointerScreen.x, this.pointerScreen.y)) != null ? _b : e.pointerType === "mouse" ? this.nearestAgentOnScreen(this.pointerScreen, 10) : this.nearestAgentOnScreen(this.pointerScreen, 44);
+      if (agent) (_d = (_c = this.cb).onAgentClick) == null ? void 0 : _d.call(_c, agent);
+      else if (hit.zone) (_f = (_e = this.cb).onZoneClick) == null ? void 0 : _f.call(_e, hit.zone);
     };
     this.onDoubleClick = (e) => {
       var _a, _b;
@@ -5261,7 +5974,8 @@ var MeshWorldScene = class {
       surface: opts.surface,
       bloom: { strength: T.bloom, radius: 0.6, threshold: T.bloomThreshold },
       maxPixelRatio: this.settings.maxPixelRatio,
-      samples: this.mobile ? 2 : 4,
+      // expo-gl (the only surface host) has no multisample renderbuffers: it throws.
+      samples: opts.surface ? 0 : this.mobile ? 2 : 4,
       composeAlways: this.settings.compose,
       fog: { near: 60, far: 220, color: hexCss(T.fog) },
       backdrop: { top: hexCss(T.skyTop), bottom: hexCss(T.skyBottom), glow: hexCss(T.accent) },
@@ -5443,6 +6157,9 @@ var MeshWorldScene = class {
           key: p.key,
           placed: p,
           bot: !!(p.agent.isBuild || p.agent.coderBackend),
+          char: NO_CHARACTER,
+          charVer: -1,
+          acc: 0,
           x: tx,
           z: tz,
           tx,
@@ -5468,7 +6185,8 @@ var MeshWorldScene = class {
         this.rts.set(p.key, rt);
       } else {
         rt.leaving = 0;
-        rt.bot = !!(p.agent.isBuild || p.agent.coderBackend);
+        rt.bot = rt.char.model3d ? rt.char.model3d === "bot" : !!(p.agent.isBuild || p.agent.coderBackend);
+        rt.charVer = -1;
         if (Math.hypot(rt.tx - tx, rt.tz - tz) > 0.05) this.routeTo(rt, p.zoneId, tx, tz);
         rt.desk = desk;
       }
@@ -5493,6 +6211,56 @@ var MeshWorldScene = class {
     this.invalidate();
   }
   /** Play model effects (spawn / finish / tool / message / federation / task / leave). */
+  /**
+   * Office comms parity (views/office3d): real gateway signals — runs going to
+   * audit, verdicts, report-back to the spawner, operator / agent mail — drawn
+   * with the world's beam + ring pools. Returns what was drawn (harness/tests).
+   */
+  playSignals(signals) {
+    const drawn = [];
+    const now = this.now();
+    const place = (key) => {
+      var _a;
+      if (!key) return void 0;
+      if (/^(operator|ui|user|owner)$/i.test(key)) return "__core";
+      if (this.rts.has(key)) return key;
+      const id = (_a = /^agent:([^:]+):/.exec(key)) == null ? void 0 : _a[1];
+      if (!id) return void 0;
+      let best;
+      for (const [k, rt] of this.rts) {
+        if (rt.placed.agent.agentId !== id) continue;
+        if (!k.includes(":subagent:")) return k;
+        best != null ? best : best = k;
+      }
+      return best != null ? best : "__core";
+    };
+    const pos = (k) => k === "__core" ? this.corePos.clone() : this.agentPos(k);
+    for (const sig of signals) {
+      for (const v of worldCommsVisuals(sig, place)) {
+        if (v.kind === "ring") {
+          const p = pos(v.at);
+          if (!p) continue;
+          this.rings.spawn(p.x, FLOOR_Y + 0.02, p.z, this.color(v.color), v.scale, now);
+          const rt = this.rts.get(v.at);
+          if (rt && v.color !== 11832319) {
+            if (/VERIFIED|ACCEPTED|DONE/.test(v.label)) rt.celebrateAt = now;
+            else rt.errorAt = now;
+          }
+        } else {
+          const a = pos(v.from);
+          const b = pos(v.to);
+          if (!a || !b || a.distanceTo(b) < 0.3) continue;
+          for (const k of [v.from, v.to]) {
+            const rt = this.rts.get(k);
+            if (rt) rt.talkUntil = now + 2.4;
+          }
+          this.beams.spawn(a.setY(a.y > 1 ? a.y : 1.7), b.setY(b.y > 1 ? b.y : 1.7), this.color(v.color), now, v.lift);
+        }
+        drawn.push(v);
+      }
+    }
+    return drawn;
+  }
   playEffects(effects) {
     var _a, _b, _c;
     if (!effects.length) return;
@@ -5768,10 +6536,22 @@ var MeshWorldScene = class {
    * Fly to an agent. `lift` (0..1) frames it that fraction of the view
    * height above centre — phones keep it clear of the bottom sheet.
    */
-  flyToAgent(key, distance = 10, lift = 0) {
+  /**
+   * Fly to an agent. `lift` raises it on screen (phone sheet below), `side`
+   * shifts it left by that fraction of the view width (desktop dock on the right).
+   */
+  flyToAgent(key, distance = 10, lift = 0, side = 0) {
     const p = this.agentPos(key);
     if (!p) return;
     p.setY(1);
+    if (side) {
+      const fwd = this.tmpV2.copy(this.glow.controls.target).sub(this.camera.position).setY(0);
+      if (fwd.lengthSq() > 1e-6) {
+        const right = fwd.normalize().cross(UP);
+        const halfW = distance * Math.tan(this.camera.fov * Math.PI / 360) * this.camera.aspect;
+        p.add(right.multiplyScalar(halfW * 2 * side));
+      }
+    }
     if (lift) {
       const back = this.tmpV2.copy(this.camera.position).sub(this.glow.controls.target).setY(0);
       if (back.lengthSq() > 1e-6) p.add(back.normalize().multiplyScalar(distance * Math.tan(this.camera.fov * Math.PI / 360) * 2 * lift));
@@ -5799,6 +6579,16 @@ var MeshWorldScene = class {
     const radius = Math.hypot(maxX - minX, maxZ - minZ) / 2;
     const aspect = this.glow.size.w / Math.max(1, this.glow.size.h);
     if (aspect < 0.8) {
+      const plaza = this.zoneById.get(PINNED_PLAZA_ID);
+      if (plaza) {
+        const px = toX(plaza.c + plaza.w / 2);
+        const pz = toZ(plaza.r + plaza.h / 2);
+        const c = new THREE19.Vector3(px * 0.5, 0, (3 + pz) / 2);
+        const rad = Math.max(15.5, Math.hypot(px, pz - 3) / 2 + plaza.w * 0.55);
+        this.tween.fitSphere(c, rad, this.reducedMotion ? 0 : ms, 1, new THREE19.Vector3(0.5, 0.95, 0.75));
+        this.invalidate();
+        return;
+      }
       this.tween.fitSphere(new THREE19.Vector3(0, 0, 3), 15.5, this.reducedMotion ? 0 : ms, 1, new THREE19.Vector3(0.5, 0.95, 0.75));
       this.invalidate();
       return;
@@ -5933,6 +6723,37 @@ var MeshWorldScene = class {
   /** On-map agent keys (parity checks). Agents walking off are excluded. */
   agentKeys() {
     return [...this.rts.values()].filter((r) => !r.leaving).map((r) => r.key);
+  }
+  /** Pinned agents (sidebar contacts): drawn with a status ring, never label-culled. */
+  setPinned(pinned) {
+    for (const rt of this.rts.values()) rt.charVer = -1;
+    this.pinned = new Map(pinned);
+    this.invalidate();
+  }
+  /** Every pinned avatar and how its label shows right now (tests / evidence). */
+  pinnedLabels() {
+    const out = [];
+    for (const key of this.pinned.keys()) {
+      const rt = this.rts.get(key);
+      const pick = this.picked.find((c) => c.kind === "agent" && c.key === key);
+      out.push({
+        key,
+        onMap: !!rt && !rt.leaving,
+        label: pick ? pick.panel ? "panel" : pick.chip ? "chip" : "tag" : "none",
+        alpha: pick ? Math.round(pick.alpha * 100) / 100 : 0
+      });
+    }
+    return out;
+  }
+  /** The agent whose name tag / chip / panel is drawn under a canvas point, if any. */
+  labelAt(x, y) {
+    for (let i = this.picked.length - 1; i >= 0; i--) {
+      const c = this.picked[i];
+      if (c.kind !== "agent" || !c.rect || c.alpha < 0.3) continue;
+      const [x0, y0, x1, y1] = c.rect;
+      if (x >= x0 && x <= x1 && y >= y0 && y <= y1) return c.key;
+    }
+    return null;
   }
   zoneIds(kind) {
     return this.zones.filter((z) => !kind || z.kind === kind).map((z) => z.id);
@@ -6420,7 +7241,7 @@ var MeshWorldScene = class {
   }
   /** Advance agent motion + write the avatar instances. Returns true while anything animates. */
   updateAgents(now, dt) {
-    var _a, _b, _c, _d;
+    var _a, _b, _c, _d, _e;
     const live = [...this.rts.values()];
     this.rig.ensureCapacity(live.length);
     let animating = false;
@@ -6442,6 +7263,7 @@ var MeshWorldScene = class {
         if (t2 >= 1 || !motion) {
           this.rts.delete(rt.key);
           (_a = this.labels) == null ? void 0 : _a.release(rt.key);
+          (_b = this.labels) == null ? void 0 : _b.release(`${rt.key}#chip`);
           this.labelAlpha.delete(`a:${rt.key}`);
           continue;
         }
@@ -6493,12 +7315,15 @@ var MeshWorldScene = class {
       }
       const placed = rt.placed;
       const state = placed.state;
+      if (rt.charVer !== characterResolver.version) this.refreshChar(rt);
+      const ch = rt.char;
       rt.activity = now < rt.talkUntil && state === "working" ? "talk" : agentActivity(placed, this.wallNow);
-      const desk = rt.desk >= 0 ? (_b = this.build) == null ? void 0 : _b.desks[rt.desk] : void 0;
+      if (rt.activity === "type" && ch.workAnim === "think") rt.activity = "think";
+      const desk = rt.desk >= 0 ? (_c = this.build) == null ? void 0 : _c.desks[rt.desk] : void 0;
       const atDesk = !!desk && !rt.walking && Math.hypot(desk.sx - rt.x, desk.sz - rt.z) < 0.05;
       let faceTo = atDesk && desk ? desk.heading : null;
       if (faceTo === null && !rt.walking && placed.where === "desk" && state !== "idle") {
-        const hub = (_c = this.build) == null ? void 0 : _c.hubs.get(rt.zoneId);
+        const hub = (_d = this.build) == null ? void 0 : _d.hubs.get(rt.zoneId);
         if (hub && Math.hypot(hub.x - rt.x, hub.z - rt.z) > 0.4) faceTo = Math.atan2(hub.x - rt.x, hub.z - rt.z);
       }
       if (faceTo !== null) {
@@ -6522,7 +7347,18 @@ var MeshWorldScene = class {
       if ((celebrate > 0 || errFlash > 0) && motion) animating = true;
       const t = now + rt.phase;
       const seated = atDesk && !!(desk == null ? void 0 : desk.seated) && rt.lie < 0.5;
-      poseFor({ activity: rt.activity, walking: rt.walking, seated, lying: rt.lie > 0.5, t, celebrate, motion, seatHip: (((_d = desk == null ? void 0 : desk.seatY) != null ? _d : 0.52) + 0.04) / rt.scale }, this.pose);
+      const idleish = rt.activity === "idle" || rt.activity === "rest";
+      const stillIdle = idleish && ch.idleAnim === "still";
+      poseFor({ activity: rt.activity, walking: rt.walking, seated, lying: rt.lie > 0.5, t, celebrate, motion: motion && !stillIdle, seatHip: (((_e = desk == null ? void 0 : desk.seatY) != null ? _e : 0.52) + 0.04) / rt.scale }, this.pose);
+      if (motion && !rt.walking && rt.lie < 0.5) {
+        const bounce = idleish ? ch.idleAnim === "bounce" : state === "working" && ch.workAnim === "bounce";
+        if (bounce && !seated) {
+          this.pose.bob += Math.abs(Math.sin(t * 6)) * 0.12;
+          animating = true;
+        } else if (idleish && ch.idleAnim === "breathe") {
+          this.pose.headYaw *= 0.2;
+        }
+      }
       const lod = THREE19.MathUtils.clamp(camPos.distanceTo(this.tmpV.set(rt.x, 1, rt.z)) / 34, 1, 1.6);
       rt.lod = lod;
       const sc = rt.scale * k * lod * (1 - 0.32 * rt.lie);
@@ -6536,9 +7372,15 @@ var MeshWorldScene = class {
       cols.body.setHex(T.avatarBody).lerp(this.tmpC2.setHex(T.accentDeep), 0.12 + rt.shade * 0.1);
       cols.limb.setHex(T.avatarLimb);
       cols.shell.setHex(T.avatarShell).lerp(this.tmpC2.setHex(rt.bot ? T.metalHi : T.bodyHi), rt.bot ? 0.35 + rt.shade * 0.25 : rt.shade * 0.2);
-      const visorK = state === "idle" ? 0.45 : state === "done" ? 0.6 : 0.95 + (now - rt.toolAt < 0.6 ? 0.45 : 0);
-      cols.visor.setHex(state === "working" ? T.accentHi : stCol).multiplyScalar(visorK);
-      cols.badge.setHex(stCol).multiplyScalar(state === "working" ? 1.4 : 1);
+      let visorK = state === "idle" ? 0.45 : state === "done" ? 0.6 : 0.95 + (now - rt.toolAt < 0.6 ? 0.45 : 0);
+      if (state === "working" && ch.workAnim === "pulse" && motion) {
+        visorK *= 0.7 + 0.6 * (0.5 + 0.5 * Math.sin(now * 5 + rt.phase));
+        animating = true;
+      }
+      const glow = hexInt(ch.glowColor);
+      cols.visor.setHex(glow !== null && state !== "error" ? glow : state === "working" ? T.accentHi : stCol).multiplyScalar(visorK);
+      cols.badge.setHex(glow !== null && state === "working" ? glow : stCol).multiplyScalar(state === "working" ? 1.4 : 1);
+      if (ch.sig) applyCharacterLook(cols, ch, T.avatarBody, glow, this.tmpC2);
       const errorOn = state === "error" && motion ? 0.5 + 0.5 * Math.sin(now * 7 + rt.phase) : state === "error" ? 1 : 0;
       const red = Math.max(errFlash, errorOn * 0.6);
       if (red > 0) {
@@ -6552,10 +7394,22 @@ var MeshWorldScene = class {
       const sel = rt.key === this.selected;
       const hov = rt.key === this.hoveredAgent;
       const outline = sel ? this.tmpC2.setHex(T.accent).multiplyScalar(0.75) : hov ? this.tmpC2.setHex(T.accentHi).multiplyScalar(0.6) : null;
-      this.rig.push(rt.key, this.mRoot, this.pose, rt.bot, cols, outline, rt.scale * lod * (rt.lie > 0.5 ? 0.75 : 1), this.tmpV2.set(rt.x + lieX * 0.5, FLOOR_Y, rt.z));
+      this.rig.push(rt.key, this.mRoot, this.pose, rt.bot, cols, outline, rt.scale * lod * (rt.lie > 0.5 ? 0.75 : 1), this.tmpV2.set(rt.x + lieX * 0.5, FLOOR_Y, rt.z), rt.acc);
       if (!rt.leaving || k > 0.3) {
         const mode = rt.walking ? 0 : HALO_MODE[rt.activity];
         this.halos.push(rt.x + lieX * 0.5, FLOOR_Y + (rt.lie > 0.5 ? 0.36 : 0.012), rt.z, 1.3 * rt.scale * lod * Math.max(0.3, k), this.color(stCol), mode, sel ? 1 : hov ? 0.7 : rt.activity === "idle" || rt.activity === "rest" ? -0.5 : 0);
+      }
+      const pin = this.pinned.get(rt.key);
+      if (pin && (!rt.leaving || k > 0.3)) {
+        const speak = pin.status === "in-call" ? pin.speaking : 0;
+        if (pin.status === "in-call") {
+          animating = true;
+          if (speak > 0.12) rt.talkUntil = now + 0.35;
+        }
+        const ringMode = pin.status === "in-call" ? 2 : pin.status === "working" ? 1 : 0;
+        const size = (1.95 + speak * 0.7) * rt.scale * lod * Math.max(0.3, k);
+        const boost = pin.status === "offline" ? -0.6 : pin.status === "idle" ? -0.25 : 0.25 + speak * 0.9 + (sel ? 0.5 : 0);
+        this.halos.push(rt.x + lieX * 0.5, FLOOR_Y + 0.016, rt.z, size, this.color(CONTACT_STATUS_COLOR[pin.status]), ringMode, boost);
       }
       this.agentBlobs.push(rt.x + lieX * 0.5, rt.z, (rt.lie > 0.5 ? 1.5 : 0.95) * rt.scale, 0.95 * rt.scale, rt.heading, 0.5 * k, rt.lie > 0.5 ? 0.36 : 0);
       if (particles && !rt.walking && !rt.leaving && !atDesk && state === "working" && rt.lie < 0.5 && (rt.activity === "type" || rt.activity === "think")) {
@@ -6598,8 +7452,24 @@ var MeshWorldScene = class {
     });
   }
   labelSig(p, act, sel) {
-    var _a;
-    return `${p.agent.label}|${p.state}|${act}|${(_a = p.agent.coderBackend) != null ? _a : ""}|${sel ? 1 : 0}`;
+    var _a, _b, _c;
+    const ch = (_a = this.rts.get(p.key)) == null ? void 0 : _a.char;
+    const img = (ch == null ? void 0 : ch.imageUrl) ? portraitCache.get(ch.imageUrl) instanceof HTMLImageElement ? 1 : 0 : 0;
+    return `${p.agent.label}|${p.state}|${act}|${(_b = p.agent.coderBackend) != null ? _b : ""}|${sel ? 1 : 0}|${(_c = ch == null ? void 0 : ch.sig) != null ? _c : ""}|${img}`;
+  }
+  /** Re-resolve an agent's configured character (cheap: memoised by the resolver). */
+  refreshChar(rt) {
+    const a = rt.placed.agent;
+    rt.char = characterResolver.resolve({ runId: a.runId, sessionKey: a.sessionKey, label: a.label, agentId: a.agentId, coderBackend: a.coderBackend, isBuild: a.isBuild, pinned: this.pinned.has(rt.key) });
+    rt.charVer = characterResolver.version;
+    const base = !!(a.isBuild || a.coderBackend);
+    rt.bot = rt.char.model3d ? rt.char.model3d === "bot" : base;
+    rt.acc = accessoryFlags(rt.char.accessory, rt.char.outfit);
+  }
+  /** Characters changed (mesh.customization.changed): re-resolve on the next frame. */
+  refreshCharacters() {
+    for (const rt of this.rts.values()) rt.charVer = -1;
+    this.invalidate();
   }
   /** Small vector glyph for an activity, centred at (x, y). */
   drawGlyph(ctx, act, x, y, ink) {
@@ -6680,9 +7550,12 @@ var MeshWorldScene = class {
   }
   drawAgentLabel(p, act, sel) {
     return (ctx, w, h) => {
-      var _a;
-      const full = p.agent.label || p.agent.agentId || p.key;
-      const mono = p.agent.coderBackend ? (_a = BACKEND_MONO[p.agent.coderBackend]) != null ? _a : "" : "";
+      var _a, _b, _c;
+      const ch = (_b = (_a = this.rts.get(p.key)) == null ? void 0 : _a.char) != null ? _b : NO_CHARACTER;
+      const full = ch.displayName || p.agent.label || p.agent.agentId || p.key;
+      const mono = p.agent.coderBackend && ch.badge !== false ? (_c = BACKEND_MONO[p.agent.coderBackend]) != null ? _c : "" : "";
+      const portrait = portraitFor(ch.imageUrl, () => this.invalidate());
+      const tagHex = ch.tagColor || null;
       ctx.font = "600 13.5px Inter, 'Space Grotesk', system-ui, sans-serif";
       const maxText = w - 64 - (mono ? 26 : 0);
       let name = full;
@@ -6704,8 +7577,8 @@ var MeshWorldScene = class {
       ctx.fillStyle = T.labelBg;
       ctx.fill();
       ctx.shadowColor = "transparent";
-      ctx.lineWidth = sel ? 2 : 1.25;
-      ctx.strokeStyle = sel ? hexCss(T.accentHi) : hexCss(T.accent) + "8c";
+      ctx.lineWidth = sel ? 2 : tagHex ? 1.8 : 1.25;
+      ctx.strokeStyle = sel ? hexCss(T.accentHi) : tagHex ? tagHex : hexCss(T.accent) + "8c";
       ctx.stroke();
       const cx = x + 16;
       const cy = y + pillH / 2;
@@ -6713,7 +7586,15 @@ var MeshWorldScene = class {
       ctx.arc(cx, cy, 10.5, 0, Math.PI * 2);
       ctx.fillStyle = stateHex;
       ctx.fill();
-      this.drawGlyph(ctx, act, cx, cy, "#121216");
+      if (portrait) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, 9, 0, Math.PI * 2);
+        ctx.clip();
+        const s0 = Math.min(portrait.naturalWidth, portrait.naturalHeight) || 1;
+        ctx.drawImage(portrait, (portrait.naturalWidth - s0) / 2, (portrait.naturalHeight - s0) / 2, s0, s0, cx - 9, cy - 9, 18, 18);
+        ctx.restore();
+      } else this.drawGlyph(ctx, act, cx, cy, "#121216");
       ctx.fillStyle = T.labelInk;
       ctx.textBaseline = "middle";
       ctx.textAlign = "left";
@@ -6727,10 +7608,74 @@ var MeshWorldScene = class {
       ctx.moveTo(w / 2 - 4, y + pillH);
       ctx.lineTo(w / 2, y + pillH + 4);
       ctx.lineTo(w / 2 + 4, y + pillH);
-      ctx.fillStyle = sel ? hexCss(T.accentHi) : hexCss(T.accent) + "b3";
+      ctx.fillStyle = sel ? hexCss(T.accentHi) : tagHex ? tagHex : hexCss(T.accent) + "b3";
       ctx.fill();
       return pillW;
     };
+  }
+  /** Pinned contact tag: the agent tag + status ring colour, node badge and unread count. */
+  drawPinnedTag(p, act, sel, pv) {
+    const base = this.drawAgentLabel({ ...p, agent: { ...p.agent, label: pv.name + (pv.nodeLabel ? ` · ${pv.nodeLabel}` : "") } }, act, sel);
+    return (ctx, w, h) => {
+      const pillW = base(ctx, w, h);
+      const pillH = 28;
+      const x = Math.round((w - pillW) / 2);
+      const y = h - pillH - 4;
+      ctx.beginPath();
+      ctx.arc(x + 16, y + pillH / 2, 12.2, 0, Math.PI * 2);
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = hexCss(CONTACT_STATUS_COLOR[pv.status]);
+      ctx.stroke();
+      if (pv.unread > 0) this.drawUnread(ctx, x + pillW - 6, y + 4, pv.unread);
+      return pillW;
+    };
+  }
+  /** Compact chip for a crowded plaza: initials in a status ring (+ unread dot). */
+  drawPinnedChip(pv, sel) {
+    return (ctx, w, h) => {
+      const T = this.theme;
+      const r = 13;
+      const cx = w / 2;
+      const cy = h - r - 6;
+      ctx.shadowColor = "rgba(0,0,0,0.55)";
+      ctx.shadowBlur = 6;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = T.labelBg;
+      ctx.fill();
+      ctx.shadowColor = "transparent";
+      ctx.lineWidth = sel ? 3 : 2.4;
+      ctx.strokeStyle = hexCss(CONTACT_STATUS_COLOR[pv.status]);
+      ctx.stroke();
+      ctx.font = "700 10.5px Inter, 'Space Grotesk', system-ui, sans-serif";
+      ctx.fillStyle = T.labelInk;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(initials(pv.name), cx, cy + 0.5);
+      ctx.beginPath();
+      ctx.moveTo(cx - 3.5, cy + r);
+      ctx.lineTo(cx, cy + r + 4);
+      ctx.lineTo(cx + 3.5, cy + r);
+      ctx.fillStyle = hexCss(T.accent) + "b3";
+      ctx.fill();
+      if (pv.unread > 0) this.drawUnread(ctx, cx + r - 2, cy - r + 3, pv.unread);
+      return PIN_CHIP.w;
+    };
+  }
+  drawUnread(ctx, x, y, n) {
+    const txt = n > 99 ? "99+" : String(n);
+    ctx.font = "700 9.5px Inter, system-ui, sans-serif";
+    const bw = Math.max(15, ctx.measureText(txt).width + 8);
+    roundRect(ctx, x - bw / 2, y - 7.5, bw, 15, 7.5);
+    ctx.fillStyle = "#ef4444";
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "#0b0b0d";
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(txt, x, y + 0.5);
   }
   drawZoneLabel(z, hovered) {
     return (ctx, w, h) => {
@@ -6790,7 +7735,7 @@ var MeshWorldScene = class {
    * this only reserves their space and tells the host where they go.
    */
   updateLabels(dt) {
-    var _a;
+    var _a, _b, _c;
     const camPos = this.camera.position;
     const { w: vw, h: vh } = this.glow.size;
     const max = this.settings.maxLabels;
@@ -6801,6 +7746,7 @@ var MeshWorldScene = class {
     const PANEL_FAR = BASE_PANEL_FAR * farK;
     const narrow = vw < 600 ? 0.9 : 1;
     const pinnedAgents = [];
+    const contacts = [];
     const agents = [];
     const zones = [];
     const proj = (x, y, z) => {
@@ -6811,14 +7757,16 @@ var MeshWorldScene = class {
     for (const rt of this.rts.values()) {
       if (rt.leaving) continue;
       const pin = rt.key === this.selected || rt.key === this.hoveredAgent || rt.key === this.follow || rt.key === this.panelHover;
+      const contact = this.pinned.get(rt.key);
       const y = FLOOR_Y + (rt.lie > 0.5 ? 0.95 : AVATAR_HEIGHT * rt.scale * rt.lod + 0.12);
       const x = rt.x + rt.lie * 0.31 * rt.scale;
       const d = camPos.distanceTo(this.tmpV.set(x, y, rt.z));
-      if (!pin && d > LABEL_FAR) continue;
+      if (!pin && !contact && d > LABEL_FAR) continue;
       const p = proj(x, y, rt.z);
       if (!p) continue;
       const scale = (pin ? 1 : THREE19.MathUtils.clamp(30 * farK / d, 0.78, 1)) * narrow;
-      (pin ? pinnedAgents : agents).push({ kind: "agent", key: rt.key, x, y, z: rt.z, sx: p.sx, sy: p.sy, dx: 0, dy: 0, d, pin, scale, alpha: 0, rt });
+      const pick = { kind: "agent", key: rt.key, x, y, z: rt.z, sx: p.sx, sy: p.sy, dx: 0, dy: 0, d, pin, scale, alpha: 0, rt, contact };
+      (pin ? pinnedAgents : contact ? contacts : agents).push(pick);
     }
     for (const z of this.zones) {
       const a = this.zoneAnchor(z, this.tmpV);
@@ -6856,12 +7804,12 @@ var MeshWorldScene = class {
       return [cx - ww / 2 - 2, top - 2, cx + ww / 2 + 2, top + hh + 2];
     };
     const tagW = (c) => {
-      var _a2, _b, _c;
-      return this.labels && this.labels.keys().includes(c.key) ? this.labels.contentWidth(c.key) : Math.min(AGENT_TAG.w, 70 + ((_c = (_b = (_a2 = c.rt) == null ? void 0 : _a2.placed.agent.label) == null ? void 0 : _b.length) != null ? _c : 8) * 7.2);
+      var _a2, _b2, _c2;
+      return c.contact ? Math.min(AGENT_TAG.w, 70 + (c.contact.name.length + (c.contact.nodeLabel ? c.contact.nodeLabel.length + 3 : 0)) * 7.2) : this.labels && this.labels.keys().includes(c.key) ? this.labels.contentWidth(c.key) : Math.min(AGENT_TAG.w, 70 + ((_c2 = (_b2 = (_a2 = c.rt) == null ? void 0 : _a2.placed.agent.label) == null ? void 0 : _b2.length) != null ? _c2 : 8) * 7.2);
     };
     const signW = (c) => {
-      var _a2, _b;
-      return this.zoneLabels && this.zoneLabels.keys().includes(c.key) ? this.zoneLabels.contentWidth(c.key) : Math.min(ZONE_SIGN.w, 60 + ((_b = (_a2 = c.zone) == null ? void 0 : _a2.name.length) != null ? _b : 10) * 8.5);
+      var _a2, _b2;
+      return this.zoneLabels && this.zoneLabels.keys().includes(c.key) ? this.zoneLabels.contentWidth(c.key) : Math.min(ZONE_SIGN.w, 60 + ((_b2 = (_a2 = c.zone) == null ? void 0 : _a2.name.length) != null ? _b2 : 10) * 8.5);
     };
     const chosen = [];
     const place = (c, w, h, lifts, force, shifts = [0]) => {
@@ -6871,6 +7819,7 @@ var MeshWorldScene = class {
           const r = rectOf(probe, w, h, shift);
           if (force || fits(r)) {
             rects.push(r);
+            c.rect = r;
             c.dx = probe.dx;
             c.dy = probe.dy - lift;
             placed.add(idOf(c));
@@ -6895,6 +7844,22 @@ var MeshWorldScene = class {
         panels++;
       } else place(c, tagW(c), 34, [0], true);
     }
+    const asChip = (c) => {
+      c.chip = true;
+      c.scale = Math.max(c.scale, 0.92) * narrow;
+    };
+    placePinnedLabels(
+      contacts.map((c) => {
+        var _a2, _b2;
+        return Object.assign(c, { order: (_b2 = (_a2 = c.contact) == null ? void 0 : _a2.order) != null ? _b2 : 0 });
+      }),
+      {
+        tryTag: (c) => place(c, tagW(c), 34, [0, 22], false),
+        tryChip: (c) => (asChip(c), place(c, PIN_CHIP.w, PIN_CHIP.h, [0, 18, -18, 36], false, [0, -0.6, 0.6])),
+        forceChip: (c) => void place(c, PIN_CHIP.w, PIN_CHIP.h, [0], true)
+      },
+      this.mobile ? 10 : 22
+    );
     for (const c of zones) if (c.pin) place(c, signW(c), 46, [0], true);
     let n = 0;
     for (const c of agents) {
@@ -6917,7 +7882,7 @@ var MeshWorldScene = class {
     for (const c of zones) if (!c.pin) place(c, signW(c), 46, [0, -26, 26, 52], false);
     const k = this.reducedMotion ? 1 : Math.min(1, dt * 9);
     let settling = false;
-    const all = [...pinnedAgents, ...zones, ...agents];
+    const all = [...pinnedAgents, ...contacts, ...zones, ...agents];
     const out = [];
     const live = /* @__PURE__ */ new Set();
     for (const c of all) {
@@ -6926,7 +7891,7 @@ var MeshWorldScene = class {
         live.add(id);
         const mine = id === idOf(c);
         const on = mine && placed.has(id);
-        const farFade = c.kind === "zone" ? 1 - THREE19.MathUtils.smoothstep(c.d, 110, 160) : c.pin || c.panel ? 1 : 1 - THREE19.MathUtils.smoothstep(c.d, LABEL_FAR * 0.75, LABEL_FAR);
+        const farFade = c.kind === "zone" ? 1 - THREE19.MathUtils.smoothstep(c.d, 110, 160) : c.pin || c.panel || c.contact ? 1 : 1 - THREE19.MathUtils.smoothstep(c.d, LABEL_FAR * 0.75, LABEL_FAR);
         const goal = on ? farFade : 0;
         const cur = (_a = this.labelAlpha.get(id)) != null ? _a : 0;
         const next = cur + (goal - cur) * k;
@@ -6955,8 +7920,10 @@ var MeshWorldScene = class {
       } else if (c.rt && !c.panel) {
         const p = c.rt.placed;
         const act = c.rt.walking ? "walk" : c.rt.activity;
-        const slot = this.labels.ensure(p.key, this.labelSig(p, act, c.pin), this.drawAgentLabel(p, act, c.pin));
-        if (slot !== null) this.labels.push(p.key, c.x, c.y, c.z, c.scale, c.alpha, c.dx, -c.dy);
+        const pv = (_b = c.contact) != null ? _b : this.pinned.get(p.key);
+        const lk = pv && c.chip ? `${p.key}#chip` : p.key;
+        const slot = pv ? c.chip ? this.labels.ensure(lk, `${pv.status}|${pv.unread}|${pv.name}|${c.pin ? 1 : 0}`, this.drawPinnedChip(pv, c.pin)) : this.labels.ensure(lk, `${this.labelSig(p, act, c.pin)}|${pv.status}|${pv.unread}|${(_c = pv.nodeLabel) != null ? _c : ""}|${pv.name}`, this.drawPinnedTag(p, act, c.pin, pv)) : this.labels.ensure(lk, this.labelSig(p, act, c.pin), this.drawAgentLabel(p, act, c.pin));
+        if (slot !== null) this.labels.push(lk, c.x, c.y, c.z, c.scale, c.alpha, c.dx, -c.dy);
       }
     }
     this.labels.end();

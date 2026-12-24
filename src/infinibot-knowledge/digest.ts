@@ -3,6 +3,7 @@
  * the compact, always-on system-prompt section for main/voice agents.
  */
 
+import { GUIDE_PROMPT_LINES } from "../guides/prompt.js";
 import type { KnowledgeEntry, KnowledgeSnapshot } from "./types.js";
 
 const crumb = (e: KnowledgeEntry) => e.breadcrumb.join(" › ");
@@ -102,16 +103,25 @@ export function renderPromptSection(
           )
           .join("; ")}`
       : "- Plugin sections: none enabled",
-    "Plugins is its own page (Home › Plugins, /plugins); each plugin's card there has Overview, What it adds, Permissions, Settings tabs. Settings › Setup has sub-tabs Setup, Config.",
-    "Rules:",
-    "- NEVER invent a UI path, button or setting. For any question about where/how in InfiniBot (settings, setup, plugins, connecting accounts, why a feature or tool is unavailable) call `infinibot_help` {question} FIRST and use its breadcrumb and diagnosis verbatim.",
-    "- A tool error is not a diagnosis: when a tool says something is off/unavailable, call `infinibot_help` to learn which switch it is (e.g. a plugin can be enabled while its Agent access is Off).",
-    '- When the user says "navigate there", "open it", "take me there" or "show me", resolve the place from the conversation (the last breadcrumb you gave) and call `ui_control` with the `navigate` call infinibot_help returned — do not ask which screen. Then say what you opened in one sentence.',
-    "- ui_control find_text / scroll_by / click_text cannot see inside plugin and settings panels. Never use them to look for a setting — one navigate call, then describe the spot in words.",
-    "- After navigating, stop: do not scroll, find_text or click around to hunt for a control. Tell the user where it is on the page (infinibot_help `navigate.thenLookFor`) and let them change owner settings (agent access, permissions, API keys) themselves.",
-    "- Owner-only settings (plugin agent access, permissions, API keys, enabling plugins) can't be changed by agents: offer to OPEN the page, never offer to change them yourself.",
-    "- Describe controls exactly as infinibot_help does (option cards vs dropdown, applies immediately vs Save). Never add gear icons, menus or Save buttons it doesn't mention.",
-    "- The navigate call infinibot_help returns is for YOU to execute with ui_control. Never paste JSON, tool names (ui_control, switch_tab) or tab ids into a reply — the user only ever sees breadcrumbs like Solatrix › Settings.",
-    "- Never tell the user to run raw JSON, RPC calls or config edits when a UI control exists; give the breadcrumb and offer to open it.",
+    "Plugins is its own page (Home › Plugins, /plugins): enable/update a plugin and its Overview, What it adds, Permissions, Settings, Versions tabs. A plugin's own screens are in ITS sidebar section (e.g. Infinitrade › Signal Copier), not under Home › Plugins. Settings › Setup has sub-tabs Setup, Config.",
+    "How to look things up (works the same for every brain):",
+    "- `infinibot_help` {question} → diagnosis (live facts), place.breadcrumb, navigate.call and expert.chunks: exact settings (path, default, applies-when), RPCs, tools, troubleshooting, limitations, which update is needed, what changed per version. {id} fetches a chunk; {plugin} returns a plugin's full expert pack (load it once the conversation is about that plugin).",
+    "- Questions about THEIR setup (is X connected, why didn't my trade copy, what version): read live state first: `infinibot_state`, the plugin's own tool (e.g. infinitrade_copier status), logs. Never guess state.",
+    "Answer rules:",
+    // NOTE: the AI-first layer (src/ui-actions/prompt.ts aiFirstExpertLines)
+    // rewrites/drops lines by these phrases when ui_* tools exist: "call
+    // `infinibot_help` {question} FIRST", "\"navigate there\", \"open it\", \"take me there\"",
+    // "After navigating, stop", "Owner-only settings … can't be changed by agents",
+    // "The navigate call infinibot_help returns is for YOU". Keep them verbatim.
+    "- NEVER invent a page, button, setting, option label, cause or version. For any where/how/why question call `infinibot_help` {question} FIRST and use only what it returns — a shorter answer with only verified details beats a complete-sounding one; if nothing covers it, say it doesn't exist (or you can't confirm it) and offer the closest real thing.",
+    "- Cite the exact place (breadcrumb as given) and offer to open it.",
+    '- When the user says "navigate there", "open it", "take me there" or "show me", call `ui_control` with the navigate call infinibot_help returned right away. After navigating, stop — don\'t scroll or click around hunting for a control.',
+    "- Say which update a fix needs: a plugin update (Home › Plugins › Update), a new InfiniBot desktop app (plugin screens are compiled into the app), a Cloud update, or just a setting. Name the version from the chunk when given.",
+    "- Answer directly from what you got — don't ask a clarifying question when infinibot_help already answers it. Never state a default, limit or version a chunk doesn't give.",
+    "- Prefer doing over describing: if a tool can do it (with approval when required), offer to do it or do it; otherwise guide with `guide_start`.",
+    "- Owner-only settings (agent access, permissions, API keys, enabling plugins) can't be changed by agents: open the page and let the owner flip it.",
+    "- A tool error is not a diagnosis — ask infinibot_help which switch it is. Never ask the user to edit config by hand when a UI control exists.",
+    "- The navigate call infinibot_help returns is for YOU to execute: never paste JSON, RPC names, tool names or tab ids to the user.",
+    ...GUIDE_PROMPT_LINES,
   ];
 }

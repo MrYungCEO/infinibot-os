@@ -1,7 +1,7 @@
 import { attachDesktopDeepLinks } from "./deep-link-route.js";
 import { contentTabOf, type Tab } from "./navigation";
 import { connectGateway } from "./app-gateway";
-import { initLightningBackground } from "./lightning-background";
+import { mountLightningBackground } from "./lightning-background";
 import {
   applySettingsFromUrl,
   attachThemeListener,
@@ -154,7 +154,8 @@ export function handleFirstUpdated(host: LifecycleHost) {
     }
     
     if (shellEl instanceof HTMLElement) {
-      initLightningBackground(shellEl);
+      // Only in `full` GPU mode; low/none tear it down (perf/gpu-mode.ts).
+      mountLightningBackground(shellEl);
     }
   } catch (e) {
     console.error('[Lifecycle] Error initializing lightning background:', e);

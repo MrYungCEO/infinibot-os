@@ -415,7 +415,7 @@ async function spawnUtilityClaude(prompt: string, workdir: string): Promise<stri
 
   const result = await runCommandWithTimeout(
     ["claude", "-p", "--output-format", "stream-json", "--verbose", prompt],
-    { timeoutMs: 3 * 60 * 1000, cwd: workdir, env },
+    { timeoutMs: 3 * 60 * 1000, cwd: workdir, env, killTree: true },
   );
 
   // Extract result text from stream-json NDJSON output.

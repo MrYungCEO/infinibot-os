@@ -76,6 +76,14 @@ export type InfiniBotPluginToolOptions = {
   name?: string;
   names?: string[];
   optional?: boolean;
+  /**
+   * Owner-facing tool: while the plugin is installed and enabled, the user's
+   * primary chat agents get it by default, even when their tools.allow list
+   * predates the plugin. An explicit deny (tool name, plugin id,
+   * group:plugins or "*") still wins. Ignored for optional tools. Needs a
+   * stated name (a tool object, or opts.name/names for a factory).
+   */
+  chatAgents?: boolean;
 };
 
 export type InfiniBotPluginHookOptions = {
@@ -228,6 +236,18 @@ export type InfiniBotPluginDefinition = {
   configSchema?: InfiniBotPluginConfigSchema;
   register?: (api: InfiniBotPluginApi) => void | Promise<void>;
   activate?: (api: InfiniBotPluginApi) => void | Promise<void>;
+  /**
+   * Data migration, run once when a new version of the plugin first loads
+   * (after an update, before its services start). `dataDir` is the plugin's
+   * own `<stateDir>/plugin-data/<id>`; a snapshot of it is restored and the
+   * update rolled back if this throws.
+   */
+  migrate?: (ctx: {
+    fromVersion: string | undefined;
+    toVersion: string | undefined;
+    dataDir: string;
+    logger: PluginLogger;
+  }) => void | Promise<void>;
 };
 
 export type InfiniBotPluginModule =

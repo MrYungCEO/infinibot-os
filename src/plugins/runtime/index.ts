@@ -1,5 +1,12 @@
 import { businessAgency } from "../../business-agency/index.js";
-import { hostAlertOwner, hostApprovals, hostKek, hostLinkPair, hostSaas } from "./security-host.js";
+import {
+  hostAlertOwner,
+  hostApprovals,
+  hostKek,
+  hostLinkPair,
+  hostOwnerTelegram,
+  hostSaas,
+} from "./security-host.js";
 import { createRequire } from "node:module";
 
 import {
@@ -387,8 +394,16 @@ export function createPluginRuntime(): PluginRuntime {
       saas: hostSaas,
       alertOwner: hostAlertOwner,
       linkPair: hostLinkPair,
+      ownerTelegram: hostOwnerTelegram,
       // Lazy: pulls in the model/auth stack only when a plugin asks for a completion.
       runLLM: async (opts) => (await import("../../services/email/llm-analysis.js")).runLLM(opts),
+      listActiveRuns: async () =>
+        (await import("../../agents/subagent-registry.js")).listActiveSubagentRuns().map((r) => ({
+          runId: r.runId,
+          label: r.label ?? "",
+          task: r.task ?? "",
+          startedAt: r.startedAt,
+        })),
       voiceTurn: async (req) =>
         (await import("../../gateway/voice/voice-llm-turn.js")).runVoiceLlmTurn(req),
       // Lazy: the browser stack loads on the first evaluateUrl call.

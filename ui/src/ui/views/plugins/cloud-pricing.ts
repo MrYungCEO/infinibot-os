@@ -12,19 +12,17 @@
  * Enable. Self-hosted gateways never load this, so their cards are unchanged; on the
  * cloud, if the marketplace can't be reached, the cards fall back to Enable as well.
  *
- * Vault: the CEO plan (every paid first-party plugin) is sold and gated on
- * KinglyVault, not here. A paid first-party plugin says "Included in CEO plan" and
- * offers "Unlock with Vault" (the KinglyVault CEO plan page) as its main action, the
- * per-plugin "Buy · $X" as the second, and a "CEO member? Download on KinglyVault"
- * link. This side never checks for the CEO plan: it only shows labels and links.
- * Free and third-party plugins never get the Vault offer.
+ * Pro offer (ids still say "vault"): every paid first-party plugin is included in
+ * the InfiniBot Pro plan. It says "Included in Pro" and offers "Upgrade to Pro"
+ * (in-app checkout, the pricing page as the fallback link). No separate account,
+ * no outside downloads page: plan members turn it on here. Free and third-party
+ * plugins never get the Pro offer.
  */
 
 import type { PluginSummary } from "./api.js";
 import { isExternalEntry, marketAction, type MarketEntry } from "./packages.js";
 import {
   kinglyVaultUrls,
-  VAULT_DOWNLOADS_ACTION,
   VAULT_INCLUDED_LABEL,
   VAULT_UNLOCK_ACTION,
   type KinglyVaultUrls,
@@ -48,16 +46,16 @@ export type PaidGate = {
   label: string;
   url: string | null;
   entry: MarketEntry;
-  /** The KinglyVault CEO plan offer ("Unlock with Vault"), null for third-party plugins. */
+  /** The Pro plan offer ("Upgrade to Pro"), null for third-party plugins. */
   vault: VaultOffer | null;
 };
 
-export { VAULT_DOWNLOADS_ACTION, VAULT_INCLUDED_LABEL, VAULT_UNLOCK_ACTION };
+export { VAULT_INCLUDED_LABEL, VAULT_UNLOCK_ACTION };
 
-/** Badge + links for a paid first-party plugin: "Included in CEO plan", Unlock with Vault, downloads. */
-export type VaultOffer = { badge: string; ceoUrl: string; downloadsUrl: string };
+/** Badge + link for a paid first-party plugin: "Included in Pro", Upgrade to Pro. */
+export type VaultOffer = { badge: string; ceoUrl: string };
 
-/** Only paid, hosted, first-party plugins are part of the CEO plan. */
+/** Only paid, hosted, first-party plugins are part of the Pro plan. */
 export function inCeoBundle(e: Pick<MarketEntry, "firstParty" | "distribution" | "pricing">): boolean {
   return e.pricing.model === "paid" && e.firstParty && !isExternalEntry(e);
 }
@@ -69,7 +67,7 @@ export function vaultOffer(
   return inCeoBundle(e) ? { badge: VAULT_INCLUDED_LABEL, ...urls } : null;
 }
 
-/** The Vault offer for an installed plugin on the cloud (null: no pricing / not in the bundle). */
+/** The Pro offer for an installed plugin on the cloud (null: no pricing / not in the bundle). */
 export function vaultForPlugin(id: string, pricing: CloudPricing | null, urls?: KinglyVaultUrls): VaultOffer | null {
   const entry = pricing?.entries.get(id);
   return entry ? vaultOffer(entry, urls) : null;

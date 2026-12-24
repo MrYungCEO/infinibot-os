@@ -5,24 +5,23 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
-  StyleSheet,
   ScrollView,
   TouchableOpacity,
-  Switch,
   TextInput,
   ActivityIndicator,
   Animated,
   SafeAreaView,
   Alert,
 } from 'react-native';
+import { Switch } from '../ui-kit/Switch';
 import { Ionicons } from '@expo/vector-icons';
 import { GlassCard } from '../components/GlassCard';
 import { COLORS, FONTS, SPACING } from '../constants/theme';
 import { getSeverityTokens } from '../constants/severity-tokens';
+import { themedStyles } from '../theme/themed-styles';
 
 // ─── Constants ────────────────────────────────────────────────
 
-const GOLD = COLORS.primary;
 
 const SEVERITY_LEVELS = ['info', 'success', 'warn', 'error', 'critical'];
 
@@ -186,7 +185,7 @@ function defaultCatPref() {
 function SectionHeader({ label, icon }) {
   return (
     <View style={styles.sectionHeader}>
-      <Ionicons name={icon} size={15} color={GOLD} />
+      <Ionicons name={icon} size={15} color={COLORS.primary} />
       <Text style={styles.sectionHeaderText}>{label}</Text>
     </View>
   );
@@ -197,8 +196,8 @@ function CompactToggle({ value, onValueChange, tintColor }) {
     <Switch
       value={!!value}
       onValueChange={onValueChange}
-      trackColor={{ false: 'rgba(255,255,255,0.1)', true: (tintColor || GOLD) + '55' }}
-      thumbColor={value ? (tintColor || GOLD) : COLORS.textMuted}
+      trackColor={{ false: 'rgba(255,255,255,0.1)', true: (tintColor || COLORS.primary) + '55' }}
+      thumbColor={value ? (tintColor || COLORS.primary) : COLORS.textMuted}
       ios_backgroundColor="rgba(255,255,255,0.1)"
       style={styles.miniSwitch}
     />
@@ -247,7 +246,7 @@ function CategoryRow({ category, prefs, onUpdate, onTest, testLoading }) {
         <Ionicons
           name={icon}
           size={16}
-          color={pref.enabled ? GOLD : COLORS.textMuted}
+          color={pref.enabled ? COLORS.primary : COLORS.textMuted}
           style={{ marginRight: 8 }}
         />
         <Text style={[styles.catLabel, !pref.enabled && styles.catLabelDisabled]} numberOfLines={1}>
@@ -263,7 +262,7 @@ function CategoryRow({ category, prefs, onUpdate, onTest, testLoading }) {
           <CompactToggle
             value={pref.enabled}
             onValueChange={v => onUpdate({ ...pref, enabled: v })}
-            tintColor={GOLD}
+            tintColor={COLORS.primary}
           />
         </View>
         {/* Sound */}
@@ -272,7 +271,7 @@ function CategoryRow({ category, prefs, onUpdate, onTest, testLoading }) {
           <CompactToggle
             value={pref.sound}
             onValueChange={v => onUpdate({ ...pref, sound: v })}
-            tintColor="#60A5FA"
+            tintcolor={COLORS.info}
           />
         </View>
         {/* Vibrate */}
@@ -309,10 +308,10 @@ function CategoryRow({ category, prefs, onUpdate, onTest, testLoading }) {
         disabled={testLoading === category}
       >
         {testLoading === category ? (
-          <ActivityIndicator size="small" color={GOLD} />
+          <ActivityIndicator size="small" color={COLORS.primary} />
         ) : (
           <>
-            <Ionicons name="flask-outline" size={12} color={GOLD} />
+            <Ionicons name="flask-outline" size={12} color={COLORS.primary} />
             <Text style={styles.testBtnText}>Test</Text>
           </>
         )}
@@ -436,7 +435,7 @@ export function NotificationsPreferencesScreen({ navigation, route }) {
         {/* Header */}
         <View style={styles.header}>
           <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
-            <Ionicons name="chevron-back" size={18} color={GOLD} />
+            <Ionicons name="chevron-back" size={18} color={COLORS.primary} />
             <Text style={styles.backText}>Back</Text>
           </TouchableOpacity>
           <Text style={styles.screenTitle}>Notification Preferences</Text>
@@ -444,7 +443,7 @@ export function NotificationsPreferencesScreen({ navigation, route }) {
 
         {loading ? (
           <View style={styles.loadingWrap}>
-            <ActivityIndicator color={GOLD} size="large" />
+            <ActivityIndicator color={COLORS.primary} size="large" />
             <Text style={styles.loadingText}>Loading preferences…</Text>
           </View>
         ) : (
@@ -466,7 +465,7 @@ export function NotificationsPreferencesScreen({ navigation, route }) {
             {CATEGORY_GROUPS.map(group => (
               <GlassCard key={group.key} style={styles.groupCard} animated>
                 <View style={styles.groupHeader}>
-                  <Ionicons name={group.icon} size={14} color={GOLD} />
+                  <Ionicons name={group.icon} size={14} color={COLORS.primary} />
                   <Text style={styles.groupLabel}>{group.label}</Text>
                 </View>
                 {group.categories.map((cat, idx) => (
@@ -490,14 +489,14 @@ export function NotificationsPreferencesScreen({ navigation, route }) {
             <GlassCard style={styles.quietCard} animated delay={80}>
               <View style={styles.quietRow}>
                 <View style={styles.quietLabelWrap}>
-                  <Ionicons name="moon-outline" size={16} color={GOLD} />
+                  <Ionicons name="moon-outline" size={16} color={COLORS.primary} />
                   <Text style={styles.quietLabel}>Enable Quiet Hours</Text>
                 </View>
                 <Switch
                   value={quietEnabled}
                   onValueChange={setQuietEnabled}
-                  trackColor={{ false: 'rgba(255,255,255,0.1)', true: GOLD + '55' }}
-                  thumbColor={quietEnabled ? GOLD : COLORS.textMuted}
+                  trackColor={{ false: 'rgba(255,255,255,0.1)', true: COLORS.primary + '55' }}
+                  thumbColor={quietEnabled ? COLORS.primary : COLORS.textMuted}
                   ios_backgroundColor="rgba(255,255,255,0.1)"
                 />
               </View>
@@ -564,10 +563,10 @@ export function NotificationsPreferencesScreen({ navigation, route }) {
                 disabled={testLoading !== null}
               >
                 {testLoading === '__global__' ? (
-                  <ActivityIndicator size="small" color="#0F0F0F" />
+                  <ActivityIndicator size="small" color={COLORS.onPrimary} />
                 ) : (
                   <>
-                    <Ionicons name="send-outline" size={16} color="#0F0F0F" />
+                    <Ionicons name="send-outline" size={16} color={COLORS.onPrimary} />
                     <Text style={styles.globalTestText}>Send Global Test</Text>
                   </>
                 )}
@@ -589,10 +588,10 @@ export function NotificationsPreferencesScreen({ navigation, route }) {
               disabled={saving}
             >
               {saving ? (
-                <ActivityIndicator size="small" color="#0F0F0F" />
+                <ActivityIndicator size="small" color={COLORS.onPrimary} />
               ) : (
                 <>
-                  <Ionicons name="checkmark-done-outline" size={18} color="#0F0F0F" />
+                  <Ionicons name="checkmark-done-outline" size={18} color={COLORS.onPrimary} />
                   <Text style={styles.saveBtnText}>Save Preferences</Text>
                 </>
               )}
@@ -606,10 +605,10 @@ export function NotificationsPreferencesScreen({ navigation, route }) {
 
 // ─── Styles ───────────────────────────────────────────────────
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   safeArea: {
     flex: 1,
-    backgroundColor: 'rgba(10,10,10,0.97)',
+    backgroundColor: COLORS.glassPanel,
   },
   container: {
     flex: 1,
@@ -618,7 +617,7 @@ const styles = StyleSheet.create({
   // Header
   header: {
     paddingHorizontal: SPACING.lg,
-    paddingTop: SPACING.md,
+    paddingTop: SPACING.xs,
     paddingBottom: SPACING.sm,
   },
   backBtn: {
@@ -629,12 +628,12 @@ const styles = StyleSheet.create({
   },
   backText: {
     ...FONTS.small,
-    color: GOLD,
+    color: COLORS.primary,
     fontWeight: '600',
   },
   screenTitle: {
     ...FONTS.heading,
-    color: GOLD,
+    color: COLORS.primary,
     fontSize: 22,
   },
 
@@ -683,7 +682,7 @@ const styles = StyleSheet.create({
   },
   sectionHeaderText: {
     ...FONTS.tiny,
-    color: GOLD,
+    color: COLORS.primary,
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.8,
@@ -693,7 +692,7 @@ const styles = StyleSheet.create({
   groupCard: {
     marginBottom: SPACING.sm,
     padding: SPACING.md,
-    backgroundColor: 'rgba(15,15,15,0.6)',
+    backgroundColor: COLORS.glassPanel,
     borderColor: COLORS.cardBorder,
   },
   groupHeader: {
@@ -707,14 +706,14 @@ const styles = StyleSheet.create({
   },
   groupLabel: {
     ...FONTS.small,
-    color: GOLD,
+    color: COLORS.primary,
     fontWeight: '700',
   },
 
   // Category row
   catDivider: {
     height: 1,
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: COLORS.glassThin,
     marginVertical: SPACING.sm,
   },
   catRow: {
@@ -761,10 +760,10 @@ const styles = StyleSheet.create({
   severityChip: {
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: COLORS.border,
     paddingHorizontal: 8,
     paddingVertical: 3,
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    backgroundColor: COLORS.glassThin,
   },
   severityChipText: {
     ...FONTS.tiny,
@@ -778,7 +777,7 @@ const styles = StyleSheet.create({
     gap: 4,
     alignSelf: 'flex-end',
     borderWidth: 1,
-    borderColor: GOLD + '44',
+    borderColor: COLORS.primary + '44',
     borderRadius: 8,
     paddingHorizontal: 8,
     paddingVertical: 4,
@@ -787,7 +786,7 @@ const styles = StyleSheet.create({
   },
   testBtnText: {
     ...FONTS.tiny,
-    color: GOLD,
+    color: COLORS.primary,
     fontWeight: '600',
     fontSize: 10,
   },
@@ -796,7 +795,7 @@ const styles = StyleSheet.create({
   quietCard: {
     padding: SPACING.md,
     marginBottom: SPACING.sm,
-    backgroundColor: 'rgba(15,15,15,0.6)',
+    backgroundColor: COLORS.glassPanel,
     borderColor: COLORS.cardBorder,
   },
   quietRow: {
@@ -832,7 +831,7 @@ const styles = StyleSheet.create({
   quietTimeInput: {
     ...FONTS.small,
     color: COLORS.text,
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
     borderColor: COLORS.primaryMuted,
     borderRadius: 10,
@@ -846,7 +845,7 @@ const styles = StyleSheet.create({
   tokenCard: {
     padding: SPACING.md,
     marginBottom: SPACING.sm,
-    backgroundColor: 'rgba(15,15,15,0.6)',
+    backgroundColor: COLORS.glassPanel,
     borderColor: COLORS.cardBorder,
   },
   tokenRow: {
@@ -876,7 +875,7 @@ const styles = StyleSheet.create({
   testCard: {
     padding: SPACING.md,
     marginBottom: SPACING.sm,
-    backgroundColor: 'rgba(15,15,15,0.6)',
+    backgroundColor: COLORS.glassPanel,
     borderColor: COLORS.cardBorder,
   },
   testNote: {
@@ -890,13 +889,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: GOLD,
+    backgroundColor: COLORS.primary,
     borderRadius: 10,
     paddingVertical: 10,
   },
   globalTestText: {
     ...FONTS.small,
-    color: '#0F0F0F',
+    color: COLORS.onPrimary,
     fontWeight: '700',
   },
 
@@ -909,7 +908,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.lg,
     paddingBottom: SPACING.xl,
     paddingTop: SPACING.sm,
-    backgroundColor: 'rgba(10,10,10,0.92)',
+    backgroundColor: COLORS.glassPanel,
     borderTopWidth: 1,
     borderTopColor: COLORS.cardBorder,
   },
@@ -918,10 +917,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: GOLD,
+    backgroundColor: COLORS.primary,
     borderRadius: 14,
     paddingVertical: 14,
-    shadowColor: GOLD,
+    shadowColor: COLORS.primary,
     shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0.3,
     shadowRadius: 12,
@@ -932,8 +931,8 @@ const styles = StyleSheet.create({
   },
   saveBtnText: {
     ...FONTS.small,
-    color: '#0F0F0F',
+    color: COLORS.onPrimary,
     fontWeight: '700',
     fontSize: 15,
   },
-});
+}));

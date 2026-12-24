@@ -6,6 +6,7 @@ import {
 } from "../protocol/index.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { localProvidersEnabled } from "../../saas/config.js";
+import { isLocalProviderId } from "../../agents/local-provider-id.js";
 import { type AuthProfileStore, ensureAuthProfileStore } from "../../agents/auth-profiles.js";
 import { hasAuthForProvider } from "../../agents/model-auth.js";
 import {
@@ -155,6 +156,14 @@ export function annotateModelUnavailable(
 // `__setup__` id is marked `unconfigured` so the UI routes a click to setup
 // rather than patching an unusable model onto the session. `local: true`
 // entries are suppressed in cloud-only mode.
+/** Drop local-engine models where local providers are off (InfiniBot Cloud). */
+export function filterCatalogForHost<T extends { provider: string }>(
+  catalog: T[],
+  allowLocal: boolean = localProvidersEnabled(),
+): T[] {
+  return allowLocal ? catalog : catalog.filter((m) => !isLocalProviderId(m.provider));
+}
+
 const ALWAYS_VISIBLE_PROVIDERS: Array<{ provider: string; label: string; local?: boolean }> = [
   { provider: "ollama", label: "Ollama (local)", local: true },
   { provider: "ollama-cloud", label: "Ollama Cloud" },
@@ -309,7 +318,9 @@ export const modelsHandlers: GatewayRequestHandlers = {
       return;
     }
     try {
-      const catalog = await context.loadGatewayModelCatalog();
+      // Cloud (local providers off): only models that can run on a member
+      // Machine. A local engine (Ollama, llama.cpp, Basalt…) never can there.
+      const catalog = filterCatalogForHost(await context.loadGatewayModelCatalog());
       // Surface a flat `vision` flag derived from the catalog's `input`
       // modality list so model-picker capability filters work client-side
       // without leaking the full input array shape over the wire.

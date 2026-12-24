@@ -12,6 +12,7 @@
 import { ApprovalGate, type ApprovalsLike } from "./approval-gate.js";
 import {
   CHANNEL_PURPOSES,
+  FEATURES,
   ROLE_PURPOSES,
   RUN_PERMISSIONS,
   SETUP_PERMISSIONS,
@@ -25,6 +26,7 @@ import {
   type TokenValidation,
 } from "./contract.js";
 import { CommunityEngine, type DiscordPort } from "./engine.js";
+import { featureMappingIssues } from "./features.js";
 import { CommunityStore } from "./store.js";
 
 export const PERMISSION_NAMES: Record<number, string> = {
@@ -96,7 +98,13 @@ type IntentsFromFlags = (flags: number) => { guildMembers: string; messageConten
 
 export async function validateToken(
   rawToken: string,
-  deps: { rest: DiscordPort; normalize: (t: string) => string | undefined; intentsFromFlags: IntentsFromFlags },
+  deps: {
+    rest: DiscordPort;
+    normalize: (t: string) => string | undefined;
+    intentsFromFlags: IntentsFromFlags;
+    /** Permission integer for the invite link (default: the legacy setup set). */
+    invitePermissions?: string;
+  },
 ): Promise<TokenValidation> {
   const token = deps.normalize(rawToken ?? "") ?? "";
   const checks: HealthCheck[] = [];
@@ -166,7 +174,7 @@ export async function validateToken(
     ...(ok ? {} : { error: "Turn on the Server Members and Message Content intents, then check again." }),
     bot,
     application: { id: app.id, name: app.name, flags: app.flags, botPublic: app.botPublic, intents },
-    inviteUrl: inviteUrl(app.id),
+    inviteUrl: inviteUrl(app.id, deps.invitePermissions ?? SETUP_PERMISSIONS),
     checks,
   };
 }
@@ -226,8 +234,18 @@ export async function discoverGuild(token: string, guildId: string, botUserId: s
   };
 }
 
-/** Wizard step 4: every required purpose mapped. */
-export function mappingIssues(s: Pick<Settings, "channelMap" | "roleMap">): string[] {
+/**
+ * What still has to be mapped for the features that are on. Rows without features
+ * (callers passing a bare mapping) fall back to the original required list.
+ */
+export function mappingIssues(s: Pick<Settings, "channelMap" | "roleMap"> & Partial<Pick<Settings, "features" | "compliance">>): string[] {
+  if (s.features) {
+    const comp = s.compliance ?? { tradingChannelIds: [] as string[] };
+    const all = FEATURES.filter((f) => s.features![f].on).flatMap((f) =>
+      featureMappingIssues({ channelMap: s.channelMap, roleMap: s.roleMap, compliance: comp as Settings["compliance"] }, f),
+    );
+    return [...new Set(all)];
+  }
   const out: string[] = [];
   for (const p of CHANNEL_PURPOSES) if (p.required && !s.channelMap[p.id]) out.push(`Map a channel for "${p.label}".`);
   for (const r of ROLE_PURPOSES) if (r.required && !s.roleMap[r.id]) out.push(`Map a role for "${r.label}".`);
@@ -275,7 +293,7 @@ export function sandboxApprovals(): ApprovalsLike & { created: Array<{ id: strin
 /**
  * Walk the whole pipeline against an in-memory store and a recording fake
  * Discord: join → verify → intake → lead → onboarder thread → scam message →
- * ban approval → Pulse disclaimer → ticket → @everyone gate → pause.
+ * ban approval → disclaimer → ticket → @everyone gate → pause.
  * Uses the real settings (questions, mapping, presets) but never calls Discord.
  */
 export async function runTestRun(settings: Settings, team: Array<{ discordId: string; name: string; role: "onboarder" | "moderator" | "manager"; offers: Offer[]; active: boolean }>): Promise<TestRunResult> {
@@ -285,8 +303,11 @@ export async function runTestRun(settings: Settings, team: Array<{ discordId: st
   const store = new CommunityStore(":memory:");
   try {
     const trading = settings.compliance.tradingChannelIds[0] ?? "sandbox-trading";
+    // The dry run exercises every module, whatever is switched on.
+    const allLive = Object.fromEntries(FEATURES.map((f) => [f, { on: true, live: true, test: null }])) as Settings["features"];
     store.saveSettings({
       ...settings,
+      features: allLive,
       guildId,
       mode: "live",
       paused: false,
@@ -349,12 +370,18 @@ export async function runTestRun(settings: Settings, team: Array<{ discordId: st
     step("scam", "Scam deleted + 1 h quarantine", scamCalls.includes("deleteMessage") && scamCalls.includes("timeoutMember"), `Actions: ${scamCalls.join(", ") || "none"}`);
     step("ban-approval", "Ban waits for approval", !banned && approvals.created.some((a) => /^Ban /.test(a.title)), banned ? "A ban ran without approval" : `${approvals.created.length} approval request(s) filed`);
 
-    await engine.handleEvent({ kind: "message", ...base, channelId: trading, messageId: "m2", author: { id: "100000000000000003", username: "trader" }, content: "this setup gives guaranteed profit" });
-    const claimDeleted = calls.some((c) => c.fn === "deleteMessage" && c.args[0] === trading);
-    step("claims", "Banned claim removed", claimDeleted, claimDeleted ? "\"guaranteed profit\" was deleted" : "Not caught");
+    // The community's own banned phrase (or the financial filter's) is what a member would trip.
+    const phrase = s.moderation.financialClaims !== false ? "guaranteed profit" : (s.moderation.extraBannedClaims[0]?.trim() ?? "");
+    if (phrase) {
+      await engine.handleEvent({ kind: "message", ...base, channelId: trading, messageId: "m2", author: { id: "100000000000000003", username: "member" }, content: `this setup is ${phrase}` });
+      const claimDeleted = calls.some((c) => c.fn === "deleteMessage" && c.args[0] === trading);
+      step("claims", "Banned phrase removed", claimDeleted, claimDeleted ? `"${phrase}" was deleted` : "Not caught");
+    } else {
+      step("claims", "Banned phrase removed", true, "No banned phrases configured (scam links are still removed)");
+    }
     const posted = await engine.post(store.getSettings(), trading, "Market recap is up.");
     const lastMsg = calls.filter((c) => c.fn === "sendMessage").pop();
-    step("disclaimer", "Pulse disclaimer footer", Boolean(posted) && String(lastMsg?.args[1] ?? "").includes(s.compliance.disclaimer.slice(0, 30)), "Bot message in a trading channel carries the disclaimer");
+    step("disclaimer", "Disclaimer footer", Boolean(posted) && String(lastMsg?.args[1] ?? "").includes(s.compliance.disclaimer.slice(0, 30)), "Bot message in a trading channel carries the disclaimer");
 
     const help = await engine.handleEvent({ kind: "component", ...base, channelId: "sb-start", user, customId: "cm:a=help", values: [] });
     step("ticket", "Get help → ticket thread", store.listTickets({ open: true }).length === 1, help?.content ?? "No reply");

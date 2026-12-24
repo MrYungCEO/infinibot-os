@@ -24,6 +24,7 @@
  * mobile app's 3D embed.
  */
 
+import { characterResolver } from "./mesh-customization-client";
 import type { MeshAgent, MeshNode } from "./activity-map";
 import { MAX_RESTING_COMPLETED } from "./resting-completed";
 import { SECTORS, type SectorDef } from "./iso/sector-defs";
@@ -783,7 +784,7 @@ export class MeshWorldModel {
         backend: a.coderBackend ?? (a.isBuild ? "claude-code" : null),
         toolKind: t?.kind,
         toolAt: t?.at,
-        wantSector: this.roomFor(a, now),
+        wantSector: this.roomFor(a, now) ?? characterResolver.resolve(a).homeZone ?? null,
       };
     });
     const plan = this.planner.update(inputs, now);

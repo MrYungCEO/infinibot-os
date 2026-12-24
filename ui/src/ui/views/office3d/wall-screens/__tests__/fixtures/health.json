@@ -1,0 +1,36 @@
+{
+ "ok": true,
+ "durationMs": 7,
+ "channels": {
+  "telegram": {
+   "configured": true,
+   "running": false,
+   "probe": {
+    "ok": true
+   }
+  },
+  "whatsapp": {
+   "configured": false,
+   "running": false
+  },
+  "discord": {
+   "configured": true,
+   "running": false,
+   "probe": {
+    "ok": true
+   }
+  }
+ },
+ "channelLabels": {
+  "telegram": "sample telegram 1",
+  "whatsapp": "sample whatsapp 1",
+  "discord": "sample discord 1"
+ },
+ "voice": {
+  "configured": true,
+  "ready": true,
+  "mode": "docker",
+  "stt": "sample stt 1",
+  "tts": "sample tts 1"
+ }
+}

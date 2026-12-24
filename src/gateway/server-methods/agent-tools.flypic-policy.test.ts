@@ -72,6 +72,17 @@ describe("agent.tools.list (MCP) follows main's allowlist", () => {
     config = seedStandardAgents({} as InfinibotConfig);
     const names = await listTools();
     expect(names).toEqual(expect.arrayContaining([...FLYPIC_TOOLS, "kanban", "show_panel"]));
+    // A fresh install's main has owner full access (tools.profile "owner"): every
+    // registered tool, not only the roster allowlist — src/agents/owner-access.ts.
+    expect(names).toContain("exec_shell_unlisted");
+  });
+
+  it("without owner access, the roster allowlist applies again", async () => {
+    config = seedStandardAgents({} as InfinibotConfig);
+    const main = (config.agents?.list ?? []).find((a) => a.id === "main")!;
+    main.tools = { ...main.tools, profile: undefined };
+    const names = await listTools();
+    expect(names).toEqual(expect.arrayContaining([...FLYPIC_TOOLS, "kanban", "show_panel"]));
     expect(names).not.toContain("exec_shell_unlisted");
   });
 

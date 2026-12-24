@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { isAbortError, isTransientNetworkError } from "./unhandled-rejections.js";
+import {
+  isAbortError,
+  isStaleTimerLibraryError,
+  isTransientNetworkError,
+} from "./unhandled-rejections.js";
 
 describe("isAbortError", () => {
   it("returns true for error with name AbortError", () => {
@@ -125,5 +129,22 @@ describe("isTransientNetworkError", () => {
   it("returns false for AggregateError with only non-network errors", () => {
     const error = new AggregateError([new Error("regular error")], "Multiple errors");
     expect(isTransientNetworkError(error)).toBe(false);
+  });
+});
+
+describe("isStaleTimerLibraryError", () => {
+  it("matches carbon's stale Discord heartbeat throw (crashed live 2026-11-13)", () => {
+    expect(
+      isStaleTimerLibraryError(
+        new Error(
+          "Attempted to reconnect zombie connection after disconnecting first (this shouldn't be possible)",
+        ),
+      ),
+    ).toBe(true);
+  });
+  it("does not swallow other errors", () => {
+    expect(isStaleTimerLibraryError(new Error("zombie connection"))).toBe(false);
+    expect(isStaleTimerLibraryError(new TypeError("x is undefined"))).toBe(false);
+    expect(isStaleTimerLibraryError(undefined)).toBe(false);
   });
 });

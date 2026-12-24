@@ -4,6 +4,11 @@ import { promisify } from "node:util";
 
 import { danger, shouldLogVerbose } from "../globals.js";
 import { logDebug, logError } from "../logger.js";
+import {
+  processGroupSpawnOptions,
+  terminateProcessGroup,
+  trackProcessGroup,
+} from "./process-group.js";
 import { resolveCommandStdio } from "./spawn-utils.js";
 import { spawnCli } from "./win-spawn.js";
 
@@ -44,6 +49,8 @@ export type SpawnResult = {
   code: number | null;
   signal: NodeJS.Signals | null;
   killed: boolean;
+  /** The child's pid (undefined when it never started). */
+  pid?: number;
 };
 
 export type CommandOptions = {
@@ -52,7 +59,20 @@ export type CommandOptions = {
   input?: string;
   env?: NodeJS.ProcessEnv;
   windowsVerbatimArguments?: boolean;
+  /**
+   * Run the command as its own process-group leader and kill the WHOLE tree
+   * (SIGTERM, SIGKILL after a grace) on timeout, when the leader exits
+   * (leftover grandchildren such as MCP servers) and when this process exits.
+   * Use for one-shot agent CLIs (claude -p, opencode run, codex exec, …).
+   * stdin becomes "ignore" when no input is given (no TTY in a new session).
+   */
+  killTree?: boolean;
 };
+
+/** Grace between SIGTERM and SIGKILL for killTree runs. */
+const TREE_KILL_GRACE_MS = 2000;
+/** After a tree kill, stop waiting for stdio to close after this long. */
+const TREE_CLOSE_WAIT_MS = 5000;
 
 export async function runCommandWithTimeout(
   argv: string[],
@@ -62,6 +82,7 @@ export async function runCommandWithTimeout(
     typeof optionsOrTimeout === "number" ? { timeoutMs: optionsOrTimeout } : optionsOrTimeout;
   const { timeoutMs, cwd, input, env } = options;
   const { windowsVerbatimArguments } = options;
+  const killTree = options.killTree === true;
   const hasInput = input !== undefined;
 
   const shouldSuppressNpmFund = (() => {
@@ -80,7 +101,8 @@ export async function runCommandWithTimeout(
     if (resolvedEnv.npm_config_fund == null) resolvedEnv.npm_config_fund = "false";
   }
 
-  const stdio = resolveCommandStdio({ hasInput, preferInherit: true });
+  const stdio = resolveCommandStdio({ hasInput, preferInherit: !killTree });
+  if (killTree && !hasInput) stdio[0] = "ignore";
   // spawnCli routes Windows .cmd/.bat shims (npm CLIs like claude.cmd) through
   // cmd.exe so they don't throw EINVAL; plain passthrough otherwise.
   const child = spawnCli(argv[0], argv.slice(1), {
@@ -88,17 +110,40 @@ export async function runCommandWithTimeout(
     cwd,
     env: resolvedEnv,
     windowsVerbatimArguments,
+    ...(killTree ? processGroupSpawnOptions() : {}),
   });
+  const untrack = killTree ? trackProcessGroup(child.pid) : () => {};
   // Spawn with inherited stdin (TTY) so tools like `pi` stay interactive when needed.
   return await new Promise((resolve, reject) => {
     let stdout = "";
     let stderr = "";
     let settled = false;
+    let timedOut = false;
+    let closeWait: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
+      timedOut = true;
+      if (killTree) {
+        terminateProcessGroup(child, { graceMs: TREE_KILL_GRACE_MS });
+        // A stray grandchild in another group may still hold stdout open:
+        // never hang the caller on it.
+        closeWait = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          untrack();
+          resolve({ stdout, stderr, code: null, signal: "SIGKILL", killed: true });
+        }, TREE_KILL_GRACE_MS + TREE_CLOSE_WAIT_MS);
+        closeWait.unref?.();
+        return;
+      }
       if (typeof child.kill === "function") {
         child.kill("SIGKILL");
       }
     }, timeoutMs);
+    if (killTree) {
+      // The CLI exited: anything it left in its group (MCP bridges, helper
+      // daemons) is a leak — reap it so stdio closes and memory is freed.
+      child.on("exit", () => terminateProcessGroup(child, { graceMs: TREE_KILL_GRACE_MS }));
+    }
 
     if (hasInput && child.stdin) {
       child.stdin.write(input ?? "");
@@ -115,13 +160,17 @@ export async function runCommandWithTimeout(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (closeWait) clearTimeout(closeWait);
+      untrack();
       reject(err);
     });
     child.on("close", (code, signal) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ stdout, stderr, code, signal, killed: child.killed });
+      if (closeWait) clearTimeout(closeWait);
+      untrack();
+      resolve({ stdout, stderr, code, signal, killed: child.killed || timedOut, pid: child.pid });
     });
   });
 }

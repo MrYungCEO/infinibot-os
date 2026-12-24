@@ -4,8 +4,11 @@ import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type { AssistantIdentity } from "../assistant-identity";
 import { icons } from "../icons";
 import { toSanitizedMarkdownHtml } from "../markdown";
+import { prepareChatMarkdown } from "./rich-refs";
+import { handleRichLinkClick } from "./rich-overlay";
+import "./rich-content";
 import type { MessageGroup } from "../types/chat-types";
-import { renderBrandAvatar } from "./brand-avatar";
+import { type BrandAvatarOptions, renderBrandAvatar } from "./brand-avatar";
 import { renderCopyAsMarkdownButton } from "./copy-as-markdown";
 import { renderTTSButton } from "./tts-button";
 import { handleSnippetCopy, withSnippetCopyButtons } from "./snippet-copy";
@@ -16,11 +19,15 @@ import {
   extractThinkingCached,
   formatReasoningMarkdown,
 } from "./message-extract";
-import { extractToolCards, renderToolCardSidebar } from "./tool-cards";
+import { extractToolCards, pairToolCards, renderToolCardSidebar, renderToolCardStack, toolCardStandsAlone } from "./tool-cards";
+import { stackBlocks } from "./tool-stack";
+import type { ToolCard } from "../types/chat-types";
+import { isSubagentAnnounceMessage } from "./subagent-announce-marker";
 
 // Import thinking indicator components
 import "../components/thinking-indicator";
 import "../components/response-actions";
+import "./message-translate";
 
 /**
  * Generate a stable message ID based on content + timestamp
@@ -90,7 +97,7 @@ export function renderReadingIndicatorGroup(
   const timestamp = startedAt ?? Date.now();
   return html`
     <div class="chat-group assistant">
-      ${renderAvatar("assistant", assistant)}
+      ${renderAvatar("assistant", assistant, { state: "thinking", live: true })}
       <div class="chat-group-messages">
         <thinking-indicator
           .startedAt=${timestamp}
@@ -115,7 +122,7 @@ export function renderStreamingGroup(
 
   return html`
     <div class="chat-group assistant">
-      ${renderAvatar("assistant", assistant)}
+      ${renderAvatar("assistant", assistant, { state: "thinking", live: true })}
       <div class="chat-group-messages">
         <thinking-indicator
           .startedAt=${startedAt}
@@ -139,6 +146,43 @@ export function renderStreamingGroup(
   `;
 }
 
+type GroupPart = { message: unknown; key: string; streaming: boolean } | { cards: ToolCard[] };
+
+/** A reply as what it says and what it ran: text and pictures in their bubble, tool traffic for the stack. */
+export function groupParts(group: MessageGroup): GroupPart[] {
+  const parts: GroupPart[] = [];
+  group.messages.forEach((item, index) => {
+    const m = item.message as Record<string, unknown>;
+    const cards = extractToolCards(item.message);
+    const isResult = isToolResult(m);
+    // A result's own text is the tool's output; its card shows it.
+    if (!cards.length || (!isResult && (extractTextCached(item.message)?.trim() || extractThinkingCached(item.message))) || extractImages(item.message).length) {
+      parts.push({ message: item.message, key: item.key, streaming: group.isStreaming && index === group.messages.length - 1 });
+    }
+    if (cards.length) parts.push({ cards });
+  });
+  // Results land in the message after their call: pair them across the reply.
+  const all = pairToolCards(parts.flatMap((p) => ("cards" in p ? p.cards : [])));
+  const byId = new Map(all.flatMap((c) => (c.id ? [[c.id, c] as const] : [])));
+  const done = new Set<string>();
+  return parts.map((p) => {
+    if (!("cards" in p)) return p;
+    return {
+      cards: p.cards.flatMap((c) => {
+        if (!c.id) return [c];
+        if (done.has(c.id)) return [];
+        done.add(c.id);
+        return [byId.get(c.id) ?? c];
+      }),
+    };
+  });
+}
+
+function isToolResult(m: Record<string, unknown>): boolean {
+  const role = String(m.role ?? "").toLowerCase();
+  return isToolResultMessage(m) || role === "toolresult" || role === "tool_result" || typeof m.toolCallId === "string" || typeof m.tool_call_id === "string";
+}
+
 export function renderMessageGroup(
   group: MessageGroup,
   opts: {
@@ -149,6 +193,11 @@ export function renderMessageGroup(
     sessionKey?: string;
   },
 ) {
+  // The hidden sub-agent completion announce is model-facing only (it becomes
+  // a completion-queue item); never draw it as a bubble.
+  const visibleMessages = group.messages.filter((m) => !isSubagentAnnounceMessage(m.message));
+  if (visibleMessages.length === 0) return nothing;
+  if (visibleMessages.length !== group.messages.length) group = { ...group, messages: visibleMessages };
   const normalizedRole = normalizeRoleForGrouping(group.role);
   const assistantName = opts.assistantName ?? "Assistant";
   const who =
@@ -175,17 +224,19 @@ export function renderMessageGroup(
         avatar: opts.assistantAvatar ?? null,
       })}
       <div class="chat-group-messages">
-        ${group.messages.map((item, index) =>
-          renderGroupedMessage(
-            item.message,
-            {
-              isStreaming:
-                group.isStreaming && index === group.messages.length - 1,
-              showReasoning: opts.showReasoning,
-              sessionKey: opts.sessionKey,
-            },
-            opts.onOpenSidebar,
-          ),
+        ${stackBlocks(
+          groupParts(group).flatMap((p): GroupPart[] => ("cards" in p ? p.cards.map((c) => ({ cards: [c] })) : [p])),
+          (p) => ("cards" in p && !toolCardStandsAlone(p.cards[0]!) ? p.cards.map((card, i) => ({ id: card.id ?? `${group.key}:${i}`, card })) : null),
+        ).map((s) =>
+          s.kind === "stack"
+            ? renderToolCardStack(s.tools.map((t) => t.card), s.id, opts.onOpenSidebar)
+            : "cards" in s.block
+              ? s.block.cards.map((card) => renderToolCardSidebar(card, opts.onOpenSidebar))
+              : renderGroupedMessage(
+                  s.block.message,
+                  { isStreaming: s.block.streaming, showReasoning: opts.showReasoning, sessionKey: opts.sessionKey, toolsApart: true },
+                  opts.onOpenSidebar,
+                ),
         )}
         <div class="chat-group-footer">
           <span class="chat-sender-name">${who}</span>
@@ -199,12 +250,13 @@ export function renderMessageGroup(
 export function renderAvatar(
   role: string,
   assistant?: Pick<AssistantIdentity, "name" | "avatar">,
+  face?: BrandAvatarOptions,
 ) {
   const normalized = normalizeRoleForGrouping(role);
   // Assistant turns always show the (white-label aware) brand logo.
   if (normalized === "assistant") {
     const assistantName = assistant?.name?.trim() || "Assistant";
-    return renderBrandAvatar("chat-avatar assistant", assistantName);
+    return renderBrandAvatar("chat-avatar assistant", assistantName, face);
   }
   const initial = normalized === "user" ? "U" : normalized === "tool" ? "⚙" : "?";
   const className =
@@ -303,19 +355,14 @@ function renderMessageImages(images: ImageBlock[], withOcr = false) {
 
 export function renderGroupedMessage(
   message: unknown,
-  opts: { isStreaming: boolean; showReasoning: boolean; sessionKey?: string },
+  opts: { isStreaming: boolean; showReasoning: boolean; sessionKey?: string; /** The group draws the tool calls itself. */ toolsApart?: boolean },
   onOpenSidebar?: (content: string) => void,
 ) {
   const m = message as Record<string, unknown>;
   const role = typeof m.role === "string" ? m.role : "unknown";
-  const isToolResult =
-    isToolResultMessage(message) ||
-    role.toLowerCase() === "toolresult" ||
-    role.toLowerCase() === "tool_result" ||
-    typeof m.toolCallId === "string" ||
-    typeof m.tool_call_id === "string";
+  const toolResult = isToolResult(m);
 
-  const toolCards = extractToolCards(message);
+  const toolCards = opts.toolsApart ? [] : extractToolCards(message);
   const hasToolCards = toolCards.length > 0;
   const images = extractImages(message);
   const hasImages = images.length > 0;
@@ -341,7 +388,7 @@ export function renderGroupedMessage(
     .filter(Boolean)
     .join(" ");
 
-  if (!markdown && hasToolCards && isToolResult) {
+  if (!markdown && hasToolCards && toolResult) {
     return html`${toolCards.map((card) =>
       renderToolCardSidebar(card, onOpenSidebar),
     )}`;
@@ -379,9 +426,26 @@ export function renderGroupedMessage(
       }
       ${
         markdown
-          ? html`<div class="chat-text" @click=${handleSnippetCopy}>${unsafeHTML(
-              withSnippetCopyButtons(toSanitizedMarkdownHtml(markdown)),
+          ? html`<div class="chat-text" @click=${(e: MouseEvent) => handleRichLinkClick(e) || handleSnippetCopy(e)}>${unsafeHTML(
+              withSnippetCopyButtons(
+                toSanitizedMarkdownHtml(role === "assistant" || toolResult ? prepareChatMarkdown(markdown) : markdown),
+              ),
             )}</div>`
+          : nothing
+      }
+      ${
+        markdown && !toolResult && !opts.isStreaming && !(opts.sessionKey && isSecureSessionKey(opts.sessionKey))
+          ? html`<ib-message-translate .text=${markdown}></ib-message-translate>`
+          : nothing
+      }
+      ${
+        markdown && (role === "assistant" || toolResult)
+          ? html`<ib-chat-rich
+              .text=${markdown}
+              .mode=${toolResult ? "media" : "full"}
+              ?streaming=${opts.isStreaming}
+              .choices=${false}
+            ></ib-chat-rich>`
           : nothing
       }
       ${toolCards.map((card) => renderToolCardSidebar(card, onOpenSidebar))}

@@ -52,8 +52,27 @@ export function readPluginLogs(
   return lines.slice(-limit);
 }
 
+const HEALTHY = Symbol.for("infinibot.pluginHealthyAt");
+function healthyAt(): Map<string, number> {
+  const g = globalThis as typeof globalThis & { [HEALTHY]?: Map<string, number> };
+  g[HEALTHY] ??= new Map();
+  return g[HEALTHY];
+}
+
+/**
+ * The plugin is known good as of now (a hot reload swapped it in, or a failed
+ * update was rolled back and the previous version restored): errors logged
+ * before this no longer mark it "degraded".
+ */
+export function markPluginHealthy(pluginId: string, at = Date.now()): void {
+  healthyAt().set(pluginId, at);
+}
+
 export function lastPluginErrors(pluginId: string, limit = 5): PluginLogLine[] {
-  return (buffers().get(pluginId) ?? []).filter((l) => l.level === "error").slice(-limit);
+  const since = healthyAt().get(pluginId) ?? 0;
+  return (buffers().get(pluginId) ?? [])
+    .filter((l) => l.level === "error" && l.ts > since)
+    .slice(-limit);
 }
 
 export function clearPluginLogs(pluginId?: string): void {

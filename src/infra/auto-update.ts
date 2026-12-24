@@ -575,6 +575,8 @@ export class AutoUpdateServer extends EventEmitter<AutoUpdateEvents> {
   // ───────────────────────────────────────────────────────────────────────────
 
   async applyUpdate(params?: {
+    /** Only update.auto.apply sets this, after the user's explicit yes; the timer never does. */
+    manualBackupConfirmed?: boolean;
     sessionKey?: string;
     note?: string;
     restartDelayMs?: number;
@@ -614,6 +616,7 @@ export class AutoUpdateServer extends EventEmitter<AutoUpdateEvents> {
         argv1: process.argv[1],
         channel: this.channel,
         progress,
+        manualBackupConfirmed: params?.manualBackupConfirmed,
       });
 
       this.persistentState.lastUpdateAt = new Date().toISOString();
@@ -729,6 +732,7 @@ export class AutoUpdateServer extends EventEmitter<AutoUpdateEvents> {
   }
 
   async triggerUpdate(params?: {
+    manualBackupConfirmed?: boolean;
     sessionKey?: string;
     note?: string;
     restartDelayMs?: number;

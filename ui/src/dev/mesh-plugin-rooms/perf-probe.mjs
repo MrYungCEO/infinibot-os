@@ -18,8 +18,8 @@ async function scene(name, query, agents) {
   if (agents) {
     await page.evaluate(() => {
       const f = window.__fake;
-      const plugins = ["infinitrade", "solatrix", "omniclinic", "robovoice", "flypic", "discipline", "content-studio", "products", "canvas-library", "business-agency", "infinicode", "whiteboard"];
-      const tools = { infinitrade: "infinitrade_market", solatrix: "solana_market", omniclinic: "omniclinic_research", robovoice: "gateway:robovoice.status", flypic: "flypic_generate_image", discipline: "focus", "content-studio": "content_intel", products: "gateway:products.list", "canvas-library": "canvas_library", "business-agency": "lead_generation", infinicode: "gateway:infinicode.fleet.list", whiteboard: "excalidraw_create_element" };
+      const plugins = ["infinitrade", "solatrix", "omniclinic", "flypic", "discipline", "content-studio", "products", "canvas-library", "business-agency", "infinicode", "whiteboard"];
+      const tools = { infinitrade: "infinitrade_market", solatrix: "solana_market", omniclinic: "omniclinic_research",  flypic: "flypic_generate_image", discipline: "focus", "content-studio": "content_intel", products: "gateway:products.list", "canvas-library": "canvas_library", "business-agency": "lead_generation", infinicode: "gateway:infinicode.fleet.list", whiteboard: "excalidraw_create_element" };
       for (let i = 0; i < 30; i++) {
         const pid = plugins[i % plugins.length];
         f.spawn(i, i < 24 ? `${pid} worker ${i}` : `core task ${i}`, ["claude-code", "codex", "opencode", undefined][i % 4], "main", { currentTask: i < 24 ? `Working in ${pid}` : "refactor gateway websocket handler" });

@@ -77,6 +77,10 @@ async function requireRiskAcknowledgement(params: {
       `${resolveCliName()} security audit --fix`,
       "",
       `Must read: ${docsUrl("/gateway/security")}`,
+      "",
+      "License: FSL-1.1-ALv2 (https://fsl.software/). Hosted services (InfiniBot Cloud,",
+      "courses, marketplace) are covered by https://cloud.infinibotos.com/terms",
+      "and https://cloud.infinibotos.com/privacy.",
     ].join("\n"),
     "Security",
   );

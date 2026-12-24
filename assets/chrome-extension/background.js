@@ -18,6 +18,12 @@ let reconnectAttempt = 0;
 let debuggerListenersInstalled = false;
 
 let nextSession = 1;
+/**
+ * Session ids must never repeat across service-worker restarts: the relay and
+ * the gateway's Playwright connection key pages by them, and a reused
+ * "cb-tab-1" for a different tab after a restart looked like the old tab.
+ */
+const BOOT_ID = Math.random().toString(36).slice(2, 8);
 
 /** @type {Map<number, {state:'connecting'|'connected', sessionId?:string, targetId?:string, attachOrder?:number, owner?:string}>} */
 const tabs = new Map();
@@ -60,7 +66,8 @@ async function getRelaySettings() {
     port: Number.isFinite(Number(stored.relayPort)) ? Number(stored.relayPort) : DEFAULT_PORT,
     token: String(stored.pairingToken || ""),
     profileName: String(stored.profileName || "Chrome"),
-    autoAttachExisting: stored.autoAttachExisting === true,
+    // On by default (0.4.0): agents get every tab without a toolbar click.
+    autoAttachExisting: stored.autoAttachExisting !== false,
     paused: stored.paused === true,
   };
 }
@@ -72,6 +79,45 @@ function setBadge(tabId, kind) {
   void chrome.action.setBadgeTextColor({ tabId, color: "#FFFFFF" }).catch(() => {});
 }
 
+/**
+ * One-click setup: when InfiniBot's chat opened the pairing window (the person
+ * clicked "Set up Chrome control"), the relay hands this freshly loaded
+ * extension a token with no code to paste. Returns true when it paired.
+ */
+const AUTOPAIR_ALARM = "infinibot-relay-autopair";
+async function tryAutoPair(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/extension/auto-pair`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ extensionId: chrome.runtime.id }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return false;
+    const body = await res.json().catch(() => ({}));
+    if (!body.token) return false;
+    await chrome.storage.local.set({
+      relayPort: port,
+      pairingToken: body.token,
+      profileName: body.profile?.name || "My Chrome",
+      paused: false,
+    });
+    await chrome.alarms.clear(AUTOPAIR_ALARM).catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Keep asking for ~15 minutes after install while unpaired (MV3 workers sleep). */
+async function startAutoPairWindow() {
+  const settings = await getRelaySettings();
+  if (settings.token) return;
+  await chrome.storage.local.set({ autoPairUntil: Date.now() + 15 * 60_000 });
+  chrome.alarms.create(AUTOPAIR_ALARM, { periodInMinutes: 0.5 });
+  void tryAutoPair(settings.port);
+}
+
 async function ensureRelayConnection() {
   if (relayWs && relayWs.readyState === WebSocket.OPEN) return;
   if (relayConnectPromise) return await relayConnectPromise;
@@ -80,6 +126,10 @@ async function ensureRelayConnection() {
     const settings = await getRelaySettings();
     const port = settings.port;
     if (settings.paused) throw new Error("Browser control is paused in the extension");
+    if (!settings.token && (await tryAutoPair(port))) {
+      // Paired by the one-click window: the storage listener reconnects with the token.
+      throw new Error("Paired automatically; reconnecting");
+    }
     if (!settings.token) {
       await chrome.action.setBadgeText({ text: BADGE.pair.text });
       await chrome.action.setBadgeBackgroundColor({ color: BADGE.pair.color });
@@ -135,11 +185,8 @@ async function ensureRelayConnection() {
     }
     void chrome.alarms.clear(RECONNECT_ALARM).catch(() => {});
 
-    if (!debuggerListenersInstalled) {
-      debuggerListenersInstalled = true;
-      chrome.debugger.onEvent.addListener(onDebuggerEvent);
-      chrome.debugger.onDetach.addListener(onDebuggerDetach);
-    }
+    installDebuggerListeners();
+    void announceAttachedTabs().then(() => rescanAllTabs());
   })();
 
   try {
@@ -156,18 +203,69 @@ function onRelayClosed(reason) {
     p.reject(new Error(`Relay disconnected (${reason})`));
   }
 
-  for (const tabId of tabs.keys()) {
-    void chrome.debugger.detach({ tabId }).catch(() => {});
+  // Keep chrome.debugger attached: when the relay comes back (gateway restart,
+  // network blip) every tab is re-announced at once instead of waiting for a
+  // toolbar click. Half-open "connecting" entries are dropped so they retry.
+  for (const [tabId, tab] of [...tabs.entries()]) {
+    if (tab.state !== "connected") {
+      tabs.delete(tabId);
+      continue;
+    }
     setBadge(tabId, "connecting");
     void chrome.action.setTitle({
       tabId,
-      title: "InfiniBot Browser Relay: disconnected (click to re-attach)",
+      title: "InfiniBot Browser Relay: reconnecting to InfiniBot…",
     });
   }
-  tabs.clear();
-  tabBySession.clear();
-  childSessionToTab.clear();
   void scheduleReconnect();
+}
+
+/** After the relay socket (re)opens: tell it about every tab we already hold. */
+async function announceAttachedTabs() {
+  for (const [tabId, tab] of [...tabs.entries()]) {
+    if (tab.state !== "connected" || !tab.sessionId) continue;
+    let targetInfo = null;
+    try {
+      const info = /** @type {any} */ (
+        await chrome.debugger.sendCommand({ tabId }, "Target.getTargetInfo")
+      );
+      targetInfo = info?.targetInfo || null;
+    } catch {
+      targetInfo = null;
+    }
+    if (!targetInfo?.targetId) {
+      // The debugger went away while we were offline: attach again from scratch.
+      forgetTab(tabId);
+      void safeAutoAttach(tabId, (await chrome.tabs.get(tabId).catch(() => null))?.url || "");
+      continue;
+    }
+    tab.targetId = targetInfo.targetId;
+    try {
+      sendToRelay({
+        method: "forwardCDPEvent",
+        params: {
+          method: "Target.attachedToTarget",
+          params: {
+            sessionId: tab.sessionId,
+            targetInfo: { ...targetInfo, attached: true },
+            waitingForDebugger: false,
+          },
+        },
+      });
+      setBadge(tabId, "on");
+    } catch {
+      return;
+    }
+  }
+}
+
+function forgetTab(tabId) {
+  const tab = tabs.get(tabId);
+  if (tab?.sessionId) tabBySession.delete(tab.sessionId);
+  tabs.delete(tabId);
+  for (const [childSessionId, parentTabId] of childSessionToTab.entries()) {
+    if (parentTabId === tabId) childSessionToTab.delete(childSessionId);
+  }
 }
 
 const RECONNECT_ALARM = "infinibot-relay-reconnect";
@@ -177,6 +275,11 @@ const RECONNECT_ALARM = "infinibot-relay-reconnect";
  * Chrome sleeps, the laptop wakes, or the InfiniBot gateway restarts).
  */
 const KEEPALIVE_ALARM = "infinibot-relay-keepalive";
+/**
+ * Unpacked installs may wake every 6 s, so a killed / crashed worker is back
+ * within seconds; Chrome clamps packed (store) builds to 30 s on its own.
+ */
+const KEEPALIVE_PERIOD_MIN = 0.1;
 let quickRetryTimer = null;
 
 async function scheduleReconnect() {
@@ -202,7 +305,9 @@ async function ensureKeepaliveAlarm() {
     return;
   }
   const existing = await chrome.alarms.get(KEEPALIVE_ALARM).catch(() => null);
-  if (!existing) chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
+  if (!existing || existing.periodInMinutes !== KEEPALIVE_PERIOD_MIN) {
+    chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: KEEPALIVE_PERIOD_MIN });
+  }
 }
 
 function sendToRelay(payload) {
@@ -322,8 +427,22 @@ async function attachTab(tabId, opts = {}) {
 
 async function attachTabNow(tabId, opts = {}) {
   const debuggee = { tabId };
-  await chrome.debugger.attach(debuggee, "1.3");
+  installDebuggerListeners();
+  try {
+    await chrome.debugger.attach(debuggee, "1.3");
+  } catch (err) {
+    // A previous service-worker life may still hold this tab: take it over.
+    const message = err instanceof Error ? err.message : String(err);
+    if (!/already attached/i.test(message)) throw err;
+    await chrome.debugger.detach(debuggee).catch(() => {});
+    await chrome.debugger.attach(debuggee, "1.3");
+  }
   await chrome.debugger.sendCommand(debuggee, "Page.enable").catch(() => {});
+  // Hidden tabs: keep focus/visibility emulated so screenshots, rAF and
+  // focus-dependent UI work while the tab stays in the background.
+  await chrome.debugger
+    .sendCommand(debuggee, "Emulation.setFocusEmulationEnabled", { enabled: true })
+    .catch(() => {});
 
   const info = /** @type {any} */ (
     await chrome.debugger.sendCommand(debuggee, "Target.getTargetInfo")
@@ -334,7 +453,7 @@ async function attachTabNow(tabId, opts = {}) {
     throw new Error("Target.getTargetInfo returned no targetId");
   }
 
-  const sessionId = `cb-tab-${nextSession++}`;
+  const sessionId = `cb-${BOOT_ID}-${nextSession++}`;
   const attachOrder = nextSession;
 
   tabs.set(tabId, { state: "connected", sessionId, targetId, attachOrder, owner: opts.owner });
@@ -466,6 +585,7 @@ async function safeAutoAttach(tabId, url) {
   if (tabs.has(tabId)) return;
   if (agentCreatedTabs.has(tabId)) return;
   if (!isEligibleUrl(url)) return;
+  if (settings.paused || !settings.token) return;
 
   tabs.set(tabId, { state: "connecting" });
   setBadge(tabId, "connecting");
@@ -474,10 +594,11 @@ async function safeAutoAttach(tabId, url) {
     await ensureRelayConnection();
     await attachTab(tabId);
   } catch (err) {
-    tabs.delete(tabId);
+    if (tabs.get(tabId)?.state === "connecting") tabs.delete(tabId);
     setBadge(tabId, "off");
     const message = err instanceof Error ? err.message : String(err);
     console.debug("auto-attach skipped", tabId, message);
+    void updateAutoAttachAlarm();
   }
 }
 
@@ -494,7 +615,7 @@ async function rescanAllTabs() {
     return;
   }
   for (const t of allTabs) {
-    if (typeof t.id === "number") {
+    if (typeof t.id === "number" && !t.discarded) {
       void safeAutoAttach(t.id, t.url || t.pendingUrl || "");
     }
   }
@@ -524,6 +645,7 @@ async function countPendingAttachTabs() {
     if (id === null) continue;
     if (userDetached.has(id)) continue;
     if (tabs.has(id)) continue;
+    if (t.discarded) continue;
     if (!isEligibleUrl(t.url || t.pendingUrl || "")) continue;
     pending++;
   }
@@ -584,6 +706,32 @@ async function handleForwardCdpCommand(msg) {
     if (state) state.owner = runId;
     await groupAgentTab(toClaim, runId, label);
     return { claimed: true };
+  }
+
+  if (method === "InfiniBot.extensionInfo") {
+    return {
+      id: chrome.runtime.id,
+      version: chrome.runtime.getManifest().version,
+      bootId: BOOT_ID,
+      autoAttach: (await getRelaySettings()).autoAttachExisting,
+      attachedTabs: [...tabs.values()].filter((t) => t.state === "connected").length,
+    };
+  }
+
+  if (method === "InfiniBot.tabState") {
+    // Diagnostics / E2E: is this tab the active one (would it steal focus)?
+    const target = typeof params?.targetId === "string" ? params.targetId : "";
+    const id = target ? getTabByTargetId(target) : null;
+    if (!id) throw new Error("Tab not found");
+    const tab = await chrome.tabs.get(id);
+    const win = await chrome.windows.get(tab.windowId).catch(() => null);
+    return { active: tab.active, windowFocused: Boolean(win?.focused), discarded: tab.discarded };
+  }
+
+  if (method === "InfiniBot.reloadExtension") {
+    // Ops / E2E: restart the extension (picks up new files of an unpacked install).
+    setTimeout(() => chrome.runtime.reload(), 200);
+    return { reloading: true, version: chrome.runtime.getManifest().version };
   }
 
   if (method === "InfiniBot.releaseTab") {
@@ -692,11 +840,30 @@ function onDebuggerEvent(source, method, params) {
   }
 }
 
+function installDebuggerListeners() {
+  if (debuggerListenersInstalled) return;
+  debuggerListenersInstalled = true;
+  chrome.debugger.onEvent.addListener(onDebuggerEvent);
+  chrome.debugger.onDetach.addListener(onDebuggerDetach);
+}
+
 function onDebuggerDetach(source, reason) {
   const tabId = source.tabId;
   if (!tabId) return;
   if (!tabs.has(tabId)) return;
-  void detachTab(tabId, reason);
+  // "canceled_by_user": the person pressed Cancel on Chrome's "is debugging
+  // this browser" bar. Respect it until they turn control back on.
+  if (reason === "canceled_by_user") userDetached.add(tabId);
+  void detachTab(tabId, reason).then(() => {
+    if (reason === "canceled_by_user") return;
+    // Renderer swap, crash, DevTools takeover, …: attach again on our own.
+    setTimeout(() => {
+      void chrome.tabs
+        .get(tabId)
+        .then((tab) => safeAutoAttach(tabId, tab?.url || tab?.pendingUrl || ""))
+        .catch(() => {});
+    }, 500);
+  });
 }
 
 chrome.action.onClicked.addListener(() => void connectOrToggleForActiveTab());
@@ -746,6 +913,8 @@ chrome.runtime.onInstalled.addListener((details) => {
   if (details.reason === "install") {
     void chrome.runtime.openOptionsPage();
   }
+  void migrateAutoAttachDefault();
+  void startAutoPairWindow();
   void rescanAllTabs();
   void earlyBootstrapRescan();
 });
@@ -761,20 +930,69 @@ chrome.tabs.onCreated.addListener((tab) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (!changeInfo.url) return;
-  void safeAutoAttach(tabId, changeInfo.url || tab.url || "");
+  const state = tabs.get(tabId);
+  if (state?.state === "connected") {
+    // Keep the relay's tab list (url/title) in step with SPA navigations.
+    if ((changeInfo.url || changeInfo.title) && state.targetId) {
+      try {
+        sendToRelay({
+          method: "forwardCDPEvent",
+          params: {
+            method: "Target.targetInfoChanged",
+            params: {
+              targetInfo: {
+                targetId: state.targetId,
+                type: "page",
+                url: tab.url || changeInfo.url || "",
+                title: tab.title || "",
+                attached: true,
+              },
+            },
+          },
+        });
+      } catch {
+        // relay offline: announceAttachedTabs() refreshes on reconnect
+      }
+    }
+    return;
+  }
+  if (!changeInfo.url && !changeInfo.status && changeInfo.discarded !== false) return;
+  void safeAutoAttach(tabId, changeInfo.url || tab.url || tab.pendingUrl || "");
+});
+
+// Prerender / instant pages swap the tab id under us.
+chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
+  if (tabs.has(removedTabId)) void detachTab(removedTabId, "replaced");
+  userDetached.delete(removedTabId);
+  void chrome.tabs
+    .get(addedTabId)
+    .then((tab) => safeAutoAttach(addedTabId, tab?.url || tab?.pendingUrl || ""))
+    .catch(() => {});
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   userDetached.delete(tabId);
+  if (tabs.has(tabId)) void detachTab(tabId, "target_closed");
   void updateAutoAttachAlarm();
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm?.name === AUTO_ATTACH_ALARM) void rescanAllTabs();
+  if (alarm?.name === AUTOPAIR_ALARM) {
+    void (async () => {
+      const stored = await chrome.storage.local.get(["autoPairUntil"]);
+      const settings = await getRelaySettings();
+      if (settings.token || Number(stored.autoPairUntil || 0) < Date.now()) {
+        await chrome.alarms.clear(AUTOPAIR_ALARM).catch(() => {});
+        return;
+      }
+      void tryAutoPair(settings.port);
+    })();
+  }
   if (alarm?.name === RECONNECT_ALARM || alarm?.name === KEEPALIVE_ALARM) {
     void ensureRelayConnectionSafe();
   }
+  if (alarm?.name === KEEPALIVE_ALARM) void reloadIfUpdatedOnDisk();
 });
 
 // Pairing / pause changes from the options page or popup.
@@ -784,6 +1002,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     reconnectAttempt = 0;
     void ensureKeepaliveAlarm();
     void ensureRelayConnectionSafe();
+  }
+  if (changes.autoAttachExisting?.newValue !== false && changes.autoAttachExisting) {
+    void rescanAllTabs();
   }
 });
 
@@ -823,7 +1044,35 @@ async function ensureRelayConnectionSafe() {
   }
 }
 
+/**
+ * Unpacked installs: InfiniBot rewrites this folder on update, but Chrome only
+ * reads it on reload. Notice a new manifest version on disk and reload once.
+ */
+async function reloadIfUpdatedOnDisk() {
+  try {
+    const res = await fetch(chrome.runtime.getURL("manifest.json"), { cache: "no-store" });
+    const disk = await res.json();
+    const running = chrome.runtime.getManifest().version;
+    if (disk?.version && disk.version !== running) {
+      console.info("extension updated on disk", running, "->", disk.version);
+      chrome.runtime.reload();
+    }
+  } catch {
+    // packed / store installs: Chrome updates them itself
+  }
+}
+
+/** 0.4.0: control every tab by default (an explicit opt-out after this sticks). */
+async function migrateAutoAttachDefault() {
+  const stored = await chrome.storage.local.get(["autoAttachMigrated040"]);
+  if (stored.autoAttachMigrated040 === true) return;
+  await chrome.storage.local.set({ autoAttachExisting: true, autoAttachMigrated040: true });
+  void rescanAllTabs();
+}
+
 // Rescan on service-worker boot — Chrome can kill and revive the SW at any time.
+installDebuggerListeners();
+void migrateAutoAttachDefault();
 void ensureKeepaliveAlarm();
 void ensureRelayConnectionSafe();
 void rescanAllTabs();

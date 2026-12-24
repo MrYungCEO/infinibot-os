@@ -21,6 +21,7 @@ import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { customElement, state } from "lit/decorators.js";
 
 import type { ActiveHighlight, GuideController, GuideState } from "./runner";
+import { waitingLabel } from "./session-checks";
 
 type Box = { top: number; left: number; width: number; height: number; radius: number };
 
@@ -268,9 +269,59 @@ export class IbGuideLayer extends LitElement {
     }
   }
 
-  private dismiss = () => this.controller?.clear();
+  private dismiss = () => {
+    // A guide session is closed with Exit (the gateway records it); plain highlights just clear.
+    if (this.controller?.sessionEvent("exit")) return;
+    this.controller?.clear();
+  };
   private next = () => this.controller?.next();
   private back = () => this.controller?.back();
+  private skip = () => this.controller?.sessionEvent("skip");
+  private exit = () => this.controller?.sessionEvent("exit");
+  private roadblockAction = (a: { id: string; kind: string; url?: string }) => {
+    if (a.kind === "open_url" && a.url) {
+      window.open(a.url, "_blank", "noopener");
+      return;
+    }
+    this.controller?.sessionEvent(a.kind === "retry" ? "retry" : "action", a.kind === "retry" ? {} : { actionId: a.id });
+  };
+
+  /** Footer + extras for a gateway-driven guide session step. */
+  private renderSession(h: ActiveHighlight) {
+    const s = h.session!;
+    const last = s.index + 1 >= s.total;
+    const wait = s.status === "blocked" ? null : waitingLabel(s.check);
+    return html`
+      ${s.enter ? html`<p class="enter"><span class="lbl">Enter</span>${renderInlineMd(s.enter)}</p>` : nothing}
+      ${s.why ? html`<p class="why"><span class="lbl">Why</span>${renderInlineMd(s.why)}</p>` : nothing}
+      ${s.sensitive ? html`<p class="lock">🔒 Type this yourself — it's stored encrypted and I never see it.</p>` : nothing}
+      ${s.roadblock
+        ? html`<div class="rb" role="alert">
+            <div class="rb-t">⚠ ${s.roadblock.title}</div>
+            <div class="rb-f">${renderInlineMd(s.roadblock.fix)}</div>
+            ${s.roadblock.actions.length
+              ? html`<div class="rb-a">${s.roadblock.actions.map((a) => html`<button class="btn ${a === s.roadblock!.actions[0] ? "primary" : ""}" data-rb-action=${a.id} @click=${() => this.roadblockAction(a)}>${a.label}</button>`)}</div>`
+              : nothing}
+          </div>`
+        : nothing}
+      ${h.satisfied
+        ? html`<div class="hint ok">✓ Done — moving on…</div>`
+        : wait && !h.missing
+          ? html`<div class="hint"><span class="spin" aria-hidden="true"></span>${wait}</div>`
+          : nothing}
+      <div class="foot session">
+        <div class="dots" aria-hidden="true">${Array.from({ length: Math.min(s.total, 14) }, (_, i) => html`<span class="dot ${i === s.index ? "on" : i < s.index ? "done" : ""}"></span>`)}</div>
+        <span class="count">${s.index + 1} / ${s.total}</span>
+      </div>
+      <div class="foot actions">
+        <button class="btn ghost" data-guide-btn="exit" @click=${this.exit}>Exit</button>
+        <span class="grow"></span>
+        ${s.index > 0 ? html`<button class="btn" data-guide-btn="back" @click=${this.back}>Back</button>` : nothing}
+        ${last ? nothing : html`<button class="btn" data-guide-btn="skip" @click=${this.skip}>Skip</button>`}
+        <button class="btn primary" data-guide-btn="next" @click=${this.next}>${last ? "Done" : "Next"}</button>
+      </div>
+    `;
+  }
 
   static override styles = css`
     :host {
@@ -360,6 +411,14 @@ export class IbGuideLayer extends LitElement {
         0 0 0 200vmax rgba(3, 3, 6, 0.62),
         0 0 0 5px color-mix(in srgb, var(--ibg-gold) 22%, transparent),
         0 0 36px 6px color-mix(in srgb, var(--ibg-gold) 55%, transparent);
+    }
+    /* Jet's spotlight: the page stays readable as context, gold halo carries the focus. */
+    .ring.spotlight.soft {
+      box-shadow:
+        0 0 0 200vmax rgba(3, 3, 6, 0.4),
+        0 0 0 4px color-mix(in srgb, var(--ibg-gold) 24%, transparent),
+        0 0 28px 8px color-mix(in srgb, var(--ibg-gold) 42%, transparent),
+        0 0 90px 30px rgba(3, 3, 6, 0.18);
     }
     :host-context([data-theme="light"]) .ring.spotlight {
       box-shadow:
@@ -529,6 +588,24 @@ export class IbGuideLayer extends LitElement {
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .step-title {
+      margin-top: 10px;
+      font-size: 15px;
+      font-weight: 720;
+      line-height: 1.3;
+      color: var(--ibg-gold-2);
+    }
+    .step-title + .body {
+      margin-top: 4px;
+    }
+    /* Guide sessions: the guide's title wraps (two lines max) instead of cutting off. */
+    .sub.wrap {
+      white-space: normal;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      line-height: 1.35;
+    }
     .body {
       margin: 10px 0 0;
       font-size: 14px;
@@ -639,6 +716,113 @@ export class IbGuideLayer extends LitElement {
     .warn {
       color: #ffcf70;
     }
+    .enter,
+    .why,
+    .lock {
+      margin: 8px 0 0;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--ibg-ink);
+    }
+    .why,
+    .lock {
+      color: var(--ibg-mut);
+    }
+    .lbl {
+      display: inline-block;
+      margin-right: 6px;
+      padding: 0 6px;
+      border-radius: 6px;
+      font-size: 10px;
+      font-weight: 750;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #1a1408;
+      background: color-mix(in srgb, var(--ibg-gold) 85%, transparent);
+      vertical-align: 1px;
+    }
+    .why .lbl {
+      color: var(--ibg-ink);
+      background: rgba(255, 255, 255, 0.1);
+    }
+    .rb {
+      margin-top: 10px;
+      padding: 10px 11px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 176, 64, 0.45);
+      background: rgba(255, 166, 0, 0.08);
+    }
+    .rb-t {
+      font-weight: 720;
+      font-size: 13px;
+      color: #ffcf70;
+    }
+    .rb-f {
+      margin-top: 4px;
+      font-size: 12.5px;
+      line-height: 1.45;
+    }
+    .rb-a {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .hint.ok {
+      color: #7ee2a8;
+    }
+    .spin {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 2px solid color-mix(in srgb, var(--ibg-gold) 30%, transparent);
+      border-top-color: var(--ibg-gold);
+      animation: ibg-spin 0.9s linear infinite;
+      flex: none;
+    }
+    @keyframes ibg-spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+    .foot.session {
+      margin-top: 10px;
+    }
+    .foot.actions {
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+    .grow {
+      flex: 1;
+    }
+    .parked {
+      position: fixed;
+      left: 50%;
+      bottom: max(16px, env(safe-area-inset-bottom));
+      transform: translateX(-50%);
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+      max-width: min(560px, calc(100vw - 24px));
+      padding: 10px 12px;
+      border-radius: 14px;
+      background: var(--ibg-glass);
+      border: 1px solid color-mix(in srgb, var(--ibg-gold) 45%, transparent);
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+      font-size: 12.5px;
+    }
+    .parked-t {
+      flex: 1 1 200px;
+    }
+    .btn.ghost {
+      border-color: transparent;
+      background: transparent;
+      color: var(--ibg-mut);
+      padding-left: 4px;
+    }
     @media (prefers-reduced-motion: reduce) {
       .ring,
       .ring::before,
@@ -704,7 +888,19 @@ export class IbGuideLayer extends LitElement {
     const b = this.box;
     const reduced = prefersReducedMotion();
     const style = h.style;
-    const inGuide = h.step !== undefined && (h.total ?? 0) > 0;
+    const sess = h.session;
+    if (sess?.parked)
+      return html`${live}
+        <section class="parked" role="status">
+          <span class="spin" aria-hidden="true"></span>
+          <span class="parked-t"
+            >${sess.parked === "secret" ? "Finish the secure key form — I'll pick up right after." : "Finish the open form — I'll pick up right after."}
+            <span class="count">${sess.index + 1} / ${sess.total}</span></span
+          >
+          <button class="btn primary" data-guide-btn="resume" @click=${() => this.controller?.sessionEvent("retry")}>Back to the guide</button>
+          <button class="btn ghost" data-guide-btn="exit" @click=${this.exit}>Exit</button>
+        </section>`;
+    const inGuide = !sess && h.step !== undefined && (h.total ?? 0) > 0;
     const idx = h.step ?? 0;
     const total = h.total ?? 1;
     const last = idx + 1 >= total;
@@ -716,12 +912,14 @@ export class IbGuideLayer extends LitElement {
       ${live}
       ${b
         ? html`<div
-            class="ring ${reduced ? "" : style === "pulse" || style === "arrow" ? "pulse" : ""} ${style === "spotlight" ? "spotlight" : ""} ${style === "outline" ? "outline" : ""} ${h.usedFallback ? "fallback" : ""}"
+            class="ring ${reduced ? "" : style === "pulse" || style === "arrow" ? "pulse" : ""} ${style === "spotlight" ? "spotlight" : ""} ${style === "outline" ? "outline" : ""} ${h.agent.via === "jet" ? "soft" : ""} ${h.usedFallback ? "fallback" : ""}"
             style="top:${b.top}px;left:${b.left}px;width:${b.width}px;height:${b.height}px;border-radius:${b.radius}px"
           ></div>`
         : nothing}
       ${b && style === "arrow" ? this.renderArrow(b) : nothing}
-      <section
+      ${h.agent.via === "jet" && !sess
+        ? nothing /* Jet (ui/src/ui/jet) presents this highlight in its own bubble — ring only. */
+        : html`<section
         class="card ${placeCls} ${pos ? "placed" : ""}"
         style=${pos && pos.place !== "sheet" && pos.place !== "sheet-top" ? `top:${pos.top}px;left:${pos.left}px` : ""}
         role="dialog"
@@ -735,11 +933,12 @@ export class IbGuideLayer extends LitElement {
           <div class="avatar" aria-hidden="true">${monogram(h.agent.name)}</div>
           <div class="who">
             <div class="name">${h.agent.name}${h.agent.via ? html`<span class="via">${h.agent.via}</span>` : nothing}</div>
-            <div class="sub">${inGuide ? (h.title ?? h.plan.title) : h.plan.title}</div>
+            <div class="sub ${sess ? "wrap" : ""}">${sess ? sess.guideTitle : inGuide ? (h.title ?? h.plan.title) : h.plan.title}</div>
           </div>
         </div>
+        ${sess ? html`<div class="step-title">${h.title ?? h.plan.title}</div>` : nothing}
         <p class="body">
-          ${h.missing ? html`<span class="warn">I can't see “${h.plan.title}” on this screen right now.</span> ` : nothing}${h.usedFallback && h.plan.fallbackHint ? html`${h.plan.fallbackHint} ` : nothing}${h.missing ? nothing : renderInlineMd(text)}
+          ${h.missing ? html`<span class="warn">I can't see “${h.plan.title}” on this screen right now${sess ? " — it shows up once the step before is done" : ""}.</span> ` : nothing}${h.usedFallback && h.plan.fallbackHint ? html`${h.plan.fallbackHint} ` : nothing}${h.missing && !sess ? nothing : renderInlineMd(text)}
         </p>
         ${inGuide && advance === "click" && !h.missing
           ? html`<div class="hint">
@@ -747,7 +946,9 @@ export class IbGuideLayer extends LitElement {
               Click the highlighted control to continue
             </div>`
           : nothing}
-        ${inGuide
+        ${sess
+          ? this.renderSession(h)
+          : inGuide
           ? html`<div class="foot">
               <div class="dots" aria-hidden="true">${Array.from({ length: total }, (_, i) => html`<span class="dot ${i === idx ? "on" : i < idx ? "done" : ""}"></span>`)}</div>
               <span class="count">${idx + 1} / ${total}</span>
@@ -755,7 +956,7 @@ export class IbGuideLayer extends LitElement {
               <button class="btn primary" @click=${this.next}>${last ? "Done" : "Next"}</button>
             </div>`
           : html`<div class="foot"><span class="dots"></span><button class="btn primary" @click=${this.dismiss}>Got it</button></div>`}
-      </section>
+      </section>`}
     `;
   }
 }

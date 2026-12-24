@@ -1,14 +1,22 @@
 import { accessHandlers } from "./server-methods/access.js";
 import { ErrorCodes, errorShape } from "./protocol/index.js";
+import { coalesceKey, invalidateCoalesced, runCoalesced } from "./read-coalesce.js";
 import { runWithTenantScope } from "../config/paths.js";
 import { agentHandlers } from "./server-methods/agent.js";
 import { agentsHandlers } from "./server-methods/agents.js";
+import {
+  agentsEditorHandlers,
+  AGENTS_EDITOR_READ_METHODS,
+} from "./server-methods/agents-editor.js";
 import { agentsKnowledgeHandlers } from "./server-methods/agents-knowledge.js";
+import { transferHandlers } from "./server-methods/transfer.js";
 import { saasHandlers } from "./server-methods/saas.js";
+import { storageHandlers } from "./server-methods/storage.js";
 import { noteFleetRpc } from "../saas/fleet-idle.js";
 import { browserHandlers } from "./server-methods/browser.js";
 import { loopsHandlers } from "./server-methods/loops.js";
 import { channelsHandlers } from "./server-methods/channels.js";
+import { channelsSetupHandlers } from "./server-methods/channels-setup.js";
 import { chatHandlers } from "./server-methods/chat.js";
 import { configHandlers } from "./server-methods/config.js";
 import { connectHandlers } from "./server-methods/connect.js";
@@ -39,6 +47,7 @@ import { chatPanelHandlers } from "./server-methods/chat-panel.js";
 import { sendHandlers } from "./server-methods/send.js";
 import { sessionsHandlers } from "./server-methods/sessions.js";
 import { skillsHandlers } from "./server-methods/skills.js";
+import { commandsHandlers } from "./server-methods/commands.js";
 import { systemHandlers } from "./server-methods/system.js";
 import { talkHandlers } from "./server-methods/talk.js";
 import { ttsHandlers } from "./server-methods/tts.js";
@@ -65,10 +74,37 @@ import {
   APPROVALS_RESOLVE_METHODS,
   APPROVALS_WRITE_METHODS,
 } from "./server-methods/approvals.js";
+import {
+  USER_INPUT_READ_METHODS,
+  USER_INPUT_RESOLVE_METHODS,
+  USER_INPUT_WRITE_METHODS,
+  userInputHandlers,
+} from "./server-methods/user-input.js";
+import {
+  SCHEDULES_READ_METHODS,
+  SCHEDULES_RESOLVE_METHODS,
+  SCHEDULES_WRITE_METHODS,
+  schedulesHandlers,
+} from "./server-methods/schedules.js";
+import {
+  SETUP_OFFER_READ_METHODS,
+  SETUP_OFFER_RESOLVE_METHODS,
+  SETUP_OFFER_WRITE_METHODS,
+  setupOfferHandlers,
+} from "./server-methods/setup-offers.js";
 import { notionSyncHandlers } from "./server-methods/notion-sync.js";
 import { workflowHandlers } from "./server-methods/workflows.js";
+import { flowHandlers } from "./server-methods/flows.js";
 import { noteHandlers } from "./server-methods/notes.js";
 import { ideasHandlers, IDEAS_READ_METHODS, IDEAS_WRITE_METHODS } from "./server-methods/ideas.js";
+import { cdoHandlers } from "./server-methods/cdo.js";
+import { meshDemoHandlers } from "./server-methods/mesh-demo.js";
+import {
+  MESH_DEMO_READ_METHODS,
+  MESH_DEMO_WRITE_METHODS,
+} from "./server-methods/mesh-demo-methods.js";
+import { CDO_READ_METHODS, CDO_WRITE_METHODS } from "./server-methods/cdo-methods.js";
+import { i18nHandlers, I18N_READ_METHODS, I18N_WRITE_METHODS } from "./server-methods/i18n.js";
 import {
   projectReposHandlers,
   PROJECT_REPOS_READ_METHODS,
@@ -84,6 +120,11 @@ import {
   LOCAL_RUNTIMES_READ_METHODS,
   LOCAL_RUNTIMES_WRITE_METHODS,
 } from "./server-methods/local-runtimes.js";
+import {
+  localModelsHubHandlers,
+  LOCAL_MODELS_READ_METHODS,
+  LOCAL_MODELS_WRITE_METHODS,
+} from "./server-methods/local-models-hub.js";
 import {
   secureModeHandlers,
   secureResearchHandlers,
@@ -101,6 +142,7 @@ import { checkpointHandlers } from "./server-methods/checkpoint.js";
 import { taskWorktreeHandlers } from "./server-methods/task-worktree.js";
 import { notionDatabaseHandlers } from "./server-methods/notion-databases.js";
 import { terminalHandlers } from "./server-methods/terminal.js";
+import { terminalLiveHandlers } from "./server-methods/terminal-live.js";
 import { terminalPeekHandlers } from "./server-methods/terminal-peek.js";
 import { filesHandlers } from "./server-methods/files.js";
 import {
@@ -121,6 +163,7 @@ import { quickstartProvidersHandlers } from "./server-methods/quickstart-provide
 import { voiceSetupHandlers } from "./server-methods/voice-setup.js";
 import { voiceDockerHandlers } from "./server-methods/voice-docker.js";
 import { voiceLocalSetupHandlers } from "./server-methods/voice-local-setup.js";
+import { voicePipelineHandlers } from "./server-methods/voice-pipeline.js";
 import { voicePackHandlers } from "./server-methods/voice-pack.js";
 import { budgetHandlers } from "./server-methods/budget.js";
 import { creditsHandlers } from "./server-methods/credits.js";
@@ -141,8 +184,14 @@ import { emailAccountsHandlers } from "./server-methods/email-accounts.js";
 import { authHandlers } from "./server-methods/auth.js";
 import { supabaseHandlers } from "./server-methods/supabase.js";
 import { navSidebarHandlers } from "./server-methods/nav-sidebar.js";
+import { uiModeHandlers } from "./server-methods/ui-mode.js";
+import { uiModulesHandlers } from "./server-methods/ui-modules.js";
+import { agentContactsHandlers } from "./server-methods/agent-contacts.js";
+import { replicaHandlers } from "./server-methods/replica.js";
+import { desktopOrbHandlers, desktopVoiceHandlers } from "./server-methods/desktop-orb.js";
 import { visionHandlers } from "./server-methods/vision.js";
 import { tunnelHandlers } from "./server-methods/tunnel.js";
+import { uiAppearanceHandlers } from "./server-methods/ui-appearance.js";
 import { subagentsHandlers } from "./server-methods/subagents.handlers.js";
 import { subagentsHistoryHandlers } from "./server-methods/subagents-history.handlers.js";
 import { subagentReviewsHandlers } from "./server-methods/subagent-reviews.handlers.js";
@@ -152,11 +201,22 @@ import { mediaHandlers } from "./server-methods/media.js";
 import { federationHandlers } from "./server-methods/federation.js";
 import { federationControlHandlers } from "./server-methods/federation-control.js";
 import { federationFilesHandlers } from "./server-methods/federation-files.js";
+import {
+  federationStorageHandlers,
+  FEDERATION_STORAGE_READ_METHODS,
+  FEDERATION_STORAGE_WRITE_METHODS,
+} from "./server-methods/federation-storage.js";
+import { federationWorkHandlers } from "./server-methods/federation-work.js";
 import { autoUpdateHandlers } from "./server-methods/auto-update.js";
 import { prodUpdateHandlers } from "./server-methods/prod-update.js";
 import { vaultHandlers } from "./server-methods/vault.js";
 import { agentMeshHandlers } from "./server-methods/agent-mesh.js";
 import { meshGamificationHandlers } from "./server-methods/mesh-gamification.js";
+import {
+  officeHandlers,
+  OFFICE_READ_METHODS,
+  OFFICE_WRITE_METHODS,
+} from "./server-methods/office.js";
 import { servicesHandlers } from "./server-methods/services.js";
 import { servicesLifecycleHandlers } from "./server-methods/services-lifecycle.js";
 import { proactiveHandlers } from "./server-methods/proactive.js";
@@ -180,6 +240,16 @@ import {
   VOICE_PROVIDERS_READ_METHODS,
   VOICE_PROVIDERS_WRITE_METHODS,
 } from "./server-methods/voice-providers.js";
+import {
+  voiceTtsSetupHandlers,
+  VOICE_TTS_READ_METHODS,
+  VOICE_TTS_WRITE_METHODS,
+} from "./server-methods/voice-tts-setup.js";
+import {
+  VOICE_PERSONA_READ_METHODS,
+  VOICE_PERSONA_WRITE_METHODS,
+  voicePersonaHandlers,
+} from "./server-methods/voice-persona.js";
 import {
   voiceCliRouteHandlers,
   VOICE_CLI_ROUTE_READ_METHODS,
@@ -206,9 +276,17 @@ import { sshDeviceHandlers } from "./server-methods/ssh-devices.js";
 import { pluginGatewayHandlers } from "./server-methods/plugins.js";
 import { pluginPackageHandlers } from "./server-methods/plugins-packages.js";
 import { pluginCatalogHandlers } from "./server-methods/plugins-catalog.js";
+import { updateBackupHandlers } from "./server-methods/update-backups.js";
+import { contentApiHandlers } from "./server-methods/content-api.js";
+import {
+  NUDGES_READ_METHODS,
+  NUDGES_WRITE_METHODS,
+  nudgesHandlers,
+} from "./server-methods/nudges.js";
 import { networkTailscaleHandlers } from "./server-methods/network-tailscale.js";
 import { tailscaleRemoteHandlers } from "./server-methods/tailscale-remote.js";
 import { graphGlobalHandlers } from "./server-methods/graph-global.js";
+import { kgHandlers, KG_READ_METHODS, KG_WRITE_METHODS } from "./server-methods/kg.js";
 import { sessionHistoryHandlers } from "./server-methods/session-history.js";
 import { landingPagesHandlers } from "./server-methods/landing-pages.js";
 import { projectCollaborationHandlers } from "./server-methods/project-collaboration.js";
@@ -230,6 +308,7 @@ import { visionClawHandlers } from "./server-methods/visionclaw.js";
 import { appsHandlers } from "./server-methods/apps.js";
 import { agentIdentityHandlers } from "./server-methods/agent-identity.js";
 import { noteUiRequestSession, uiControlHandlers } from "./server-methods/ui-control.js";
+import { guidesHandlers } from "./server-methods/guides.js";
 import { browserSetupHandlers } from "./server-methods/browser-setup.js";
 import { browserProfilesHandlers } from "./server-methods/browser-profiles.js";
 import { browserViewerHandlers } from "./server-methods/browser-viewer.js";
@@ -240,6 +319,9 @@ import { promptTemplateHandlers } from "./server-methods/prompt-templates.js";
 import { fileTransferHandlers } from "./server-methods/file-transfer.js";
 import { coderHandlers } from "./server-methods/coder.js";
 import { chatCliHandlers } from "./server-methods/chat-cli.js";
+import { chatTurnHandlers } from "./server-methods/chat-turn.js";
+import { chatQueueHandlers } from "./server-methods/chat-queue.js";
+import { cliSessionsHandlers } from "./server-methods/cli-sessions.js";
 import { codersHandlers, CODERS_READ_METHODS } from "./server-methods/coders.js";
 import { cliRoutingHandlers, CLI_ROUTING_READ_METHODS } from "./server-methods/cli-routing.js";
 import { setupStatusHandlers, SETUP_STATUS_READ_METHODS } from "./server-methods/setup-status.js";
@@ -267,7 +349,24 @@ import { workflowEngineHandlers } from "./server-methods/workflows.handlers.js";
 import { commsHandlers } from "./server-methods/comms.js";
 import { autonomousTaskHandlers } from "./server-methods/autonomous-tasks.js";
 import { pairingHandlers } from "./server-methods/pairing.js";
+import {
+  channelPairingHandlers,
+  CHANNEL_PAIRING_READ_METHODS,
+  CHANNEL_PAIRING_RESOLVE_METHODS,
+} from "./server-methods/channel-pairing.js";
 import { workspaceDevHandlers } from "./server-methods/workspace-dev.js";
+import { workspaceVoiceHandlers } from "./server-methods/workspace-voice.js";
+import { workspaceFsHandlers } from "./server-methods/workspace-fs.js";
+import {
+  workspaceForgeHandlers,
+  WORKSPACE_FORGE_READ_METHODS,
+  WORKSPACE_FORGE_WRITE_METHODS,
+} from "./server-methods/workspace-forge.js";
+import {
+  workspaceLibraryHandlers,
+  WORKSPACE_LIBRARY_READ_METHODS,
+  WORKSPACE_LIBRARY_WRITE_METHODS,
+} from "./server-methods/workspace-library.js";
 import { resolvePluginMethodScope } from "../plugins/runtime.js";
 import { pluginMethodBlockedReason } from "../plugins/host-state.js";
 
@@ -281,6 +380,10 @@ const APPROVAL_METHODS = new Set<string>([
   "exec.approval.request",
   "exec.approval.resolve",
   ...APPROVALS_RESOLVE_METHODS,
+  ...CHANNEL_PAIRING_RESOLVE_METHODS,
+  ...USER_INPUT_RESOLVE_METHODS,
+  ...SCHEDULES_RESOLVE_METHODS,
+  ...SETUP_OFFER_RESOLVE_METHODS,
 ]);
 const NODE_ROLE_METHODS = new Set(["node.invoke.result", "node.event", "skills.bins"]);
 const PAIRING_METHODS = new Set([
@@ -300,10 +403,27 @@ const PAIRING_METHODS = new Set([
 ]);
 const ADMIN_METHOD_PREFIXES = ["exec.approvals."];
 const READ_METHODS = new Set([
+  // Typed node flows (src/flows): read-only views.
+  "flows.catalog",
+  "flows.list",
+  "flows.get",
+  "flows.runs",
+  "flows.run.get",
   "browser.viewer.status",
   // Plugins page / onboarding catalog (no secrets; account email only).
   "plugins.catalog",
+  // Courses / Resources / Learn catalog proxy to InfiniBot Cloud (desktop + self-host).
+  "content.api",
+  // Free builds promote Starter: caps + this machine's "Show learning tips" (no secrets).
+  ...NUDGES_READ_METHODS,
   "plugins.entitlements.status",
+  "plugins.account.status",
+  // THE plan (single source of truth for every gate) + its explanation.
+  "account.entitlements",
+  "account.plan.status",
+  // Settings › Backups list (ids, sizes, versions; no file contents). Create/restore stay admin.
+  "backup.update.list",
+  "plugins.plans",
   "plugins.purchase.urls",
   // "Connect KinglyVault": availability, linked account, the code on screen.
   "plugins.kv.status",
@@ -311,7 +431,12 @@ const READ_METHODS = new Set([
   "saas.me",
   // A presence ping from the app (real user input), not a state change.
   "fleet.activity",
+  "workspace.status",
+  // Workspace storage meter (src/gateway/server-methods/storage.ts).
+  "storage.status",
   "saas.onboarding.status",
+  // Outbound connectivity probe (public endpoints, no secrets).
+  "saas.network.test",
   "agency.ops.agencies.list",
   "agency.ops.dashboard",
   "agency.ops.pipeline.list",
@@ -355,6 +480,8 @@ const READ_METHODS = new Set([
   "health",
   "logs.tail",
   "channels.status",
+  "channels.setup.list",
+  "channels.setup.describe",
   "status",
   "usage.status",
   "usage.cost",
@@ -363,6 +490,7 @@ const READ_METHODS = new Set([
   "models.list",
   "agents.list",
   "agents.management.list",
+  ...AGENTS_EDITOR_READ_METHODS,
   "agents.knowledge.profile",
   "agent.identity.get",
   "users.list",
@@ -394,6 +522,8 @@ const READ_METHODS = new Set([
   "funnels.page.preview",
   "funnels.page.submissions",
   "skills.status",
+  // Composer command menu: slash commands from the auto-reply registry.
+  "commands.list",
   "voicewake.get",
   "voicePack.list",
   "voicePack.verify",
@@ -408,6 +538,12 @@ const READ_METHODS = new Set([
   "nodes.status",
   "node.describe",
   "chat.history",
+  "chat.history.message",
+  // In-flight turn snapshot (server-methods/chat-turn.ts, read-only).
+  "chat.turn.snapshot",
+  "chat.queue.list",
+  // Per-CLI model lists + defaults (server-methods/chat-cli.ts, read-only).
+  "chat.cli.models",
   "projects.list",
   "projects.summaries",
   "projects.get",
@@ -444,6 +580,14 @@ const READ_METHODS = new Set([
   "federation.config.get",
   "federation.status",
   "federation.capabilities.local",
+  "federation.capabilities.registry",
+  "federation.work.list",
+  "federation.work.get",
+  "federation.work.explain",
+  "federation.offload.get",
+  "federation.fleet.load",
+  "federation.work.status",
+  "federation.work.detail",
   "federation.urls",
   "federation.nodes.list",
   "federation.resources.projects",
@@ -461,6 +605,7 @@ const READ_METHODS = new Set([
   "federation.files.read",
   "federation.files.search",
   "federation.files.roots.list",
+  ...FEDERATION_STORAGE_READ_METHODS,
   // Media services
   "media.status",
   "fs.listDir",
@@ -523,10 +668,16 @@ const READ_METHODS = new Set([
   "budget.complexity",
   "notes.list",
   ...IDEAS_READ_METHODS,
+  ...WORKSPACE_FORGE_READ_METHODS,
+  ...WORKSPACE_LIBRARY_READ_METHODS,
+  ...CDO_READ_METHODS,
+  ...MESH_DEMO_READ_METHODS,
+  ...I18N_READ_METHODS,
   ...PROJECT_REPOS_READ_METHODS,
   ...ONBOARDING_PROFILE_READ_METHODS,
   ...SECURE_MODE_READ_METHODS,
   ...LOCAL_RUNTIMES_READ_METHODS,
+  ...LOCAL_MODELS_READ_METHODS,
   ...FILES_OCR_READ_METHODS,
   ...FILES_VIDEO_READ_METHODS,
   "notes.get",
@@ -624,8 +775,17 @@ const READ_METHODS = new Set([
   "auth.health",
   "canva.oauth.getRedirectUri",
   "nav.sidebar.get",
+  "ui.mode.get",
+  "ui.modules.get",
+  "agentContacts.list",
+  "replica.status",
+  "desktopOrb.status",
+  "desktopVoice.screens.get",
+  "desktopScreen.status",
   "vision.status",
   "vision.devices",
+  "ui.appearance.get",
+  "ui.appearance.photo.get",
   "tunnel.status",
   "subagents.list",
   "subagents.status",
@@ -650,6 +810,8 @@ const READ_METHODS = new Set([
   "vault.rules.get",
   "vault.analytics.get",
   "vault.config.get",
+  // Agent office 3D + mesh-map customization (server-methods/office.ts)
+  ...OFFICE_READ_METHODS,
   // Mesh read methods
   "mesh.status",
   "mesh.discover",
@@ -770,6 +932,16 @@ const READ_METHODS = new Set([
   "ui.targets.search",
   "ui.targets.get",
   "ui.client.activity",
+  // AI-first action registry (src/ui-actions): list / search / coverage.
+  "ui.actions.list",
+  "ui.actions.search",
+  "ui.actions.get",
+  "ui.coverage",
+  // Guided walkthroughs (src/guides): catalog + resume the running step.
+  "guides.list",
+  "guides.active",
+  // Knowledge graph management (kg.*): search / node / path reads
+  ...KG_READ_METHODS,
   // KIS Sprint 1 foundation — read methods
   "objrel.list",
   "objrel.graph",
@@ -813,11 +985,17 @@ const READ_METHODS = new Set([
   ...QUEUE_READ_METHODS,
   ...HQ_READ_METHODS,
   ...VOICE_PROVIDERS_READ_METHODS,
+  ...VOICE_TTS_READ_METHODS,
+  ...VOICE_PERSONA_READ_METHODS,
   ...VOICE_CLI_ROUTE_READ_METHODS,
   ...VERIFICATION_READ_METHODS,
   ...OWNER_DECISIONS_READ_METHODS,
   ...SCHEDULED_TASKS_READ_METHODS,
   ...APPROVALS_READ_METHODS,
+  ...CHANNEL_PAIRING_READ_METHODS,
+  ...USER_INPUT_READ_METHODS,
+  ...SCHEDULES_READ_METHODS,
+  ...SETUP_OFFER_READ_METHODS,
   // Setup › Coders. install/update/uninstall/keys/sign-in stay admin-only.
   ...CODERS_READ_METHODS,
   ...CLI_ROUTING_READ_METHODS,
@@ -825,6 +1003,23 @@ const READ_METHODS = new Set([
   ...TELEGRAM_SETUP_READ_METHODS,
 ]);
 const WRITE_METHODS = new Set([
+  // "Refresh plan": re-checks the linked plan sources (no secrets returned).
+  "account.plan.refresh",
+  // Typed node flows: save / run / toggle (delete, secrets, hook delivery and KV events stay admin).
+  "flows.save",
+  "flows.run",
+  "flows.run.cancel",
+  "flows.output.read",
+  "flows.trigger.set",
+  ...NUDGES_WRITE_METHODS,
+  "storage.freeUp",
+  "storage.restore",
+  "storage.burst.run",
+  "replica.syncNow",
+  "replica.snapshot",
+  // Guided walkthroughs: the user's Next/Back/Skip/Exit + UI-started guides.
+  "guides.event",
+  "guides.start",
   "browser.viewer.open",
   "browser.viewer.close",
   "browser.viewer.ack",
@@ -834,6 +1029,8 @@ const WRITE_METHODS = new Set([
   "browser.viewer.layout",
   "browser.viewer.dialog",
   "browser.viewer.copy",
+  "browser.viewer.control",
+  "browser.viewer.sources",
   "models.allowlist.add",
   "models.allowlist.remove",
   "agency.ops.agency.create",
@@ -901,9 +1098,16 @@ const WRITE_METHODS = new Set([
   "node.invoke",
   "chat.send",
   "chat.abort",
+  "chat.queue.remove",
+  "chat.queue.edit",
+  "chat.queue.reorder",
+  "chat.queue.clear",
+  "chat.queue.sendNow",
+  "chat.queue.resume",
   "browser.request",
   "kanban.projects.create",
   "kanban.projects.update",
+  "kanban.projects.thumbnail",
   "kanban.projects.delete",
   "kanban.projects.content.createNote",
   "kanban.projects.content.updateNote",
@@ -961,6 +1165,8 @@ const WRITE_METHODS = new Set([
   "mobile.config.set",
   "mobile.expo.start",
   "mobile.expo.stop",
+  "mobile.expo.restart",
+  "mobile.expo.sendQr",
   "mobile.eas.build",
   "mobile.eas.cancel",
   "learn.progress.completeStep",
@@ -1017,10 +1223,16 @@ const WRITE_METHODS = new Set([
   "budget.record",
   "notes.create",
   ...IDEAS_WRITE_METHODS,
+  ...WORKSPACE_FORGE_WRITE_METHODS,
+  ...WORKSPACE_LIBRARY_WRITE_METHODS,
+  ...CDO_WRITE_METHODS,
+  ...MESH_DEMO_WRITE_METHODS,
+  ...I18N_WRITE_METHODS,
   ...PROJECT_REPOS_WRITE_METHODS,
   ...ONBOARDING_PROFILE_WRITE_METHODS,
   ...SECURE_MODE_WRITE_METHODS,
   ...LOCAL_RUNTIMES_WRITE_METHODS,
+  ...LOCAL_MODELS_WRITE_METHODS,
   ...FILES_OCR_WRITE_METHODS,
   ...FILES_VIDEO_WRITE_METHODS,
   "notes.update",
@@ -1068,6 +1280,7 @@ const WRITE_METHODS = new Set([
   "git.reset",
   "git.tag",
   "git.merge",
+  ...FEDERATION_STORAGE_WRITE_METHODS,
   "files.write",
   "files.mkdir",
   "files.delete",
@@ -1136,6 +1349,7 @@ const WRITE_METHODS = new Set([
   "saas.onboarding.saveKey",
   "saas.onboarding.removeKey",
   "saas.onboarding.complete",
+  "saas.onboarding.checkBrain",
   "saas.onboarding.connector.save",
   "saas.onboarding.connector.remove",
   "saas.onboarding.whatsapp.start",
@@ -1145,6 +1359,22 @@ const WRITE_METHODS = new Set([
   "auth.profiles.test",
   "nav.sidebar.set",
   "nav.sidebar.reset",
+  "ui.mode.set",
+  "ui.modules.set",
+  "ui.modules.pin",
+  "agentContacts.pin",
+  "desktopOrb.settings.set",
+  "desktopVoice.screens.set",
+  "desktopOrb.open",
+  "desktopOrb.lasso",
+  "desktopScreen.share",
+  "ui.appearance.set",
+  "ui.appearance.reset",
+  "ui.appearance.photo.upload",
+  "agentContacts.unpin",
+  "agentContacts.reorder",
+  "agentContacts.update",
+  "agentContacts.read",
   "vision.capture",
   "vision.analyze",
   "vision.describe",
@@ -1212,6 +1442,7 @@ const WRITE_METHODS = new Set([
   "vault.rules.delete",
   "vault.rules.trigger",
   "vault.config.update",
+  ...OFFICE_WRITE_METHODS,
   // Mesh write methods
   "mesh.spawn",
   "mesh.send",
@@ -1378,6 +1609,9 @@ const WRITE_METHODS = new Set([
   // KIS Sprint 1 foundation — write methods
   "objrel.link",
   "objrel.unlink",
+  "objrel.update",
+  // Knowledge graph management (kg.*): node/link writes + open-graph UI actions
+  ...KG_WRITE_METHODS,
   "reports.link",
   "reports.unlink",
   "audit.log",
@@ -1410,10 +1644,15 @@ const WRITE_METHODS = new Set([
   ...QUEUE_WRITE_METHODS,
   ...HQ_WRITE_METHODS,
   ...VOICE_PROVIDERS_WRITE_METHODS,
+  ...VOICE_TTS_WRITE_METHODS,
+  ...VOICE_PERSONA_WRITE_METHODS,
   ...VOICE_CLI_ROUTE_WRITE_METHODS,
   ...VERIFICATION_WRITE_METHODS,
   ...SCHEDULED_TASKS_WRITE_METHODS,
   ...APPROVALS_WRITE_METHODS,
+  ...USER_INPUT_WRITE_METHODS,
+  ...SCHEDULES_WRITE_METHODS,
+  ...SETUP_OFFER_WRITE_METHODS,
 ]);
 
 /** True for a method that only reads (core READ_METHODS, or a plugin's `read` scope). */
@@ -1421,7 +1660,7 @@ export function isReadOnlyGatewayMethod(method: string): boolean {
   return READ_METHODS.has(method) || resolvePluginMethodScope(method) === "read";
 }
 
-function authorizeGatewayMethod(method: string, client: GatewayRequestOptions["client"]) {
+export function authorizeGatewayMethod(method: string, client: GatewayRequestOptions["client"]) {
   if (!client?.connect) return null;
   const role = client.connect.role ?? "operator";
   const scopes = client.connect.scopes ?? [];
@@ -1496,6 +1735,7 @@ export const coreGatewayHandlers: GatewayRequestHandlers = {
   ...voicewakeHandlers,
   ...healthHandlers,
   ...channelsHandlers,
+  ...channelsSetupHandlers,
   ...chatHandlers,
   ...cronHandlers,
   ...deviceHandlers,
@@ -1507,6 +1747,7 @@ export const coreGatewayHandlers: GatewayRequestHandlers = {
   ...talkHandlers,
   ...ttsHandlers,
   ...skillsHandlers,
+  ...commandsHandlers,
   ...sessionsHandlers,
   ...systemHandlers,
   ...updateHandlers,
@@ -1521,6 +1762,8 @@ export const coreGatewayHandlers: GatewayRequestHandlers = {
   ...worldHandlers,
   ...agentHandlers,
   ...agentsHandlers,
+  ...agentsEditorHandlers,
+  ...transferHandlers,
   ...agentsKnowledgeHandlers,
   ...fsHandlers,
   ...deviceControlHandlers,
@@ -1533,14 +1776,23 @@ export const coreGatewayHandlers: GatewayRequestHandlers = {
   ...autopilotHandlers,
   ...autopilotApprovalHandlers,
   ...approvalsHandlers,
+  ...channelPairingHandlers,
+  ...userInputHandlers,
+  ...schedulesHandlers,
+  ...setupOfferHandlers,
   ...notionSyncHandlers,
   ...workflowHandlers,
+  ...flowHandlers,
   ...noteHandlers,
   ...ideasHandlers,
+  ...cdoHandlers,
+  ...meshDemoHandlers,
+  ...i18nHandlers,
   ...projectReposHandlers,
   ...onboardingProfileHandlers,
   ...secureModeHandlers,
   ...localRuntimesHandlers,
+  ...localModelsHubHandlers,
   ...secureResearchHandlers,
   ...documentsHandlers,
   ...prioritiesHandlers,
@@ -1558,12 +1810,14 @@ export const coreGatewayHandlers: GatewayRequestHandlers = {
   ...objectConnectionHandlers,
   ...androidOpsHandlers,
   ...saasHandlers,
+  ...storageHandlers,
   ...auditHandlers,
   // KIS Phase 1 — 10 Core Business Objects
   ...chatPanelHandlers,
   ...notionDatabaseHandlers,
   ...terminalHandlers,
   ...terminalPeekHandlers,
+  ...terminalLiveHandlers,
   ...filesHandlers,
   ...filesOcrHandlers,
   ...filesVideoHandlers,
@@ -1575,6 +1829,9 @@ export const coreGatewayHandlers: GatewayRequestHandlers = {
   ...voiceSetupHandlers,
   ...voiceDockerHandlers,
   ...voiceLocalSetupHandlers,
+  ...voicePipelineHandlers,
+  ...voiceTtsSetupHandlers,
+  ...voicePersonaHandlers,
   ...voicePackHandlers,
   ...budgetHandlers,
   ...creditsHandlers,
@@ -1596,8 +1853,15 @@ export const coreGatewayHandlers: GatewayRequestHandlers = {
   ...supabaseHandlers,
   ...visionClawHandlers,
   ...navSidebarHandlers,
+  ...uiModeHandlers,
+  ...uiModulesHandlers,
+  ...agentContactsHandlers,
+  ...replicaHandlers,
+  ...desktopOrbHandlers,
+  ...desktopVoiceHandlers,
   ...visionHandlers,
   ...tunnelHandlers,
+  ...uiAppearanceHandlers,
   ...subagentsHandlers,
   ...subagentsHistoryHandlers,
   ...subagentReviewsHandlers,
@@ -1607,11 +1871,14 @@ export const coreGatewayHandlers: GatewayRequestHandlers = {
   ...federationHandlers,
   ...federationControlHandlers,
   ...federationFilesHandlers,
+  ...federationStorageHandlers,
+  ...federationWorkHandlers,
   ...autoUpdateHandlers,
   ...prodUpdateHandlers,
   ...vaultHandlers,
   ...agentMeshHandlers,
   ...meshGamificationHandlers,
+  ...officeHandlers,
   ...servicesHandlers,
   ...servicesLifecycleHandlers,
   ...proactiveHandlers,
@@ -1632,9 +1899,13 @@ export const coreGatewayHandlers: GatewayRequestHandlers = {
   ...pluginGatewayHandlers,
   ...pluginPackageHandlers,
   ...pluginCatalogHandlers,
+  ...updateBackupHandlers,
+  ...contentApiHandlers,
+  ...nudgesHandlers,
   ...networkTailscaleHandlers,
   ...tailscaleRemoteHandlers,
   ...graphGlobalHandlers,
+  ...kgHandlers,
   ...sessionHistoryHandlers,
   ...projectCollaborationHandlers,
   ...integrationHandlers,
@@ -1654,6 +1925,7 @@ export const coreGatewayHandlers: GatewayRequestHandlers = {
   ...appsHandlers,
   ...agentIdentityHandlers,
   ...uiControlHandlers,
+  ...guidesHandlers,
   ...browserSetupHandlers,
   ...browserViewerHandlers,
   ...browserProfilesHandlers,
@@ -1664,6 +1936,9 @@ export const coreGatewayHandlers: GatewayRequestHandlers = {
   ...fileTransferHandlers,
   ...coderHandlers,
   ...chatCliHandlers,
+  ...chatTurnHandlers,
+  ...chatQueueHandlers,
+  ...cliSessionsHandlers,
   ...codersHandlers,
   ...cliRoutingHandlers,
   ...setupStatusHandlers,
@@ -1685,6 +1960,10 @@ export const coreGatewayHandlers: GatewayRequestHandlers = {
   // Host-executing Workspace dev runtime. Intentionally omitted from the
   // read/write method sets so every action requires operator.admin.
   ...workspaceDevHandlers,
+  ...workspaceVoiceHandlers,
+  ...workspaceFsHandlers,
+  ...workspaceForgeHandlers,
+  ...workspaceLibraryHandlers,
 };
 
 // DEBUG: Log registered terminal methods
@@ -1719,6 +1998,7 @@ const SATELLITE_MASTER_PROXY_PREFIXES = [
   // to master is what makes those pages reflect authoritative data. Writes ride
   // along too so the satellite never persists into a store master can't see. ---
   "graph.", // knowledge graph (graph.global.snapshot / graph.summary)
+  "kg.", // knowledge-graph management (kg.search / kg.node.* / kg.link …)
   "kpi.",
   "budget.",
   "credits.",
@@ -1975,6 +2255,23 @@ async function handleGatewayRequestImpl(
     );
     return;
   }
+  const coalesce = coalesceKey(req.method, req.params, client);
+  if (coalesce) {
+    // Identical concurrent read polls (one per open UI tab) share one run.
+    await runCoalesced(coalesce, req.method, respond, (shared) =>
+      handler({
+        req,
+        params: (req.params ?? {}) as Record<string, unknown>,
+        client,
+        isWebchatConnect,
+        respond: shared,
+        context,
+      }),
+    );
+    return;
+  }
+  // Before (a read already running must not be reused) and after the write.
+  invalidateCoalesced(req.method);
   await handler({
     req,
     params: (req.params ?? {}) as Record<string, unknown>,
@@ -1983,6 +2280,7 @@ async function handleGatewayRequestImpl(
     respond,
     context,
   });
+  invalidateCoalesced(req.method);
   // A write may have finished a setup (key added, coder installed, plugin
   // configured): recompute setup.status shortly and push it if it changed.
   if (

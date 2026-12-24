@@ -1,6 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { agentIdFromSessionKey, chatCallButtonState, chatCallFailure, isMainSessionKey, resolveCallTarget, sessionLabel } from "./call-target";
-import { robovoiceConnectionUrl } from "./call-session";
 
 describe("call target (which chat a call is bound to)", () => {
   it("derives the agent from agent:<id>:… session keys", () => {
@@ -40,13 +39,6 @@ describe("call target (which chat a call is bound to)", () => {
     expect(sessionLabel(null)).toBe("main");
   });
 
-  it("connection-details URL carries the url-encoded sessionKey only when bound", () => {
-    expect(robovoiceConnectionUrl("main", "http://gw")).toBe("http://gw/plugins/robovoice/connection-details?agent=main");
-    expect(robovoiceConnectionUrl("main", "", "agent:main:webchat:x y")).toBe(
-      "/plugins/robovoice/connection-details?agent=main&sessionKey=agent%3Amain%3Awebchat%3Ax%20y",
-    );
-  });
-
   it("chat call button: this chat's call vs another chat's call", () => {
     expect(chatCallButtonState("agent:main:webchat:a", null)).toBe("idle");
     expect(chatCallButtonState("agent:main:webchat:a", { phase: "ended", sessionKey: "agent:main:webchat:a" })).toBe("idle");
@@ -61,8 +53,8 @@ describe("call target (which chat a call is bound to)", () => {
 describe("chat call failure (no silent fallback to idle)", () => {
   const sk = "agent:coder:webchat-abc";
   it("a failed start from THIS chat is shown with a readable reason", () => {
-    const call = { phase: "failed", agentId: "coder", sessionKey: sk, error: 'InfiniBot agent "coder" is not linked to a character' };
-    expect(chatCallFailure(sk, call)).toMatch(/no Robovoice voice yet/);
+    const call = { phase: "failed", agentId: "coder", sessionKey: sk, error: "Cloud STT requires an API key" };
+    expect(chatCallFailure(sk, call)).toMatch(/Setup › Voice/);
     expect(chatCallButtonState(sk, call)).toBe("idle");
   });
   it("another chat's failure, a live call, or no error are not this chat's failure", () => {
@@ -73,29 +65,12 @@ describe("chat call failure (no silent fallback to idle)", () => {
   });
 });
 
-describe("fetchRobovoiceConnection", () => {
-  it("requests connection-details with the session key", async () => {
-    const { fetchRobovoiceConnection } = await import("./call-session");
-    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ serverUrl: "wss://lk", participantToken: "t", roomName: "r" }) }));
-    vi.stubGlobal("fetch", fetchMock);
-    try {
-      await fetchRobovoiceConnection("main", "http://gw", "agent:main:webchat:xyz");
-      expect(fetchMock).toHaveBeenCalledWith("http://gw/plugins/robovoice/connection-details?agent=main&sessionKey=agent%3Amain%3Awebchat%3Axyz");
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-});
-
-describe("link enforcement errors on the chat call button", () => {
+describe("voice setup errors on the chat call button", () => {
   const fail = (error: string) => chatCallFailure("agent:main:main", { phase: "failed", agentId: "main", sessionKey: "agent:main:main", error });
-  it("maps the gateway's link refusals to one actionable line", () => {
-    expect(fail("Connect Robovoice first: voice runs on your own Robovoice organization")).toBe("Connect Robovoice on the Voice page to call.");
-    expect(fail('Agent "main" has no Robovoice voice in Org yet')).toMatch(/no Robovoice voice yet/);
-    expect(fail("Character magnus isn't one of Org's agents at this location")).toMatch(/isn't in your Robovoice organization/);
-    // Cloud voice is free: a legacy credit refusal or the fair-use cap reads as busy, never a top-up.
-    expect(fail("This account is out of Robovoice credit. Top up at https://robovoice.io/settings/billing")).toMatch(/cloud voice is busy.*switch to local voice/i);
-    expect(fail("Cloud voice is busy right now. Switch to local voice to keep talking.")).toMatch(/switch to local voice/i);
-    expect(fail("Cloud voice is busy right now. Switch to local voice to keep talking.")).not.toMatch(/top up|wallet|credit/i);
+  it("maps setup and microphone failures to one actionable line", () => {
+    expect(fail("speech-to-text is not configured")).toBe("Voice isn't ready. Start local voice or add a key in Setup › Voice.");
+    expect(fail("NotAllowedError: Permission denied")).toBe("Allow the microphone for this site, then call again.");
+    expect(fail("boom")).toBe("Call failed: boom");
+    expect(fail("x")).not.toMatch(/robovoice|credit|top up/i);
   });
 });

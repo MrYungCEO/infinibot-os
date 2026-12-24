@@ -89,10 +89,10 @@ describe('world (web sector-layout / plugin-district parity)', () => {
   test('plugin district: rooms from plugins.list with the web placement + conduits', () => {
     const list = [
       { id: 'flypic', name: 'FlyPic', status: 'loaded', manifestVersion: 2, contributes: { mapRoom: { title: 'FlyPic Studio', theme: 'media-studio', size: 'M', placement: 'west' } } },
-      { id: 'robovoice', name: 'Robovoice', status: 'loaded', manifestVersion: 2, contributes: { mapRoom: { title: 'Robovoice Studio', theme: 'voice-studio', size: 'M', placement: 'east' } } },
+      { id: 'voice-lab', name: 'Voice Lab', status: 'loaded', manifestVersion: 2, contributes: { mapRoom: { title: 'Voice Lab', theme: 'voice-studio', size: 'M', placement: 'east' } } },
       { id: 'off', name: 'Off', status: 'disabled', manifestVersion: 2, contributes: { mapRoom: { title: 'Off' } } },
     ];
-    expect(roomSpecsFromPluginList(list).map((s) => s.title)).toEqual(['FlyPic Studio', 'Robovoice Studio']);
+    expect(roomSpecsFromPluginList(list).map((s) => s.title)).toEqual(['FlyPic Studio', 'Voice Lab']);
     const d = buildDistrict(list);
     expect(d.rooms.map((r) => r.spec.subtitle)).toEqual(['plugin · photo + video', 'plugin · voice studio']);
     expect(d.rooms[0].accent).toBe('#fdba74');

@@ -4,16 +4,18 @@
  * (web: renderHero / renderCatalog / renderMissionsStrip in views/learn.ts)
  */
 import React from 'react';
-import { View, Text, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, Text, StyleSheet } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { useUIKit, SPACE, RADIUS, Card, Chip, Button, Field, SectionTitle, EmptyState } from '../../ui-kit';
 import { withAlpha } from '../../theme/color-utils';
 import { FILTERS, LEVEL_LABEL, LEVEL_TONE, trackStatus, trackMinutes, pluginAccent } from './learn-model';
 import { Ring, Monogram } from './parts';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function HeroCard({ stats, query, onQuery, onResume, source }) {
   const { colors, type } = useUIKit();
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const statBasis = width >= 700 ? '22%' : '47%';
   const cells = [
     [`${stats.tracksDone}/${stats.tracksTotal}`, 'tracks complete'],
@@ -217,7 +219,7 @@ export function CatalogTab({ view, progress, missions, onFilter, filter, onOpenT
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   stats: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, marginTop: SPACE.md },
   stat: { flexBasis: '47%', flexGrow: 1, paddingVertical: SPACE.sm, paddingHorizontal: SPACE.md, borderRadius: RADIUS.md, borderWidth: 1 },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.sm },
@@ -229,4 +231,4 @@ const styles = StyleSheet.create({
   filters: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, marginTop: SPACE.xl },
   group: { marginTop: SPACE.md, padding: SPACE.md, borderRadius: RADIUS.lg, borderWidth: 1 },
   groupHead: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md, marginBottom: SPACE.xs },
-});
+}));

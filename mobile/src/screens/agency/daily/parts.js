@@ -20,6 +20,7 @@ import {
   a11yPress,
   toneColor,
 } from '../../../ui-kit';
+import { themedStyles } from '../../../theme/themed-styles';
 
 /** A web `.agx-panel`: title + count on the left, one action on the right. */
 export function Panel({ title, count, action, children, style, tint, testID }) {
@@ -121,7 +122,7 @@ export function SelectField({ label, valueLabel, placeholder = 'Choose…', onPr
           styles.select,
           {
             borderColor: colors.border,
-            backgroundColor: colors.inputBg || colors.surface,
+            backgroundColor: colors.glassPanel,
             opacity: disabled ? 0.45 : pressed ? 0.8 : 1,
           },
         ]}
@@ -258,7 +259,7 @@ export function PanelAction({ title, icon = 'add', onPress, disabled, accessibil
   );
 }
 
-export const styles = StyleSheet.create({
+export const styles = themedStyles(() => ({
   panel: { overflow: 'hidden' },
   panelTitleRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 36 },
   panelHead: {
@@ -309,4 +310,4 @@ export const styles = StyleSheet.create({
   kpi: { padding: SPACE.md, gap: 2, overflow: 'hidden' },
   kpiEdge: { position: 'absolute', left: 0, top: SPACE.md, bottom: SPACE.md, width: 2, borderRadius: 1 },
   defRow: { flexDirection: 'row', gap: SPACE.sm, alignItems: 'flex-start' },
-});
+}));

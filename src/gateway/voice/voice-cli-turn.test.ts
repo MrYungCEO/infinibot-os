@@ -1,3 +1,4 @@
+import { containsBannedPhrase } from "./voice-update-composer.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -136,10 +137,12 @@ describe("routing decision", () => {
     const s = new FakeSession("shell", (input, me) => {
       if (input.startsWith("hello")) me.out("hello\r\nHi from the CLI.\r\n$ ", 10);
     });
-    const owner = req("hello there");
+    // Only an explicit pick of the CLI-session contact reaches the CLI route.
+    const owner = req("hello there", { useCliRoute: true });
     const r = await runVoiceLlmTurn(owner, {
       cliRoute: TARGET,
       cliSession: { port: s, apiTurn, ...fast, emit: () => {} },
+      persona: null, // routing only (personas: persona.test.ts)
     });
     expect(r.timings?.path).toBe("cli");
     expect(r.text).toContain("Hi from the CLI.");
@@ -318,7 +321,7 @@ describe("CLI session turn", () => {
     expect(r.text).toMatch(/API answer\.$/);
   }, 10_000);
 
-  it("long work: 'still working', then milestones and the result through the progress hub", async () => {
+  it("long work: a concrete background hand-off, then milestones and the result through the progress hub", async () => {
     const hub = new VoiceProgressHub();
     const s = new FakeSession("claude", (_i, me) => {
       me.out("● Bash(pnpm build)\r\n", 50);
@@ -330,7 +333,8 @@ describe("CLI session turn", () => {
       { ...TARGET, cliType: "claude" },
       { port: s, apiTurn, progress: hub, ...fast, emit: () => {} },
     );
-    expect(r.text).toMatch(/still working on it/i);
+    expect(r.text).toMatch(/background/i);
+    expect(containsBannedPhrase(r.text)).toBe(false);
     expect(r.running).toBe(1);
     await new Promise((res) => setTimeout(res, 1_000));
     const sessionKey = r.sessionKey;
@@ -404,10 +408,13 @@ describe("reply source: transcript / rendered screen (not raw TUI bytes)", () =>
         emit: () => {},
       },
     );
-    expect(r.text).toMatch(/still working/i);
+    expect(r.text).toMatch(/background/i);
+    expect(containsBannedPhrase(r.text)).toBe(false);
     await new Promise((res) => setTimeout(res, 900));
     progress.callSeen(r.sessionKey, { intervalMs: 1 });
-    expect(progress.take(r.sessionKey).join(" ")).toContain("Refactor done.");
+    const said = progress.take(r.sessionKey).join(" ");
+    expect(said).toMatch(/refactor done/i);
+    expect(containsBannedPhrase(said)).toBe(false);
   });
 
   it("no transcript: the reply is read off the rendered screen once the session is quiet", async () => {

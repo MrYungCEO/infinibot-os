@@ -7,7 +7,9 @@ describe('cli-route', () => {
     expect(parseRouteCommand('/cli claude ~/proj')).toEqual({ kind: 'cli', backend: 'claude-code', cwd: '~/proj' });
     expect(parseRouteCommand('/cli')).toEqual({ kind: 'cli', backend: null });
     expect(parseRouteCommand('/agent cmo')).toEqual({ kind: 'agent', agentId: 'cmo' });
-    expect(parseRouteCommand('/cli grok')).toEqual({ kind: 'cli-unknown', name: 'grok' });
+    // Grok Build is a supported CLI now (CLI_BACKENDS); an unlisted one is still "unknown".
+    expect(parseRouteCommand('/cli grok')).toEqual({ kind: 'cli', backend: 'grok' });
+    expect(parseRouteCommand('/cli aider')).toEqual({ kind: 'cli-unknown', name: 'aider' });
     expect(parseRouteCommand('/claude on')).toBeNull();
     expect(parseRouteCommand('hello')).toBeNull();
   });

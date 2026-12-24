@@ -12,6 +12,7 @@ import { basename } from "node:path";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 
 import type { CaptionCue, CaptionWord } from "./types.js";
+import { speachesSttLanguage, speachesSttModel } from "../media/speaches-stt-model.js";
 
 const log = createSubsystemLogger("captions-speaches");
 
@@ -32,7 +33,6 @@ export interface SpeachesTranscribeResult {
 }
 
 const DEFAULT_BASE_URL = process.env.SPEACHES_URL ?? "http://localhost:8002";
-const DEFAULT_MODEL = "deepdml/faster-whisper-large-v3-turbo-ct2";
 const DEFAULT_MAX_WORDS_PER_CUE = 6;
 
 interface SpeachesWord {
@@ -65,7 +65,7 @@ export async function transcribeWithSpeaches(
 
   const baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/$/, "");
   const url = `${baseUrl}/v1/audio/transcriptions`;
-  const model = opts.model ?? DEFAULT_MODEL;
+  const model = opts.model ?? speachesSttModel();
   const maxWords = opts.maxWordsPerCue ?? DEFAULT_MAX_WORDS_PER_CUE;
 
   const form = new FormData();
@@ -74,7 +74,8 @@ export async function transcribeWithSpeaches(
   form.append("model", model);
   form.append("response_format", "verbose_json");
   form.append("timestamp_granularities[]", "word");
-  if (opts.language) form.append("language", opts.language);
+  const language = opts.language ?? speachesSttLanguage();
+  if (language) form.append("language", language);
 
   log.info(`speaches transcribe start url=${url} model=${model} file=${opts.filePath}`);
 

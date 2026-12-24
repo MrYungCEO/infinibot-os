@@ -220,7 +220,7 @@ export async function callApiJudge(
 ): Promise<string> {
   const { resolveModel } = await import("../agents/pi-embedded-runner/model.js");
   const { getApiKeyForModel } = await import("../agents/model-auth.js");
-  const { completeSimple } = await import("@mariozechner/pi-ai");
+  const { completeSimpleLocalAware } = await import("../local-runtimes/local-complete.js");
   const { model, error, authStorage } = resolveModel(c.provider, c.model, undefined, cfg);
   if (!model) throw new Error(error ?? `Unknown model: ${c.provider}/${c.model}`);
   const images = (input.imagePaths ?? []).slice(0, 8);
@@ -256,7 +256,7 @@ export async function callApiJudge(
   let maxTokens = input.maxTokens ?? 800;
   if (reasoning) maxTokens = Math.max(maxTokens, REASONING_MIN_TOKENS);
   for (let pass = 0; pass < 2; pass++) {
-    const message = (await completeSimple(model, context, {
+    const message = (await completeSimpleLocalAware(model, context, {
       apiKey: auth.apiKey,
       maxTokens: Math.min(maxTokens, MAX_TOKENS_CAP),
       signal: withTimeout(input.signal, input.timeoutMs),

@@ -19,6 +19,7 @@
  * filename, leaving the old PNG behind for the GC pass to reap.
  */
 
+import { findHeadlessChrome } from "./chrome-path.js";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -173,22 +174,7 @@ async function captureAndWrite(
 }
 
 function resolveChromePath(): string | null {
-  const env = process.env.PRODUCER_HEADLESS_SHELL_PATH;
-  if (env && existsSync(env)) return env;
-  // Look for puppeteer's downloaded chrome.
-  const home = process.env.HOME ?? "";
-  const guesses = [
-    join(home, ".cache/puppeteer/chrome/linux-148.0.7778.97/chrome-linux64/chrome"),
-    join(home, ".cache/puppeteer"),
-  ];
-  for (const path of guesses) {
-    if (existsSync(path)) {
-      if (path.endsWith("chrome")) return path;
-      // path is a dir — let the engine's resolver figure it out via the
-      // browser-pool flow if we ever wire that.
-    }
-  }
-  return null;
+  return findHeadlessChrome();
 }
 
 // ── House-keeping ──────────────────────────────────────────────────

@@ -182,6 +182,17 @@ export class RelationsStore {
     return row ? rowToRelation(row) : null;
   }
 
+  /**
+   * Replace a relation's metadata (e.g. the knowledge graph's free-text link
+   * label in `meta.label`). Returns the updated row, or null when unknown.
+   */
+  updateMeta(id: string, meta: Record<string, unknown>): ObjectRelation | null {
+    const res = this.db
+      .prepare(`UPDATE object_relations SET meta = ? WHERE id = ?`)
+      .run(JSON.stringify(meta ?? {}), id);
+    return res.changes > 0 ? this.get(id) : null;
+  }
+
   /** Delete by row id. Returns true if a row was removed. */
   delete(id: string): boolean {
     return this.db.prepare(`DELETE FROM object_relations WHERE id = ?`).run(id).changes > 0;

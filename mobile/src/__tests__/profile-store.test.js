@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   loadProfiles, saveAndActivateProfile, activateProfile, getActiveProfile, removeProfile,
-  activeAuthHeaders, activeConnectAuth, setCloudTokenGetter, ensureCloudGatewayUrl,
+  adoptSecureUrl, promoteGatewayUrl, activeAuthHeaders, activeConnectAuth, setCloudTokenGetter, ensureCloudGatewayUrl,
   __resetProfileCacheForTests,
 } from '../connection/profile-store';
 import { getGatewayAuthHeaders, getGatewayUrl, getAuthToken } from '../utils/storage';
@@ -91,4 +91,26 @@ test('editing a profile keeps its id and replaces the secret; deleting removes i
   expect(c.profiles.map((p) => p.id)).toEqual([b.id]);
   expect(await getActiveProfile()).toBeNull();
   expect(await getAuthToken()).toBeNull();
+});
+
+test('an alternate address that works becomes the main one, keeping the sign-in', async () => {
+  await saveAndActivateProfile(makeSelfHostedProfile({ gatewayUrl: 'wss://box.tail1.ts.net', secret: 'pw', authMode: 'password', altUrls: ['ws://box.tail1.ts.net:18789'] }));
+  await AsyncStorage.setItem('@moltbot/device_token', 'dev');
+  expect(await promoteGatewayUrl('ws://evil.example:18789')).toBeNull(); // only known addresses
+  expect(await promoteGatewayUrl('ws://box.tail1.ts.net:18789')).toMatchObject({ gatewayUrl: 'ws://box.tail1.ts.net:18789', altUrls: ['wss://box.tail1.ts.net'] });
+  expect(await getGatewayUrl()).toBe('ws://box.tail1.ts.net:18789');
+  expect(await AsyncStorage.getItem('@moltbot/device_token')).toBe('dev');
+});
+
+test('switching to the secure address keeps the old one, the sign-in and the device token', async () => {
+  const wss = 'wss://box.tail1.ts.net';
+  await saveAndActivateProfile(makeSelfHostedProfile({ gatewayUrl: 'ws://100.64.0.7:18789', secret: 'pw', authMode: 'password' }));
+  await AsyncStorage.setItem('@moltbot/device_token', 'dev');
+  expect(await adoptSecureUrl('http://box.tail1.ts.net')).toBeNull();
+  await adoptSecureUrl(wss);
+  expect(await getActiveProfile()).toMatchObject({ gatewayUrl: wss, altUrls: ['ws://100.64.0.7:18789'], secret: 'pw' });
+  expect(await getGatewayUrl()).toBe(wss);
+  expect(await AsyncStorage.getItem('@moltbot/device_token')).toBe('dev');
+  await saveAndActivateProfile(makeCloudProfile({ orchestratorUrl: 'https://c.example', gatewayUrl: 'wss://t.example' }));
+  expect(await adoptSecureUrl(wss)).toBeNull();
 });

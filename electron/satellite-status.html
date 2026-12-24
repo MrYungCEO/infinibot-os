@@ -24,6 +24,10 @@
     dt { color:var(--muted); } dd { overflow-wrap:anywhere; }
     .problem { display:none; border-color:rgba(239,68,68,.45); background:rgba(239,68,68,.08); color:#fecaca; }
     .problem.show { display:block; }
+    .repair { display:none; border-color:rgba(246,200,115,.45); }
+    .repair.show { display:block; }
+    .repair-row { display:flex; gap:8px; margin-top:10px; }
+    .repair-row input { flex:1; font:500 14px/1.2 inherit; font-family:inherit; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:rgba(9,9,11,.8); color:var(--text); letter-spacing:.06em; }
     .caps { display:flex; flex-wrap:wrap; gap:6px; }
     .cap { font-size:12px; padding:3px 9px; border-radius:8px; border:1px solid var(--line); color:var(--text); }
     .cap.off { color:#71717a; border-color:rgba(113,113,122,.3); text-decoration:line-through; }
@@ -69,6 +73,15 @@
     <h2>What the master can do here</h2>
     <div class="caps" id="caps"></div>
     <div class="note" id="clis"></div>
+  </div>
+
+  <div class="card repair" id="repair">
+    <h2>Re-pair this device</h2>
+    <div class="note">On the master open <b>Fleet › Add device</b>, copy the pairing code, paste it here and click Re-pair. Your settings and data on this computer are kept.</div>
+    <div class="repair-row">
+      <input id="repair-code" placeholder="Pairing code, e.g. K7QF-29XM" autocomplete="off" spellcheck="false" />
+      <button class="primary" id="b-repair">Re-pair</button>
+    </div>
   </div>
 
   <div class="actions">

@@ -17,6 +17,7 @@ import { updateSessionStore } from "../../config/sessions/store.js";
 import { consumeChatSend } from "../../license/chat-counter.js";
 import { gatedError } from "../../license/middleware.js";
 import { groupMemberKey, isGroupChatKey } from "../../shared/group-chat/keys.js";
+import { cliMemberSpec, isCliMemberId } from "../../shared/group-chat/cli-members.js";
 import {
   GROUP_CHAT_EVENT,
   type GroupChatEvent,
@@ -33,12 +34,23 @@ import { applySessionsPatchToStore } from "../sessions-patch.js";
 import type { GroupRunSettingsPatch } from "../../shared/group-chat/settings.js";
 import type { GroupImageBlock } from "../../shared/group-chat/types.js";
 import { GroupChatError, GroupChatService } from "../group-chat/service.js";
+import {
+  encodeGroupPhoto,
+  readGroupPhotoDataUrl,
+  removeGroupPhoto,
+  writeGroupPhoto,
+} from "../group-chat/photo-store.js";
 import { createSessionGroupChatStore } from "../group-chat/store.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
 import { listAgentsForGateway, loadSessionEntry } from "../session-utils.js";
 import type { GatewayRequestContext, GatewayRequestHandlers, RespondFn } from "./types.js";
 
-export const GROUPCHAT_READ_METHODS = ["groupchat.get"] as const;
+export const GROUPCHAT_READ_METHODS = ["groupchat.get", "groupchat.photo.get"] as const;
+/**
+ * Changing a group's photo is an owner/admin action: these are deliberately in
+ * neither list, so they fall through to operator.admin (like sessions.patch).
+ */
+export const GROUPCHAT_ADMIN_METHODS = ["groupchat.photo.set", "groupchat.photo.clear"] as const;
 export const GROUPCHAT_WRITE_METHODS = [
   "groupchat.create",
   "groupchat.update",
@@ -260,9 +272,12 @@ function checkMembers(ids: unknown): string[] | undefined {
   if (ids === undefined) return undefined;
   if (!Array.isArray(ids)) throw new GroupChatError("members must be an array of agent ids");
   const known = knownAgentIds();
-  const unknown = ids.filter((id) => typeof id !== "string" || !known.has(normalizeAgentId(id)));
+  const unknown = ids.filter(
+    (id) => typeof id !== "string" || (!cliMemberSpec(id) && !known.has(normalizeAgentId(id))),
+  );
   if (unknown.length) throw new GroupChatError(`Unknown agent(s): ${unknown.join(", ")}`);
-  return ids.map((id) => normalizeAgentId(String(id)));
+  // Coding-CLI members ("cli-codex") keep their id; agents are normalized.
+  return ids.map((id) => (cliMemberSpec(String(id)) ? String(id) : normalizeAgentId(String(id))));
 }
 
 /** `chat.send` on a group key → the group orchestrator (so every chat surface works with groups). */
@@ -327,6 +342,7 @@ export async function cleanupDeletedGroupChat(
   }
   const groupId = key.slice(key.indexOf(":groupchat-") + ":groupchat-".length);
   for (const agentId of meta?.members ?? []) {
+    if (isCliMemberId(agentId)) continue; // no gateway member session
     const memberKey = groupMemberKey(agentId, groupId);
     try {
       const { storePath, canonicalKey, entry } = loadSessionEntry(memberKey);
@@ -389,6 +405,74 @@ export const groupChatHandlers: GatewayRequestHandlers = {
         memberSettings: p.memberSettings,
       });
       respond(true, svc.describe(key));
+    } catch (err) {
+      fail(respond, err);
+    }
+  },
+  "groupchat.photo.get": async ({ params, respond, context }) => {
+    try {
+      const p = (params ?? {}) as Record<string, unknown>;
+      const svc = getGroupChatService(context);
+      const keys = Array.isArray(p.keys)
+        ? (p.keys as unknown[]).filter((k): k is string => typeof k === "string").slice(0, 60)
+        : [requireKey(p)];
+      // `known`: { key: v } the client already caches — unchanged photos come back without bytes.
+      const known = (p.known && typeof p.known === "object" ? p.known : {}) as Record<
+        string,
+        unknown
+      >;
+      type PhotoRow = {
+        v: number | null;
+        dataUrl?: string | null;
+        unchanged?: true;
+        members?: string[];
+      };
+      const photos: Record<string, PhotoRow | null> = {};
+      for (const key of keys) {
+        try {
+          const meta = svc.getGroup(key).meta;
+          const v = meta.photo?.v ?? null;
+          // Member ids let a nav row draw the collage when there's no photo.
+          const members = meta.members.slice(0, 4);
+          if (v && known[key] === v) {
+            photos[key] = { v, unchanged: true, members };
+            continue;
+          }
+          const dataUrl = v ? readGroupPhotoDataUrl(key) : null;
+          photos[key] = v && dataUrl ? { v, dataUrl, members } : { v: null, members };
+        } catch {
+          photos[key] = null;
+        }
+      }
+      respond(
+        true,
+        Array.isArray(p.keys) ? { photos } : { key: keys[0], ...(photos[keys[0]] ?? { v: null }) },
+      );
+    } catch (err) {
+      fail(respond, err);
+    }
+  },
+  "groupchat.photo.set": async ({ params, respond, context }) => {
+    try {
+      const p = (params ?? {}) as Record<string, unknown>;
+      const key = requireKey(p);
+      const svc = getGroupChatService(context);
+      svc.getGroup(key);
+      const webp = await encodeGroupPhoto(str(p.data), str(p.mimeType) || null);
+      writeGroupPhoto(key, webp);
+      const v = await svc.setPhotoVersion(key, Date.now());
+      respond(true, { key, v, bytes: webp.length });
+    } catch (err) {
+      fail(respond, err);
+    }
+  },
+  "groupchat.photo.clear": async ({ params, respond, context }) => {
+    try {
+      const key = requireKey((params ?? {}) as Record<string, unknown>);
+      const svc = getGroupChatService(context);
+      await svc.setPhotoVersion(key, null);
+      removeGroupPhoto(key);
+      respond(true, { key, v: null });
     } catch (err) {
       fail(respond, err);
     }

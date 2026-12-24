@@ -120,6 +120,10 @@ const checked = (id) => Boolean(document.getElementById(id)?.checked);
 // (Step 4) are populated entirely from gateway data — never hardcoded here.
 let coderBackends = [];      // [{ id, displayName, description, loginCommand, install }]
 let selectedCoder = null;    // CoderBackendId
+// True once the user clicked a coder. The pre-selection below is only a
+// suggestion: unless the user picked, coder.backend is left unset so the
+// default coder follows the AI brain chosen in Setup › AI brain.
+let coderPickedByUser = false;
 let providers = [];          // [{ id, label, needsKey, probeField, models:[{id,name}] }]
 let coderLoaded = false;
 let providersLoaded = false;
@@ -135,7 +139,7 @@ function gotoStep(n) {
   }
   // Step rail (displayed 1-indexed, internal data-step in parens):
   //   1(0) KinglyVault · 2(1) Workspace · 3(2) Gateway access · 4(3) CLI agents ·
-  //   5(4) Default coder · 6(5) Chat agent · 7(6) Connect Robovoice · 8(7) Channels ·
+  //   5(4) Default coder · 6(5) Chat agent · 7(6) Voice · 8(7) Channels ·
   //   9(8) Notion · 10(9) Launch.
   // The KinglyVault sign-in step uses data-step="0" so the existing internal
   // step numbers (and every gotoStep()/data-next/data-back) stay stable; only
@@ -152,7 +156,7 @@ function gotoStep(n) {
 // All plan/feature state lives in the main process (electron/license.js); the
 // renderer only relays through window.license. Sign-in opens a KV BrowserWindow
 // in main and resolves once it redirects to infinibot://callback?token=…
-const PLAN_LABELS = { free: "Free", starter: "Starter", ceo: "CEO", vip: "VIP" };
+const PLAN_LABELS = { free: "Free", starter: "Starter", pro: "Pro", agency: "Agency", ceo: "Pro", vip: "Pro" };
 
 function kvStatus(msg, kind = "") {
   const el = document.getElementById("kv-status");
@@ -184,7 +188,7 @@ function renderKvStep(snap) {
   show("kv-selfhost", selfHost);
   show("kv-vault-intro", !selfHost);
   const dotLabel = document.getElementById("kv-dot-label");
-  if (dotLabel) dotLabel.textContent = selfHost ? "Self-hosted" : "KinglyVault";
+  if (dotLabel) dotLabel.textContent = selfHost ? "Self-hosted" : "Account";
   // Self-hosted: no sign-in, no plan — just continue.
   if (selfHost) {
     if (signedOut) signedOut.style.display = "none";
@@ -212,7 +216,7 @@ function renderKvStep(snap) {
     badge.textContent = isPaid ? `${PLAN_LABELS[state.plan] || state.plan} Plan ✓` : "Free ✓";
   }
   if (sub) {
-    if (isPaid) sub.textContent = "Signed in to KinglyVault.";
+    if (isPaid) sub.textContent = "Signed in to your InfiniBot account.";
     else sub.textContent = "Signed in · Free tier.";
   }
   // Show the Upgrade button only when there's a higher tier to move to.
@@ -260,7 +264,7 @@ document.getElementById("kv-signin")?.addEventListener("click", async () => {
   if (!lic?.signIn) { kvStatus("License bridge unavailable.", "bad"); return; }
   btn.disabled = true;
   const orig = btn.textContent;
-  btn.textContent = "Opening KinglyVault…";
+  btn.textContent = "Opening sign-in…";
   kvStatus("Waiting for sign-in to complete…");
   try {
     const res = await lic.signIn();
@@ -269,7 +273,7 @@ document.getElementById("kv-signin")?.addEventListener("click", async () => {
       // even for the Free tier (a Free license is auto-issued on KV signup, so
       // every user has a real signed JWT). Surface the failure and ask the
       // user to retry / check connectivity.
-      kvStatus("Couldn't reach KinglyVault. Check your connection and try again.", "bad");
+      kvStatus("Couldn't reach your account. Check your connection and try again.", "bad");
     } else if (res?.ok && res?.state?.signedIn) {
       renderKvStep(res.state);
       // Establish the Vault device token in the same flow so the launch step
@@ -313,7 +317,7 @@ document.getElementById("kv-refresh")?.addEventListener("click", async () => {
   btn.disabled = true;
   const orig = btn.textContent;
   btn.textContent = "Refreshing…";
-  kvRefreshStatus("Checking KinglyVault for your latest plan…");
+  kvRefreshStatus("Checking your account for your latest plan…");
   try {
     const prevPlan = (lic.getState ? lic.getState() : null)?.plan || "free";
     const snap = await lic.refresh();
@@ -442,7 +446,7 @@ function renderCoderPick() {
     radio.type = "radio";
     radio.name = "coder";
     radio.value = "";
-    radio.addEventListener("change", () => selectCoder(""));
+    radio.addEventListener("change", () => { coderPickedByUser = true; selectCoder(""); });
     const body = document.createElement("div");
     body.className = "opt-body";
     const title = document.createElement("div");
@@ -466,7 +470,7 @@ function renderCoderPick() {
     radio.type = "radio";
     radio.name = "coder";
     radio.value = b.id;
-    radio.addEventListener("change", () => selectCoder(b.id));
+    radio.addEventListener("change", () => { coderPickedByUser = true; selectCoder(b.id); });
     const body = document.createElement("div");
     body.className = "opt-body";
     const title = document.createElement("div");
@@ -1048,10 +1052,10 @@ document.getElementById("notion-skip")?.addEventListener("click", () => {
   gotoStep(9);
 });
 
-// "Quick setup" — skip Robovoice linking, channels & Notion, jump to the
+// "Quick setup" — skip voice, channels & Notion, jump to the
 // summary (Step 9).
 function quickSetup() {
-  const v = document.getElementById("voice-connect-robovoice");
+  const v = document.getElementById("voice-open-setup");
   if (v) v.checked = false;
   renderChannelCards();
   setAllChannelsOff();
@@ -1074,7 +1078,7 @@ function collectOpts() {
   if (bind && bind !== "127.0.0.1") gateway.bind = bind;
   return {
     workspace: val("local-workspace") || undefined,
-    coderBackend: selectedCoder || undefined,
+    coderBackend: (coderPickedByUser && selectedCoder) || undefined,
     gateway,
     // In-app chat provider/model/key (Step 5).
     chat: {
@@ -1082,10 +1086,9 @@ function collectOpts() {
       model: document.getElementById("gw-model")?.value || undefined,
       apiKey: p?.needsKey ? (val("gw-key") || undefined) : undefined,
     },
-    // Voice runs on Robovoice (Step 6). Nothing is installed or configured
-    // locally — the only choice is whether to open the Voice page (the
-    // Robovoice console) after launch so the user can link it.
-    voice: { connectRobovoice: checked("voice-connect-robovoice") },
+    // Voice (Step 6) is set up inside the app (Setup › Voice); the only choice
+    // here is whether to open the Voice page after launch.
+    voice: { openVoicePage: checked("voice-open-setup") },
     // Multi-channel opt-in (Step 7): { <channelId>: { enabled, ...fields } }.
     channels: collectChannels(),
     // Notion sync (Step 8, optional). Undefined when no token entered.
@@ -1157,7 +1160,7 @@ function updateSummary() {
     : "—";
   const sumVoice = document.getElementById("sum-voice");
   if (sumVoice) {
-    sumVoice.textContent = o.voice.connectRobovoice ? "Robovoice — link after setup" : "Skipped";
+    sumVoice.textContent = o.voice.openVoicePage ? "Open the Voice page after setup" : "Set up later in the app";
   }
 
   // Channels — "On (N)" with a chip cluster of enabled ids when >1.

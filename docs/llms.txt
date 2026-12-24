@@ -15,8 +15,8 @@
 - Secure Mode (desktop and self-host): a key-based secure lane with local models only, a tool allowlist, an encrypted vault in the OS keyring, sealed secure files, collections and tags, and a local research tool with sanitised queries and an approval card
 - Local OCR and video analysis (self-host): files are read on your machine and feed file context and the knowledge graph
 - Local runtime manager: switches the GPU between vLLM and Ollama (self-host)
-- Plugins page: free plugins included (Business & Agency, Canvas Library, Content Studio, Discipline, Whiteboard, Robovoice); paid plugins are a one-time purchase that unlocks on the Plugins page: Infinitrade $49, Solatrix $49, OmniClinic $49, Droid Swarm $49, InfiniCode $29, Products $29, FlyPic $19
-- Voice: local voice is the default; on the desktop app, "Set up voice for me" installs the built-in voice engine in one click (no Docker). Robovoice is the optional cloud voice, free
+- Plugins page: free plugins included (Business & Agency, Canvas Library, Content Studio, Discipline, Whiteboard); paid plugins are a one-time purchase that unlocks on the Plugins page: Infinitrade $49, Solatrix $49, OmniClinic $49, Droid Swarm $49, InfiniCode $29, Products $29, FlyPic $19
+- Voice: local voice is the default; on the desktop app, "Set up voice for me" installs the built-in voice engine in one click (no Docker), with live status for each part. Cloud voices run on your own provider keys (OpenAI, Groq, Deepgram, ElevenLabs, Cartesia), set in Setup › Voice
 - Multi-user workspaces: optional, off by default, deny-by-default permissions
 - Projects can attach a git repo; group chat; files with a rich viewer; a global knowledge graph; a browser agent with browser profiles
 

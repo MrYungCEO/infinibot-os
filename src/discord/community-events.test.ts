@@ -11,12 +11,14 @@ import { CommunityButton, CommunitySelect } from "./monitor/community-components
 import {
   DiscordCommunityMemberAddListener,
   DiscordCommunityMemberRemoveListener,
+  DiscordMessageListener,
 } from "./monitor/listeners.js";
 
 const offs: Array<() => void> = [];
 afterEach(() => {
   for (const off of offs.splice(0)) off();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("discord community event bus", () => {
@@ -120,12 +122,11 @@ describe("discord monitor → community bus", () => {
         data,
       },
       values,
-      client: {
-        rest: {
-          post: async (route: string, opts: { body: unknown }) =>
-            void posts.push({ route, body: opts.body }),
-        },
-      },
+    });
+    // Callbacks go straight to Discord (not Carbon's queued client).
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      posts.push({ route: url, body: JSON.parse(String(init.body)) });
+      return new Response(null, { status: 204 });
     });
     await new CommunityButton("ycs").run(
       fakeInteraction({ custom_id: "cm:a=verify" }) as never,
@@ -145,6 +146,10 @@ describe("discord monitor → community bus", () => {
 
   it("with no subscriber the member gets a 'not active' notice, not a failure", async () => {
     const posts: any[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      posts.push(JSON.parse(String(init.body)));
+      return new Response(null, { status: 204 });
+    });
     await new CommunityButton("ycs").run(
       {
         rawData: {
@@ -152,9 +157,6 @@ describe("discord monitor → community bus", () => {
           token: "t",
           member: { user: { id: "1", username: "x" } },
           data: { custom_id: "cm:a=verify" },
-        },
-        client: {
-          rest: { post: async (_r: string, o: { body: unknown }) => void posts.push(o.body) },
         },
       } as never,
       {},
@@ -221,6 +223,86 @@ describe("vault Discord REST (reused by community-manager)", () => {
       content: "hi",
       components: [{ type: 1, components: [] }],
       allowed_mentions: { parse: [] },
+    });
+  });
+});
+
+describe("member role ids on community events (1:1 guide guards)", () => {
+  it("guild messages carry the author's role ids from the gateway member payload", async () => {
+    const seen: any[] = [];
+    offs.push(onDiscordCommunityEvent((e) => void seen.push(e)));
+    const listener = new DiscordMessageListener(async () => {}, undefined, "ycs");
+    await listener.handle(
+      {
+        guild_id: "10",
+        rawMember: { roles: ["300", "301"] },
+        author: { id: "20", username: "maya" },
+        message: {
+          id: "m1",
+          channelId: "11",
+          content: "how do I start?",
+          rawData: {
+            channel_id: "11",
+            content: "how do I start?",
+            author: { id: "20", username: "maya" },
+          },
+        },
+      } as never,
+      {} as never,
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    expect(seen[0]).toMatchObject({
+      kind: "message",
+      channelId: "11",
+      memberRoleIds: ["300", "301"],
+    });
+  });
+
+  it("button presses carry the presser's role ids", async () => {
+    const seen: any[] = [];
+    offs.push(onDiscordCommunityEvent((e) => (seen.push(e), { content: "ok" })));
+    await new CommunityButton("ycs").run(
+      {
+        rawData: {
+          id: "i1",
+          token: "t",
+          guild_id: "10",
+          member: { user: { id: "1", username: "x" }, roles: ["300"] },
+          data: { custom_id: "cm:a=g;s=g1;c=human" },
+        },
+        client: { rest: { post: async () => {} } },
+      } as never,
+      {},
+    );
+    expect(seen[0]).toMatchObject({ kind: "component", memberRoleIds: ["300"] });
+  });
+});
+
+describe("vault Discord thread helpers (1:1 guide)", () => {
+  it("createPrivateThread is invite-only with a configurable auto-archive; archiveThread PATCHes archived", async () => {
+    const reqs: Array<{ url: string; method?: string; body: any }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      reqs.push({
+        url: String(url),
+        method: init?.method,
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      });
+      return new Response(JSON.stringify({ id: "t1", name: "Guide · neo" }), { status: 200 });
+    });
+    const o = { botToken: "t", guildId: "1" };
+    await vaultDiscord.createPrivateThread(o, "c1", "Guide · neo", { autoArchiveMinutes: 1440 });
+    await vaultDiscord.createPrivateThread(o, "c1", "Ticket · neo");
+    await vaultDiscord.archiveThread(o, "t1", { reason: "guide closed" });
+    expect(reqs[0]).toMatchObject({
+      url: "https://discord.com/api/v10/channels/c1/threads",
+      method: "POST",
+      body: { type: 12, invitable: false, auto_archive_duration: 1440 },
+    });
+    expect(reqs[1]!.body.auto_archive_duration).toBe(10080);
+    expect(reqs[2]).toMatchObject({
+      url: "https://discord.com/api/v10/channels/t1",
+      method: "PATCH",
+      body: { archived: true, locked: false },
     });
   });
 });

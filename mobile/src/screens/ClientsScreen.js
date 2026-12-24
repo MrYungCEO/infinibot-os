@@ -4,13 +4,16 @@
  */
 import React, { useState, useCallback, useMemo } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity,
-  FlatList, Modal, Alert, useWindowDimensions, ActivityIndicator, RefreshControl
+  View, Text, ScrollView, TextInput, TouchableOpacity,
+  FlatList, Alert, ActivityIndicator, RefreshControl
 } from 'react-native';
+import { Modal, useSceneDimensions } from '../lib/layout/use-layout';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS, GLASS } from '../constants/theme';
+import { COLORS } from '../constants/theme';
 import { useClients, getClientName } from '../hooks/useClients';
+import { themedStyles } from '../theme/themed-styles';
+import { ModalGlass } from '../ui-kit/Glass';
 
 // Helpers
 function hashColor(str) {
@@ -55,7 +58,7 @@ const STATUS_COLORS = {
 };
 
 export function ClientsScreen({ navigation, gateway }) {
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const isTablet = width >= 768;
   
   const clients = useClients(gateway);
@@ -429,6 +432,7 @@ export function ClientsScreen({ navigation, gateway }) {
     >
       <View style={styles.modalOverlay}>
         <View style={styles.createModal}>
+          <ModalGlass radius={0} />
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>ADD CLIENT</Text>
             <TouchableOpacity onPress={() => setShowCreateModal(false)}>
@@ -515,6 +519,7 @@ export function ClientsScreen({ navigation, gateway }) {
       >
         <View style={styles.modalOverlay}>
           <View style={styles.detailModal}>
+            <ModalGlass radius={0} />
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>◆ CLIENT DETAILS</Text>
               <TouchableOpacity onPress={() => setShowDetailModal(false)}>
@@ -586,10 +591,10 @@ export function ClientsScreen({ navigation, gateway }) {
       )}
       {clients.error && (
         <View style={styles.errorBar}>
-          <Ionicons name="warning-outline" size={13} color="#f87171" style={{ marginRight: 6 }} />
+          <Ionicons name="warning-outline" size={13} color={COLORS.error} style={{ marginRight: 6 }} />
           <Text style={styles.errorText}>{clients.error}</Text>
           <TouchableOpacity onPress={clients.clearError}>
-            <Ionicons name="close" size={18} color="#f87171" />
+            <Ionicons name="close" size={18} color={COLORS.error} />
           </TouchableOpacity>
         </View>
       )}
@@ -616,10 +621,9 @@ export function ClientsScreen({ navigation, gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
   },
 
   // Top Bar
@@ -649,7 +653,7 @@ const styles = StyleSheet.create({
     fontSize: 9,
     fontWeight: '700',
     letterSpacing: 1.5,
-    color: COLORS.goldDim,
+    color: COLORS.primary,
     paddingVertical: 3,
     paddingHorizontal: 8,
     borderWidth: 1,
@@ -679,7 +683,7 @@ const styles = StyleSheet.create({
   groupSelect: {
     paddingVertical: 4,
     paddingHorizontal: 8,
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 4,
   },
   groupSelectText: {
@@ -687,7 +691,7 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
   },
   searchInput: {
-    backgroundColor: 'rgba(10,10,10,1)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.primaryDim,
     borderRadius: 4,
@@ -707,7 +711,7 @@ const styles = StyleSheet.create({
   addBtnText: {
     fontSize: 10,
     fontWeight: '700',
-    color: COLORS.goldDim,
+    color: COLORS.primary,
     letterSpacing: 0.5,
   },
   refreshBtn: {
@@ -726,7 +730,7 @@ const styles = StyleSheet.create({
   },
   successText: {
     fontSize: 11,
-    color: '#4ade80',
+    color: COLORS.success,
   },
   errorBar: {
     flexDirection: 'row',
@@ -741,7 +745,7 @@ const styles = StyleSheet.create({
   errorText: {
     flex: 1,
     fontSize: 11,
-    color: '#f87171',
+    color: COLORS.error,
   },
 
   // Loading
@@ -766,7 +770,7 @@ const styles = StyleSheet.create({
   },
   clientCard: {
     flex: 1,
-    backgroundColor: 'rgba(8,8,8,1)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.primaryDim,
     padding: 14,
@@ -902,7 +906,7 @@ const styles = StyleSheet.create({
   tableRow: {
     flexDirection: 'row',
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.02)',
+    borderBottomColor: COLORS.border,
   },
   tableCell: {
     width: 120,
@@ -946,7 +950,7 @@ const styles = StyleSheet.create({
   },
   kanbanCol: {
     width: 260,
-    backgroundColor: 'rgba(6,6,6,1)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.primaryDim,
     borderRadius: 4,
@@ -971,7 +975,7 @@ const styles = StyleSheet.create({
   kanbanCount: {
     paddingVertical: 1,
     paddingHorizontal: 5,
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 2,
   },
   kanbanCountText: {
@@ -984,7 +988,7 @@ const styles = StyleSheet.create({
   },
   kanbanCard: {
     padding: 10,
-    backgroundColor: 'rgba(10,10,10,1)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.primaryDim,
     marginBottom: 6,
@@ -1008,17 +1012,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   createModal: {
-    backgroundColor: '#0c0c0c',
+    backgroundColor: 'transparent',
     borderWidth: 1,
-    borderColor: COLORS.primaryMuted,
+    borderColor: 'transparent',
     width: '90%',
     maxWidth: 400,
     maxHeight: '80%',
   },
   detailModal: {
-    backgroundColor: '#060606',
+    backgroundColor: 'transparent',
     borderWidth: 1,
-    borderColor: COLORS.primaryMuted,
+    borderColor: 'transparent',
     width: '90%',
     maxWidth: 400,
     maxHeight: '85%',
@@ -1059,7 +1063,7 @@ const styles = StyleSheet.create({
     marginBottom: 5,
   },
   formInput: {
-    backgroundColor: 'rgba(10,10,10,1)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.primaryDim,
     paddingHorizontal: 10,
@@ -1072,7 +1076,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: COLORS.border,
   },
   cancelBtnText: {
     fontSize: 10,
@@ -1132,7 +1136,7 @@ const styles = StyleSheet.create({
   sectionTitle: {
     fontSize: 8,
     fontWeight: '700',
-    color: COLORS.goldDim,
+    color: COLORS.primary,
     letterSpacing: 2,
     marginBottom: 8,
     paddingBottom: 4,
@@ -1158,7 +1162,7 @@ const styles = StyleSheet.create({
   deleteClientBtnText: {
     fontSize: 10,
     fontWeight: '700',
-    color: '#f87171',
+    color: COLORS.error,
     letterSpacing: 1,
   },
   closeDetailBtn: {
@@ -1171,9 +1175,9 @@ const styles = StyleSheet.create({
   closeDetailBtnText: {
     fontSize: 10,
     fontWeight: '700',
-    color: COLORS.goldDim,
+    color: COLORS.primary,
     letterSpacing: 1,
   },
-});
+}));
 
 export default ClientsScreen;

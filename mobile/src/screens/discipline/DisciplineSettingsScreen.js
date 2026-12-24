@@ -1,12 +1,14 @@
 import React, { useState, useCallback } from 'react';
 import {
-  View, Text, ScrollView, StyleSheet, TouchableOpacity,
-  Switch, TextInput, Alert, ActivityIndicator, Modal, Pressable,
+  View, Text, ScrollView, StyleSheet, TouchableOpacity, TextInput, Alert, ActivityIndicator, Pressable,
 } from 'react-native';
+import { Switch } from '../../ui-kit/Switch';
+import { Modal } from '../../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { COLORS, FONTS, SPACING } from '../../constants/theme';
 import { GlassCard } from '../../components/GlassCard';
+import { themedStyles } from '../../theme/themed-styles';
 
 const HOUR_OPTS = Array.from({ length: 24 }, (_, i) => i);
 
@@ -364,13 +366,14 @@ export function DisciplineSettingsScreen({ navigation, route }) {
 
 export default DisciplineSettingsScreen;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: { flex: 1, backgroundColor: 'transparent' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: SPACING.lg,
-    paddingVertical: SPACING.md,
+    paddingVertical: 0,
+    minHeight: 44,
     gap: SPACING.sm,
   },
   backBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
@@ -403,7 +406,7 @@ const styles = StyleSheet.create({
   settingLabel: { ...FONTS.small, color: COLORS.text, fontWeight: '500' },
   settingSub: { ...FONTS.tiny, color: COLORS.textMuted, lineHeight: 16 },
   settingRight: { alignItems: 'flex-end' },
-  divider: { height: 1, backgroundColor: 'rgba(255,255,255,0.05)', marginVertical: 2 },
+  divider: { height: 1, backgroundColor: COLORS.glassThin, marginVertical: 2 },
   hourChip: {
     backgroundColor: COLORS.primary + '18',
     borderRadius: 8,
@@ -421,7 +424,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1,
     borderColor: COLORS.primary + '30',
-    backgroundColor: 'rgba(255,255,255,0.04)',
+    backgroundColor: COLORS.glassThin,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.sm,
   },
@@ -431,7 +434,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 8,
   },
-  saveBtnText: { ...FONTS.small, color: '#000', fontWeight: '700' },
+  saveBtnText: { ...FONTS.small, color: COLORS.onPrimary, fontWeight: '700' },
   eventToggleTitle: {
     ...FONTS.tiny,
     color: COLORS.textMuted,
@@ -479,7 +482,7 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.sm,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: COLORS.border,
     alignItems: 'center',
   },
   modalCancelText: { ...FONTS.small, color: COLORS.textMuted },
@@ -490,5 +493,5 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.primary,
     alignItems: 'center',
   },
-  modalConfirmText: { ...FONTS.small, color: '#000', fontWeight: '700' },
-});
+  modalConfirmText: { ...FONTS.small, color: COLORS.onPrimary, fontWeight: '700' },
+}));

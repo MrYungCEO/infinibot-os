@@ -26,19 +26,19 @@ import {
   RefreshControl,
   ActivityIndicator,
   TextInput,
-  Modal,
+
   KeyboardAvoidingView,
   Platform,
   ScrollView,
   Animated,
 } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import Markdown from 'react-native-markdown-display';
 import { LinearGradient } from 'expo-linear-gradient';
-import { BlurView } from 'expo-blur';
 import { useTheme } from '../theme/ThemeProvider';
 import { SPACING, TYPOGRAPHY, FONTS, FONT_FAMILY } from '../constants/theme';
-import { withAlpha, innerTopHighlight } from '../theme/color-utils';
+import { withAlpha } from '../theme/color-utils';
 import HandwritingEditor from './notes/HandwritingEditor';
 import DocumentsBrowser from './notes/DocumentsBrowser';
 import { isCanvasNote, decodeNoteBody } from './notes/canvasFormat';
@@ -48,6 +48,8 @@ import { DateField } from '../components/DatePicker';
 import { useClientCatalog } from '../lib/useClientCatalog';
 import { joinWhen, splitWhen } from '../lib/date-pick';
 import { useProjectCatalog } from '../lib/useProjectCatalog';
+import { BarGlass } from '../ui-kit/Glass';
+import { ModalPage } from '../components/ScreenBackdrop';
 
 function fmtDate(iso) {
   if (!iso) return '';
@@ -397,6 +399,7 @@ export function NotesScreen({ gateway, route }) {
   return (
     <Animated.View style={[styles.container, { opacity: fadeAnim }]}>
       <Modal visible={docsVisible} animationType="slide" onRequestClose={() => setDocsVisible(false)}>
+<ModalPage>
         <View style={[styles.container, { paddingTop: Platform.OS === 'ios' ? 44 : 0 }]}>
           {docsVisible ? (
             <DocumentsBrowser
@@ -408,27 +411,11 @@ export function NotesScreen({ gateway, route }) {
             />
           ) : null}
         </View>
-      </Modal>
+      </ModalPage>
+</Modal>
       {/* Search + create — gradient glass header slab */}
       <View style={styles.headerSlab}>
-        <BlurView intensity={Platform.OS === 'android' ? 45 : 50} tint="dark" style={StyleSheet.absoluteFill} />
-        <LinearGradient
-          colors={[
-            withAlpha(colors.primary, 0.22),
-            withAlpha(colors.primary, 0.06),
-            'rgba(0,0,0,0.4)',
-          ]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 0 }}
-          style={StyleSheet.absoluteFill}
-        />
-        <LinearGradient
-          colors={innerTopHighlight}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 0, y: 0.6 }}
-          style={StyleSheet.absoluteFill}
-        />
-        <View style={[StyleSheet.absoluteFill, styles.headerSlabBorder, { borderColor: withAlpha(colors.primary, 0.18) }]} />
+        <BarGlass />
         <View style={styles.searchRow}>
           <View style={styles.searchInputWrapper}>
             <Ionicons name="search-outline" size={16} color={colors.textMuted} />
@@ -569,6 +556,7 @@ export function NotesScreen({ gateway, route }) {
         animationType="slide"
         onRequestClose={() => setEditorVisible(false)}
       >
+<ModalPage>
         <KeyboardAvoidingView
           style={styles.editorContainer}
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
@@ -632,7 +620,7 @@ export function NotesScreen({ gateway, route }) {
                         borderColor: colors.primary + '60',
                       }
                     : {
-                        backgroundColor: colors.surface,
+                        backgroundColor: colors.glassPanel,
                         borderColor: colors.primary + '22',
                       },
                 ]}
@@ -791,7 +779,8 @@ export function NotesScreen({ gateway, route }) {
             </TouchableOpacity>
           ) : null}
         </KeyboardAvoidingView>
-      </Modal>
+      </ModalPage>
+</Modal>
 
       <HandwritingEditor
         visible={canvasVisible}
@@ -858,7 +847,7 @@ function makeStyles(colors) {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
-      backgroundColor: withAlpha(colors.surfaceTint || '#000', 0.32),
+      backgroundColor: colors.glassThin,
       borderRadius: 14,
       paddingHorizontal: SPACING.md,
       paddingVertical: 8,
@@ -886,7 +875,7 @@ function makeStyles(colors) {
 
     noteCard: {
       borderRadius: 16,
-      backgroundColor: withAlpha(colors.surfaceTint || colors.surface, 0.28),
+      backgroundColor: colors.glassPanel,
       borderWidth: 1,
       borderColor: withAlpha(colors.primary, 0.18),
       overflow: 'hidden',
@@ -978,14 +967,14 @@ function makeStyles(colors) {
     },
     emptyCtaText: { ...TYPOGRAPHY.body, fontWeight: '700' },
 
-    editorContainer: { flex: 1, backgroundColor: colors.background },
+    editorContainer: { flex: 1 },
     editorHeader: {
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
       paddingHorizontal: SPACING.lg,
       paddingVertical: SPACING.md,
-      backgroundColor: colors.surface,
+      backgroundColor: colors.glassThin,
       borderBottomWidth: 1,
       borderBottomColor: colors.primary + '1a',
       paddingTop: Platform.OS === 'ios' ? 50 : SPACING.md,
@@ -1022,7 +1011,7 @@ function makeStyles(colors) {
       flex: 1,
       ...TYPOGRAPHY.small,
       color: colors.text,
-      backgroundColor: colors.surface,
+      backgroundColor: colors.glassThin,
       borderRadius: 10,
       paddingHorizontal: SPACING.md,
       paddingVertical: 8,
@@ -1055,7 +1044,7 @@ function makeStyles(colors) {
       borderRadius: 12,
       borderWidth: 1,
       borderColor: colors.primary + '14',
-      backgroundColor: colors.surface,
+      backgroundColor: colors.glassPanel,
     },
     tabText: { ...TYPOGRAPHY.small, fontWeight: '700', letterSpacing: 0.5 },
 
@@ -1063,7 +1052,7 @@ function makeStyles(colors) {
     editorContentInput: {
       ...TYPOGRAPHY.body,
       color: colors.text,
-      backgroundColor: colors.surface,
+      backgroundColor: colors.glassThin,
       borderRadius: 14,
       padding: SPACING.md,
       margin: SPACING.lg,
@@ -1167,7 +1156,7 @@ function makeMarkdownStyles(colors) {
       borderRadius: 4,
     },
     code_block: {
-      backgroundColor: (colors.surfaceTint || colors.surface) + 'cc',
+      backgroundColor: colors.glassPanel,
       color: colors.text,
       fontFamily: FONT_FAMILY.mono,
       fontSize: 12,
@@ -1178,7 +1167,7 @@ function makeMarkdownStyles(colors) {
       marginVertical: 8,
     },
     fence: {
-      backgroundColor: (colors.surfaceTint || colors.surface) + 'cc',
+      backgroundColor: colors.glassPanel,
       color: colors.text,
       fontFamily: FONT_FAMILY.mono,
       fontSize: 12,

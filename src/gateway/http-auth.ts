@@ -107,6 +107,7 @@ const NON_SPA_PREFIXES = [
   "/v1/",
   "/backup/",
   "/media/",
+  "/office-assets/",
   "/plugins/",
   "/canvas/",
   "/oauth/",

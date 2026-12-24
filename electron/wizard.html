@@ -644,9 +644,9 @@
         <div class="fr-card">
           <div class="fr-eyebrow">New on this computer</div>
           <h1>Welcome to <span class="accentword">InfiniBot</span></h1>
-          <p class="fr-lead">InfiniBot runs on this computer. Next you'll tell it what you want to do, then connect an AI model, your channels and voice. Every step can be skipped and changed later.</p>
+          <p class="fr-lead">InfiniBot is your AI team. Learn it, then it does the work. It runs on this computer for free. Five short steps next, each one can be skipped and changed later.</p>
           <ul class="fr-steps" aria-label="What setup covers">
-            <li>Your goals</li><li>AI brain</li><li>Channels</li><li>Voice</li><li>Phone</li><li>Privacy</li><li>Plan</li>
+            <li>Welcome</li><li>AI brain</li><li>Your goal</li><li>First win</li><li>Your plan</li>
           </ul>
           <div class="fr-folder">
             <div class="fr-folder-text">
@@ -655,7 +655,7 @@
             </div>
             <button class="btn btn-secondary" id="fr-change" type="button">Change…</button>
           </div>
-          <p class="fr-note" id="fr-note">Your config, chats and databases stay in this folder. Free plugins are included; paid plugins unlock with a purchase on the Plugins page.</p>
+          <p class="fr-note" id="fr-note">Your config, chats and databases stay in this folder. Free plugins are included; Pro plugins come with the Pro plan.</p>
           <button class="btn btn-primary fr-go" id="fr-go" type="button">Get started</button>
           <div class="fr-progress" id="fr-progress"><div class="splash-spinner" aria-hidden="true"></div><span id="fr-status">Setting up InfiniBot…</span></div>
           <div class="fr-error" id="fr-error"></div>
@@ -768,7 +768,7 @@
           <div class="stepdot" data-dot="3"><svg class="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><span class="num">4</span> CLI agents</div>
           <div class="stepdot" data-dot="4"><svg class="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><span class="num">5</span> Default coder</div>
           <div class="stepdot" data-dot="5"><svg class="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><span class="num">6</span> Chat agent</div>
-          <div class="stepdot" data-dot="6"><svg class="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><span class="num">7</span> Robovoice</div>
+          <div class="stepdot" data-dot="6"><svg class="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><span class="num">7</span> Voice</div>
           <div class="stepdot" data-dot="7"><svg class="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><span class="num">8</span> Channels</div>
           <div class="stepdot" data-dot="8"><svg class="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><span class="num">9</span> Notes</div>
           <div class="stepdot" data-dot="9"><svg class="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><span class="num">10</span> Launch</div>
@@ -779,16 +779,16 @@
         <div class="wstep" data-step="0">
           <div id="kv-selfhost" style="display:none">
             <label style="margin-bottom:6px">Self-hosted — no account needed</label>
-            <div class="hint" style="margin-bottom:14px">InfiniBot runs on this machine with your own model keys or CLI logins. Free plugins are included; paid plugins unlock with a purchase on the Plugins page.</div>
+            <div class="hint" style="margin-bottom:14px">InfiniBot runs on this machine with your own model keys or CLI logins. Free plugins are included; Pro plugins come with the Pro plan.</div>
           </div>
 
           <div id="kv-vault-intro">
-            <label style="margin-bottom:6px">Sign in to KinglyVault</label>
+            <label style="margin-bottom:6px">Sign in to your InfiniBot account</label>
             <div class="hint" style="margin-bottom:14px">Free tier unlocks BYOK basics and cloud voice. Paid tiers (Starter/CEO/VIP) unlock more — you can upgrade later from Settings.</div>
           </div>
 
           <div id="kv-signedout">
-            <button class="btn btn-primary kv-signin" id="kv-signin">Sign in to KinglyVault</button>
+            <button class="btn btn-primary kv-signin" id="kv-signin">Sign in to your InfiniBot account</button>
             <div class="kv-status" id="kv-status"></div>
           </div>
 
@@ -978,14 +978,13 @@
           </div>
         </div>
 
-        <!-- Step 6 — Voice: Connect Robovoice (optional, nothing installed locally) -->
+        <!-- Step 6 — Voice (optional): set up in the app (local engines or your own keys) -->
         <div class="wstep" data-step="6">
-          <label style="margin-bottom:10px">Connect Robovoice</label>
-          <div class="hint">Voice runs on <strong>Robovoice</strong> — calls, speech-to-text and text-to-speech are handled there, so nothing is installed on this machine and no voice keys are needed here.</div>
-          <div class="hint" style="margin-top:8px">Linking is optional. You can connect any time from the <strong>Voice</strong> page in the app, or from a terminal with <code>infinibot robovoice login</code>.</div>
+          <label style="margin-bottom:10px">Voice</label>
+          <div class="hint">Voice runs on this computer by default, or with your own OpenAI, Groq, Deepgram, ElevenLabs or Cartesia key. Nothing to do here: start it from <strong>Setup › Voice</strong> in the app, with live status for each part.</div>
           <div class="toggle-row" style="margin-top:14px">
-            <label class="switch"><input type="checkbox" id="voice-connect-robovoice"><span class="slider"></span></label>
-            <span class="toggle-label">Open the Voice page to link Robovoice when setup finishes</span>
+            <label class="switch"><input type="checkbox" id="voice-open-setup"><span class="slider"></span></label>
+            <span class="toggle-label">Open the Voice page when setup finishes</span>
           </div>
           <div class="wnav">
             <button class="btn btn-secondary" data-back="5">← Back</button>

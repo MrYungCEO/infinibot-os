@@ -39,12 +39,12 @@ export const browserExtensionHandlers: GatewayRequestHandlers = {
   "browser.extension.pairing.create": ({ params, client, respond }) => {
     if (!guard(client, respond)) return;
     try {
-      respond(
-        true,
-        getBrowserExtensionGovernance().createPairingCode(
-          typeof params.name === "string" ? params.name : undefined,
-        ),
-      );
+      const gov = getBrowserExtensionGovernance();
+      const name = typeof params.name === "string" ? params.name : undefined;
+      const code = gov.createPairingCode(name);
+      // {auto:true}: also open the one-click window — the next extension that
+      // loads pairs by itself (the code stays as the manual fallback).
+      respond(true, params.auto === true ? { ...code, auto: gov.armAutoPair(name) } : code);
     } catch (err) {
       fail(respond, err);
     }

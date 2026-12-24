@@ -4,6 +4,7 @@ import { Type } from "@sinclair/typebox";
 
 import { loadConfig } from "../../config/config.js";
 import { sendRemoteMessage, validateNodeParameter } from "../../federation/agent-tools.js";
+import { emitAgentMail } from "../../gateway/agent-mail-broadcast.js";
 import { callGateway } from "../../gateway/call.js";
 import {
   isSubagentSessionKey,
@@ -345,6 +346,13 @@ export function createSessionsSendTool(opts?: {
       };
       const requesterSessionKey = opts?.agentSessionKey;
       const requesterChannel = opts?.agentChannel;
+      // Agent Office arc: sender → target session.
+      emitAgentMail({
+        via: "sessions_send",
+        fromSessionKey: requesterSessionKey,
+        toSessionKey: resolvedKey,
+        text: message,
+      });
       const maxPingPongTurns = resolvePingPongTurns(cfg);
       const delivery = { status: "pending", mode: "announce" as const };
       const startA2AFlow = (roundOneReply?: string, waitRunId?: string) => {

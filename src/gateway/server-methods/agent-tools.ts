@@ -8,6 +8,14 @@
  * activity-map pick up MCP-originated tool calls just like in-process agent runs.
  */
 
+import { recordSessionPanel } from "../../chat-panels/session-ledger.js";
+import { extractPanelRef } from "../../shared/chat-panels/panel-ref.js";
+import { applyOwnerGates } from "../../agents/owner-access.js";
+import type { AnyAgentTool } from "../../agents/tools/common.js";
+import {
+  toProviderSafeInputSchema,
+  validateArgsAgainstOriginal,
+} from "../../agents/schema/anthropic-tool-schema.js";
 import { randomUUID } from "crypto";
 
 import { createInfiniBotTools } from "../../agents/infinibot-tools.js";
@@ -40,6 +48,8 @@ import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { GatewayMessageChannel } from "../../utils/message-channel.js";
 
+import { isCliThreadRunning } from "../cli-chat/active-threads.js";
+import { runToolCallOnce } from "../tool-call-replay.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
 type AnyTool = {
@@ -58,13 +68,26 @@ interface BuildContextParams {
   sessionKeyRaw?: string;
   messageChannel?: string;
   accountId?: string;
+  /** Draft config to resolve against (agents page live preview); default = loaded config. */
+  config?: ReturnType<typeof loadConfig>;
+}
+
+/**
+ * The tools an agent can actually call in a session (every policy stage the
+ * runtime applies). Used by the MCP bridge and the agents page preview.
+ */
+export function resolveAgentToolsForSession(params: BuildContextParams): {
+  sessionKey: string;
+  tools: AnyTool[];
+} {
+  return buildTools(params);
 }
 
 function buildTools(params: BuildContextParams): {
   sessionKey: string;
   tools: AnyTool[];
 } {
-  const cfg = loadConfig();
+  const cfg = params.config ?? loadConfig();
   const sessionKey =
     !params.sessionKeyRaw || params.sessionKeyRaw === "main"
       ? resolveMainSessionKey(cfg)
@@ -85,6 +108,8 @@ function buildTools(params: BuildContextParams): {
     providerProfile,
     profileAlsoAllow,
     providerProfileAlsoAllow,
+    ownerAccess,
+    approvalsMode,
   } = resolveEffectiveToolPolicy({ config: cfg, sessionKey });
   const profilePolicy = resolveToolProfilePolicy(profile);
   const providerProfilePolicy = resolveToolProfilePolicy(providerProfile);
@@ -173,7 +198,12 @@ function buildTools(params: BuildContextParams): {
   for (const p of steps) {
     if (p) filtered = filterToolsByPolicy(filtered, p);
   }
-  return { sessionKey, tools: filtered as AnyTool[] };
+  // Owner full access: risky calls ask for approval first (src/agents/owner-access.ts).
+  const gated =
+    ownerAccess || approvalsMode === "ask-risky"
+      ? applyOwnerGates(filtered as AnyAgentTool[], { sessionKey, agentId })
+      : filtered;
+  return { sessionKey, tools: gated as AnyTool[] };
 }
 
 function toJsonSerializable(value: unknown): unknown {
@@ -366,10 +396,11 @@ export const agentToolsHandlers: GatewayRequestHandlers = {
       const out = tools.map((t) => ({
         name: t.name,
         description: t.description ?? t.label ?? t.name,
-        inputSchema: (toJsonSerializable(t.parameters) as Record<string, unknown>) ?? {
-          type: "object",
-          properties: {},
-        },
+        // Provider-safe (no top-level anyOf/oneOf/allOf, type "object"):
+        // Claude Code forwards these verbatim to Anthropic, which rejects
+        // top-level unions with a 400. Args are checked against the original
+        // schema in agent.tools.invoke.
+        inputSchema: toProviderSafeInputSchema(toJsonSerializable(t.parameters)).schema,
       }));
       if (source === "mcp") {
         const created = await autoRegisterMcpSession(resolved, sessionLabel);
@@ -428,11 +459,13 @@ export const agentToolsHandlers: GatewayRequestHandlers = {
     const providedRunId = typeof p.runId === "string" ? p.runId : undefined;
     const source = typeof p.source === "string" ? p.source : "mcp";
 
+    const invokeStartedAt = Date.now();
     const { tools, sessionKey: resolvedSession } = buildTools({
       sessionKeyRaw: sessionKey,
       messageChannel,
       accountId,
     });
+    const buildToolsMs = Date.now() - invokeStartedAt;
     const tool = tools.find((t) => t.name === toolName);
     if (!tool || typeof tool.execute !== "function") {
       respond(false, undefined, {
@@ -450,6 +483,13 @@ export const agentToolsHandlers: GatewayRequestHandlers = {
       action && schema?.properties && "action" in schema.properties && args.action === undefined
         ? { ...args, action }
         : args;
+    // Schemas with a top-level union are flattened in agent.tools.list; hold
+    // the args to the ORIGINAL union so tool behaviour is unchanged.
+    const invalidArgs = validateArgsAgainstOriginal(toJsonSerializable(tool.parameters), toolArgs);
+    if (invalidArgs) {
+      respond(false, undefined, { code: "INVALID_PARAMS", message: invalidArgs });
+      return;
+    }
 
     const runId = providedRunId || randomUUID();
     const toolCallId = `${source}-${Date.now()}-${randomUUID().slice(0, 8)}`;
@@ -461,7 +501,8 @@ export const agentToolsHandlers: GatewayRequestHandlers = {
       source,
     };
 
-    if (source === "mcp") {
+    const cliThread = isCliThreadRunning(resolvedSession);
+    if (source === "mcp" && !cliThread) {
       const created = await autoRegisterMcpSession(resolvedSession, sessionLabel);
       if (created) {
         try {
@@ -517,6 +558,12 @@ export const agentToolsHandlers: GatewayRequestHandlers = {
       result = piggybackInboxOnToolResult(resolvedSession, result);
     }
     const endTs = Date.now();
+    // Where a slow invoke spent its time (the MCP bridge gives up at 60 s).
+    if (endTs - invokeStartedAt >= 5_000) {
+      logWarn(
+        `agent-tools: slow invoke tool=${toolName} totalMs=${endTs - invokeStartedAt} buildToolsMs=${buildToolsMs} executeMs=${endTs - startTs}${errorMessage ? " (error)" : ""}`,
+      );
+    }
 
     try {
       context.broadcast("agent", {
@@ -537,12 +584,33 @@ export const agentToolsHandlers: GatewayRequestHandlers = {
       /* non-fatal */
     }
 
+    // Chat cards from tools a CLI brain called over MCP: the CLI transcript
+    // only keeps reply text, so record the card for chat.history `panels`.
+    if (source === "mcp" && !errorMessage) {
+      try {
+        const r = result as { details?: unknown; content?: unknown } | null;
+        const ref =
+          extractPanelRef(r?.details) ??
+          (Array.isArray(r?.content)
+            ? extractPanelRef(
+                (r!.content as Array<{ text?: unknown }>)
+                  .map((c) => (typeof c?.text === "string" ? c.text : ""))
+                  .join(""),
+              )
+            : null);
+        if (ref) recordSessionPanel(resolvedSession, { ts: endTs, tool: toolName, ref });
+      } catch {
+        /* cards are best-effort */
+      }
+    }
+
     // Mirror MCP-originated tool calls into the session transcript so the
     // activity feed (sessions.preview) surfaces them as live items. Only
     // mirror for `source === "mcp"` because in-process agent runs already
     // write their own transcript via the agent loop — duplicating would
     // double-count tokens / preview lines.
-    if (source === "mcp") {
+    // A CLI chat thread shows the calls inside the CLI's own reply.
+    if (source === "mcp" && !cliThread) {
       try {
         const argsSummary = summarizeToolArgs(toolArgs);
         const summary = errorMessage
@@ -577,3 +645,9 @@ export const agentToolsHandlers: GatewayRequestHandlers = {
     });
   },
 };
+
+// A call the MCP bridge re-sends after a dropped connection must not run twice.
+agentToolsHandlers["agent.tools.invoke"] = runToolCallOnce(
+  "agent.tools.invoke",
+  agentToolsHandlers["agent.tools.invoke"]!,
+);

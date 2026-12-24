@@ -8,7 +8,7 @@
  */
 
 import React, { useState } from 'react';
-import { View, Text, Pressable, StyleSheet, Platform } from 'react-native';
+import { View, Text, Pressable, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
   BottomSheet,
@@ -25,6 +25,7 @@ import {
 } from '../../../ui-kit';
 import * as M from './daily-model';
 import { Note, ChipPicker, DefList } from './parts';
+import { themedStyles } from '../../../theme/themed-styles';
 
 /** Let one RN modal finish dismissing before the next presents (iOS). */
 const HANDOVER_MS = Platform.OS === 'ios' ? 380 : 60;
@@ -329,7 +330,7 @@ function RunResult({ item, view }) {
       ) : null}
       <Label>{`Final result${r.done ? '' : r.running ? ' (live output pending)' : ''}`}</Label>
       {r.output || r.error ? (
-        <View style={[styles.pre, { backgroundColor: colors.surfaceDeep || colors.inputBg || colors.surface }]}>
+        <View style={[styles.pre, { backgroundColor: colors.glassThin }]}>
           <Text selectable style={[type.monoSmall, { color: r.output ? colors.text : colors.error, fontFamily: MONO_FAMILY }]}>
             {r.output || r.error}
           </Text>
@@ -425,7 +426,7 @@ export function WorkItemSheet({ state, actions, onOpenTerminals }) {
               ]}
             />
             <Label>Instructions</Label>
-            <View style={[styles.pre, { backgroundColor: colors.surfaceDeep || colors.inputBg || colors.surface }]}>
+            <View style={[styles.pre, { backgroundColor: colors.glassThin }]}>
               <Text selectable style={[type.small, { color: item.instructions ? colors.text : colors.textMuted }]}>
                 {item.instructions || 'No instructions recorded for this work item.'}
               </Text>
@@ -764,7 +765,7 @@ export function TaskDetailSheet({ state, actions, onOpenProjects }) {
               rawProject?.businessId ? { label: 'Client link', value: rawProject.businessId, mono: true } : null,
             ]}
           />
-          <View style={[styles.pre, { backgroundColor: colors.surfaceDeep || colors.inputBg || colors.surface }]}>
+          <View style={[styles.pre, { backgroundColor: colors.glassThin }]}>
             <Text selectable style={[type.small, { color: raw?.description ? colors.text : colors.textMuted }]}>
               {raw?.description || 'No description recorded for this task.'}
             </Text>
@@ -842,7 +843,7 @@ export function TaskDetailSheet({ state, actions, onOpenProjects }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   footer: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: SPACE.sm },
   twoUp: { flexDirection: 'row', gap: SPACE.sm },
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, alignItems: 'center' },
@@ -859,4 +860,4 @@ const styles = StyleSheet.create({
     padding: SPACE.md,
     minHeight: 56,
   },
-});
+}));

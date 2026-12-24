@@ -123,7 +123,7 @@ function resolveBackgroundStyle(payload: AppBrandingPayload): BackgroundStyle {
 // palette id. v4: wipes any v3 cached payload still pointing at an animated
 // background (aurora/grainient/etc.) so first paint lands on the new
 // ambient-grid default.
-const CACHE_KEY = "infinibot.branding.cache.v4";
+export const CACHE_KEY = "infinibot.branding.cache.v4";
 
 export function readCachedBranding(): AppBrandingPayload | null {
   try {

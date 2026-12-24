@@ -40,18 +40,18 @@ export function resolveAuthProfileOrder(params: {
     }
     return undefined;
   })();
-  const explicitOrder = storedOrder ?? configuredOrder;
+  let explicitOrder = storedOrder ?? configuredOrder;
   const explicitProfiles = cfg?.auth?.profiles
     ? Object.entries(cfg.auth.profiles)
         .filter(([, profile]) => normalizeProviderId(profile.provider) === providerKey)
         .map(([profileId]) => profileId)
     : [];
+  const storeProfiles = listProfilesForProvider(store, providerKey);
   const baseOrder =
-    explicitOrder ??
-    (explicitProfiles.length > 0 ? explicitProfiles : listProfilesForProvider(store, providerKey));
-  if (baseOrder.length === 0) return [];
+    explicitOrder ?? (explicitProfiles.length > 0 ? explicitProfiles : storeProfiles);
+  if (baseOrder.length === 0 && storeProfiles.length === 0) return [];
 
-  const filtered = baseOrder.filter((profileId) => {
+  const isUsable = (profileId: string): boolean => {
     const cred = store.profiles[profileId];
     if (!cred) return false;
     if (normalizeProviderId(cred.provider) !== providerKey) return false;
@@ -82,7 +82,17 @@ export function resolveAuthProfileOrder(params: {
       return Boolean(cred.access?.trim() || cred.refresh?.trim());
     }
     return false;
-  });
+  };
+  let filtered = baseOrder.filter(isUsable);
+  // A pinned list (auth.order / auth.profiles, often an OAuth or CLI profile
+  // from onboarding or the hosted template) that yields NOTHING usable must not
+  // hide a key the member saved afterwards (Setup › AI brain writes
+  // `<provider>:default`). Otherwise the agent says "No API key found" while
+  // the key sits in the store. Fall back to every usable stored profile.
+  if (filtered.length === 0 && baseOrder !== storeProfiles) {
+    filtered = storeProfiles.filter(isUsable);
+    explicitOrder = undefined;
+  }
   const deduped: string[] = [];
   for (const entry of filtered) {
     if (!deduped.includes(entry)) deduped.push(entry);

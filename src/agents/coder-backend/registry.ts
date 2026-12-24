@@ -16,6 +16,7 @@
  */
 
 import { loadConfig } from "../../config/config.js";
+import { resolveDefaultCoderBackendId } from "../brain-choice.js";
 import { ClaudeCodeBackend } from "./claude-code.js";
 import { OpenCodeBackend } from "./opencode.js";
 import { CodexCliBackend } from "./codex.js";
@@ -46,13 +47,11 @@ function getOrCreate(id: CoderBackendId): CoderBackend {
 }
 
 /**
- * Return the backend configured in `coder.backend`.
- * Falls back to "claude-code" so existing deployments see zero change.
+ * Return the default backend: `coder.backend`, else the onboarding brain
+ * choice, else "claude-code" (see ../brain-choice.ts).
  */
 export function getCoderBackend(): CoderBackend {
-  const cfg = loadConfig() as { coder?: { backend?: CoderBackendId } };
-  const id: CoderBackendId = cfg.coder?.backend ?? "claude-code";
-  return getOrCreate(id);
+  return getOrCreate(resolveDefaultCoderBackendId(loadConfig()));
 }
 
 /**
@@ -67,8 +66,7 @@ export function createCoderBackend(id: CoderBackendId): CoderBackend {
  * Return the configured backend id without constructing the backend object.
  */
 export function getCoderBackendId(): CoderBackendId {
-  const cfg = loadConfig() as { coder?: { backend?: CoderBackendId } };
-  return cfg.coder?.backend ?? "claude-code";
+  return resolveDefaultCoderBackendId(loadConfig());
 }
 
 /** Clear cached singletons (for testing). */

@@ -23,6 +23,14 @@ export interface KanbanProject {
   progress?: number;
   taskCount?: number;
   coverUrl?: string;
+  /**
+   * Card/header thumbnail — http(s) URL, data:image URI or files-root path.
+   * Optional: projects saved before thumbnails existed still load; the UI and
+   * `kanban.projects.thumbnail` fall back to a generated brand cover.
+   */
+  thumbnail?: string;
+  /** "upload" | "link" | "screenshot" | "generated" */
+  thumbnailSource?: string;
   productUrl?: string;
   dueDate?: string;
   notionId?: string;

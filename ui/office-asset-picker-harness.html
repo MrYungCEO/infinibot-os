@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Office asset picker harness</title>
+    <style>
+      html, body { margin: 0; min-height: 100%; background: radial-gradient(1200px 700px at 30% -10%, #2a2214 0%, #0b0b0d 55%, #050506 100%); color: #f4f1ea; font-family: Inter, system-ui, sans-serif; }
+      main { box-sizing: border-box; min-height: 100vh; display: flex; align-items: flex-start; justify-content: center; padding: 56px 20px; }
+      office-asset-picker { width: 100%; max-width: 560px; }
+      @media (max-width: 480px) { main { padding: 16px 10px; } }
+    </style>
+  </head>
+  <body>
+    <main><office-asset-picker id="picker"></office-asset-picker></main>
+    <script type="module" src="/src/dev/office-asset-picker-harness.ts"></script>
+  </body>
+</html>

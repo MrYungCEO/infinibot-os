@@ -228,28 +228,7 @@ describe("appearance contrast + scoping", () => {
 
 // ── contributions + permissions ──────────────────────────────────────────
 
-const infinicodeManifestRaw = JSON.parse(
-  fs.readFileSync(path.join(REPO_ROOT, "extensions/infinicode/infinibot.plugin.json"), "utf-8"),
-) as Record<string, unknown>;
-
 describe("contribution catalog", () => {
-  it("flattens InfiniCode's declarations with permission dependencies", () => {
-    const { items } = buildContributionCatalog(infinicodeManifestRaw);
-    const keys = items.map((i) => i.key);
-    expect(keys).toContain("nav:inficode");
-    expect(keys).toContain("page:inficode");
-    expect(keys).toContain("rpc:infinicode.fleet.list");
-    expect(keys).toContain("http:/plugins/infinicode/commands");
-    expect(keys).toContain("service:infinicode-fleet");
-    expect(items.find((i) => i.key === "rpc:infinicode.command.request")?.requires).toEqual([
-      "exec",
-    ]);
-    expect(items.find((i) => i.key === "http:/plugins/infinicode/commands")?.requires).toEqual([
-      "exec",
-    ]);
-    expect(items.find((i) => i.key === "nav:inficode")?.live).toBe(true);
-  });
-
   it("derives implicit requirements (exec tools, MCP secrets/hosts) and importers", () => {
     const { items, importers } = buildContributionCatalog({
       contributes: {

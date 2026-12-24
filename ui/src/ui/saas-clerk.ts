@@ -62,3 +62,11 @@ export function onSaasSessionEnd(_fn: () => void): () => void {
 export async function saasSignOut(): Promise<void> {}
 
 export async function saasReauthenticate(): Promise<void> {}
+
+export async function clerkSignedInState(): Promise<"in" | "out" | "unknown"> {
+  return "unknown";
+}
+
+export function clerkTokenStillValid(..._a: unknown[]): boolean {
+  return false;
+}

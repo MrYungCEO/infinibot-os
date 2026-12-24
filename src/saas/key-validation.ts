@@ -10,6 +10,11 @@ import {
   ONBOARDING_VOICE_PROVIDERS,
   type KeyCheck,
 } from "./onboarding-catalog.js";
+import {
+  classifyNetworkError,
+  describeNetworkError,
+  type NetworkErrorKind,
+} from "../infra/network-error.js";
 
 export function maskKey(key: string): string {
   const k = key.trim();
@@ -42,6 +47,8 @@ export interface KeyValidation {
   verified?: boolean;
   /** Display name of the connected account (bot username, workspace, login), when known. */
   account?: string;
+  /** Set when the provider could not be reached at all (vs. a rejected key). */
+  networkError?: { kind: NetworkErrorKind; code?: string };
 }
 
 function countModels(body: unknown, field: string | undefined): number | undefined {
@@ -73,11 +80,14 @@ export async function runKeyCheck(
       body: check.kind === "get" ? undefined : "{}",
       signal: AbortSignal.timeout(15_000),
     });
-  } catch {
+  } catch (err) {
+    const info = classifyNetworkError(err);
     return {
       ok: false,
-      // Never echo the URL or the fetch error: some checks carry the key in the URL.
-      error: `Couldn't reach ${label}.`,
+      // Never echo the URL or the raw fetch message: some checks carry the key
+      // in the URL. Only the classified kind + low-level code are shown.
+      error: describeNetworkError(label, err),
+      networkError: { kind: info.kind, ...(info.code ? { code: info.code } : {}) },
     };
   }
   if (res.status === 401 || res.status === 403) {

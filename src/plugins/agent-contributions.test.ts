@@ -1,23 +1,10 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { describe, expect, it, onTestFinished } from "vitest";
-import { grantTestPluginEntitlements } from "../test-utils/plugin-entitlements.js";
-import { useBundledPlugins } from "../../test/helpers/bundled-plugins.js";
+import { describe, expect, it } from "vitest";
 
 import type { InfinibotConfig } from "../config/config.js";
 import { validateConfigObject } from "../config/config.js";
 import { resolvePluginLanding } from "../gateway/server-methods/plugins.js";
-import {
-  loadPluginAgentContributions,
-  reconcilePluginAgents,
-  type PluginAgentContribution,
-} from "./agent-contributions.js";
-import { loadPluginManifest } from "./manifest.js";
+import { reconcilePluginAgents, type PluginAgentContribution } from "./agent-contributions.js";
 import { parseManifestV2 } from "./manifest-v2.js";
-
-useBundledPlugins();
-
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const contribution = (version = "1"): PluginAgentContribution => ({
   pluginId: "clinic",
@@ -46,7 +33,7 @@ describe("reconcilePluginAgents", () => {
     expect(added._seedVersion).toBe("clinic:1");
     expect(added.systemPrompt).toBe("prompt v1");
     expect((added.tools as { allow: string[] }).allow).toContain("web_search");
-    expect(added.subagents).toEqual({ allowAgents: ["oc-analyst"] });
+    expect(added.subagents).toEqual({ allowAgents: ["*", "oc-analyst"] });
     expect(list(cfg).map((a) => a.id)).toEqual(["main", "oc-scout"]);
   });
 
@@ -139,46 +126,5 @@ describe("manifest v2: agents, landing, phi", () => {
       route: "/clinic",
     });
     expect(resolvePluginLanding([{ ...plugin, status: "disabled" }], "clinic")).toBeNull();
-  });
-});
-
-describe("bundled omniclinic plugin", () => {
-  const root = path.join(repoRoot, "extensions", "omniclinic");
-
-  it("ships a valid v2 manifest: omniclinic.* RPCs, PHI flag, landing page", () => {
-    const res = loadPluginManifest(root);
-    expect(res.ok).toBe(true);
-    if (!res.ok) return;
-    const v2 = res.manifest.v2!;
-    expect(res.manifest.id).toBe("omniclinic");
-    expect(v2.permissions.phi).toBe(true);
-    expect(v2.contributes.landing).toBe("omniclinic");
-    expect(v2.contributes.rpc.every((r) => r.method.startsWith("omniclinic."))).toBe(true);
-    expect(
-      v2.contributes.rpc
-        .filter((r) => r.method.startsWith("omniclinic.import."))
-        .map((r) => r.scope),
-    ).toEqual(["admin", "admin"]);
-  });
-
-  it("contributes its roster only while enabled (disabled by default)", () => {
-    const off = loadPluginAgentContributions({ config: {} as InfinibotConfig });
-    expect(off.some((c) => c.pluginId === "omniclinic")).toBe(false);
-    // Paid plugin: switched on but not purchased → still no roster.
-    const unpaid = loadPluginAgentContributions({
-      config: { plugins: { entries: { omniclinic: { enabled: true } } } } as InfinibotConfig,
-    });
-    expect(unpaid.some((c) => c.pluginId === "omniclinic")).toBe(false);
-    const revoke = grantTestPluginEntitlements(["omniclinic"]);
-    onTestFinished(revoke);
-    const on = loadPluginAgentContributions({
-      config: { plugins: { entries: { omniclinic: { enabled: true } } } } as InfinibotConfig,
-    });
-    const mine = on.find((c) => c.pluginId === "omniclinic");
-    expect(mine?.agents.length).toBeGreaterThan(0);
-    expect(mine?.agents.every((a) => a.id.startsWith("oc-"))).toBe(true);
-    expect(mine?.agents.every((a) => /not clinical decision support/.test(a.systemPrompt))).toBe(
-      true,
-    );
   });
 });

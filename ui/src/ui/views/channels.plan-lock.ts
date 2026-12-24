@@ -8,8 +8,9 @@
 import { html, type TemplateResult } from "lit";
 
 import { channelLockView, channelsExcluded } from "../cloud/plan-channels";
-import { openUpgrade } from "../cloud/upgrade";
+import { openUpgradeGate } from "../components/upgrade-gate/upgrade-gate";
 import { icon } from "../icons";
+import "../components/upsell-visual";
 import { getChannelBrand, renderChannelLogo } from "./channels.logos";
 import { channelEnabled } from "./channels.shared";
 import type { ChannelKey, ChannelsProps } from "./channels.types";
@@ -45,13 +46,14 @@ export function renderPlanLockedChannelCard(key: ChannelKey, props: ChannelsProp
         </span>
       </div>
       <div class="channel-plan-lock">
+        <ib-upsell-visual class="channel-plan-lock__shot" key="feature:channels" size="card" style="display:block;margin:0 0 12px"></ib-upsell-visual>
         <div class="channel-plan-lock__title">${lock.title}</div>
         <p class="channel-plan-lock__body">${lock.body}</p>
         <div class="channel-actions">
           <button
             class="btn channel-btn channel-plan-lock__cta"
             data-testid="channel-plan-upgrade"
-            @click=${() => void openUpgrade("pro", { source: `channels:${key}` })}
+            @click=${() => openUpgradeGate("channels", { heading: brand.label, detail: lock.body })}
           >
             ${icon("zap")}${lock.cta}
           </button>

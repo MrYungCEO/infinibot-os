@@ -38,7 +38,9 @@ import {
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_SRC = path.resolve(HERE, "..");
-const MCP_STDIO_SRC = path.join(REPO_SRC, "cli", "mcp-stdio.ts");
+// mcp-stdio.ts is only the supervisor; the bridge it runs as a child (mcp-bridge.ts) is the
+// process that connects to the gateway, so both files are checked.
+const MCP_STDIO_SRCS = ["mcp-stdio.ts", "mcp-bridge.ts"].map((f) => path.join(REPO_SRC, "cli", f));
 const PATHS_SRC = path.join(REPO_SRC, "config", "paths.ts");
 
 /**
@@ -87,8 +89,16 @@ describe("MCP↔gateway state-dir split-brain guard", () => {
       expect(gw, `state dir diverged for case "${name}"`).toBe(mcp);
       // And config always lives at the SHARED root's infinibot.json, derived
       // from the very same base — never a second, forked location.
-      expect(resolveConfigPath(env, resolveSharedDir(env, () => home))).toBe(
-        path.join(resolveSharedDir(env, () => home), "infinibot.json"),
+      expect(
+        resolveConfigPath(
+          env,
+          resolveSharedDir(env, () => home),
+        ),
+      ).toBe(
+        path.join(
+          resolveSharedDir(env, () => home),
+          "infinibot.json",
+        ),
       );
     }
   });
@@ -114,7 +124,7 @@ describe("MCP↔gateway state-dir split-brain guard", () => {
   });
 
   it("(B) mcp-stdio delegates to the gateway over WS and opens no local store", () => {
-    const src = readFileSync(MCP_STDIO_SRC, "utf8");
+    const src = MCP_STDIO_SRCS.map((f) => readFileSync(f, "utf8")).join("\n");
 
     // It must connect to the gateway (that is how it inherits the gateway's
     // state dir instead of resolving its own).

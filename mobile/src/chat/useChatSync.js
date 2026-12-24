@@ -36,17 +36,25 @@ import {
   reduceToolEvent,
   sessionTitle,
 } from './session-sync';
+import { stabilizeTurns } from './turn-identity';
 import { isGroupChatKey } from './group/group-logic';
 import {
   AGENT_ROUTE,
   CLI_LABELS,
   backendInfo,
+  cliSendParams,
   parseRoute,
   parseRouteCommand,
   routeStorageKey,
 } from './cli-route';
 
 import { isSecureSessionKey } from '../secure/secure-logic';
+import { isStopWord, useChatQueue } from './chat-queue';
+import {
+  apiAttachment, attachmentProblem, defaultPromptFor, needsUpload, normalizeAttachments,
+  optimisticContent, regeneratePrompt, uploadPath,
+} from './chat-parity';
+import { boundThreadFor, changeTouchesLink, mergeChangedSessions, parseLink, parseSessionRows, parseSessionsList } from './cli-sessions';
 
 const RECENT_FOLDERS_KEY = 'infinibot.chat.cli.recentFolders';
 
@@ -89,6 +97,11 @@ export function useChatSync({ status, sendReq, subscribeEvent }) {
 
   const [activeKey, setActiveKey] = useState(null); // null = a new, unsent chat
   const [draftAgentId, setDraftAgentId] = useState(null);
+  // Model / thinking picked for a chat that has not been sent yet (web: draftModel).
+  const [draftModel, setDraftModel] = useState(null);
+  const [draftThinking, setDraftThinking] = useState(null);
+  const draftModelRef = useRef({ model: null, thinking: null });
+  draftModelRef.current = { model: draftModel, thinking: draftThinking };
   const [messages, setMessages] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState(null);
@@ -101,9 +114,21 @@ export function useChatSync({ status, sendReq, subscribeEvent }) {
   // Composer Agent | CLI target for the open thread (cli-route.js).
   const [route, setRouteState] = useState(AGENT_ROUTE);
   const [cliBackends, setCliBackends] = useState([]);
+  // The onboarding brain choice (cliRouting.status `active` while routing is on):
+  // "CLI" opens on it instead of the first ready CLI (Claude Code).
+  const [defaultCli, setDefaultCli] = useState(null);
+  /** chat.cli.models: { [backend]: { defaultModel, defaultLabel, models: [{ id, label }] } }. */
+  const [cliModels, setCliModels] = useState({});
   /** The gateway serves chat.cli.* (null = not known yet). */
   const [cliSupported, setCliSupported] = useState(null);
   const [cliFolders, setCliFolders] = useState([]);
+  // Every CLI's resumable sessions (cli.resume.list) + the open thread's bound one.
+  const [cliSessions, setCliSessions] = useState(null);
+  const [cliSessionsLoading, setCliSessionsLoading] = useState(false);
+  const [cliLink, setCliLink] = useState(null);
+  const cliLinkRef = useRef(null);
+  cliLinkRef.current = cliLink;
+  const cliSessionsSeqRef = useRef(0);
   const routeRef = useRef(route);
   routeRef.current = route;
 
@@ -360,10 +385,23 @@ export function useChatSync({ status, sendReq, subscribeEvent }) {
     });
     // Newer gateways announce list changes (rename / pin / delete elsewhere).
     const offSessions = subscribeEvent('sessions.changed', () => scheduleSessionsRefresh(200));
+    // A CLI session moved on (terminal turn, ours finishing): update the list, re-read a bound thread.
+    let linkReload = null;
+    const offCliSessions = subscribeEvent('cli.resume.changed', (payload) => {
+      const changed = parseSessionRows(payload?.sessions);
+      if (!changed.length) return;
+      setCliSessions((cur) => (cur ? { ...cur, sessions: mergeChangedSessions(cur.sessions, changed) } : cur));
+      if (changeTouchesLink(cliLinkRef.current, changed) && !liveRef.current.runId) {
+        if (linkReload) clearTimeout(linkReload);
+        linkReload = setTimeout(() => { linkReload = null; if (!liveRef.current.runId) loadHistory(); }, 400);
+      }
+    });
     return () => {
       offChat?.();
       offAgent?.();
       offSessions?.();
+      offCliSessions?.();
+      if (linkReload) clearTimeout(linkReload);
     };
   }, [subscribeEvent, loadHistory, scheduleSessionsRefresh, armWatchdog, clearWatchdog]);
 
@@ -395,6 +433,7 @@ export function useChatSync({ status, sendReq, subscribeEvent }) {
   // ── session actions ──────────────────────────────────────────────────
   const openSession = useCallback((key) => {
     const next = key || null;
+    setCliLink(null);
     activeRef.current = next;
     historySeqRef.current += 1;
     setActiveKey(next);
@@ -443,6 +482,28 @@ export function useChatSync({ status, sendReq, subscribeEvent }) {
     }
   }, [sendReq, showToast]);
 
+  // ── model + thinking (web: webchat.ts onModelSelect / onThinkingSelect) ──
+  const setModel = useCallback(async (model) => {
+    const key = activeRef.current;
+    if (!key) { setDraftModel(model || null); return true; }
+    const prev = sessionsRef.current;
+    setSessions(prev.map((s) => (s.key === key ? { ...s, model: model || undefined, modelOverridden: Boolean(model) } : s)));
+    const ok = await patchSession(key, { model: model || null });
+    if (!ok) setSessions(prev);
+    else showToast(model ? `Model: ${model}` : 'Model: agent default');
+    return ok;
+  }, [patchSession, showToast]);
+
+  const setThinking = useCallback(async (level) => {
+    const key = activeRef.current;
+    if (!key) { setDraftThinking(level || null); return true; }
+    const prev = sessionsRef.current;
+    setSessions(prev.map((s) => (s.key === key ? { ...s, thinkingLevel: level || undefined } : s)));
+    const ok = await patchSession(key, { thinkingLevel: level || null });
+    if (!ok) setSessions(prev);
+    return ok;
+  }, [patchSession]);
+
   const renameSession = useCallback(async (key, title) => {
     const row = sessionsRef.current.find((s) => s.key === key);
     const label = String(title || '').trim();
@@ -484,9 +545,18 @@ export function useChatSync({ status, sendReq, subscribeEvent }) {
     try {
       const st = await sendReq('cliRouting.status', {});
       setCliBackends((st?.backends || []).map(backendInfo).filter(Boolean));
+      setDefaultCli(st?.enabled && st?.active ? backendInfo({ id: st.active, installed: true })?.id || null : null);
     } catch {
       /* keep the last list */
     }
+    // Each CLI's models + default (gateway chat.cli.models; older gateways: none).
+    sendReq('chat.cli.models', {})
+      .then((res) => {
+        const map = {};
+        for (const e of res?.backends || []) if (e?.backend) map[e.backend] = e;
+        setCliModels(map);
+      })
+      .catch(() => {});
     AsyncStorage.getItem(RECENT_FOLDERS_KEY)
       .then((raw) => setCliFolders(raw ? JSON.parse(raw).slice(0, 8) : []))
       .catch(() => {});
@@ -510,6 +580,7 @@ export function useChatSync({ status, sendReq, subscribeEvent }) {
           if (cancelled) return;
           setCliSupported(true);
           const st = res?.state;
+          setCliLink(parseLink(st?.link));
           const r = st ? parseRoute({ ...st, model: st.backend ? st.models?.[st.backend] : undefined }) : null;
           if (r) {
             setRouteState(r);
@@ -546,10 +617,53 @@ export function useChatSync({ status, sendReq, subscribeEvent }) {
       sendReq('chat.cli.mode', {
         sessionKey: key,
         mode: next.mode,
-        ...(next.mode === 'cli' ? { backend: next.backend, ...(next.cwd ? { cwd: next.cwd } : {}), ...(next.model ? { model: next.model } : {}) } : {}),
+        // model: null = back to this CLI's default (the gateway forgets the old pick).
+        ...(next.mode === 'cli' ? { backend: next.backend, ...(next.cwd ? { cwd: next.cwd } : {}), model: next.model || null } : {}),
       }).catch((err) => showToast(cleanError(err)));
     }
   }, [cliSupported, sendReq, showToast]);
+
+  const loadCliSessions = useCallback(async (query = {}, more = false) => {
+    if (!connected) return;
+    const seq = ++cliSessionsSeqRef.current;
+    setCliSessionsLoading(true);
+    try {
+      const offset = more ? (cliSessions?.sessions.length ?? 0) : 0;
+      const res = await sendReq('cli.resume.list', {
+        ...(query.backend ? { backend: query.backend } : {}),
+        ...(query.query?.trim() ? { query: query.query.trim() } : {}),
+        ...(query.openOnly ? { openOnly: true } : {}),
+        limit: 40,
+        offset,
+      });
+      if (seq !== cliSessionsSeqRef.current) return;
+      const list = parseSessionsList(res);
+      setCliSessions((cur) => (more && cur ? { ...list, sessions: [...cur.sessions, ...list.sessions] } : list));
+    } catch (err) {
+      if (seq === cliSessionsSeqRef.current && /unknown method/i.test(String(err?.message || err))) setCliSessions(null);
+    } finally {
+      if (seq === cliSessionsSeqRef.current) setCliSessionsLoading(false);
+    }
+  }, [connected, sendReq, cliSessions]);
+
+  /** Continue a CLI session here: reuse its bound thread, else bind a new one (resumes in the session's folder). */
+  const pickCliSession = useCallback(async (s) => {
+    if (!s) return;
+    const existing = boundThreadFor(s, sessionsRef.current.map((x) => x.key));
+    if (existing) { openSession(existing); return; }
+    const key = newSessionKey(currentAgentId, Date.now());
+    try {
+      await sendReq('cli.resume.bind', { sessionKey: key, backend: s.backend, id: s.id });
+    } catch (err) {
+      showToast(cleanError(err));
+      return;
+    }
+    const r = { mode: 'cli', backend: s.backend, ...(s.cwd ? { cwd: s.cwd } : {}) };
+    await AsyncStorage.setItem(routeStorageKey(key), JSON.stringify(r)).catch(() => {});
+    setSessions((prev) => mergeSessions(prev, [{ key, kind: 'direct', label: `${CLI_LABELS[s.backend]} · ${s.title}`, derivedTitle: s.title, updatedAt: Date.now() }]));
+    openSession(key);
+    showToast(`Continuing ${CLI_LABELS[s.backend]} session`);
+  }, [currentAgentId, openSession, sendReq, showToast]);
 
   const runRouteCommandRef = useRef(null);
   runRouteCommandRef.current = async (cmd) => {
@@ -567,37 +681,102 @@ export function useChatSync({ status, sendReq, subscribeEvent }) {
       return;
     }
     const cur = routeRef.current.mode === 'cli' ? routeRef.current : null;
-    const backend = cmd.backend || cur?.backend || cliBackends.find((b) => b.status === 'ready')?.id || 'claude-code';
+    const preferred = defaultCli && cliBackends.find((b) => b.id === defaultCli && b.status !== 'unavailable')?.id;
+    const backend = cmd.backend || cur?.backend || preferred || cliBackends.find((b) => b.status === 'ready')?.id || 'claude-code';
     const cwd = cmd.cwd || cur?.cwd;
     setRoute({ mode: 'cli', backend, ...(cwd ? { cwd } : {}) });
   };
 
+  // ── message queue (./chat-queue.js) ─────────────────────────────────
+  /** Render run `runId` as the open thread's live turn, with its user bubble. */
+  const startLive = useCallback((runId, content, now = Date.now(), cliMeta = null) => {
+    const id = `local-${runId}`;
+    const optimistic = { id, role: 'user', content, timestamp: now, pending: true, ...(cliMeta ? { cli: cliMeta } : {}) };
+    setMessages((prev) => (prev.some((m) => m.id === id) ? prev : [...prev, optimistic]));
+    const started = { ...emptyLive(), runId, startedAt: now, ...(cliMeta ? { cli: cliMeta } : {}) };
+    liveRef.current = started;
+    setLive(started);
+    armWatchdog();
+  }, [armWatchdog]);
+
+  const queueHandlersRef = useRef(null);
+  queueHandlersRef.current = {
+    // The gateway just started a queued message as run item.id: its `chat`
+    // events stream like a normal send.
+    onDispatched: (item) => {
+      const cliMeta = item.rpc === 'chat.cli.send' && item.backend ? { backend: item.backend } : null;
+      startLive(item.id, [{ type: 'text', text: item.message || '' }], Date.now(), cliMeta);
+      scheduleSessionsRefresh(1500);
+    },
+    // Injected into the running turn: show it as the user's bubble.
+    onSteered: (item) => {
+      const id = `local-${item.id}`;
+      setMessages((prev) => (prev.some((m) => m.id === id) ? prev : [...prev, { id, role: 'user', content: [{ type: 'text', text: item.message || '' }], timestamp: Date.now(), pending: true }]));
+    },
+  };
+  const queueKey = activeKey && !isGroupChatKey(activeKey) ? activeKey : null;
+  const queue = useChatQueue({ sendReq, subscribeEvent, connected }, queueKey, queueHandlersRef);
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
+
   // ── composer ─────────────────────────────────────────────────────────
-  const send = useCallback(async (text, image = null) => {
-    const routeCmd = !image ? parseRouteCommand(text) : null;
+  /**
+   * Send a message with any number of attachments (images / videos /
+   * documents). `files` may be one picked image (old callers) or an array.
+   * Documents are uploaded with files.upload (files.secure.upload in secure
+   * chats) first, exactly like the web composer.
+   */
+  const send = useCallback(async (text, files = null) => {
+    const atts = normalizeAttachments(files);
+    const routeCmd = !atts.length ? parseRouteCommand(text) : null;
     if (routeCmd) {
       await runRouteCommandRef.current?.(routeCmd);
       return true;
     }
-    const message = String(text || '').trim();
-    const hasImage = Boolean(image?.base64);
-    if ((!message && !hasImage) || !connected) return false;
-    if (liveRef.current.runId) return false;
+    for (const a of atts) {
+      const problem = attachmentProblem(a);
+      if (problem) { showToast(problem); return false; }
+    }
+    const typed = String(text || '').trim();
+    if ((!typed && !atts.length) || !connected) return false;
+    const message = typed || defaultPromptFor(atts);
     const cliRoute = routeRef.current.mode === 'cli' && !isSecureSessionKey(activeRef.current) ? routeRef.current : null;
-    if (cliRoute && (hasImage || !cliSupported)) {
-      showToast(hasImage ? 'Images go to the agent — switch to Agent mode to send one.' : `${CLI_LABELS[cliRoute.backend]} chat needs the gateway update.`);
+    // CLI mode takes images too: the gateway writes them to files the CLI reads
+    // with its own tools (src/gateway/cli-chat-attachments.ts), like a terminal.
+    if (cliRoute && !cliSupported) {
+      showToast(`${CLI_LABELS[cliRoute.backend]} chat needs the gateway update.`);
       return false;
+    }
+    // Mid-turn: the message is queued by the gateway (not dropped, not an interrupt).
+    const busy = Boolean(liveRef.current.runId && activeRef.current);
+    if (busy && !atts.length && isStopWord(message)) {
+      // Stop words still stop: the gateway aborts the turn and pauses the queue.
+      const key = activeRef.current;
+      try {
+        if (liveRef.current.cli) await sendReq('chat.cli.abort', { sessionKey: key });
+        await sendReq('chat.send', { sessionKey: key, message, deliver: false, idempotencyKey: uuid(), source: 'mobile' });
+      } catch (err) {
+        showToast(cleanError(err));
+      }
+      return true;
     }
 
     let key = activeRef.current;
     const now = Date.now();
+    let fresh = false;
     if (!key) {
+      fresh = true;
       key = newSessionKey(currentAgentId, now);
       activeRef.current = key;
       if (cliRoute) AsyncStorage.setItem(routeStorageKey(key), JSON.stringify(cliRoute)).catch(() => {});
       setActiveKey(key);
+      const dm = draftModelRef.current;
       setSessions((prev) => mergeSessions(prev, [
-        { key, kind: 'direct', derivedTitle: message.slice(0, 80) || 'Image', updatedAt: now },
+        {
+          key, kind: 'direct', derivedTitle: typed.slice(0, 80) || atts[0]?.fileName || 'Attachment', updatedAt: now,
+          ...(dm.model ? { model: dm.model, modelOverridden: true } : {}),
+          ...(dm.thinking ? { thinkingLevel: dm.thinking } : {}),
+        },
         ...prev,
       ]));
     } else {
@@ -605,47 +784,109 @@ export function useChatSync({ status, sendReq, subscribeEvent }) {
     }
 
     const runId = uuid();
-    const content = [{ type: 'text', text: message || 'What is in this image?' }];
-    if (hasImage) {
-      content.push({ type: 'image', source: { type: 'base64', media_type: image.mimeType || 'image/jpeg', data: image.base64 } });
-    }
+    const content = optimisticContent(message, atts);
     const cliMeta = cliRoute
       ? { backend: cliRoute.backend, ...(cliRoute.cwd ? { cwd: cliRoute.cwd } : {}), ...(cliRoute.model ? { model: cliRoute.model } : {}) }
       : null;
-    const optimistic = { id: `local-${runId}`, role: 'user', content, timestamp: now, pending: true, ...(cliMeta ? { cli: cliMeta } : {}) };
-    setMessages((prev) => [...prev, optimistic]);
-    const started = { ...emptyLive(), runId, startedAt: now, ...(cliMeta ? { cli: cliMeta } : {}) };
-    liveRef.current = started;
-    setLive(started);
-    armWatchdog();
+    if (busy) {
+      queueRef.current.addPending({
+        id: runId, message, createdAt: now, attachmentCount: atts.length,
+        ...(cliMeta ? { backend: cliMeta.backend, rpc: 'chat.cli.send' } : {}),
+      });
+    } else {
+      startLive(runId, content, now, cliMeta);
+    }
 
     try {
-      if (cliMeta) {
-        await sendReq('chat.cli.send', { sessionKey: key, message, idempotencyKey: runId, ...cliMeta });
-        scheduleSessionsRefresh(1500);
-        return true;
+      // Pin a model / thinking picked before the first message on the new session.
+      if (fresh && !cliMeta) {
+        const dm = draftModelRef.current;
+        const patch = {};
+        if (dm.model) patch.model = dm.model;
+        if (dm.thinking) patch.thinkingLevel = dm.thinking;
+        setDraftModel(null);
+        setDraftThinking(null);
+        if (Object.keys(patch).length) await patchSession(key, patch);
       }
-      await sendReq('chat.send', {
-        sessionKey: key,
-        message: message || 'What is in this image?',
-        deliver: false,
-        idempotencyKey: runId,
-        ...(hasImage
-          ? { attachments: [{ type: 'image', mimeType: image.mimeType || 'image/jpeg', content: image.base64 }] }
-          : {}),
-      });
+      let res;
+      if (cliMeta) {
+        const firstImage = atts.find((a) => a.kind === 'image') || null;
+        const params = cliSendParams({ sessionKey: key, message, runId, cliMeta, image: firstImage });
+        const others = atts.filter((a) => a !== firstImage).map((a) => apiAttachment(a));
+        if (others.length) params.attachments = [...(params.attachments || []), ...others];
+        res = await sendReq('chat.cli.send', { ...params, source: 'mobile' });
+      } else {
+        const secureKey = isSecureSessionKey(key);
+        const attachments = [];
+        for (const a of atts) {
+          let uploaded = null;
+          if (needsUpload(a)) {
+            uploaded = secureKey
+              ? await sendReq('files.secure.upload', { name: a.fileName || 'attachment', content: a.base64 })
+              : await sendReq('files.upload', { path: uploadPath(a, uuid(), now), content: a.base64, sessionKey: key });
+          }
+          attachments.push(apiAttachment(a, uploaded));
+        }
+        res = await sendReq('chat.send', {
+          sessionKey: key,
+          message,
+          deliver: false,
+          idempotencyKey: runId,
+          source: 'mobile',
+          ...(attachments.length ? { attachments } : {}),
+        });
+      }
+      const st = res?.status;
+      if (st === 'queued') {
+        if (!busy && activeRef.current === key) {
+          // The gateway is mid-turn on something this view did not see (voice,
+          // another device): the message waits in the queue instead.
+          setMessages((prev) => prev.filter((m) => m.id !== `local-${runId}`));
+          if (liveRef.current.runId === runId) { clearWatchdog(); liveRef.current = emptyLive(); setLive(emptyLive()); }
+          queueRef.current.addPending({ id: runId, message, createdAt: now, attachmentCount: atts.length });
+        }
+        queueRef.current.load();
+      } else if (st === 'steered') {
+        queueRef.current.dropPending(runId);
+        if (activeRef.current === key) queueHandlersRef.current.onSteered({ id: runId, message });
+      } else if (busy) {
+        // Older gateway, or the turn ended meanwhile: it started as a normal send.
+        queueRef.current.dropPending(runId);
+        if (activeRef.current === key) startLive(runId, content, now, cliMeta);
+      }
       scheduleSessionsRefresh(1500);
       return true;
     } catch (err) {
+      if (busy) {
+        queueRef.current.dropPending(runId);
+        showToast(cleanError(err));
+        return false;
+      }
       clearWatchdog();
       if (activeRef.current === key) {
         setLive({ ...emptyLive(), error: cleanError(err) });
         liveRef.current = emptyLive();
-        setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? { ...m, failed: true } : m)));
+        setMessages((prev) => prev.map((m) => (m.id === `local-${runId}` ? { ...m, failed: true, retry: { text: typed, files: atts } } : m)));
       }
       return false;
     }
-  }, [connected, currentAgentId, cliSupported, sendReq, showToast, armWatchdog, clearWatchdog, scheduleSessionsRefresh]);
+  }, [connected, currentAgentId, cliSupported, sendReq, showToast, startLive, clearWatchdog, scheduleSessionsRefresh, patchSession]);
+
+  /** Regenerate: re-send the last user message (web: webchat.ts regenerate). */
+  const regenerate = useCallback(async () => {
+    const prompt = regeneratePrompt(buildTurns(messagesRef.current, null));
+    if (!prompt) return false;
+    return send(prompt);
+  }, [send]);
+
+  /** Retry a message that failed to send: drop the failed copy and send again. */
+  const retryFailed = useCallback(async (turnId) => {
+    const m = messagesRef.current.find((x) => x.id === turnId && x.failed);
+    if (!m) return false;
+    setMessages((prev) => prev.filter((x) => x.id !== turnId));
+    setLive(emptyLive());
+    return send(m.retry?.text ?? '', m.retry?.files ?? null);
+  }, [send]);
 
   const abort = useCallback(async () => {
     const key = activeRef.current;
@@ -666,7 +907,13 @@ export function useChatSync({ status, sendReq, subscribeEvent }) {
     await Promise.all([loadSessions({ silent: true }), activeRef.current ? loadHistory({ quiet: true }) : null]);
   }, [loadSessions, loadHistory]);
 
-  const turns = useMemo(() => buildTurns(messages, live.runId ? live : null), [messages, live]);
+  // Unchanged turns keep their identity, so only the streaming row re-renders per token.
+  const prevTurns = useRef([]);
+  const turns = useMemo(() => {
+    const next = stabilizeTurns(prevTurns.current, buildTurns(messages, live.runId ? live : null));
+    prevTurns.current = next;
+    return next;
+  }, [messages, live]);
   const activeRow = useMemo(() => sessions.find((s) => s.key === activeKey) || null, [sessions, activeKey]);
   const unreadCount = useMemo(() => Object.keys(activity.unread).length, [activity.unread]);
 
@@ -682,9 +929,13 @@ export function useChatSync({ status, sendReq, subscribeEvent }) {
     // transcript
     turns, messages, historyLoading, historyError, hasOlder, loadingOlder, loadOlder,
     live, isStreaming: Boolean(live.runId),
-    send, abort, refresh,
+    send, abort, refresh, regenerate, retryFailed,
+    queue,
+    // model + thinking for this chat (draft values before the first send)
+    setModel, setThinking, draftModel, draftThinking,
     toast, showToast,
     // Agent | CLI
-    route, setRoute, cliBackends, cliSupported, cliFolders, loadCliBackends,
+    route, setRoute, cliBackends, cliModels, cliSupported, cliFolders, loadCliBackends,
+    cliSessions, cliSessionsLoading, loadCliSessions, pickCliSession, cliLink,
   };
 }

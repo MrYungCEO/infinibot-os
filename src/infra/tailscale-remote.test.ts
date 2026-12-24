@@ -14,6 +14,7 @@ import {
   startTailscaleLogin,
   tailscaleDownloadUrl,
   verifyRemoteLink,
+  PHONE_APP_MISSING_WARNING,
   type RemoteDeps,
   type SpawnFn,
 } from "./tailscale-remote.js";
@@ -38,7 +39,7 @@ function runningStatus(over: Record<string, unknown> = {}) {
   };
 }
 
-/** The owner's real shape: 443 → live gateway, 8445 → Estate OS, funnel on 10000. */
+/** A sample shape: 443 → live gateway, 8445 → Estate OS, funnel on 10000. */
 function ownerServe() {
   return {
     TCP: { "443": { HTTPS: true }, "8445": { HTTPS: true }, "10000": { HTTPS: true } },
@@ -377,7 +378,7 @@ describe("sign in", () => {
 });
 
 describe("verify", () => {
-  it("green only when both the gateway route and the phone app answer", async () => {
+  it("green when the gateway route and the phone app answer", async () => {
     const ok = vi.fn(async (u: string) =>
       u.endsWith("/api/access/status")
         ? new Response('{"enabled":false}', { status: 200 })
@@ -398,6 +399,44 @@ describe("verify", () => {
     expect((await verifyRemoteLink(`https://${HOST}`, wrong as unknown as typeof fetch)).ok).toBe(
       false,
     );
+  });
+
+  it("link is OK when the API answers even if /mobile-web/ is 503 (packaged desktop without the bundle)", async () => {
+    const noPhone = vi.fn(async (u: string) =>
+      u.endsWith("/api/access/status")
+        ? new Response('{"enabled":true}', { status: 200 })
+        : new Response("Mobile web bundle not found", { status: 503 }),
+    );
+    const res = await verifyRemoteLink(`https://${HOST}`, noPhone as unknown as typeof fetch);
+    expect(res.ok).toBe(true);
+    expect(res.phoneApp).toEqual({ ok: false, detail: "unexpected reply (503)" });
+    expect(res.warnings).toEqual([PHONE_APP_MISSING_WARNING]);
+    expect(res.checks.find((c) => c.path === "/mobile-web/")).toMatchObject({
+      ok: false,
+      status: 503,
+      required: false,
+    });
+  });
+
+  it("no phone warning when both answer; API down is a real failure", async () => {
+    const both = vi.fn(async (u: string) =>
+      u.endsWith("/api/access/status")
+        ? new Response('{"enabled":false}', { status: 200 })
+        : new Response("<html></html>", { status: 200 }),
+    );
+    const good = await verifyRemoteLink(`https://${HOST}`, both as unknown as typeof fetch);
+    expect(good.warnings).toEqual([]);
+    expect(good.phoneApp?.ok).toBe(true);
+
+    const apiDown = vi.fn(async (u: string) =>
+      u.endsWith("/api/access/status")
+        ? new Response("Bad gateway", { status: 502 })
+        : new Response("<html></html>", { status: 200 }),
+    );
+    const bad = await verifyRemoteLink(`https://${HOST}`, apiDown as unknown as typeof fetch);
+    expect(bad.ok).toBe(false);
+    expect(bad.warnings).toEqual([]);
+    expect(bad.checks[0]).toMatchObject({ path: "/api/access/status", ok: false, required: true });
   });
 
   it("rejects non ts.net URLs", async () => {

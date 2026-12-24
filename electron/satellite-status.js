@@ -37,6 +37,7 @@ function render(p) {
   const prob = $('problem');
   prob.textContent = p?.problem || '';
   prob.classList.toggle('show', Boolean(p?.problem));
+  $('repair').classList.toggle('show', Boolean(p?.needsRepair));
   $('f-master').textContent = st?.masterUrl || p?.masterUrl || '—';
   $('f-latency').textContent = typeof st?.latencyMs === 'number' ? `${st.latencyMs} ms` : '—';
   $('f-since').textContent = st?.connectedAt ? new Date(st.connectedAt).toLocaleString() : '—';
@@ -88,6 +89,9 @@ $('b-toggle').addEventListener('click', (e) =>
   act(e.currentTarget, () => (last?.running ? window.satellite.disconnect() : window.satellite.connect())),
 );
 $('b-leave').addEventListener('click', (e) => act(e.currentTarget, () => window.satellite.leave()));
+$('b-repair').addEventListener('click', (e) =>
+  act(e.currentTarget, () => window.satellite.repair($('repair-code').value), 'Re-paired — connected to the master.'),
+);
 
 window.satellite.onStatus(render);
 window.satellite.getStatus().then(render);

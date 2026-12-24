@@ -3,6 +3,9 @@
  * Draggable, resizable multi-session chat panels
  */
 
+import { gatewayTakesCompact } from "../chat/history-cache";
+import { StickToBottom } from "../chat/stick-to-bottom";
+import { growTailWindow, shouldGrowTail, tailWindowStart, TAIL_WINDOW_INITIAL } from "../chat/tail-window";
 import {
   formatAssistantTurnError,
   formatChatErrorText,
@@ -40,7 +43,6 @@ import {
   getActiveTaskCount,
   dismissAlert,
 } from "../controllers/grid-tasks";
-import "../components/slash-command-preview";
 import "../components/ai-ide-panel";
 import "../components/video-feed";
 import "../components/gpu-animation-panel";
@@ -52,6 +54,7 @@ import "./chat";
 import { extractToolExecutions, extractFileOperations } from "../controllers/ai-ide";
 import { renderFederationNodeSelect, type FedNodeOption } from "../components/federation-node-select";
 import { modelHasCapability, modelTier, type ModelCapability, type ModelOption } from "../model-filter";
+import { orderModelGroups } from "../model-picker-logic";
 import { renderLayoutsMenu as renderSharedLayoutsMenu } from "../components/layouts-menu";
 import { renderAutoLayoutButtons } from "../components/grid-toolbar";
 import { isCanvasToolResult, renderCanvasPreview } from "../chat/canvas-preview";
@@ -130,6 +133,17 @@ import {
 import type { SessionsListResult } from "../types";
 import { toSanitizedMarkdownHtml } from "../markdown";
 import { extractText } from "../chat/message-extract";
+import "../components/chat-queue-tray";
+import type { ChatQueueEventPayload } from "../controllers/chat-queue";
+import {
+  emptyPanelQueue,
+  panelQueueAction,
+  panelQueueEcho,
+  panelSendAction,
+  reducePanelQueueEvent,
+  sendPanelQueuedMessage,
+  type PanelQueueState,
+} from "../controllers/panel-chat-queue";
 import { renderNodeSelector } from "./node-selector";
 import { loadNodes, type FederationNode } from "../controllers/federation";
 import type { SidebarState, SidebarCategory } from "../controllers/sidebar-categories";
@@ -145,7 +159,7 @@ import {
   loadTTSSettings,
 } from "../controllers/tts";
 import { getPanelWakeSettings, updatePanelWakeWord } from "../controllers/wake-word";
-import { startRobovoiceVoiceCall } from "./voice-robovoice/console-state.js";
+import { startVoiceCall } from "./voice-robovoice/console-state.js";
 import {
   loadSidebarState,
   saveSidebarState,
@@ -176,6 +190,7 @@ import {
   loadDatabase,
 } from "../controllers/databases";
 import { renderTerminalCard, terminalsStyles } from "./terminals";
+import { GRID_PANE_GUTTER_CSS, TERMINAL_GRID_PANEL_GLASS_CSS, ensureTerminalGlassGlobalStyles } from "./terminals-glass.styles";
 import {
   createInitialTerminalsState,
   createTerminalSession,
@@ -338,7 +353,7 @@ function clearSessionAttachments(sessionKey: string) {
 
 @customElement("masonry-grid")
 export class MasonryGrid extends LitElement {
-  static styles = css`
+  static styles = [css`
     :host {
       display: block;
       position: relative;
@@ -1329,8 +1344,29 @@ export class MasonryGrid extends LitElement {
         padding: 0 10px;
       }
       
-      .mobile-header-title {
-        font-size: 15px;
+      /* One row that fits 360 px: buttons keep their size, the device picker
+         takes what is left. No room for the title or the "Federation" caption. */
+      .mobile-header-title,
+      .grid-toolbar .federation-label {
+        display: none;
+      }
+      .mobile-header,
+      .grid-toolbar .layouts-dropdown-wrapper,
+      .grid-toolbar .add-panel-dropdown-wrapper {
+        flex: 0 0 auto;
+      }
+      .grid-toolbar .add-panel-btn {
+        white-space: nowrap;
+      }
+      .grid-toolbar .federation-selector {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 0;
+      }
+      .grid-toolbar .federation-dropdown {
+        width: 100%;
+        min-width: 0;
+        text-overflow: ellipsis;
       }
       
       .mobile-fullscreen-btn {
@@ -3842,7 +3878,7 @@ export class MasonryGrid extends LitElement {
     :host-context([data-theme="light"]) .grid-toolbar .node-label,
     :host-context([data-theme="light"]) .grid-toolbar .session-count { color: var(--glass-fg-2); }
     :host-context([data-theme="light"]) .toolbar-divider { background: linear-gradient(180deg, transparent, var(--glass-stroke-strong), transparent); }
-  `;
+  `, unsafeCSS(GRID_PANE_GUTTER_CSS)];
 
   @property({ type: Object }) gridState: MasonryGridState = createMasonryGridState();
   @property({ type: Object }) client: any = null;
@@ -3976,6 +4012,9 @@ export class MasonryGrid extends LitElement {
       if (this.dragState || this.resizeState) return;
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
+        // Panel rects keep the flush workspace size: the glass gutter is drawn
+        // inside each panel (PANE_GUTTER in lib/grid-geometry), so xterm
+        // cols/rows stay unchanged.
         this.gridState = updateContainerSize(this.gridState, width, height - 48);
         this.dispatchStateChange();
       }
@@ -5847,7 +5886,7 @@ export class MasonryGrid extends LitElement {
   // Voice Controls - Centralized voice input for all panels
   // ============================================================
   
-  /** The Grid's mic button starts a voice call (local voice by default; Cloud voice (Robovoice) only if the user picked it). */
+  /** The Grid's mic button starts a voice call (speech on local engines or the user's own provider keys). */
   private renderVoiceControls() {
     return html`
       <div class="voice-controls-wrapper">
@@ -5855,7 +5894,7 @@ export class MasonryGrid extends LitElement {
           class="voice-toggle-btn"
           title="Voice — start a call"
           aria-label="Voice"
-          @click=${() => startRobovoiceVoiceCall({ source: "grid" })}
+          @click=${() => startVoiceCall({ source: "grid" })}
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
@@ -7356,7 +7395,12 @@ export class MasonryPanel extends LitElement {
       position: fixed;
       min-width: 280px;
       max-width: 360px;
-      max-height: 400px;
+      /* Column: search + chips keep their height, the list takes the rest and
+         scrolls. (A fixed list height under overflow:hidden clipped every
+         model once there were ~25 provider chips.) */
+      display: flex;
+      flex-direction: column;
+      max-height: min(560px, calc(100vh - 80px));
       background: rgba(10, 10, 15, 0.98);
       border: 1px solid color-mix(in srgb, var(--g-primary) 20%, transparent);
       border-radius: 8px;
@@ -7375,6 +7419,7 @@ export class MasonryPanel extends LitElement {
       display: flex;
       align-items: center;
       gap: 8px;
+      flex-shrink: 0;
       padding: 10px 12px;
       border-bottom: 1px solid rgba(255,255,255,0.05);
     }
@@ -7400,6 +7445,9 @@ export class MasonryPanel extends LitElement {
       padding: 8px 10px;
       border-bottom: 1px solid rgba(255,255,255,0.05);
       flex-wrap: wrap;
+      flex-shrink: 0;
+      max-height: 112px;
+      overflow-y: auto;
     }
 
     .model-selector__filter-chip {
@@ -7428,7 +7476,8 @@ export class MasonryPanel extends LitElement {
     }
 
     .model-selector__list {
-      max-height: 260px;
+      flex: 1 1 auto;
+      min-height: 120px;
       overflow-y: auto;
     }
 
@@ -7718,10 +7767,46 @@ export class MasonryPanel extends LitElement {
       overscroll-behavior: contain;
     }
 
-    .chat-window-spacer {
-      flex: 0 0 auto;
-      pointer-events: none;
+    /* "Jump to latest" pill (same look as /webchat's .wc-jump). */
+    /* Zero-height slot between the transcript and the composer: the pill
+       floats just above the composer whatever its height. */
+    .chat-jump-anchor {
+      position: relative;
+      flex: 0 0 0;
+      height: 0;
     }
+    .chat-jump-latest {
+      position: absolute;
+      left: 50%;
+      bottom: 10px;
+      transform: translateX(-50%);
+      z-index: 4;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 32px;
+      padding: 0 12px 0 10px;
+      border-radius: 999px;
+      border: 1px solid var(--glass-stroke-strong, var(--border, rgba(255, 255, 255, 0.14)));
+      background: var(--glass-4, var(--bg-elevated, #151515));
+      color: var(--glass-fg, var(--text));
+      font: 600 12px/1 var(--glass-font, inherit);
+      box-shadow: var(--glass-elev-3, 0 8px 24px rgba(0, 0, 0, 0.35));
+      cursor: pointer;
+      animation: chat-jump-in 0.16s ease-out;
+    }
+    .chat-jump-latest svg { width: 14px; height: 14px; }
+    .chat-jump-latest--live { border-color: color-mix(in srgb, var(--glass-gold, #f5b301) 55%, transparent); }
+    .chat-jump-latest--live::after {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--glass-gold, #f5b301);
+      margin-left: 2px;
+    }
+    @keyframes chat-jump-in { from { opacity: 0; transform: translate(-50%, 6px); } }
+    @media (prefers-reduced-motion: reduce) { .chat-jump-latest { animation: none; } }
 
     .chat-group {
       display: flex;
@@ -8517,11 +8602,17 @@ export class MasonryPanel extends LitElement {
         content-visibility: auto;
       }
 
-      .panel-content,
-      .chat-messages {
+      .panel-content {
         -webkit-overflow-scrolling: touch;
         overscroll-behavior: contain;
         scroll-behavior: smooth;
+      }
+      /* Never smooth-scroll the transcript: each follow/anchor write would
+         animate and fight the finger (the "rubber band" on phones). */
+      .chat-messages {
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
+        scroll-behavior: auto;
       }
 
       .term-card,
@@ -9418,17 +9509,34 @@ export class MasonryPanel extends LitElement {
   @state() private sessionInfo: { model?: string; inputTokens?: number; outputTokens?: number; totalTokens?: number; updatedAt?: number } = {};
   @state() private isCompact = false;
   @state() private attachments: Array<{ id: string; dataUrl: string; mimeType: string }> = [];
-  @state() private showSlashPreview = false;
-  @state() private chatRenderStartIdx = 0;
-  @state() private chatRenderEndIdx = 80;
+  /**
+   * Long transcripts render only the newest `chatWindowSize` message groups
+   * (real DOM, no estimated-height spacers) and grow upward as the reader
+   * scrolls to the top (ui/src/ui/chat/tail-window.ts).
+   */
+  @state() private chatWindowSize = TAIL_WINDOW_INITIAL;
   private chatScrollEl: HTMLElement | null = null;
   private chatScrollFrame: number | null = null;
-  private readonly estimatedChatGroupHeight = 180;
-  private readonly chatWindowBuffer = 20;
+  private chatGrowing = false;
+  /**
+   * Follow-the-newest controller shared with /webchat, the dock and group
+   * chat: follows only while the reader is at the bottom, never moves the view
+   * under a finger / wheel / fling, keeps late-growing content pinned, and
+   * drives the "Jump to latest" pill.
+   */
+  private readonly stick = new StickToBottom({
+    anchorSelector: ":scope > .chat-group",
+    onChange: (s) => {
+      if (s.showJump !== this.chatShowJump) this.chatShowJump = s.showJump;
+    },
+  });
+  @state() private chatShowJump = false;
   
   // Streaming state
   @state() private streamingContent: string | null = null;
   @state() private runId: string | null = null;
+  /** Gateway message queue for this panel's session (messages sent mid-run). */
+  @state() private queue: PanelQueueState = emptyPanelQueue();
   @state() private streamStartedAt: number | null = null;
   
   // Rename state
@@ -9578,6 +9686,7 @@ export class MasonryPanel extends LitElement {
     this.eventUnsubscribe = null;
     this.chatScrollEl?.removeEventListener("scroll", this.handleChatScroll);
     this.chatScrollEl = null;
+    this.stick.detach();
     if (this.chatScrollFrame !== null) {
       cancelAnimationFrame(this.chatScrollFrame);
       this.chatScrollFrame = null;
@@ -9591,7 +9700,7 @@ export class MasonryPanel extends LitElement {
   private startCall() {
     const key = this.panel?.sessionKey ?? "";
     const agentId = key.split(":")[0] === "agent" ? key.split(":")[1] || undefined : undefined;
-    startRobovoiceVoiceCall({ agentId, sessionKey: key || undefined, source: "grid-panel" });
+    startVoiceCall({ agentId, sessionKey: key || undefined, source: "grid-panel" });
   }
 
   private subscribeToEvents() {
@@ -9605,6 +9714,8 @@ export class MasonryPanel extends LitElement {
       }
       if (evt.event === "chat") {
         this.handleChatEvent(evt.payload);
+      } else if (evt.event === "chat.queue") {
+        this.handleQueueEvent(evt.payload as ChatQueueEventPayload | undefined);
       } else if (evt.event === "agent") {
         const notice = parseModelFallbackNotice(evt.payload);
         if (notice && notice.sessionKey === this.panel?.sessionKey) {
@@ -9620,6 +9731,98 @@ export class MasonryPanel extends LitElement {
     if (typeof this.client.subscribe === "function") {
       this.eventUnsubscribe = this.client.subscribe(handler);
       console.log(`[MasonryPanel:${this.panel?.id}] Subscribed to events for session:`, this.panel?.sessionKey);
+    }
+  }
+
+  /** `chat.queue` from the gateway: refresh the tray; a dispatched item becomes the live run. */
+  private handleQueueEvent(payload: ChatQueueEventPayload | undefined) {
+    const res = reducePanelQueueEvent(this.panel?.sessionKey, this.queue, payload);
+    if (!res) return;
+    this.queue = res.next;
+    if (res.dispatched) this.adoptQueuedRun(res.dispatched.id, res.dispatched.message);
+  }
+
+  /** A queued message started: show its bubble and stream it like a fresh send. */
+  private adoptQueuedRun(runId: string, message: string) {
+    if (this.runId === runId) return;
+    // Commit whatever the previous run streamed if its final hasn't landed yet.
+    const partial = this.runId ? this.streamingContent : null;
+    if (partial && partial.trim()) {
+      this.messages = [...this.messages, { role: "assistant", content: partial, timestamp: Date.now() }];
+    }
+    if (message?.trim()) {
+      this.messages = [...this.messages, { role: "user", content: message, timestamp: Date.now() }];
+    }
+    this.sending = true;
+    this.runId = runId;
+    this.streamingContent = "";
+    this.streamStartedAt = Date.now();
+    this.armStreamWatchdog();
+    this.stick.stick();
+  }
+
+  private async refreshQueue() {
+    const key = this.panel?.sessionKey;
+    if (!key || !this.client) return;
+    try {
+      const res = (await this.client.request("chat.queue.list", { sessionKey: key })) as (ChatQueueEventPayload & { busy?: boolean }) | null;
+      if (!res || key !== this.panel?.sessionKey) return;
+      const pending = this.queue.items.filter((i) => i.pending && !res.items?.some((x) => x.id === i.id));
+      this.queue = { items: [...(res.items ?? []), ...pending], paused: Boolean(res.paused) };
+    } catch {
+      /* older gateway: no queue */
+    }
+  }
+
+  private async onQueueAction(
+    action: "remove" | "edit" | "reorder" | "clear" | "sendNow" | "resume",
+    params: Record<string, unknown> = {},
+  ) {
+    const key = this.panel?.sessionKey;
+    if (!key || !this.client) return;
+    try {
+      const next = await panelQueueAction(this.client, key, action, params);
+      if (next) this.queue = next;
+    } catch (e) {
+      console.warn(`[Panel:${this.panel?.id}] chat.queue.${action} failed:`, e);
+      void this.refreshQueue();
+    }
+  }
+
+  /** Send while the panel's run is active: the gateway queues it behind the turn. */
+  private async queueSend(message: string, apiAttachments: unknown[] | undefined, nodeId: string) {
+    const key = this.panel.sessionKey;
+    const runId = `grid-${key}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const text = message || "What's in this image?";
+    this.queue = {
+      ...this.queue,
+      items: [...this.queue.items, panelQueueEcho(key, runId, text, apiAttachments?.length ?? 0)],
+    };
+    const res = await sendPanelQueuedMessage(this.client, {
+      sessionKey: key,
+      runId,
+      message: text,
+      attachments: apiAttachments,
+      nodeId,
+    });
+    if (res.status === "queued") {
+      this.queue = {
+        ...this.queue,
+        items: this.queue.items.map((i) => (i.id === runId ? { ...i, pending: false } : i)),
+      };
+      return;
+    }
+    this.queue = { ...this.queue, items: this.queue.items.filter((i) => !(i.pending && i.id === runId)) };
+    if (res.status === "error") {
+      this.messages = [
+        ...this.messages,
+        { role: "assistant", content: `⚠️ Couldn't queue that: ${res.error}`, timestamp: Date.now() },
+      ];
+    } else if (res.status === "steered") {
+      this.messages = [...this.messages, { role: "user", content: text, timestamp: Date.now() }];
+    } else {
+      // The turn ended in the meantime: the gateway ran it straight away.
+      this.adoptQueuedRun(runId, text);
     }
   }
 
@@ -9645,7 +9848,6 @@ export class MasonryPanel extends LitElement {
         // Only update if new content is longer (progressive streaming)
         if (!this.streamingContent || content.length >= this.streamingContent.length) {
           this.streamingContent = content;
-          this.scrollToBottom();
         }
       }
       // Every token resets the dropped-terminal watchdog.
@@ -9754,6 +9956,8 @@ export class MasonryPanel extends LitElement {
       
       this.loadHistory();
       this.loadSessionInfo();
+      this.queue = emptyPanelQueue();
+      void this.refreshQueue();
     }
 
     // Subscribe when client becomes available
@@ -9761,11 +9965,12 @@ export class MasonryPanel extends LitElement {
       this.subscribeToEvents();
     }
 
-    if (changed.has("messages") || changed.has("streamingContent")) {
-      this.updateChatRenderWindow();
-      this.scrollToBottom();
-    }
     this.syncChatScrollListener();
+    if (changed.has("messages") || changed.has("streamingContent") || changed.has("sending") || changed.has("loading")) {
+      // Content changed: keep the newest in view ONLY if the reader is at the
+      // bottom (no scroll on every token while they read further up).
+      this.stick.follow();
+    }
     
     // Debug: log when availableModels changes
     if (changed.has("availableModels")) {
@@ -9773,45 +9978,48 @@ export class MasonryPanel extends LitElement {
     }
   }
 
-  private scrollToBottom() {
-    requestAnimationFrame(() => {
-      const container = this.shadowRoot?.querySelector('.chat-messages');
-      if (container) container.scrollTop = container.scrollHeight;
-    });
-  }
-
   private syncChatScrollListener() {
     const next = this.shadowRoot?.querySelector<HTMLElement>(".chat-messages") ?? null;
-    if (next === this.chatScrollEl) return;
-    this.chatScrollEl?.removeEventListener("scroll", this.handleChatScroll);
-    this.chatScrollEl = next;
-    this.chatScrollEl?.addEventListener("scroll", this.handleChatScroll, { passive: true });
-    this.updateChatRenderWindow();
+    if (next !== this.chatScrollEl) {
+      this.chatScrollEl?.removeEventListener("scroll", this.handleChatScroll);
+      this.chatScrollEl = next;
+      this.chatScrollEl?.addEventListener("scroll", this.handleChatScroll, { passive: true });
+    }
+    // The scroller has no inner column: the controller observes its children.
+    this.stick.attach(next, null);
   }
 
   private handleChatScroll = () => {
     if (this.chatScrollFrame !== null) return;
     this.chatScrollFrame = requestAnimationFrame(() => {
       this.chatScrollFrame = null;
-      this.updateChatRenderWindow();
+      void this.growChatWindowIfAtTop();
     });
   };
 
-  private updateChatRenderWindow() {
-    const groupCount = this.groupMessages().length;
-    const container = this.chatScrollEl;
-    if (!container || groupCount <= 80) {
-      this.chatRenderStartIdx = 0;
-      this.chatRenderEndIdx = groupCount;
-      return;
-    }
-    const visibleStart = Math.floor(container.scrollTop / this.estimatedChatGroupHeight);
-    const visibleCount = Math.ceil(container.clientHeight / this.estimatedChatGroupHeight);
-    const start = Math.max(0, visibleStart - this.chatWindowBuffer);
-    const end = Math.min(groupCount, visibleStart + visibleCount + this.chatWindowBuffer);
-    if (start !== this.chatRenderStartIdx || end !== this.chatRenderEndIdx) {
-      this.chatRenderStartIdx = start;
-      this.chatRenderEndIdx = end;
+  /** Near the top: pull older groups into the DOM, keeping what's on screen still. */
+  private async growChatWindowIfAtTop() {
+    const el = this.chatScrollEl;
+    if (!el || this.chatGrowing) return;
+    const total = this.groupMessages().length;
+    if (!shouldGrowTail(el.scrollTop, total, this.chatWindowSize)) return;
+    this.chatGrowing = true;
+    try {
+      const viewTop = el.getBoundingClientRect().top;
+      const anchor = [...el.querySelectorAll<HTMLElement>(":scope > .chat-group")].find(
+        (n) => n.getBoundingClientRect().bottom > viewTop,
+      );
+      const before = anchor?.getBoundingClientRect().top ?? 0;
+      this.chatWindowSize = growTailWindow(total, this.chatWindowSize);
+      await this.updateComplete;
+      // Browsers with CSS scroll anchoring already kept it in place (delta 0);
+      // iOS Safari doesn't, so the anchor is re-aligned by hand.
+      if (anchor?.isConnected) {
+        const delta = anchor.getBoundingClientRect().top - before;
+        if (Math.abs(delta) > 0.5) el.scrollTop += delta;
+      }
+    } finally {
+      this.chatGrowing = false;
     }
   }
 
@@ -9858,10 +10066,16 @@ export class MasonryPanel extends LitElement {
         }
         res = (fedRes?.payload ?? { messages: [] }) as { messages?: unknown[] };
       } else {
-        res = (await this.client.request("chat.history", {
-          sessionKey: this.panel.sessionKey,
-          limit: 10_000,
-        })) as { messages?: unknown[] };
+        // compact: tool results come as previews (much smaller payload);
+        // a gateway without the param rejects it — retry plain.
+        const histParams = { sessionKey: this.panel.sessionKey, limit: 10_000 };
+        res = (await (gatewayTakesCompact(this.client) === false
+          ? this.client.request("chat.history", histParams)
+          : this.client.request("chat.history", { ...histParams, compact: true }))
+          .catch((err: unknown) => {
+            if (!/unexpected property 'compact'/.test(String(err))) throw err;
+            return this.client!.request("chat.history", histParams);
+          })) as { messages?: unknown[] };
       }
 
       if (Array.isArray(res.messages)) {
@@ -9894,6 +10108,11 @@ export class MasonryPanel extends LitElement {
           // Keep raw messages for tool extraction
           this.rawMessages = res.messages;
           this.messages = mapped;
+          if (switchingSession) {
+            // A different chat opens at its newest turn with a fresh window.
+            this.chatWindowSize = TAIL_WINDOW_INITIAL;
+            this.stick.stick();
+          }
         }
       }
     } catch (e) {
@@ -10313,74 +10532,15 @@ export class MasonryPanel extends LitElement {
   private handleInputChange(e: Event) {
     const value = (e.target as HTMLTextAreaElement).value;
     this.inputValue = value;
-    // Show slash preview when typing "/"
-    this.showSlashPreview = value.startsWith("/") && !value.includes(" ");
   }
 
   private handleInputKeydown(e: KeyboardEvent) {
-    // Let slash preview handle navigation keys
-    if (this.showSlashPreview) {
-      const preview = this.shadowRoot?.querySelector("slash-command-preview") as any;
-      if (preview?.handleKeyDown?.(e)) {
-        return;
-      }
-    }
-
+    // "/", "@" and Ctrl/⌘K belong to the shared command modal (capture phase).
+    if (e.defaultPrevented) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       this.handleSend();
     }
-  }
-
-  private handleSlashSelect(e: CustomEvent) {
-    const cmd = e.detail.command as { key?: string; name: string };
-    if (!cmd?.name) return;
-
-    // Special-case `/skill`: open the full Browse Skills modal instead of
-    // injecting bare text into the prompt. The picker handles search,
-    // filter pills, and one-click install — and on pick it routes the
-    // chosen skill back into THIS panel's compose input as `@<skillKey>`
-    // so the agent gets a real reference rather than a placeholder.
-    if (cmd.key === "skill") {
-      this.showSlashPreview = false;
-      this.inputValue = "";
-      void import("./skills").then((mod) =>
-        mod.openSkillsBrowseModal({
-          onPick: (skillKey) => {
-            // Append the skill reference to whatever the user already had
-            // in the prompt, separating with a space if needed. We use
-            // `@<key>` so the slash router treats it as a directive
-            // rather than literal text.
-            const ref = `@${skillKey}`;
-            const next = this.inputValue
-              ? `${this.inputValue.trimEnd()} ${ref} `
-              : `${ref} `;
-            this.inputValue = next;
-            // Re-focus the textarea so the user can keep typing without
-            // a manual click.
-            requestAnimationFrame(() => {
-              const ta = this.shadowRoot?.querySelector(".chat-input") as HTMLTextAreaElement | null;
-              ta?.focus();
-              if (ta) {
-                ta.selectionStart = ta.selectionEnd = ta.value.length;
-              }
-            });
-            this.requestUpdate();
-          },
-        }),
-      );
-      // Nudge the host to repaint in case nothing else triggered it.
-      this.dispatchEvent(
-        new CustomEvent("request-app-update", { bubbles: true, composed: true }),
-      );
-      return;
-    }
-
-    this.inputValue = cmd.name + " ";
-    this.showSlashPreview = false;
-    // Focus the textarea
-    const textarea = this.shadowRoot?.querySelector(".chat-input") as HTMLTextAreaElement;
-    textarea?.focus();
   }
 
   private handlePaste(e: ClipboardEvent) {
@@ -10459,15 +10619,36 @@ export class MasonryPanel extends LitElement {
   private async handleSend() {
     const hasMessage = this.inputValue.trim();
     const hasAttachments = this.attachments.length > 0;
-    if ((!hasMessage && !hasAttachments) || this.sending || !this.client) return;
+    if ((!hasMessage && !hasAttachments) || !this.client) return;
 
     const message = this.inputValue.trim();
+    // Mid-run: a stop word stops, anything else queues behind the turn
+    // (gateway message queue) instead of being dropped.
+    const action = panelSendAction({ busy: this.sending, message, hasAttachments });
+    if (action === "stop") {
+      this.inputValue = "";
+      await this.handleStop();
+      return;
+    }
     const attachmentsToSend = [...this.attachments];
     this.inputValue = "";
     this.attachments = [];
     // Clear session attachments storage too
     if (this.panel?.sessionKey) {
       clearSessionAttachments(this.panel.sessionKey);
+    }
+
+    if (action === "queue") {
+      const apiAtts = attachmentsToSend
+        .map((att) => {
+          const match = /^data:([^;]+);base64,(.+)$/.exec(att.dataUrl);
+          return match ? { type: "image", mimeType: match[1], content: match[2] } : null;
+        })
+        .filter((a): a is NonNullable<typeof a> => a !== null);
+      const nodeId = this.getChatNodeId();
+      const remote = nodeId && nodeId !== "local" && nodeId !== this.localNodeId;
+      await this.queueSend(message, apiAtts.length ? apiAtts : undefined, remote ? nodeId : "local");
+      return;
     }
     
     // Build display content - use message or empty if only images
@@ -10503,7 +10684,7 @@ export class MasonryPanel extends LitElement {
         requestAnimationFrame(() => resolve());
       });
     });
-    this.scrollToBottom();
+    this.stick.stick();
 
     // Convert attachments to API format
     const apiAttachments = attachmentsToSend.length > 0
@@ -10601,14 +10782,16 @@ export class MasonryPanel extends LitElement {
   }
 
   private groupMessages() {
-    const groups: Array<{ role: string; messages: typeof this.messages; timestamp: number }> = [];
+    // `key` = index of the group's first message: stable while messages are
+    // appended, so the keyed list below never rewrites existing turns.
+    const groups: Array<{ key: string; role: string; messages: typeof this.messages; timestamp: number }> = [];
     let currentGroup: typeof groups[0] | null = null;
 
-    for (const msg of this.messages) {
+    for (const [i, msg] of this.messages.entries()) {
       const role = msg.role === "human" ? "user" : msg.role;
       if (!currentGroup || currentGroup.role !== role) {
         if (currentGroup) groups.push(currentGroup);
-        currentGroup = { role, messages: [msg], timestamp: msg.timestamp || Date.now() };
+        currentGroup = { key: `g${i}`, role, messages: [msg], timestamp: msg.timestamp || Date.now() };
       } else {
         currentGroup.messages.push(msg);
       }
@@ -11092,7 +11275,7 @@ export class MasonryPanel extends LitElement {
               ` : filtered.length === 0 ? html`
                 <div class="model-selector__empty">No models match your search</div>
               ` : html`
-                ${Array.from(grouped.entries()).map(([provider, models]) => html`
+                ${orderModelGroups(grouped).map(([provider, models]) => html`
                   <div class="model-selector__group">
                     <div class="model-selector__group-label">${provider}</div>
                     ${models.map(m => m.unconfigured ? html`
@@ -11286,11 +11469,8 @@ export class MasonryPanel extends LitElement {
   render() {
     const { inputTokens, outputTokens, totalTokens, model } = this.sessionInfo;
     const messageGroups = this.groupMessages();
-    const renderStart = Math.max(0, Math.min(this.chatRenderStartIdx, messageGroups.length));
-    const renderEnd = Math.max(renderStart, Math.min(this.chatRenderEndIdx, messageGroups.length));
-    const visibleMessageGroups = messageGroups.slice(renderStart, renderEnd);
-    const topSpacerHeight = renderStart * this.estimatedChatGroupHeight;
-    const bottomSpacerHeight = Math.max(0, messageGroups.length - renderEnd) * this.estimatedChatGroupHeight;
+    const renderStart = tailWindowStart(messageGroups.length, this.chatWindowSize);
+    const visibleMessageGroups = messageGroups.slice(renderStart);
 
     const secureSession = isSecureSessionKey(this.panel?.sessionKey);
     return html`
@@ -11387,7 +11567,7 @@ export class MasonryPanel extends LitElement {
         ${this.providerSetup ? this.renderProviderSetupModal() : nothing}
 
         <div class="panel-content">
-          ${this.loading
+          ${this.loading && this.messages.length === 0
             ? html`
                 <div class="loading-fancy">
                   <div class="loading-fancy__spinner">
@@ -11409,12 +11589,10 @@ export class MasonryPanel extends LitElement {
               ? html`<div class="empty-state content-loaded">Start a conversation...</div>`
               : html`
                   <div class="chat-messages">
-                    ${topSpacerHeight > 0 ? html`<div class="chat-window-spacer" style=${styleMap({ height: `${topSpacerHeight}px` })}></div>` : nothing}
-                    ${visibleMessageGroups.map(group => this.renderMessageGroup(group))}
-                    ${bottomSpacerHeight > 0 ? html`<div class="chat-window-spacer" style=${styleMap({ height: `${bottomSpacerHeight}px` })}></div>` : nothing}
+                    ${repeat(visibleMessageGroups, (group) => group.key, (group) => this.renderMessageGroup(group))}
                     ${this.sending || this.streamingContent ? html`
                       <div class="chat-group assistant content-loaded" style="animation: fade-in 0.2s ease;">
-                        ${renderBrandAvatar("chat-avatar assistant", "Infini")}
+                        ${renderBrandAvatar("chat-avatar assistant", "Infini", { state: "thinking", live: true })}
                         <div class="chat-group-messages">
                           <!-- Inline tool activity - integrated with response -->
                           ${this.showAiIde ? this.renderInlineToolActivity() : nothing}
@@ -11446,15 +11624,17 @@ export class MasonryPanel extends LitElement {
                     <!-- Show canvas preview persistently once canvas tools were used in this session -->
                     ${!this.sending && !this.streamingContent && this.canvasWasUsedInSession ? this.renderInlineCanvasPreview(false) : nothing}
                   </div>
+                  <div class="chat-jump-anchor">${this.chatShowJump
+                    ? html`<button
+                        class="chat-jump-latest ${this.sending || this.streamingContent ? "chat-jump-latest--live" : ""}"
+                        type="button"
+                        aria-label="Jump to latest message"
+                        @click=${(e: Event) => { e.stopPropagation(); this.stick.jump(); }}
+                      >${icons.arrowDown}<span>${this.sending || this.streamingContent ? "New reply" : "Latest"}</span></button>`
+                    : nothing}</div>
                 `
           }
           <div class="chat-input-area" style="position: relative;">
-            <slash-command-preview
-              .query=${this.inputValue}
-              .visible=${this.showSlashPreview}
-              @select=${this.handleSlashSelect}
-              @close=${() => { this.showSlashPreview = false; }}
-            ></slash-command-preview>
             ${this.attachments.length > 0 ? html`
               <div class="grid-attachments">
                 ${this.attachments.map((att) => html`
@@ -11466,16 +11646,30 @@ export class MasonryPanel extends LitElement {
               </div>
             ` : nothing}
             ${this.renderSecureRow()}
+            ${this.queue.items.length ? html`
+              <ib-chat-queue-tray
+                class="grid-queue-tray"
+                .items=${this.queue.items}
+                .paused=${this.queue.paused}
+                .busy=${this.sending}
+                @queue-remove=${(e: CustomEvent<{ id: string }>) => void this.onQueueAction("remove", { id: e.detail.id })}
+                @queue-edit=${(e: CustomEvent<{ id: string; message: string }>) => void this.onQueueAction("edit", { id: e.detail.id, message: e.detail.message })}
+                @queue-reorder=${(e: CustomEvent<{ ids: string[] }>) => void this.onQueueAction("reorder", { ids: e.detail.ids })}
+                @queue-send-now=${(e: CustomEvent<{ id: string; mode: "interrupt" | "steer" }>) => void this.onQueueAction("sendNow", { id: e.detail.id, mode: e.detail.mode })}
+                @queue-resume=${() => void this.onQueueAction("resume")}
+                @queue-clear=${() => void this.onQueueAction("clear")}
+              ></ib-chat-queue-tray>
+            ` : nothing}
             <div class="chat-input-row">
               <textarea
                 class="chat-input"
+                data-ib-composer="grid"
                 rows="1"
-                placeholder=${this.attachments.length > 0 ? "Add a message or paste more..." : "Type a message or paste an image..."}
+                placeholder=${this.sending ? "Queue a message — it runs after this turn" : this.attachments.length > 0 ? "Add a message or paste more..." : "Type a message or paste an image..."}
                 .value=${this.inputValue}
                 @input=${this.handleInputChange}
                 @keydown=${this.handleInputKeydown}
                 @paste=${this.handlePaste}
-                ?disabled=${this.sending}
               ></textarea>
               <!-- Image Upload Button -->
               <input 
@@ -11490,7 +11684,6 @@ export class MasonryPanel extends LitElement {
                 class="image-upload-btn" 
                 title="Upload image"
                 @click=${this.handleImageUploadClick}
-                ?disabled=${this.sending}
               >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
@@ -11500,7 +11693,6 @@ export class MasonryPanel extends LitElement {
               </button>
               <chat-mic-button
                 panelId=${this.panel.id}
-                ?disabled=${this.sending}
                 @stt-transcript=${(e: CustomEvent) => {
                   this.inputValue = e.detail.text;
                   this.requestUpdate();
@@ -11517,6 +11709,16 @@ export class MasonryPanel extends LitElement {
                 }}
               ></chat-mic-button>
               ${this.sending || this.streamingContent ? html`
+                <button
+                  class="send-btn send-btn--queue"
+                  data-queue-send
+                  title="Queue — runs after this turn"
+                  aria-label="Queue message"
+                  ?disabled=${!this.inputValue.trim() && this.attachments.length === 0}
+                  @click=${this.handleSend}
+                >
+                  ${icons.send}
+                </button>
                 <button class="stop-btn" @click=${this.handleStop} title="Stop generation">
                   <svg viewBox="0 0 24 24" fill="currentColor" stroke="none">
                     <rect x="6" y="6" width="12" height="12" rx="2"/>
@@ -13256,8 +13458,8 @@ export class VideoGridPanel extends LitElement {
 // Voice Grid Panel — voice call launcher
 //
 // Starts a voice call (it keeps running while you stay on the Grid). Local
-// voice is the default; Cloud voice (Robovoice) is an optional, free choice
-// the user makes on the Voice page.
+// voice is the default; cloud voices on the user's own keys are set up in
+// Setup › Voice.
 // ============================================================
 
 @customElement("voice-grid-panel")
@@ -13636,7 +13838,7 @@ export class VoiceGridPanel extends LitElement {
   @property({ type: Boolean }) isDragging = false;
   @property({ type: Boolean }) isResizing = false;
 
-  /** Robovoice call phase, mirrored from the app-wide call store event. */
+  /** Voice call phase, mirrored from the app-wide call store event. */
   @state() private phase = "idle";
   private readonly onCall = (e: Event) => {
     this.phase = (e as CustomEvent<{ phase?: string }>).detail?.phase ?? "idle";
@@ -13644,11 +13846,11 @@ export class VoiceGridPanel extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
-    window.addEventListener("infinibot:robovoice-call", this.onCall);
+    window.addEventListener("infinibot:voice-call-state", this.onCall);
   }
 
   disconnectedCallback() {
-    window.removeEventListener("infinibot:robovoice-call", this.onCall);
+    window.removeEventListener("infinibot:voice-call-state", this.onCall);
     super.disconnectedCallback();
   }
 
@@ -13704,13 +13906,13 @@ export class VoiceGridPanel extends LitElement {
           </div>
         </div>
         <div class="panel-body">
-          <div class="vgp-controls" data-testid="vgp-robovoice">
+          <div class="vgp-controls" data-testid="vgp-voice">
             <span class="vgp-status-pill ${status}"><span class="pip"></span>${live ? "Call live" : "Ready to talk"}</span>
-            <span class="vgp-hint">Local voice is the default. Pick a voice, or switch to Cloud voice (Robovoice), on the Voice page.</span>
+            <span class="vgp-hint">Local voice is the default. Add cloud voices with your own keys in Setup › Voice.</span>
             <div class="vgp-actions">
               ${live
                 ? html`<button class="vgp-btn primary" @click=${() => this.appState?.setTab?.("voice")}>Open call</button>`
-                : html`<button class="vgp-btn primary" @click=${() => startRobovoiceVoiceCall({ source: "grid-voice-panel" })}>Start voice call</button>`}
+                : html`<button class="vgp-btn primary" @click=${() => startVoiceCall({ source: "grid-voice-panel" })}>Start voice call</button>`}
               <button class="vgp-btn" @click=${() => this.appState?.setTab?.("voice")}>Voice page</button>
             </div>
           </div>
@@ -14865,7 +15067,7 @@ export class TerminalGridPanel extends LitElement {
         max-width: 148px;
       }
     }
-  `];
+  `, unsafeCSS(TERMINAL_GRID_PANEL_GLASS_CSS)];
 
   @property({ type: Object }) panel!: GridPanel;
   @property({ type: Object }) client: any = null;
@@ -15174,6 +15376,7 @@ export class TerminalGridPanel extends LitElement {
   }
 
   render() {
+    ensureTerminalGlassGlobalStyles();
     const ts = this.appState?.terminalsState;
     const session = ts?.sessions.find((s: any) => s.id === this.panel.terminalSessionId) || null;
     const sessionsList: any[] = ts?.sessions ?? [];

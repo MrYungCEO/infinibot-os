@@ -8,6 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useUIKit, SPACE, RADIUS, toneColor, Button } from '../../ui-kit';
 import { Section, KV, Callout } from './ui';
 import { timeAgo, fmtClock } from './oversight-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function SummarySection({ entry }) {
   const { colors, type } = useUIKit();
@@ -163,7 +164,7 @@ export function TestsSection({ review }) {
             </Pressable>
           ) : null}
           {openIdx === i ? (
-            <Text style={[type.monoSmall, styles.pre, { color: colors.textSecondary, backgroundColor: colors.surfaceDeep || colors.surface }]} selectable>
+            <Text style={[type.monoSmall, styles.pre, { color: colors.textSecondary, backgroundColor: colors.glassThin }]} selectable>
               {t.output}
             </Text>
           ) : null}
@@ -216,10 +217,10 @@ export function toneOf(colors, tone) {
   return toneColor(tone, colors);
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   step: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 44 },
   check: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   tl: { flexDirection: 'row', alignItems: 'flex-start', gap: SPACE.sm, paddingVertical: SPACE.xs + 2, borderBottomWidth: StyleSheet.hairlineWidth },
   file: { paddingVertical: SPACE.xs + 1, borderBottomWidth: StyleSheet.hairlineWidth },
   pre: { width: '100%', padding: SPACE.sm, borderRadius: RADIUS.sm, marginTop: SPACE.xs },
-});
+}));

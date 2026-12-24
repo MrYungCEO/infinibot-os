@@ -14,6 +14,7 @@ import {
   SYNTHETIC_MODEL_CATALOG,
 } from "./synthetic-models.js";
 import { discoverVeniceModels, VENICE_BASE_URL } from "./venice-models.js";
+import { getModelSettings } from "../local-runtimes/model-settings-store.js";
 import { OLLAMA_CLOUD_DEFAULT_MODEL_ID } from "./provider-model-defaults.js";
 
 type ModelsConfig = NonNullable<InfinibotConfig["models"]>;
@@ -306,7 +307,9 @@ async function discoverOllamaModels(configuredBaseUrl?: string): Promise<ModelDe
         reasoning: isReasoning,
         input: ["text"],
         cost: OLLAMA_DEFAULT_COST,
-        contextWindow: resolveOllamaContextWindow(modelId, runtime),
+        contextWindow:
+          getModelSettings("ollama", modelId, "ollama").load?.contextLength ??
+          resolveOllamaContextWindow(modelId, runtime),
         maxTokens: OLLAMA_DEFAULT_MAX_TOKENS,
       };
     });

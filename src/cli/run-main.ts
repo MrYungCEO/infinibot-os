@@ -47,8 +47,9 @@ const EXIT_AFTER_COMMANDS = new Set([
   "models",
   "sessions",
   "queue",
-  // Robovoice plugin CLI: every subcommand (login/status/call/…) returns when done.
-  "robovoice",
+  // `agent` waits for the final reply (gateway or embedded) and is done after
+  // printing it; it imports subagent/gateway modules that arm timers.
+  "agent",
 ]);
 
 /**
@@ -92,6 +93,19 @@ export async function runCli(argv: string[] = process.argv) {
 
   // Enforce the minimum supported runtime before doing any work.
   assertSupportedRuntime();
+
+  // Hosted fleet tenant Machine: its gateway pins the tenant namespace, so its data (pairing
+  // requests, allowlists, approvals, sessions) lives in <state>/users/<ns>/. A CLI in a tenant
+  // shell / agent exec must use the same dir, or `infinibot pairing approve` edits a store the
+  // gateway never reads. No-op off the fleet.
+  if (process.env.FLEET_TENANT_ID?.trim()) {
+    try {
+      const { applyFleetTenantNamespace } = await import("../saas/fleet-tenant.js");
+      applyFleetTenantNamespace();
+    } catch {
+      // best effort: commands still run against the shared root
+    }
+  }
 
   if (await tryRouteCli(normalizedArgv)) {
     exitIfOneShot(normalizedArgv);

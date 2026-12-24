@@ -22,7 +22,8 @@ const os = require('os');
 // Windows. Without this, Electron renames the main process after fork and
 // the uninstaller's polite-close attempt deadlocks on the tray icon.
 try { process.title = 'InfiniBot'; } catch {/* ignore */}
-const { autoUpdater } = require('electron-updater');
+const { createRequire } = require('node:module');
+const electronUpdater = require('electron-updater');
 const { ComponentInstaller } = require('./components/installer');
 const license = require('./license');
 const desktopUpdate = require('./desktop-update');
@@ -30,7 +31,17 @@ const externalLinks = require('./external-links');
 const { createKvBrowserFlow } = require('./kv-browser-flow');
 const kvDeepLink = require('./kv-deep-link');
 const satelliteMode = require('./satellite');
+const masterProxy = require('./master-proxy');
+const { createGatewaySupervisor } = require('./gateway-supervisor');
 const configIo = require('./config-io');
+const gpuMode = require('./gpu-mode');
+const desktopAccounts = require('./accounts');
+const dataLocator = require('./data-locator');
+
+// GPU mode (Settings › Appearance › GPU mode): Low-VRAM / No-VRAM launches run
+// without hardware acceleration so the GPU process holds no VRAM — local LLMs
+// on the same GPU get it instead. Must run before `ready`; changes need a restart.
+const gpuStartup = gpuMode.applyGpuModeAtStartup(app);
 
 // Every external link (sign-in pages, chat/docs links, downloads) opens in the
 // default browser; app pages stay in-app. Covers windows created later too.
@@ -258,6 +269,7 @@ function createWindow() {
       // its UI; the status window opens if the master doesn't accept it.
       if (startup.mode === 'satellite') return void loadSatelliteUiAfterBoot(gatewayUrl);
       loadWindowUrl(resolveControlUiTarget(startup, gatewayUrl));
+      startDesktopOrbOnce(gatewayUrl);
     };
 
     // Fast path: if the gateway is ALREADY healthy (a relaunch, an OS service,
@@ -269,6 +281,9 @@ function createWindow() {
       // Never adopt a gateway that serves another profile's state dir.
       if (alreadyUp && portBelongsToOurStateDir(port) !== false) {
         localGatewayPort = port; // adopt the running gateway
+        // An adopted gateway has no child handle here: the supervisor
+        // (startSatelliteServices) is what brings it back if it dies.
+        localGatewayEverHealthy = true;
         loadControlUi(`http://127.0.0.1:${port}`);
         return;
       }
@@ -363,6 +378,18 @@ function updateTrayMenu() {
     ? [
         { label: satLabel, enabled: false },
         { label: 'Satellite status…', click: () => openSatelliteStatusWindow() },
+        {
+          label: 'Show master data (live)',
+          type: 'radio',
+          checked: satelliteViewPref() === 'master',
+          click: () => setSatelliteViewPref('master'),
+        },
+        {
+          label: 'Show this device only',
+          type: 'radio',
+          checked: satelliteViewPref() === 'local',
+          click: () => setSatelliteViewPref('local'),
+        },
         { type: 'separator' },
       ]
     : [];
@@ -750,8 +777,8 @@ function runInfinibotCli(args, { timeoutMs = 120_000, successSentinel = null, id
 // into the exact `infinibot onboard --non-interactive` flag surface
 // (src/cli/program/register.onboard.ts). Channels are NOT part of the
 // non-interactive onboard flow, so they are applied via their own CLI
-// (`infinibot channels add`) after onboard succeeds. Voice has no local setup
-// at all — it runs on Robovoice and is linked from the Voice page.
+// (`infinibot channels add`) after onboard succeeds. Voice is set up inside the
+// app (Setup › Voice: local engines or the user's own provider keys).
 
 // Skips applied to every wizard onboard run: the Electron app boots the
 // gateway itself and drives channels separately.
@@ -867,12 +894,12 @@ async function loadDistModule(relPath) {
   return import(url);
 }
 
-// ── Voice (Robovoice) ─────────────────────────────────────────────────────
-// Voice runs on Robovoice (the robovoice plugin); nothing is installed or
-// configured locally and the wizard collects no voice keys. The wizard's only
-// voice choice is `voice.connectRobovoice`: when true, the first gateway UI
-// load after setup lands on the Voice page (the Robovoice console) so the user
-// can link it. Set in wizard:setup-local, consumed by wizard:open-gateway-ui.
+// ── Voice ─────────────────────────────────────────────────────────────────
+// Voice is set up inside the app (Setup › Voice: one Start button for local
+// voice, or provider keys); the wizard collects no voice keys. Its only voice
+// choice is `voice.openVoicePage`: when true, the first gateway UI load after
+// setup lands on the Voice page. Set in wizard:setup-local, consumed by
+// wizard:open-gateway-ui.
 const VOICE_PAGE_ROUTE = '/voice';
 let openVoicePageAfterSetup = false;
 // Obsidian vault import chosen in the wizard; started after the gateway boots.
@@ -903,10 +930,10 @@ async function startPendingNotesImport(port) {
 }
 
 function voiceSetupLines(voice = {}) {
-  if (voice.connectRobovoice === true) {
-    return ['[voice] Voice runs on Robovoice — opening the Voice page to link it after launch'];
+  if (voice.openVoicePage === true) {
+    return ['[voice] Opening the Voice page after launch (set up voice in Setup › Voice)'];
   }
-  return ['[voice] Voice runs on Robovoice — link it on the Voice page or run `infinibot robovoice login`'];
+  return ['[voice] Set up voice any time in Setup › Voice (local or your own provider keys)'];
 }
 
 // Point a gateway UI URL at the Voice page, keeping its query (credentials).
@@ -1151,6 +1178,14 @@ function isGatewayHealthy(port, timeoutMs = 1200) {
   });
 }
 
+// Re-probe /health with growing timeouts; true as soon as one answers.
+async function gatewayAnswersWithin(port, timeouts) {
+  for (const t of timeouts) {
+    if (await isGatewayHealthy(port, t)) return true;
+  }
+  return false;
+}
+
 // Reclaim the gateway port when a NON-healthy process is squatting on it — a
 // zombie gateway orphaned by a previous crash or force-quit. Without this, the
 // freshly spawned gateway can't bind (EADDRINUSE), never becomes healthy, and
@@ -1184,6 +1219,9 @@ function reclaimStaleGatewayPort(port, send) {
   return killed.size > 0;
 }
 
+/** src/transfer/import.ts GATEWAY_RESTART_EXIT_CODE: the gateway wants a fresh process. */
+const GATEWAY_RESTART_EXIT_CODE = 75;
+
 async function startLocalGateway(send) {
   if (localGatewayProcess) {
     return { ok: true, url: `http://127.0.0.1:${localGatewayPort}`, lines: ['gateway already running'] };
@@ -1210,8 +1248,18 @@ async function startLocalGateway(send) {
     // Not healthy and ours (or unknown on Windows/macOS). If a zombie gateway
     // from a previous crash/force-quit squats on the port, kill it so our
     // spawn can bind — otherwise the splash hangs forever.
+    // A BUSY gateway (event-loop stall, heavy boot, update relaunch while the
+    // old one is still answering) can miss one 1.2 s probe; SIGKILLing it
+    // took down a live gateway. Only reclaim after patient re-probes fail.
+    if (!(await isPortFree(port)) && await gatewayAnswersWithin(port, [4000, 8000])) {
+      localGatewayPort = port;
+      send?.('gateway was busy but is alive — adopting it instead of killing it');
+      return { ok: true, url: `http://127.0.0.1:${port}`, lines: ['adopted busy gateway'] };
+    }
     reclaimStaleGatewayPort(port, send);
   }
+  // The user may be copying the data folder right now (manual backup).
+  if (gatewayHeldForUpdate) return { ok: false, error: 'paused for the update', lines: [] };
   const { command, args: prefix, electronAsNode } = resolveInfinibotInvocation();
   // Boot the gateway in the foreground. `gateway run` is the foreground
   // entry point (the old `daemon start` only manages the OS service —
@@ -1246,11 +1294,23 @@ async function startLocalGateway(send) {
     lines.push(`gateway exited (${code})`);
     localGatewayProcess = null;
     localGatewayPort = null;
+    // Exit 75 = the gateway asked for a fresh process (e.g. an instance transfer
+    // left files Windows kept locked; the new process puts them in place before
+    // opening anything). Always bring it straight back.
+    if (code === GATEWAY_RESTART_EXIT_CODE && !isQuitting) {
+      lines.push('restarting the gateway to finish an import');
+      setTimeout(() => {
+        if (!localGatewayProcess && !isQuitting) {
+          startLocalGateway((line) => safeSend('wizard:gateway-log', line)).catch(() => {});
+        }
+      }, 1500);
+      return;
+    }
     // A satellite must stay reachable: bring it back after a crash unless the
     // user pressed Disconnect / quit.
-    if (!isQuitting && !satelliteUserStopped && isSatelliteConfigured() && localGatewayEverHealthy) {
+    if (!isQuitting && !gatewayHeldForUpdate && !satelliteUserStopped && isSatelliteConfigured() && localGatewayEverHealthy) {
       setTimeout(() => {
-        if (!localGatewayProcess && !isQuitting && !satelliteUserStopped) {
+        if (!localGatewayProcess && !isQuitting && !gatewayHeldForUpdate && !satelliteUserStopped) {
           startLocalGateway((line) => safeSend('wizard:gateway-log', line)).catch(() => {});
         }
       }, 5000);
@@ -1351,6 +1411,8 @@ function satelliteStatusPayload(st) {
         ? (satelliteUserStopped ? 'Disconnected. Press Connect to rejoin the master.' : 'The satellite service is not running.')
         : status?.state === 'connected' ? null : satelliteMode.explainSatelliteProblem(status),
     masterUrl: readLocalConfig()?.federation?.masterUrl || null,
+    // The master refused this device's credential: offer Re-pair.
+    needsRepair: Boolean(status?.lastError?.needsRepair || status?.lastError?.code === 'UNAUTHORIZED'),
   };
 }
 
@@ -1365,8 +1427,26 @@ function pushSatelliteStatus() {
   return payload;
 }
 
+// Brings the satellite gateway back when it stops answering and this app has
+// no live child for it (an ADOPTED gateway that crashed or was killed). See
+// gateway-supervisor.js for the 2026-12-11 outage this fixes.
+const satelliteGatewaySupervisor = createGatewaySupervisor({
+  shouldSupervise: () => !isQuitting && !satelliteUserStopped && isSatelliteConfigured(),
+  isOwnedProcessAlive: () => Boolean(localGatewayProcess && localGatewayProcess.exitCode === null),
+  isHealthy: () => isGatewayHealthy(localGatewayPort || readGatewayPort(), 4000),
+  restart: async () => {
+    localGatewayProcess = null;
+    localGatewayPort = null;
+    const r = await startLocalGateway((line) => safeSend('wizard:gateway-log', line));
+    if (r.ok) localGatewayEverHealthy = true;
+    pushSatelliteStatus();
+  },
+  log: (m) => sendLog(m, 'warn'),
+});
+
 function startSatelliteServices() {
   if (!isSatelliteConfigured()) return;
+  satelliteGatewaySupervisor.start();
   if (!satelliteStatusTimer) {
     satelliteStatusTimer = setInterval(pushSatelliteStatus, 2000);
     satelliteStatusTimer.unref?.();
@@ -1379,6 +1459,10 @@ function startSatelliteServices() {
 }
 
 function stopSatelliteServices() {
+  satelliteGatewaySupervisor.stop();
+  if (satelliteViewTimer) clearInterval(satelliteViewTimer);
+  satelliteViewTimer = null;
+  if (masterProxyHandle) { masterProxyHandle.close().catch(() => {}); masterProxyHandle = null; }
   if (satelliteStatusTimer) clearInterval(satelliteStatusTimer);
   satelliteStatusTimer = null;
   try { satelliteMode.setAutostart(app, false); } catch {/* best effort */}
@@ -1454,11 +1538,129 @@ function openSatelliteMasterUi() {
   return { ok: true, url: target.origin };
 }
 
+// ── Satellite view: master data, live ──────────────────────────────
+// A satellite shows the SAME data as opening the master's Tailscale link:
+// the main window loads the master's control UI through a loopback proxy
+// (master-proxy.js, a browser secure context) that adds this satellite's
+// signed credential. Chats, documents, reports, kanban and settings are the
+// master's, live. When the master is unreachable the window falls back to
+// this device's own gateway (its replica copy) and switches back once the
+// master answers again. Tray › "Show this device only" pins the local view.
+let masterProxyHandle = null;
+let satelliteLocalGatewayUrl = null;
+let satelliteView = null; // 'master' | 'local'
+let satelliteViewReason = null;
+let satelliteViewTimer = null;
+let masterProbeFails = 0;
+
+function satelliteViewPref() {
+  return store?.get('satellite.view') === 'local' ? 'local' : 'master';
+}
+
+function satelliteMasterUrl() {
+  return lastSatelliteStatus?.masterUrl || readLocalConfig()?.federation?.masterUrl || null;
+}
+
+async function ensureMasterProxy() {
+  const masterUrl = satelliteMasterUrl();
+  if (!masterUrl) return null;
+  const origin = new URL(satelliteMode.httpOriginOf(masterUrl)).origin;
+  if (masterProxyHandle && masterProxyHandle.target === origin) return masterProxyHandle;
+  if (masterProxyHandle) { try { await masterProxyHandle.close(); } catch {/* closed */} masterProxyHandle = null; }
+  const credFile = path.join(resolveStateDir(), 'federation', 'satellite-credential.json');
+  masterProxyHandle = await masterProxy.startMasterProxy({
+    target: origin,
+    port: Number(store?.get('satellite.proxyPort')) || 0,
+    getToken: () => masterProxy.readCredentialHeader(fs, credFile),
+    log: (line) => { try { fs.appendFileSync(getLogPath(), `${new Date().toISOString()} ${line}\n`); } catch {/* best effort */} },
+  });
+  try { store?.set('satellite.proxyPort', masterProxyHandle.port); } catch {/* best effort */}
+  externalLinks.addAppOrigin(masterProxyHandle.url);
+  return masterProxyHandle;
+}
+
+function satelliteIdentityParams(u) {
+  const st = lastSatelliteStatus || satelliteMode.readSatelliteStatus(resolveStateDir());
+  if (st?.nodeId) u.searchParams.set('fedDevice', st.nodeId);
+  const name = st?.nodeName || store?.get('satellite.name');
+  if (name) u.searchParams.set('fedDeviceName', name);
+}
+
+function masterViewUrl(proxy) {
+  const u = new URL(proxy.url + '/');
+  const auth = readLocalConfig()?.gateway?.auth;
+  if (auth?.mode === 'password' && auth.password) u.searchParams.set('password', auth.password);
+  else if (auth?.mode === 'token' && auth.token) u.searchParams.set('token', auth.token);
+  satelliteIdentityParams(u);
+  u.searchParams.set('fedView', 'master');
+  return u.toString();
+}
+
+function localViewUrl(reason) {
+  const u = new URL(resolveControlUiTarget({ mode: 'local' }, satelliteLocalGatewayUrl));
+  satelliteIdentityParams(u);
+  u.searchParams.set('fedView', 'local');
+  if (reason) u.searchParams.set('fedOffline', reason);
+  return u.toString();
+}
+
+async function showSatelliteView(kind, reason = null) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (kind === 'master') {
+    try {
+      const proxy = await ensureMasterProxy();
+      if (!proxy) return showSatelliteView('local', 'no-master-address');
+      satelliteView = 'master';
+      satelliteViewReason = null;
+      loadWindowUrl(masterViewUrl(proxy));
+    } catch (err) {
+      return showSatelliteView('local', `proxy-failed:${String(err?.message || err).slice(0, 80)}`);
+    }
+  } else {
+    satelliteView = 'local';
+    satelliteViewReason = reason;
+    loadWindowUrl(localViewUrl(reason));
+  }
+  try { updateTrayMenu(); } catch {/* tray not ready */}
+}
+
+// Every 10 s: master down for 30 s → local copy; master back → master view.
+function startSatelliteViewWatch() {
+  if (satelliteViewTimer) return;
+  satelliteViewTimer = setInterval(async () => {
+    if (!isSatelliteConfigured() || satelliteUserStopped) return;
+    const masterUrl = satelliteMasterUrl();
+    if (!masterUrl) return;
+    const probe = await satelliteMode.probeMaster(masterUrl, 4000);
+    masterProbeFails = probe.ok ? 0 : masterProbeFails + 1;
+    if (satelliteViewPref() === 'local') {
+      if (satelliteView !== 'local') showSatelliteView('local', null);
+      return;
+    }
+    if (satelliteView === 'master' && masterProbeFails >= 3) {
+      showSatelliteView('local', 'master-unreachable');
+    } else if (satelliteView === 'local' && probe.ok) {
+      showSatelliteView('master');
+    }
+  }, 10_000);
+  satelliteViewTimer.unref?.();
+}
+
+function setSatelliteViewPref(kind) {
+  try { store?.set('satellite.view', kind); } catch {/* best effort */}
+  showSatelliteView(kind === 'local' ? 'local' : 'master');
+}
+
 async function loadSatelliteUiAfterBoot(gatewayUrl) {
   startSatelliteServices();
-  // The window is this device's own UI (a client of the satellite node), never
-  // the master's page — the master reaches it as node + tab via ui_control.
-  loadWindowUrl(resolveControlUiTarget({ mode: 'local' }, gatewayUrl));
+  satelliteLocalGatewayUrl = gatewayUrl;
+  // Default: the master's live UI (same data as its Tailscale link). The
+  // master still reaches this device as node + tab through the local gateway.
+  const masterUrl = satelliteMasterUrl();
+  const probe = masterUrl ? await satelliteMode.probeMaster(masterUrl, 4000) : { ok: false };
+  if (satelliteViewPref() === 'master' && probe.ok) await showSatelliteView('master');
+  else await showSatelliteView('local', satelliteViewPref() === 'local' ? null : 'master-unreachable');
+  startSatelliteViewWatch();
   const r = await satelliteMode.waitForSatelliteConnected(resolveStateDir(), {
     timeoutMs: 30_000,
     onStatus: (st) => safeSend('satellite:status', satelliteStatusPayload(st)),
@@ -1527,6 +1729,156 @@ async function leaveFederation() {
   mainWindow?.loadFile('wizard.html', { query: { mode: 'firstrun' } });
   mainWindow?.show();
   return { ok: true, masterNotified };
+}
+
+// ── Saved accounts (switcher) ────────────────────────────────────
+// One persistent browser partition + one safeStorage secret per account; the
+// active account's Cloud-signed plan token goes to the gateway's
+// account-entitlements.json (read on every plan check → no restart).
+let accountsManager = null;
+function getAccountsManager() {
+  if (accountsManager) return accountsManager;
+  let safeStorage = null;
+  try { ({ safeStorage } = require('electron')); } catch {/* unit harness */}
+  const cloudUrl = (process.env.INFINIBOT_CLOUD_URL || 'https://cloud.infinibotos.com').replace(/\/+$/, '');
+  accountsManager = desktopAccounts.createAccountsManager({
+    dir: path.join(app.getPath('userData'), 'accounts'),
+    cloudUrl,
+    safeStorage,
+    fetchImpl: (url, init) => require('electron').net.fetch(url, init),
+    openWindow: (partition, { show, title }) => {
+      // Account windows are sign-in only: no Cloud workspace may load in them.
+      blockCloudWorkspace(partition);
+      const win = new BrowserWindow({
+        width: 520, height: 760, show: Boolean(show), title: title || 'Sign in to InfiniBot',
+        backgroundColor: '#0a0a0a', autoHideMenuBar: true,
+        icon: path.join(__dirname, 'assets', 'icon.png'),
+        parent: show && mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+        webPreferences: { partition, contextIsolation: true, nodeIntegration: false, sandbox: true },
+      });
+      // Keep our own title: the Cloud page calls itself "InfiniBot — Master Terminal".
+      win.on('page-title-updated', (e) => e.preventDefault());
+      externalLinks.markInAppBrowser(win.webContents);
+      win.webContents.setWindowOpenHandler(({ url: u }) => {
+        // Sign-in popups (KinglyVault Clerk / Google / GitHub) stay in this account's session.
+        try {
+          const h = new URL(u).hostname;
+          if (/(^|\.)infinibotos\.com$|(^|\.)kinglyvault\.com$|(^|\.)clerk\.|accounts\.google\.com$|github\.com$/.test(h)) return { action: 'allow' };
+        } catch {/* bad url */}
+        void shell.openExternal(u);
+        return { action: 'deny' };
+      });
+      return {
+        loadURL: (u) => win.loadURL(u),
+        hide: () => win.hide(),
+        executeJavaScript: (code) => win.webContents.executeJavaScript(code, true),
+        close: () => win.close(),
+        isDestroyed: () => win.isDestroyed(),
+      };
+    },
+    clearPartition: async (partition) => {
+      const { session } = require('electron');
+      await session.fromPartition(partition).clearStorageData();
+    },
+    writeActiveToken: (token) => {
+      const stateDir = resolveStateDir();
+      const file = path.join(stateDir, 'account-entitlements.json');
+      if (!token) {
+        // Never wipe an account cache this switcher did not write (CLI link).
+        try {
+          const cur = JSON.parse(fs.readFileSync(file, 'utf8'));
+          if (cur && cur.source !== 'desktop-accounts') return;
+        } catch {/* no file: nothing to clear */ return; }
+      }
+      desktopAccounts.writeGatewayAccountCache(stateDir, token, cloudUrl);
+    },
+    notify: async () => {
+      const view = accountsManager ? accountsManager.list() : null;
+      for (const w of BrowserWindow.getAllWindows()) {
+        try { w.webContents.send('accounts:changed', view); } catch {/* window gone */}
+      }
+    },
+    log: (msg) => sendLog(msg, 'info'),
+  });
+  return accountsManager;
+}
+
+// ── Data source: "This computer" (default) or "InfiniBot Cloud" ─────────────
+// The main window ALWAYS shows this computer's InfiniBot (local gateway + local
+// data folder). InfiniBot Cloud opens only when the user picks it, in its own,
+// clearly labelled window. The choice is remembered (electron-store
+// `dataSource`) and is never changed by an update, a sign-in or an account switch.
+let cloudWindow = null;
+async function openCloudWindow() {
+  const url = process.env.INFINIBOT_CLOUD_URL || 'https://cloud.infinibotos.com';
+  if (cloudWindow && !cloudWindow.isDestroyed()) { cloudWindow.show(); cloudWindow.focus(); return cloudWindow; }
+  const win = new BrowserWindow({
+    width: 1280, height: 860, title: 'InfiniBot Cloud — not this computer', backgroundColor: '#0a0a0a',
+    icon: path.join(__dirname, 'assets', 'icon.png'),
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  cloudWindow = win;
+  win.on('closed', () => { if (cloudWindow === win) cloudWindow = null; });
+  // Never let the Cloud page's own title make it look like this computer's app.
+  win.on('page-title-updated', (e) => e.preventDefault());
+  // Deliberate in-app browser (InfiniBot Cloud in its own window): keeps
+  // its own link rules below.
+  externalLinks.markInAppBrowser(win.webContents);
+  win.webContents.setWindowOpenHandler(({ url: u }) => {
+    // OAuth popups (Clerk/Google) stay in-app; other links go to the browser.
+    // Cloud signs in with the KinglyVault account (Clerk satellite of
+    // clerk.kinglyvault.com, sign-in on accounts.kinglyvault.com), so popups
+    // from the KinglyVault sign-in pages stay in this window's session too.
+    try {
+      const h = new URL(u).hostname;
+      if (/(^|\.)infinibotos\.com$|(^|\.)kinglyvault\.com$|(^|\.)clerk\.|accounts\.google\.com$|github\.com$/.test(h)) return { action: 'allow' };
+    } catch {/* bad url */}
+    void shell.openExternal(u);
+    return { action: 'deny' };
+  });
+  await win.loadURL(url);
+  return win;
+}
+
+function getDataSource() {
+  return store?.get('dataSource') === 'cloud' ? 'cloud' : 'local';
+}
+
+async function setDataSource(source) {
+  const next = source === 'cloud' ? 'cloud' : 'local';
+  store?.set('dataSource', next);
+  sendLog(`data source: ${next === 'cloud' ? 'InfiniBot Cloud (own window)' : 'This computer'}`, 'info');
+  if (next === 'cloud') await openCloudWindow();
+  else if (cloudWindow && !cloudWindow.isDestroyed()) cloudWindow.close();
+  for (const w of BrowserWindow.getAllWindows()) {
+    try { w.webContents.send('data-source:changed', { source: next }); } catch {/* gone */}
+  }
+  return { ok: true, source: next };
+}
+
+const workspaceBlockedPartitions = new Set();
+function blockCloudWorkspace(partition) {
+  if (workspaceBlockedPartitions.has(partition)) return;
+  workspaceBlockedPartitions.add(partition);
+  const { session } = require('electron');
+  session.fromPartition(partition).webRequest.onBeforeRequest((details, cb) => {
+    const cancel = desktopAccounts.isWorkspaceRequest(details.url, details.resourceType);
+    if (cancel) sendLog(`accounts: blocked Cloud workspace request in the sign-in window (${String(details.url).split('?')[0]})`, 'info');
+    cb({ cancel });
+  });
+}
+
+function setupAccountIpc() {
+  ipcMain.handle('data-source:get', () => ({ source: getDataSource() }));
+  ipcMain.handle('data-source:set', (_, source) => setDataSource(String(source || 'local')));
+  ipcMain.handle('accounts:list', () => getAccountsManager().list());
+  ipcMain.handle('accounts:add', () => getAccountsManager().add());
+  ipcMain.handle('accounts:switch', (_, id) => getAccountsManager().switchTo(String(id || '')));
+  ipcMain.handle('accounts:sign-out', (_, id) => getAccountsManager().signOut(id ? String(id) : undefined));
+  ipcMain.handle('accounts:refresh', async () => {
+    const r = await getAccountsManager().refresh();
+    return { ...r, ...getAccountsManager().list() };
+  });
 }
 
 // ── License / KinglyVault protocol wiring ────────────────────────
@@ -1609,6 +1961,8 @@ function handleProtocolUrl(rawUrl) {
     // `intent` param now, refresh the license, then forward the intent to the
     // renderer so it can drain the matching replay queue entry.
     const intent = decodeIntentParam(u.searchParams.get('intent'));
+    // The plan bought on InfiniBot Cloud lands on the signed-in account.
+    try { void getAccountsManager().refresh(); } catch {/* no accounts yet */}
     license.refreshLicense().then(() => {
       sendLog('license: refreshed after checkout return', 'info');
       broadcastLicenseChanged();
@@ -1679,6 +2033,18 @@ let setupLocalInstall = null;
 
 function setupIpcHandlers() {
   ipcMain.handle('get-config', () => store?.get('config', {}));
+  // GPU mode bridge (renderer: ui/src/ui/perf/gpu-mode.ts → window.infinibotGpu).
+  ipcMain.handle('gpu-mode:get', () =>
+    gpuMode.gpuStateFor(gpuStartup, gpuMode.readGpuPrefs(app.getPath('userData'))));
+  ipcMain.handle('gpu-mode:set', (_, prefs) => {
+    const saved = gpuMode.writeGpuPrefs(app.getPath('userData'), prefs || {});
+    return gpuMode.gpuStateFor(gpuStartup, saved);
+  });
+  ipcMain.handle('gpu-mode:relaunch', () => {
+    app.relaunch();
+    app.quit();
+    return true;
+  });
   ipcMain.handle('desktop-shell:get-state', () => getDesktopShellState());
   ipcMain.handle('platform:info', () => ({
     os: process.platform,
@@ -1993,7 +2359,8 @@ function setupIpcHandlers() {
     //    onboard has no --coder-backend flag (see register.onboard.ts), so the
     //    closest existing path is the generic, library-validated `config set`.
     if (coderBackend) {
-      const cr = applyConfigPatch({ coder: { backend: coderBackend } });
+      // Picked by the user in the wizard: an explicit choice (Setup › Coders semantics).
+      const cr = applyConfigPatch({ coder: { backend: coderBackend, backendSetBy: 'user' } });
       lines.push(cr.ok ? `set coder.backend = ${coderBackend}` : `coder.backend write failed: ${cr.error}`);
       if (!cr.ok) return { ok: false, error: `could not set coder.backend: ${cr.error}`, lines };
     }
@@ -2027,10 +2394,9 @@ function setupIpcHandlers() {
       lines.push(nr.ok ? `set notion sync = ${mode}` : `notion setup warning: ${nr.error}`);
     }
 
-    // 4. Voice (Step 6, optional). Voice runs on Robovoice — nothing to
-    //    install or write here. Only remember whether to open the Voice page
-    //    (the Robovoice console) once the gateway UI loads.
-    openVoicePageAfterSetup = opts.voice?.connectRobovoice === true;
+    // 4. Voice (Step 6, optional): set up inside the app. Only remember
+    //    whether to open the Voice page once the gateway UI loads.
+    openVoicePageAfterSetup = opts.voice?.openVoicePage === true;
     // Import your notes (optional). The import is a gateway job, so it is
     // queued here and started once the local gateway is healthy.
     pendingNotesImport = sanitizeNotesImport(opts.importNotes);
@@ -2292,7 +2658,8 @@ function setupIpcHandlers() {
   // (`federation join`) so config merge + token handling stay single-sourced
   // with src/cli/gateway-cli/federation-join.ts. --config-only writes config
   // without restarting; the wizard boots the gateway itself next.
-  ipcMain.handle('wizard:join-federation', async (_, opts = {}) => {
+  // Shared by the wizard's Join and the status window's Re-pair.
+  const joinFederationWithInvite = async (opts = {}) => {
     const invite = typeof opts.invite === 'string' ? opts.invite.trim() : '';
     if (!invite) return { ok: false, error: 'Paste the invite code from the master first.', lines: [] };
     if (!opts.force && !isFirstRun()) {
@@ -2379,6 +2746,59 @@ function setupIpcHandlers() {
     } catch {/* tray fallback only */}
     lines.push(`Invite accepted — master ${masterUrl}`, `This device will appear on the master as "${name}".`);
     return { ok: true, masterUrl, name, hubName: decoded.hubName, lines };
+  };
+  ipcMain.handle('wizard:join-federation', async (_, opts = {}) => joinFederationWithInvite(opts));
+
+  // Re-pair (status window): the master refused this device's credential.
+  // Accepts the short pairing code from the master (Fleet › Add device) — it is
+  // redeemed at <master>/federation-pair/<code> for a signed invite — or a full
+  // invite. Re-joins with force (settings kept) and restarts the satellite.
+  ipcMain.handle('satellite:repair', async (_, opts = {}) => {
+    const raw = typeof opts.code === 'string' ? opts.code.trim() : '';
+    if (!raw) return { ok: false, error: 'Enter the pairing code shown on the master (Fleet › Add device).' };
+    const cfg = readLocalConfig();
+    let invite = raw;
+    if (raw.replace(/[^0-9A-Za-z]/g, '').length <= 12) {
+      invite = null;
+      let error = "Can't reach the master to check that code. Make sure the master is running and this computer is on Tailscale.";
+      const urls = [cfg?.federation?.masterUrl, ...(Array.isArray(cfg?.federation?.masters) ? cfg.federation.masters : [])].filter(Boolean);
+      for (const u of urls) {
+        try {
+          const origin = satelliteMode.httpOriginOf(u);
+          const res = await fetch(`${origin}/federation-pair/${encodeURIComponent(raw)}`, { signal: AbortSignal.timeout(8000) });
+          const j = await res.json().catch(() => null);
+          if (j?.ok && j.invite) { invite = j.invite; break; }
+          if (j?.reason) {
+            error = j.reason === 'expired' ? 'That pairing code has expired. Make a new one on the master (Fleet › Add device).'
+              : j.reason === 'used' ? 'That pairing code was already used. Make a new one on the master (Fleet › Add device).'
+                : j.reason === 'rate-limited' || j.reason === 'locked' ? 'Too many tries. Wait a minute, then try again.'
+                  : 'That pairing code is not valid. Check it on the master and try again.';
+            break;
+          }
+        } catch {/* try the next master address */}
+      }
+      if (!invite) return { ok: false, error };
+    }
+    const joined = await joinFederationWithInvite({ invite, name: cfg?.federation?.nodeName, force: true });
+    if (!joined.ok) return joined;
+    satelliteUserStopped = false;
+    // Restart the satellite so it presents the new invite (an adopted gateway
+    // has no child handle: free its port first).
+    const port = localGatewayPort || readGatewayPort();
+    if (localGatewayProcess) await stopLocalGatewayChild();
+    else if (await isGatewayHealthy(port)) reclaimStaleGatewayPort(port, (m) => sendLog(m, 'info'));
+    localGatewayProcess = null;
+    localGatewayPort = null;
+    const r = await startLocalGateway((line) => safeSend('wizard:gateway-log', line));
+    if (!r.ok) return { ok: false, error: r.error || 'The satellite service did not start.' };
+    const w = await satelliteMode.waitForSatelliteConnected(resolveStateDir(), {
+      timeoutMs: 90_000,
+      since: satelliteJoinStartedAt || 0,
+      onStatus: (st) => safeSend('satellite:status', satelliteStatusPayload(st)),
+    });
+    startSatelliteServices();
+    pushSatelliteStatus();
+    return { ok: w.ok, error: w.ok ? null : w.error };
   });
 
   // Satellite: wait for the local satellite gateway to register with the
@@ -2426,24 +2846,7 @@ function setupIpcHandlers() {
     const url = process.env.INFINIBOT_CLOUD_URL || 'https://cloud.infinibotos.com';
     try {
       if (!inApp) { await shell.openExternal(url); return { ok: true }; }
-      const win = new BrowserWindow({
-        width: 1280, height: 860, title: 'InfiniBot Cloud', backgroundColor: '#0a0a0a',
-        icon: path.join(__dirname, 'assets', 'icon.png'),
-        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
-      });
-      // Deliberate in-app browser (InfiniBot Cloud in its own window): keeps
-      // its own link rules below.
-      externalLinks.markInAppBrowser(win.webContents);
-      win.webContents.setWindowOpenHandler(({ url: u }) => {
-        // OAuth popups (Clerk/Google) stay in-app; other links go to the browser.
-        try {
-          const h = new URL(u).hostname;
-          if (/(^|\.)infinibotos\.com$|(^|\.)clerk\.|accounts\.google\.com$|github\.com$/.test(h)) return { action: 'allow' };
-        } catch {/* bad url */}
-        void shell.openExternal(u);
-        return { action: 'deny' };
-      });
-      await win.loadURL(url);
+      await openCloudWindow();
       return { ok: true };
     } catch (err) {
       return { ok: false, error: String(err?.message ?? err) };
@@ -2464,8 +2867,8 @@ function setupIpcHandlers() {
       if (h === '127.0.0.1' || h === 'localhost') target = resolveControlUiTarget({ mode: 'local' }, url);
     } catch {/* keep the bare url */}
     if (openVoicePageAfterSetup) {
-      // One-shot: the user opted in to linking Robovoice on the wizard's
-      // voice step, so land on the Voice page instead of the default route.
+      // One-shot: the user asked for the Voice page on the wizard's voice
+      // step, so land there instead of the default route.
       openVoicePageAfterSetup = false;
       try {
         target = withVoicePageRoute(url);
@@ -2674,206 +3077,262 @@ function setupIpcHandlers() {
 // feed; when code-signing is live, also the installer's Authenticode
 // publisher (`publisherName`, currently off: installers are unsigned).
 const desktopUpdatePackageType = desktopUpdate.desktopPackageType({ isPackaged: app.isPackaged });
-let desktopUpdateState = {
-  status: 'idle', // idle | checking | available | downloading | ready | up-to-date | error
+// .deb installs update through electron-updater's DebUpdater (download the
+// new .deb, then `pkexec dpkg -i` with the system password prompt).
+// electron-builder 24 doesn't write resources/package-type, so the stock
+// `autoUpdater` would pick the AppImage updater there; choose explicitly.
+const autoUpdater = desktopUpdatePackageType === 'deb'
+  ? new electronUpdater.DebUpdater()
+  : electronUpdater.autoUpdater;
+const desktopInstallMarker = desktopUpdate.createInstallMarker(path.join(app.getPath('userData'), 'update-install.json'));
+// "Later" on the ready dialog: back up and install when the user quits.
+let desktopInstallOnQuit = false;
+// The gateway is stopped for a quiet backup: nothing may bring it back meanwhile.
+let gatewayHeldForUpdate = false;
+// The start after a hold, while it is still on its way up.
+let gatewayComingBack = null;
+
+// The feed this build ships with (resources/app-update.yml). Only the public
+// one has a stand-in: the same files straight from GitHub.
+const desktopFeedIsPublic = (() => {
+  try { return fs.readFileSync(path.join(process.resourcesPath, 'app-update.yml'), 'utf8').includes(desktopUpdate.UPDATE_FEED_URL); } catch { return false; }
+})();
+
+const desktopUpdater = desktopUpdate.createUpdateController({
+  updater: autoUpdater,
+  // Not re-exported by electron-updater; use the copy it checks against.
+  CancellationToken: createRequire(require.resolve('electron-updater'))('builder-util-runtime').CancellationToken,
   currentVersion: app.getVersion(),
-  version: null,
-  percent: 0,
-  error: null,
-  packageType: desktopUpdatePackageType,
   canSelfUpdate: desktopUpdate.canSelfUpdate(desktopUpdatePackageType),
-  downloadUrl: desktopUpdate.desktopDownloadUrl(desktopUpdatePackageType),
-  checkedAt: null,
-};
-
-function setDesktopUpdateState(patch) {
-  desktopUpdateState = { ...desktopUpdateState, ...patch };
-  safeSend('desktop-update:state', desktopUpdateState);
-}
-
-function newerThanCurrent(version) {
-  return !!version && desktopUpdate.compareVersions(version, desktopUpdateState.currentVersion) > 0;
-}
-
-// Read the feed directly: the .deb path (no in-place updater) and the
-// fallback when electron-updater errors, so the user still learns the version.
-async function checkDesktopFeed() {
-  try {
-    const latest = await desktopUpdate.fetchLatestDesktopVersion();
-    return { latest, error: null };
-  } catch (err) {
-    return { latest: null, error: err?.message ?? String(err) };
-  }
-}
-
-// electron-updater both emits 'error' and rejects the check promise for the
-// same failure; handle each failure once.
-let desktopUpdateErrorPending = null;
-function handleDesktopUpdaterError(err) {
-  if (!desktopUpdateErrorPending) {
-    desktopUpdateErrorPending = applyDesktopUpdaterError(err).finally(() => { desktopUpdateErrorPending = null; });
-  }
-  return desktopUpdateErrorPending;
-}
-
-async function applyDesktopUpdaterError(err) {
-  const message = err?.message ?? String(err);
-  sendLog(`updater error: ${message}`, 'error');
-  let version = desktopUpdateState.version;
-  if (!version) {
-    const { latest } = await checkDesktopFeed();
-    if (newerThanCurrent(latest)) version = latest;
-  }
-  // Never fall back to "up to date": a failed check/install is an error,
-  // with a manual download link when a newer version is known.
-  setDesktopUpdateState({ status: 'error', error: message, version, checkedAt: Date.now() });
-}
-
-let desktopUpdateCheck = null;
-function checkForDesktopUpdates() {
-  if (process.env.INFINIBOT_DESKTOP_DISABLE_UPDATES === '1') {
-    return Promise.resolve({ ...desktopUpdateState, status: 'up-to-date', error: null });
-  }
-  if (desktopUpdateState.status === 'downloading' || desktopUpdateState.status === 'ready') {
-    return Promise.resolve(desktopUpdateState);
-  }
-  if (desktopUpdateCheck) return desktopUpdateCheck;
-  desktopUpdateCheck = (async () => {
-    setDesktopUpdateState({ status: 'checking', error: null });
-    if (desktopUpdateState.canSelfUpdate) {
-      try {
-        await autoUpdater.checkForUpdates();
-      } catch (err) {
-        await handleDesktopUpdaterError(err);
-      }
-    } else {
-      const { latest, error } = await checkDesktopFeed();
-      if (error) {
-        setDesktopUpdateState({ status: 'error', error, checkedAt: Date.now() });
-      } else if (newerThanCurrent(latest)) {
-        setDesktopUpdateState({ status: 'available', version: latest, checkedAt: Date.now() });
-      } else {
-        setDesktopUpdateState({ status: 'up-to-date', version: latest, checkedAt: Date.now() });
-      }
+  base: {
+    packageType: desktopUpdatePackageType,
+    downloadUrl: desktopUpdate.desktopDownloadUrl(desktopUpdatePackageType),
+  },
+  onState: (state) => safeSend('desktop-update:state', state),
+  log: (message, level) => {
+    sendLog(message, level);
+    if (app.isPackaged) (autoUpdater.logger?.[level] ?? autoUpdater.logger?.info)?.(message);
+  },
+  fetchLatest: () => desktopUpdate.fetchLatestDesktopVersion(),
+  setFeed: (attempt) => {
+    if (!desktopFeedIsPublic) return;
+    autoUpdater.setFeedURL({
+      provider: 'generic',
+      channel: 'latest',
+      url: attempt % 2 ? desktopUpdate.UPDATE_FEED_URL : `${desktopUpdate.RELEASES_URL}/latest/download`,
+    });
+  },
+  // Verified snapshot of ~/.infinibot via the bundled CLI (src/infra/update-backup.ts).
+  backup: ({ onProgress }) => desktopUpdate.runPreUpdateBackup({
+    spawnFn: spawn,
+    invocation: resolveInfinibotInvocation(),
+    env: gatewayChildEnv(false),
+    cwd: gatewayChildCwd(),
+    appVersion: app.getVersion(),
+    targetVersion: desktopUpdater.getState().version,
+    onProgress,
+  }),
+  stopGateway: async () => {
+    const comingBack = gatewayComingBack;
+    if (!localGatewayProcess && !comingBack) return false; // not ours to stop
+    gatewayHeldForUpdate = true;
+    satelliteGatewaySupervisor.stop();
+    // Between two starts there may be no process yet: the held start gives up
+    // before it spawns one (or finds a gateway that isn't ours).
+    if (!localGatewayProcess && (await comingBack.catch(() => null))?.ok && !localGatewayProcess) {
+      gatewayHeldForUpdate = false;
+      startSatelliteServices();
+      return false;
     }
-    return desktopUpdateState;
-  })().finally(() => { desktopUpdateCheck = null; });
-  return desktopUpdateCheck;
+    await stopLocalGatewayChild();
+    return true;
+  },
+  startGateway: async () => {
+    gatewayHeldForUpdate = false;
+    if (isQuitting) return;
+    const start = startLocalGateway((line) => safeSend('wizard:gateway-log', line));
+    gatewayComingBack = start;
+    try { await start; } finally { if (gatewayComingBack === start) gatewayComingBack = null; }
+    if (!gatewayHeldForUpdate) startSatelliteServices();
+  },
+  confirmManualBackup: (info) => askForManualBackup(info),
+  runInstaller: () => runDesktopInstaller(),
+  onReady: (version) => void askToInstallDesktopUpdate(version),
+  onInstallFailed: () => void showDesktopUpdateFailure(),
+  marker: desktopInstallMarker,
+});
+
+function desktopUpdatesDisabled() {
+  return process.env.INFINIBOT_DESKTOP_DISABLE_UPDATES === '1';
+}
+
+function checkForDesktopUpdates() {
+  if (desktopUpdatesDisabled()) {
+    return Promise.resolve({ ...desktopUpdater.getState(), status: 'up-to-date', error: null });
+  }
+  return desktopUpdater.check();
 }
 
 function openDesktopDownloadPage() {
-  return shell.openExternal(desktopUpdateState.downloadUrl);
+  return shell.openExternal(desktopUpdater.getState().downloadUrl);
 }
 
-async function downloadDesktopUpdate() {
-  const { status, canSelfUpdate } = desktopUpdateState;
-  if (canSelfUpdate && status === 'available') {
-    try {
-      await autoUpdater.downloadUpdate();
-    } catch (err) {
-      await handleDesktopUpdaterError(err);
-    }
-  } else {
-    await openDesktopDownloadPage();
-  }
-  return desktopUpdateState;
-}
-
-function installDesktopUpdate() {
-  if (desktopUpdateState.status !== 'ready') return false;
+let lastDesktopInstallerErrorAt = 0;
+// The platform installer step, only ever called after a verified backup, or
+// after the user confirmed their own copy in askForManualBackup().
+function runDesktopInstaller() {
+  const startedAt = Date.now();
   isQuitting = true;
-  autoUpdater.quitAndInstall(false, true);
+  desktopInstallOnQuit = false; // installing now, not at quit
+  try {
+    // isSilent=true: the Windows installer is the assisted (non one-click)
+    // NSIS wizard; run interactively it showed "Choose Installation Options"
+    // → Next → Finish on every update and, as an assisted installer, never
+    // relaunched the app (--force-run is honoured only in silent mode), so
+    // users who cancelled or closed it stayed on the old version.
+    // isForceRunAfter=true: start the new version once it is installed.
+    autoUpdater.quitAndInstall(true, true);
+  } catch (err) {
+    isQuitting = false;
+    void desktopUpdater.installerError(err);
+    return false;
+  }
+  // DebUpdater/AppImageUpdater refuse synchronously (dispatchError) when the
+  // install can't run (password prompt cancelled, dpkg failed): stay open.
+  if (lastDesktopInstallerErrorAt >= startedAt) {
+    isQuitting = false;
+    return false;
+  }
   return true;
+}
+
+async function desktopUpdateDialog(opts) {
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+  const { response } = parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts);
+  return response;
+}
+
+async function askToInstallDesktopUpdate(version) {
+  const response = await desktopUpdateDialog({
+    type: 'info',
+    buttons: ['Restart now', 'Later'],
+    defaultId: 0,
+    cancelId: 1,
+    title: 'InfiniBot update ready',
+    message: `InfiniBot ${version} is ready to install.`,
+    detail: desktopUpdatePackageType === 'deb'
+      ? 'Restart now to apply the update (your system asks for your password to install it), or it will install the next time you quit InfiniBot.'
+      : 'InfiniBot backs up your data, closes, installs the update and opens again by itself. That can take a few minutes. Choose Later to install it the next time you quit.',
+  });
+  if (response === 0) void desktopUpdater.install();
+  else desktopInstallOnQuit = true;
+}
+
+/** Failed update: trying again in the app comes first, the browser is the spare way. */
+async function showDesktopUpdateFailure() {
+  const s = desktopUpdater.getState();
+  if (s.stage === 'backup') {
+    const choice = desktopUpdate.BACKUP_FAILED_CHOICES[await desktopUpdateDialog(desktopUpdate.backupFailedDialog(s))];
+    if (choice === 'retry') void desktopUpdater.retry();
+    else if (choice === 'manual') void desktopUpdater.installAfterManualBackup();
+    return;
+  }
+  const response = await desktopUpdateDialog({
+    type: 'warning',
+    title: 'InfiniBot updates',
+    message: s.version ? `InfiniBot ${s.version} isn't installed yet.` : "InfiniBot couldn't check for updates.",
+    detail: s.reason || undefined,
+    buttons: ['Try again', 'Download in browser', 'Not now'],
+    defaultId: 0,
+    cancelId: 2,
+  });
+  if (response === 0) void desktopUpdater.retry();
+  else if (response === 1) void openDesktopDownloadPage();
+}
+
+/** Opens the data folder and asks. True only for "I've made a copy, update now". */
+async function askForManualBackup({ gatewayStopped }) {
+  const dataDir = resolveStateDir();
+  const problem = await shell.openPath(dataDir).catch((err) => String(err?.message ?? err));
+  if (problem) sendLog(`updater: could not open ${dataDir}: ${problem}`, 'warn');
+  return (await desktopUpdateDialog(desktopUpdate.manualBackupDialog({ dataDir, gatewayStopped }))) === 0;
 }
 
 // Menu / tray "Check for Updates…": the sidebar may not be on screen, so
 // answer with a dialog.
 async function checkForDesktopUpdatesInteractive() {
-  const s = await checkForDesktopUpdates();
+  const wasReady = desktopUpdater.getState().status === 'ready';
+  const busy = () => /^(available|downloading)$/.test(desktopUpdater.getState().status);
+  const done = checkForDesktopUpdates();
+  // A found update downloads as part of the check: answer as soon as it's found.
+  let settled = false;
+  void done.finally(() => { settled = true; });
+  while (!settled && !busy()) await new Promise((r) => setTimeout(r, 200));
+  const s = settled ? await done : desktopUpdater.getState();
+  if (s.status === 'error') return showDesktopUpdateFailure();
+  // A download that just finished already asked.
+  if (s.status === 'ready') return wasReady ? askToInstallDesktopUpdate(s.version) : undefined;
   const opts = { type: 'info', title: 'InfiniBot updates', buttons: ['OK'] };
   if (s.status === 'up-to-date') {
     opts.message = `You're on the latest version (v${s.currentVersion}).`;
-  } else if (s.status === 'ready') {
-    opts.message = `InfiniBot ${s.version} is ready to install.`;
-    opts.buttons = ['Restart now', 'Later'];
-  } else if ((s.status === 'available' || s.status === 'downloading') && s.canSelfUpdate) {
+  } else if (s.canSelfUpdate) {
     opts.message = `InfiniBot ${s.version} is available.`;
     opts.detail = 'It is downloading in the background; you will be asked to restart when it is ready.';
-  } else if (s.version && newerThanCurrent(s.version)) {
-    opts.message = `InfiniBot ${s.version} is available (you have v${s.currentVersion}).`;
-    opts.detail = s.canSelfUpdate
-      ? `The automatic update failed${s.error ? `: ${s.error}` : ''}. Download the installer and run it to update.`
-      : 'Download the new installer and run it to update.';
-    opts.buttons = ['Download', 'Later'];
   } else {
-    opts.type = 'warning';
-    opts.message = "Couldn't check for updates.";
-    opts.detail = s.error || undefined;
-    opts.buttons = ['Open downloads', 'OK'];
+    opts.message = `InfiniBot ${s.version} is available (you have v${s.currentVersion}).`;
+    opts.detail = 'Download the new installer and run it to update.';
+    opts.buttons = ['Download', 'Later'];
   }
-  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
-  const { response } = parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts);
-  if (response !== 0) return;
-  if (s.status === 'ready') installDesktopUpdate();
-  else if (opts.buttons[0] === 'Download' || opts.buttons[0] === 'Open downloads') void openDesktopDownloadPage();
+  const response = await desktopUpdateDialog(opts);
+  if (response === 0 && opts.buttons[0] === 'Download') void openDesktopDownloadPage();
 }
 
 function setupAutoUpdater() {
-  ipcMain.handle('desktop-update:get-state', () => desktopUpdateState);
+  const state = () => desktopUpdater.getState();
+  ipcMain.handle('desktop-update:get-state', () => state());
   ipcMain.handle('desktop-update:check', () => checkForDesktopUpdates());
-  ipcMain.handle('desktop-update:download', () => downloadDesktopUpdate());
-  ipcMain.handle('desktop-update:install', () => installDesktopUpdate());
+  ipcMain.handle('desktop-update:download', async () => {
+    if (state().canSelfUpdate) return desktopUpdater.download();
+    await openDesktopDownloadPage();
+    return state();
+  });
+  ipcMain.handle('desktop-update:install', () => desktopUpdater.install());
+  ipcMain.handle('desktop-update:retry', () => desktopUpdater.retry());
+  // Opens the folder and asks in a native window; the page can't answer for the user.
+  ipcMain.handle('desktop-update:manual-backup', () => desktopUpdater.installAfterManualBackup());
   ipcMain.handle('desktop-update:open-download', async () => { await openDesktopDownloadPage(); return true; });
 
   if (!app.isPackaged) return; // dev mode: no background checks
   // Test rigs / managed installs: never download or install updates.
-  if (process.env.INFINIBOT_DESKTOP_DISABLE_UPDATES === '1') return;
-  autoUpdater.autoDownload = true;
+  if (desktopUpdatesDisabled()) return;
+  autoUpdater.autoDownload = false; // the controller downloads, so it can retry
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.allowDowngrade = false;
+  // No .blockmap files are published: skip the differential attempt (it only
+  // 404s / NaN-sizes, then falls back to the full download anyway).
+  autoUpdater.disableDifferentialDownload = true;
+  // Full installers only; never treat the exe as a web installer.
+  autoUpdater.disableWebInstaller = true;
+  // Persistent trace for support: <userData>/logs/updater.log.
+  try {
+    autoUpdater.logger = desktopUpdate.createUpdaterFileLogger(path.join(app.getPath('userData'), 'logs', 'updater.log'));
+    autoUpdater.logger.info(`updater: ${app.getVersion()} (${desktopUpdatePackageType}, ${process.platform}) canSelfUpdate=${state().canSelfUpdate}`);
+  } catch {/* console logging stays */}
 
-  autoUpdater.on('error', (err) => { void handleDesktopUpdaterError(err); });
-  autoUpdater.on('checking-for-update', () => {
-    sendLog('updater: checking for updates', 'info');
-    setDesktopUpdateState({ status: 'checking', error: null });
+  // Check and download failures also reject their promise (handled there).
+  autoUpdater.on('error', (err) => {
+    lastDesktopInstallerErrorAt = Date.now();
+    void desktopUpdater.installerError(err);
   });
   autoUpdater.on('update-available', (info) => {
-    sendLog(`updater: update available ${info?.version} (current ${app.getVersion()})`, 'info');
-    setDesktopUpdateState({ status: 'available', version: info?.version ?? null, percent: 0, checkedAt: Date.now() });
-    showNotification('Update available', `InfiniBot ${info?.version} is downloading in the background.`);
+    if (state().status === 'checking') showNotification('Update available', `InfiniBot ${info?.version} is downloading in the background.`);
   });
-  autoUpdater.on('update-not-available', (info) => {
-    sendLog('updater: up to date', 'info');
-    setDesktopUpdateState({ status: 'up-to-date', version: info?.version ?? null, checkedAt: Date.now() });
-  });
-  autoUpdater.on('download-progress', (p) => {
-    sendLog(`updater: downloading ${Math.round(p?.percent ?? 0)}% (${Math.round((p?.bytesPerSecond ?? 0) / 1024)} KB/s)`, 'debug');
-    setDesktopUpdateState({ status: 'downloading', percent: Math.round(p?.percent ?? 0) });
-  });
-  autoUpdater.on('update-downloaded', async (info) => {
-    sendLog(`updater: downloaded ${info?.version}`, 'info');
-    setDesktopUpdateState({ status: 'ready', version: info?.version ?? desktopUpdateState.version, percent: 100 });
-    const result = await dialog.showMessageBox(mainWindow, {
-      type: 'info',
-      buttons: ['Restart now', 'Later'],
-      defaultId: 0,
-      cancelId: 1,
-      title: 'InfiniBot update ready',
-      message: `InfiniBot ${info?.version} is ready to install.`,
-      detail: 'Restart now to apply the update, or it will install the next time you quit InfiniBot.',
-    });
-    if (result.response === 0) {
-      installDesktopUpdate();
-    } else {
-      // Defer until next quit (set autoInstallOnAppQuit only after user
-      // opted in, so they don't get a surprise install on a force-kill).
-      autoUpdater.autoInstallOnAppQuit = true;
-    }
-  });
+  const unfinished = desktopUpdater.reportUnfinishedInstall();
 
   // First check 30s after launch so we don't fight gateway boot for I/O,
-  // then every 4 hours while the app stays open.
-  setTimeout(() => void checkForDesktopUpdates(), 30_000);
+  // then every 4 hours while the app stays open. After an install that didn't
+  // finish, wait for the user instead of looping into the same installer.
+  if (!unfinished) setTimeout(() => void checkForDesktopUpdates(), 30_000);
   setInterval(() => void checkForDesktopUpdates(), 4 * 60 * 60 * 1000);
 }
 
@@ -2956,6 +3415,7 @@ function setupApplicationMenu() {
 // consent), 'separate' = a private state dir for the desktop app. Only asked
 // when ~/.infinibot already has a config and no explicit INFINIBOT_STATE_DIR
 // is set. Returns false when the user chose to quit.
+let existingInstallAnsweredThisLaunch = false;
 async function resolveExistingInstallChoice() {
   if (STATE_DIR_FROM_ENV) return true;
   const separateDir = path.join(os.homedir(), '.infinibot-desktop');
@@ -2989,6 +3449,7 @@ async function resolveExistingInstallChoice() {
       noLink: true,
     });
     if (r.response === 2) return false;
+    existingInstallAnsweredThisLaunch = true;
     choice = r.response === 0 ? 'shared' : 'separate';
     store?.set('stateProfile', choice);
   }
@@ -2999,6 +3460,54 @@ async function resolveExistingInstallChoice() {
   return true;
 }
 
+// Your data, found: the folder about to open is empty (a fresh profile) while
+// another InfiniBot folder on this computer holds agents / group chats — e.g. a
+// "Separate desktop profile" was picked, or a custom data folder was lost.
+// Offer to open that folder (one click, nothing is copied, merged or deleted).
+// Never when the folder comes from INFINIBOT_STATE_DIR / INFINIBOT_CONFIG_PATH.
+async function offerMissingDataFolder() {
+  // Never when the folder comes from the environment, or the user just picked it.
+  if (STATE_DIR_FROM_ENV || existingInstallAnsweredThisLaunch) return;
+  try {
+    const homedir = os.homedir();
+    const dismissed = store?.get('dataLocator.dismissed') || [];
+    const { current, found } = dataLocator.findMissingData({
+      homedir,
+      current: resolveStateDir(),
+      customDir: store?.get('stateDir'),
+      dismissed,
+    });
+    if (!found) return;
+    sendLog(`data-locator: ${current.dir} looks empty; found ${found.dir} (${dataLocator.describe(found)})`, 'info');
+    const r = await dialog.showMessageBox({
+      type: 'question',
+      title: 'InfiniBot — your data',
+      message: 'Your agents and group chats are in another InfiniBot folder',
+      detail:
+        `This app is about to open ${current.dir}, which is empty.\n\n` +
+        `Your InfiniBot data is in ${found.dir} (${dataLocator.describe(found)}).\n\n` +
+        'Open my data: InfiniBot opens that folder from now on. Nothing is copied, merged or deleted.\n' +
+        'Keep this folder: start fresh here (your other folder stays untouched).',
+      buttons: ['Open my data', 'Keep this folder'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (r.response !== 0) {
+      store?.set('dataLocator.dismissed', [...new Set([...dismissed, found.dir])]);
+      return;
+    }
+    const prof = dataLocator.profileFor(found.dir, homedir);
+    store?.set('stateProfile', prof.stateProfile);
+    if (prof.stateDir) store?.set('stateDir', prof.stateDir); else store?.delete?.('stateDir');
+    if (prof.stateProfile === 'shared') delete process.env.INFINIBOT_STATE_DIR;
+    else process.env.INFINIBOT_STATE_DIR = found.dir;
+    sendLog(`data-locator: opening ${found.dir}`, 'info');
+  } catch (err) {
+    sendLog(`data-locator failed: ${err?.message ?? err}`, 'warn');
+  }
+}
+
 // App lifecycle
 app.whenReady().then(async () => {
   await initStore();
@@ -3007,6 +3516,7 @@ app.whenReady().then(async () => {
   // without asking. Must run before license.init()/the gateway, which read
   // INFINIBOT_STATE_DIR.
   if (!(await resolveExistingInstallChoice())) { app.exit(0); return; }
+  await offerMissingDataFolder();
 
   // Load license (plan + features) into the main process before any window
   // queries it. Best-effort: a missing/placeholder key just yields Free.
@@ -3023,7 +3533,22 @@ app.whenReady().then(async () => {
   createWindow();
   createTray();
   setupIpcHandlers();
+  setupAccountIpc();
   setupAutoUpdater();
+  // The user picked "InfiniBot Cloud" before: reopen it in its own window. The
+  // main window still shows this computer.
+  if (getDataSource() === 'cloud') setTimeout(() => { void openCloudWindow().catch(() => {}); }, 3000);
+  // Plan check on launch (after the gateway has had time to boot) and on focus.
+  setTimeout(() => {
+    try {
+      const m = getAccountsManager();
+      if (m.list().activeId) void m.applyActive().then(() => m.refresh());
+    } catch (err) { sendLog(`accounts: launch refresh failed: ${err?.message ?? err}`, 'warn'); }
+  }, 12_000);
+  app.on('browser-window-focus', (_e, win) => {
+    if (win !== mainWindow) return;
+    try { getAccountsManager().refreshOnFocus(); } catch {/* best-effort */}
+  });
 
   // A deep link may have launched us (cold start) — replay it once the window
   // is up so the renderer is around to receive license:changed.
@@ -3114,13 +3639,39 @@ function shutdownApp(reason) {
     try { proc.kill('SIGTERM'); } catch { resolve(); }
     setTimeout(() => { try { proc.kill('SIGKILL'); } catch {/* gone */} resolve(); }, 4000);
   });
-  shuttingDown = Promise.all([stop(gatewayProcess), stop(localGatewayProcess)])
+  const stopGateways = () => Promise.all([stop(gatewayProcess), stop(localGatewayProcess)]);
+  // "Later" on the update dialog: with the gateway stopped, take a verified
+  // backup, then start the installer. No verified backup → no install.
+  const installOnQuit = async () => {
+    if (!desktopInstallOnQuit || reason !== 'quit') return;
+    await desktopUpdater.installOnQuit(() => autoUpdater.install(true, false));
+  };
+  shuttingDown = stopGateways().then(installOnQuit)
     .catch(() => {})
     .finally(() => app.exit(0));
   return shuttingDown;
 }
 
+// ─── Desktop orb (hotkey orb + lasso + data cards; ./orb-window.js) ──────────
+// Settings live in <stateDir>/desktop-orb.json (Setup › Desktop orb); off by
+// default. On Hyprland the gateway's layer-shell orb is used instead.
+let desktopOrb = null;
+function startDesktopOrbOnce(gatewayUrl) {
+  if (desktopOrb) return;
+  try {
+    desktopOrb = require('./orb-window').initDesktopOrb({
+      gatewayUrl,
+      stateDir: resolveStateDir(),
+      isReady: () => true,
+      log: (m) => { try { console.log(m); } catch { /* closed stdout */ } },
+    });
+  } catch (err) {
+    try { console.error('[orb] init failed:', err); } catch { /* closed stdout */ }
+  }
+}
+
 app.on('before-quit', (e) => {
+  try { desktopOrb?.dispose(); } catch { /* quitting */ }
   if (shuttingDown) return;
   e.preventDefault();
   void shutdownApp('quit');
@@ -3186,6 +3737,9 @@ if (!gotTheLock) {
     // deliver it as an argv entry on the new instance).
     const url = findProtocolUrlInArgv(argv);
     if (url) handleProtocolUrl(url);
+    // Opening the app again must also bring a dead satellite gateway back
+    // (it used to only focus the window, so the satellite stayed offline).
+    if (isSatelliteConfigured()) void satelliteGatewaySupervisor.kick().then(() => pushSatelliteStatus()).catch(() => {});
     // Focus the main window if a second instance is launched
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();

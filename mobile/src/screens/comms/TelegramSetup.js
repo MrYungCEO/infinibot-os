@@ -26,6 +26,7 @@ import {
   tgInitialStep,
   tgReportsTarget,
 } from './comms-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 const POLL_MS = 1500;
 
@@ -657,7 +658,7 @@ export function TelegramSetup({ gateway, onChanged }) {
   return <Card depth={0} padded={SPACE.md}>{content}</Card>;
 }
 
-const st = StyleSheet.create({
+const st = themedStyles(() => ({
   gap: { gap: SPACE.sm },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   howRow: { flexDirection: 'row', gap: SPACE.xs },
@@ -672,6 +673,6 @@ const st = StyleSheet.create({
   qrWrap: { alignItems: 'center', gap: SPACE.xs, paddingVertical: SPACE.sm },
   qr: { width: 200, height: 200, borderRadius: RADIUS.sm, backgroundColor: '#fff' },
   kv: { flexDirection: 'row', gap: SPACE.sm, paddingVertical: 2 },
-});
+}));
 
 export default TelegramSetup;

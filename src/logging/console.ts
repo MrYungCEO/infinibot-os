@@ -1,4 +1,3 @@
-import { createRequire } from "node:module";
 import util from "node:util";
 
 import type { InfinibotConfig } from "../config/types.js";
@@ -16,8 +15,6 @@ type ConsoleSettings = {
 };
 export type ConsoleLoggerSettings = ConsoleSettings;
 
-const requireConfig = createRequire(import.meta.url);
-
 function normalizeConsoleLevel(level?: string): LogLevel {
   if (isVerbose()) return "debug";
   return normalizeLogLevel(level, "info");
@@ -32,25 +29,10 @@ function normalizeConsoleStyle(style?: string): ConsoleStyle {
 }
 
 function resolveConsoleSettings(): ConsoleSettings {
-  let cfg: InfinibotConfig["logging"] | undefined =
+  // Cached by config-file stamp (see readLoggingConfig); no per-line
+  // loadConfig() — that cost a full config validation per log line.
+  const cfg: InfinibotConfig["logging"] | undefined =
     (loggingState.overrideSettings as LoggerSettings | null) ?? readLoggingConfig();
-  if (!cfg) {
-    if (loggingState.resolvingConsoleSettings) {
-      cfg = undefined;
-    } else {
-      loggingState.resolvingConsoleSettings = true;
-      try {
-        const loaded = requireConfig("../config/config.js") as {
-          loadConfig?: () => InfinibotConfig;
-        };
-        cfg = loaded.loadConfig?.().logging;
-      } catch {
-        cfg = undefined;
-      } finally {
-        loggingState.resolvingConsoleSettings = false;
-      }
-    }
-  }
   const level = normalizeConsoleLevel(cfg?.consoleLevel);
   const style = normalizeConsoleStyle(cfg?.consoleStyle);
   return { level, style };
@@ -158,9 +140,19 @@ export function enableConsoleCapture(): void {
   loggingState.consolePatched = true;
 
   let logger: ReturnType<typeof getLogger> | null = null;
+  let buildingLogger = false;
   const getLoggerLazy = () => {
     if (!logger) {
-      logger = getLogger();
+      // Re-entrancy guard: anything getLogger() touches that writes to the
+      // console (config warnings, fs errors) must not recurse back into
+      // getLogger() — that was an unbounded RangeError loop.
+      if (buildingLogger) return null;
+      buildingLogger = true;
+      try {
+        logger = getLogger();
+      } finally {
+        buildingLogger = false;
+      }
     }
     return logger;
   };
@@ -197,7 +189,9 @@ export function enableConsoleCapture(): void {
       try {
         const resolvedLogger = getLoggerLazy();
         // Map console levels to file logger
-        if (level === "trace") {
+        if (!resolvedLogger) {
+          // logger still being built (re-entrant call): console output only
+        } else if (level === "trace") {
           resolvedLogger.trace(formatted);
         } else if (level === "debug") {
           resolvedLogger.debug(formatted);

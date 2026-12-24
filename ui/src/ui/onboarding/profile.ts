@@ -25,11 +25,16 @@ export interface UseCaseProfile {
   localModels?: boolean;
   secureMode?: boolean;
   voice?: "local" | "cloud" | "later";
+  /** "light": the system, not lessons. Set on the goal step, changeable in Settings. */
+  learning?: "on" | "light";
   updatedAt: number;
   completedAt?: number | null;
 }
 
 export type StepId =
+  | "welcome"
+  | "win"
+  | "planpick"
   | "usecases"
   | "model"
   | "channels"
@@ -37,7 +42,6 @@ export type StepId =
   | "phone"
   | "browser"
   | "aiapps"
-  | "kinglyvault"
   | "privacy"
   | "recommend"
   | "finish";
@@ -52,7 +56,7 @@ export interface OnboardingProgress {
 
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-const STEP_SET = new Set<StepId>(["usecases", "model", "channels", "voice", "phone", "browser", "aiapps", "kinglyvault", "privacy", "recommend", "finish"]);
+const STEP_SET = new Set<StepId>(["welcome", "win", "usecases", "model", "channels", "voice", "phone", "browser", "aiapps", "privacy", "recommend", "finish"]);
 
 function store(): StorageLike | null {
   try {
@@ -80,13 +84,18 @@ export function parseProfile(raw: unknown): UseCaseProfile | null {
     ...(typeof v.localModels === "boolean" ? { localModels: v.localModels } : {}),
     ...(typeof v.secureMode === "boolean" ? { secureMode: v.secureMode } : {}),
     ...(voice ? { voice } : {}),
+    ...(v.learning === "on" || v.learning === "light" ? { learning: v.learning } : {}),
     updatedAt: typeof v.updatedAt === "number" ? v.updatedAt : 0,
     completedAt: typeof v.completedAt === "number" ? v.completedAt : null,
   };
 }
 
+/** Retired step ids from older saved progress → where they live now. */
+const RETIRED_STEPS: Record<string, StepId> = { kinglyvault: "finish", planpick: "finish" };
+
 export function parseProgress(raw: unknown): OnboardingProgress | null {
-  const v = raw as Record<string, unknown> | null;
+  const r = raw as Record<string, unknown> | null;
+  const v = r && typeof r === "object" && typeof r.step === "string" && RETIRED_STEPS[r.step] ? { ...r, step: RETIRED_STEPS[r.step] } : r;
   if (!v || typeof v !== "object" || typeof v.step !== "string" || !STEP_SET.has(v.step as StepId)) return null;
   const steps = (x: unknown) => strList(x).filter((s): s is StepId => STEP_SET.has(s as StepId));
   return {
@@ -143,9 +152,18 @@ export function clearProgress(s?: StorageLike | null): void {
 
 const AUTO_OPENED_KEY = "infinibot.onboarding.autoOpened";
 
-/** True once per browser for a new install that never touched onboarding. */
-export function shouldAutoOpenOnboarding(s: StorageLike | null = store()): boolean {
-  if (!s) return false;
+/**
+ * True once per browser for a new install that never touched onboarding.
+ *
+ * A hosted member has already been through the quickstart by the time the app
+ * renders (saas-onboarding-gate.ts), yet their browser looks untouched: opening
+ * Get started there would send them back to step 01 right after finishing.
+ */
+export function shouldAutoOpenOnboarding(
+  s: StorageLike | null = store(),
+  opts: { hostedQuickstart?: boolean } = {},
+): boolean {
+  if (!s || opts.hostedQuickstart) return false;
   try {
     return !s.getItem(AUTO_OPENED_KEY) && !s.getItem(PROGRESS_KEY) && !s.getItem(PROFILE_KEY);
   } catch {

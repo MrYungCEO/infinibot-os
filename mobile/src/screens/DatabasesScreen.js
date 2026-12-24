@@ -13,7 +13,6 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
-  StyleSheet,
   ScrollView,
   TouchableOpacity,
   RefreshControl,
@@ -24,6 +23,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { COLORS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
 
 export function DatabasesScreen({ navigation, gateway }) {
   const [connected, setConnected] = useState([]);
@@ -202,8 +202,8 @@ export function DatabasesScreen({ navigation, gateway }) {
 
         {error ? (
           <View style={styles.noticeRow}>
-            <Ionicons name="warning-outline" size={14} color="#f87171" />
-            <Text style={[styles.noticeText, { color: '#f87171' }]}>{error}</Text>
+            <Ionicons name="warning-outline" size={14} color={COLORS.error} />
+            <Text style={[styles.noticeText, { color: COLORS.error }]}>{error}</Text>
             <TouchableOpacity onPress={loadConnected}>
               <Text style={styles.noticeAction}>Retry</Text>
             </TouchableOpacity>
@@ -306,11 +306,11 @@ export function DatabasesScreen({ navigation, gateway }) {
                       disabled={connecting === db.id}
                     >
                       {connecting === db.id ? (
-                        <ActivityIndicator size="small" color="#000" />
+                        <ActivityIndicator size="small" color={COLORS.onPrimary} />
                       ) : (
                         <>
-                          <Ionicons name="link" size={16} color="#000" />
-                          <Text style={[styles.actionText, { color: '#000' }]}>Connect</Text>
+                          <Ionicons name="link" size={16} color={COLORS.onPrimary} />
+                          <Text style={[styles.actionText, { color: COLORS.onPrimary }]}>Connect</Text>
                         </>
                       )}
                     </TouchableOpacity>
@@ -327,7 +327,7 @@ export function DatabasesScreen({ navigation, gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   noticeRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -347,11 +347,9 @@ const styles = StyleSheet.create({
   },
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
   },
   loadingContainer: {
     flex: 1,
-    backgroundColor: COLORS.background,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -363,7 +361,7 @@ const styles = StyleSheet.create({
   searchBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassPanel,
     margin: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -508,6 +506,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: COLORS.primary,
   },
-});
+}));
 
 export default DatabasesScreen;

@@ -28,6 +28,7 @@ export type NotificationCategory =
   | "autonomy.budget.warning"
   | "autonomy.budget.hit"
   | "credits.threshold"
+  | "storage.threshold"
   | "manual";
 
 export type NotificationSeverity = "info" | "success" | "warn" | "error" | "critical";

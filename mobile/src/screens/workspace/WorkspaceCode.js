@@ -1,5 +1,5 @@
 /**
- * WorkspaceCode — the monospace surfaces of the native Workspace page:
+ * WorkspaceCode — the monospace surfaces of the native App Builder page:
  *
  *   CodeViewer  read-only file view: line numbers + cheap per-line syntax
  *               tint (workspace-model.tokenizeLine), virtualised, horizontally
@@ -14,6 +14,7 @@ import { Ionicons } from '@expo/vector-icons';
 
 import { MONO_FAMILY, RADIUS, SPACE, useUIKit } from '../../ui-kit';
 import { languageFor, tokenizeLine, viewLines } from './workspace-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 const LINE_H = 18;
 
@@ -199,7 +200,7 @@ export function DiffView({ rows, header, empty, scroll = true, testID }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   flex: { flex: 1 },
   row: { flexDirection: 'row', minHeight: LINE_H, alignItems: 'flex-start' },
   gutter: { fontFamily: MONO_FAMILY, fontSize: 12, lineHeight: LINE_H, textAlign: 'right', paddingRight: SPACE.sm },
@@ -207,8 +208,8 @@ const styles = StyleSheet.create({
   num: { fontFamily: MONO_FAMILY, fontSize: 12, lineHeight: LINE_H, width: 38, textAlign: 'right', paddingRight: 4 },
   sign: { fontFamily: MONO_FAMILY, fontSize: 12, lineHeight: LINE_H, width: 16, textAlign: 'center', fontWeight: '700' },
   monoSmall: { fontFamily: MONO_FAMILY, fontSize: 12, fontWeight: '700' },
-  fileRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingHorizontal: SPACE.md, minHeight: 36, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, marginTop: SPACE.sm },
+  fileRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingHorizontal: SPACE.md, minHeight: 44, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, marginTop: SPACE.sm },
   fileName: { fontFamily: MONO_FAMILY, fontSize: 12, fontWeight: '700', flexShrink: 1 },
   skip: { paddingVertical: 4, paddingLeft: 96, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth },
   editor: { flex: 1, fontFamily: MONO_FAMILY, fontSize: 13, lineHeight: 19, padding: SPACE.md, borderWidth: 1, borderRadius: RADIUS.sm, minHeight: 200 },
-});
+}));

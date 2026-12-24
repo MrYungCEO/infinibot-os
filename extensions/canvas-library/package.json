@@ -1,6 +1,6 @@
 {
   "name": "@infinibot/canvas-library",
-  "version": "2026.11.1",
+  "version": "2026.9.28",
   "type": "module",
   "description": "HoloCanvas library: browse, share and build infinite-canvas walkthroughs",
   "license": "FSL-1.1-ALv2",

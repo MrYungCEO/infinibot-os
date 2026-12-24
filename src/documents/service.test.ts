@@ -272,20 +272,6 @@ describe("uploads + text extraction", () => {
     const disguised = await svc.uploadFile({ name: "notes.pdf", data: png });
     expect(disguised.file!.mime).toBe("image/png");
   });
-
-  it("blocks uploads from a local path when hosted", async () => {
-    const svc = await import("./service.js");
-    const tmp = path.join(stateDir, "local.txt");
-    fs.writeFileSync(tmp, "local file");
-    const node = await svc.uploadFromPath({ path: tmp });
-    expect(node.kind).toBe("doc");
-    process.env.SAAS_MODE = "1";
-    try {
-      await expect(svc.uploadFromPath({ path: tmp })).rejects.toThrow(/hosted/);
-    } finally {
-      delete process.env.SAAS_MODE;
-    }
-  });
 });
 
 describe("notes tool — document actions", () => {

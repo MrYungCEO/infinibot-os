@@ -84,6 +84,14 @@ describe("profile + progress persistence", () => {
     saveProgress({ step: "model", done: [], skipped: [] }, t);
     expect(shouldAutoOpenOnboarding(t)).toBe(false);
   });
+
+  it("never reopens Get started on a hosted member who just finished the quickstart", () => {
+    // A brand-new cloud browser looks exactly like an untouched install: without
+    // this the member lands back on step 01 right after completing setup.
+    const s = new MemStorage();
+    expect(shouldAutoOpenOnboarding(s, { hostedQuickstart: true })).toBe(false);
+    expect(shouldAutoOpenOnboarding(s, { hostedQuickstart: false })).toBe(true);
+  });
 });
 
 describe("plugin gating", () => {

@@ -376,7 +376,7 @@ export const FORM_THEMES: FormTheme[] = [
   },
   {
     id: "vault-glass",
-    name: "Vault Glass",
+    name: "Gold Glass",
     tagline: "Frosted glass panels, purple accent ring, premium feel",
     category: "premium",
     thumbnailGradient: "linear-gradient(135deg, #1a1a2e 0%, #2d2060 50%, #c084fc 100%)",

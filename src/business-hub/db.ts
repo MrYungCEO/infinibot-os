@@ -382,10 +382,172 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_ap_audit_idem
 CREATE INDEX IF NOT EXISTS ix_ap_audit_campaign ON autopilot_audit(campaign_id, occurred_at DESC);
 `;
 
+const SCHEMA_V4 = `
+-- Daily funnel (funnel/*.ts): one aggregate per Bangkok day + metric + breakdown.
+-- Aggregates only — never people.
+CREATE TABLE IF NOT EXISTS funnel_daily (
+  day TEXT NOT NULL, metric TEXT NOT NULL, dim TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL, value REAL NOT NULL DEFAULT 0, meta TEXT, updated_at INTEGER NOT NULL,
+  PRIMARY KEY (day, metric, dim)
+);
+CREATE INDEX IF NOT EXISTS ix_funnel_daily_source ON funnel_daily(source, day);
+-- Cumulative counters for sources that only expose lifetime totals (ManyChat).
+CREATE TABLE IF NOT EXISTS funnel_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, taken_at INTEGER NOT NULL,
+  day TEXT NOT NULL, key TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
+  runs REAL NOT NULL DEFAULT 0, clicks REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_funnel_snap ON funnel_snapshots(source, day, key);
+`;
+
+const SCHEMA_V5 = `
+-- Scheduler (scheduling/*.ts): event types, availability, appointments,
+-- external-calendar busy cache and public-relay bookkeeping.
+CREATE TABLE IF NOT EXISTS sched_schedules (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, timezone TEXT NOT NULL,
+  weekly TEXT NOT NULL DEFAULT '{}', overrides TEXT NOT NULL DEFAULT '{}',
+  is_default INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sched_event_types (
+  id TEXT PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active', visibility TEXT NOT NULL DEFAULT 'public',
+  duration_min INTEGER NOT NULL, buffer_before_min INTEGER NOT NULL DEFAULT 0,
+  buffer_after_min INTEGER NOT NULL DEFAULT 0, min_notice_min INTEGER NOT NULL DEFAULT 240,
+  horizon_days INTEGER NOT NULL DEFAULT 30, slot_step_min INTEGER NOT NULL DEFAULT 30,
+  daily_limit INTEGER, weekly_limit INTEGER, schedule_id TEXT,
+  hosts TEXT NOT NULL DEFAULT '[]', assignment TEXT NOT NULL DEFAULT 'single',
+  location TEXT NOT NULL DEFAULT '{}', questions TEXT NOT NULL DEFAULT '[]',
+  requires_confirmation INTEGER NOT NULL DEFAULT 0, reminders TEXT NOT NULL DEFAULT '[1440,60]',
+  offer_id TEXT, color TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_sched_et_slug ON sched_event_types(slug);
+CREATE TABLE IF NOT EXISTS sched_appointments (
+  id TEXT PRIMARY KEY, event_type_id TEXT NOT NULL, host_id TEXT NOT NULL,
+  status TEXT NOT NULL, starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL,
+  block_start INTEGER NOT NULL, block_end INTEGER NOT NULL,
+  timezone TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT,
+  answers TEXT NOT NULL DEFAULT '{}', notes TEXT, contact_id TEXT, deal_id TEXT,
+  location_kind TEXT, join_url TEXT, calendar_event_id TEXT, calendar_id TEXT,
+  source TEXT NOT NULL DEFAULT 'direct', relay_request_id TEXT, rescheduled_from TEXT,
+  cancel_reason TEXT, ics_sequence INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_sched_appt_host ON sched_appointments(host_id, block_start, status);
+CREATE INDEX IF NOT EXISTS ix_sched_appt_time ON sched_appointments(starts_at, status);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_sched_appt_relay
+  ON sched_appointments(relay_request_id) WHERE relay_request_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS sched_calendars (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, ref TEXT NOT NULL,
+  host_id TEXT NOT NULL DEFAULT 'owner', check_conflicts INTEGER NOT NULL DEFAULT 1,
+  write_events INTEGER NOT NULL DEFAULT 0, last_sync_at INTEGER, last_error TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sched_busy (
+  calendar_id TEXT NOT NULL, starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_sched_busy ON sched_busy(calendar_id, starts_at);
+CREATE TABLE IF NOT EXISTS sched_reminders_sent (
+  appointment_id TEXT NOT NULL, kind TEXT NOT NULL, channel TEXT NOT NULL,
+  status TEXT NOT NULL, sent_at INTEGER NOT NULL, PRIMARY KEY (appointment_id, kind, channel)
+);
+CREATE TABLE IF NOT EXISTS sched_relay_seen (
+  request_id TEXT PRIMARY KEY, kind TEXT NOT NULL, result TEXT NOT NULL,
+  acked INTEGER NOT NULL DEFAULT 0, seen_at INTEGER NOT NULL
+);
+`;
+
+const SCHEMA_V6 = `
+-- Custom lead intake: captured leads (the sched_event_types.intake column is
+-- added by migrateV6 via ensureColumns, so this is safe to re-run).
+CREATE TABLE IF NOT EXISTS sched_leads (
+  id TEXT PRIMARY KEY, event_type_id TEXT NOT NULL, appointment_id TEXT,
+  contact_id TEXT, deal_id TEXT, status TEXT NOT NULL DEFAULT 'partial',
+  score INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, email TEXT NOT NULL,
+  phone TEXT, answers TEXT NOT NULL DEFAULT '{}', tags TEXT NOT NULL DEFAULT '[]',
+  disqualified_reason TEXT, source TEXT NOT NULL DEFAULT 'booking_page',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_sched_leads_et ON sched_leads(event_type_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_sched_leads_email ON sched_leads(email, status);
+CREATE INDEX IF NOT EXISTS ix_sched_leads_status ON sched_leads(status, created_at);
+`;
+
+/**
+ * v7 — advanced + AI lead qualification: grade / final score / matched rules /
+ * AI result on each lead. Column-by-column and idempotent (checks
+ * table_info first), so it is safe on any existing database — including one
+ * where sched_leads is missing entirely (created here) or a column was added
+ * by hand.
+ */
+function migrateV7(db: HubDb): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS sched_leads (
+  id TEXT PRIMARY KEY, event_type_id TEXT NOT NULL, appointment_id TEXT,
+  contact_id TEXT, deal_id TEXT, status TEXT NOT NULL DEFAULT 'partial',
+  score INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, email TEXT NOT NULL,
+  phone TEXT, answers TEXT NOT NULL DEFAULT '{}', tags TEXT NOT NULL DEFAULT '[]',
+  disqualified_reason TEXT, source TEXT NOT NULL DEFAULT 'booking_page',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+)`);
+  ensureColumns(db, "sched_leads", {
+    grade: "TEXT",
+    final_score: "INTEGER",
+    rule_matches: "TEXT NOT NULL DEFAULT '[]'",
+    ai: "TEXT",
+  });
+}
+
+/** Add any missing columns (never fails when they already exist). */
+export function ensureColumns(db: HubDb, table: string, cols: Record<string, string>): void {
+  const have = new Set(
+    (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name),
+  );
+  for (const [name, type] of Object.entries(cols))
+    if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+}
+
+/** v8 — booking page cover / thumbnail image per event type. */
+function migrateV8(db: HubDb): void {
+  ensureColumns(db, "sched_event_types", { cover_image: "TEXT" });
+}
+
+/** v5 — scheduler tables (CREATE … IF NOT EXISTS: idempotent). */
+function migrateV5(db: HubDb): void {
+  db.exec(SCHEMA_V5);
+}
+
+/** v6 — lead intake. Idempotent; creates the v5 tables first if they are missing. */
+function migrateV6(db: HubDb): void {
+  db.exec(SCHEMA_V5);
+  ensureColumns(db, "sched_event_types", { intake: "TEXT NOT NULL DEFAULT '{}'" });
+  db.exec(SCHEMA_V6);
+}
+
+/** v9 — branded email layouts (`none` = send as written, `kv-premium` = InfiniBot dark+gold). */
+function migrateEmailLayout(db: HubDb): void {
+  ensureColumns(db, "email_templates", { layout: "TEXT NOT NULL DEFAULT 'none'" });
+}
+
+// The desktop line (2026.11.35–.38) shipped the email `layout` column as v5
+// while the gateway line used v5–v8 for the scheduler. Every step from v5 on is
+// idempotent, and openHubDb re-runs them all after the version loop, so a
+// database from EITHER line ends up with every table and column.
 const MIGRATIONS: Array<(db: HubDb) => void> = [
   (db) => db.exec(SCHEMA_V1),
   (db) => db.exec(SCHEMA_V2),
   (db) => db.exec(SCHEMA_V3),
+  (db) => db.exec(SCHEMA_V4),
+  migrateV5,
+  migrateV6,
+  migrateV7,
+  migrateV8,
+  migrateEmailLayout,
+];
+const SELF_HEAL: Array<(db: HubDb) => void> = [
+  migrateV5,
+  migrateV6,
+  migrateV7,
+  migrateV8,
+  migrateEmailLayout,
 ];
 
 const handles = new Map<string, HubDb>();
@@ -418,6 +580,15 @@ export function openHubDb(path: string): HubDb {
       MIGRATIONS[v](db);
       db.pragma(`user_version = ${v + 1}`);
     })();
+  }
+  // Self-heal: a DB whose user_version was bumped by another build (the other
+  // release line) without these tables/columns would otherwise break queries.
+  for (const step of SELF_HEAL) {
+    try {
+      step(db);
+    } catch {
+      // never block opening the hub DB
+    }
   }
   return db;
 }

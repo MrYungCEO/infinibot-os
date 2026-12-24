@@ -331,7 +331,6 @@ Note: for most of these, keys can also come from a stored auth profile / auth-ch
 | `LIVEKIT_URL` | LiveKit server WebSocket URL used for voice calls | `ws://localhost:7882` |
 | `LIVEKIT_URL_EXTERNAL` | Externally-reachable LiveKit URL handed to browser clients (wins over LIVEKIT_URL when set) | falls back to the resolved LIVEKIT_URL |
 | `LOCAL_COMFY_URL` | Fallback for COMFY_URL (Klein/FLUX2 generator path) | `http://127.0.0.1:8000` |
-| `ROBOVOICE_URL` | Base URL of the Robovoice backend the gateway proxies voice calls to | `http://localhost:3001` |
 | `SHERPA_ONNX_MODEL_DIR` | Directory containing sherpa-onnx offline model files (tokens/encoder/decoder/joiner .onnx) | unset (sherpa-onnx STT backend is skipped entirely if not set) |
 | `SPEACHES_MODEL` | STT model name served by the local Speaches/faster-whisper server | `deepdml/faster-whisper-large-v3-turbo-ct2` |
 | `TTS_VOICE` | Default Kokoro voice id used by the gateway voice config | `bm_george` |

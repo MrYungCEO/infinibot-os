@@ -5,9 +5,11 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  ActivityIndicator, RefreshControl, Switch, Modal, TextInput, Alert,
-  useWindowDimensions,
+  ActivityIndicator, RefreshControl, TextInput, Alert,
+
 } from 'react-native';
+import { Switch } from '../ui-kit/Switch';
+import { Modal, useSceneDimensions } from '../lib/layout/use-layout';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { GlassCard } from '../components/GlassCard';
@@ -539,7 +541,7 @@ function CreateJobModal({ visible, onClose, onCreate, colors, styles }) {
 }
 
 export function CronScreen({ navigation, gateway }) {
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
 

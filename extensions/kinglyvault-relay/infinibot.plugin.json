@@ -1,12 +1,15 @@
 {
   "id": "kinglyvault-relay",
-  "name": "KinglyVault Connect",
-  "description": "Connect this InfiniBot to your KinglyVault account over an outbound relay (no open ports, works behind NAT/VPN/Tailscale). KinglyVault can then chat with your agents, start coders in folders you allow and guide you in your InfiniBot UI, all scoped, audited and revocable.",
+  "name": "InfiniBot Learn Relay",
+  "description": "Lets InfiniBot Learn (lessons, the course guide and games) talk to this InfiniBot over an outbound relay: no open ports, works behind NAT/VPN/Tailscale. It can chat with your agents, start coders in folders you allow and guide you around the app, all scoped, audited and revocable.",
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "autoStart": { "type": "boolean", "description": "Keep the KinglyVault link open while the gateway runs (default true once paired)." }
+      "autoStart": {
+        "type": "boolean",
+        "description": "Keep the Learn relay open while the gateway runs (default true once paired)."
+      }
     }
   }
 }

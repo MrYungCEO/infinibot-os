@@ -146,7 +146,7 @@ export interface FederationResourcesState {
   conflicts: ResourceConflict[];
 
   // UI state
-  activeTab: "overview" | "gateways" | "projects" | "tasks" | "agents" | "mcp" | "business";
+  activeTab: "overview" | "gateways" | "projects" | "tasks" | "agents" | "mcp" | "business" | "storage";
   resourceFilter: {
     nodeId?: string;
     status?: string;

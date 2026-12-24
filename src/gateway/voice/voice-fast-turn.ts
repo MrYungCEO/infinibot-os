@@ -52,10 +52,15 @@ import type {
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import type { InfinibotConfig } from "../../config/config.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { renderVoicePersonaBlock } from "./persona/persona-resolve.js";
+import { VARIETY_RULE } from "./voice-reply-variety.js";
+import { isSpeculativeSafeToolCall, type PrefillOutcome } from "./voice-speculation.js";
 import {
   SENTENCE_END,
   VoiceTurnAbortedError,
+  afterCommit,
   makeTurnTracker,
+  passCommitGate,
   runGatewayVoiceTurn,
   voiceCallSessionKey,
   type GatewayTurnDeps,
@@ -73,6 +78,13 @@ import {
   type VoiceTaskHandle,
 } from "./voice-delegate.js";
 import { voiceProgress } from "./voice-progress.js";
+import {
+  callComposer,
+  FILLER_LEAD,
+  filterSpokenSentence,
+  isComposed,
+  NO_STOCK_FILLER_RULE,
+} from "./voice-update-composer.js";
 import { resolveVoiceTiming, type VoiceTimingConfig } from "./voice-timing.js";
 import {
   busyBackground,
@@ -157,13 +169,16 @@ export type FastTurnDeps = {
   watchChildren?: (p: Parameters<typeof watchCallChildren>[0]) => Promise<VoiceTaskHandle | null>;
   /** Where full results go (default: the bound chat session, else the agent's main session). */
   chatSessionKey?: (req: VoiceLlmTurnRequest, sessionKey: string) => Promise<string | undefined>;
+  /** Voice desktop fast path (default: on for the owner; false disables). */
+  desktop?: false | import("./voice-desktop-fastpath.js").DesktopFastDeps;
 };
 
 // ── prompt ─────────────────────────────────────────────────────────────────────
 
 /** The compact system prompt of the fast step (a few hundred tokens, stable per call → cacheable). */
 export function fastVoiceSystemPrompt(
-  req: Pick<VoiceLlmTurnRequest, "callerIsOwner" | "context" | "agentId">,
+  req: Pick<VoiceLlmTurnRequest, "callerIsOwner" | "context" | "agentId" | "voicePersona"> &
+    Partial<Pick<VoiceLlmTurnRequest, "varietyNote">>,
   persona: string,
   now?: Date,
   toolNames: string[] = [],
@@ -192,19 +207,21 @@ export function fastVoiceSystemPrompt(
                 "Long or heavy work (coding, research, multi-step jobs, anything that takes minutes) is never done inline: start it in the background with sessions_spawn or a coder tool, say in one sentence that it is started, and move on. You report its result when it comes back.",
                 `Call ${HANDOFF_TOOL} only for what none of your tools can do. Never refuse and never say you cannot do something: use a tool or hand off.`,
               ]),
-          `Do not write any filler before a tool call ("One moment", "Let me check", "Sure, checking"): the voice system covers the wait. After the tools answer, lead with the answer itself in one sentence.`,
-          `When you call ${HANDOFF_TOOL}${delegate ? ` or ${DELEGATE_TOOL}` : ""}, write nothing else: put a short, natural acknowledgement in "ack" (vary it; never "One moment, let me check"). If you cannot call tools, reply with exactly the single word ${HANDOFF_MARKER}.`,
+          `Do not write any filler before a tool call ("One moment", "Let me check", "Sure, checking"): the voice system speaks waits and progress by itself. After the tools answer, lead with the answer itself in one sentence.`,
+          NO_STOCK_FILLER_RULE,
+          `When you call ${HANDOFF_TOOL}${delegate ? ` or ${DELEGATE_TOOL}` : ""}, write nothing else: put a short, natural acknowledgement in "ack" that names what you are doing (vary it; never stock filler like "One moment", "working on it" or "I'll keep you posted", never the request repeated back). If you cannot call tools, reply with exactly the single word ${HANDOFF_MARKER}.`,
         ]
       : [
           "You answer ONLY plain conversation yourself: greetings, small talk, who you are, opinions, general knowledge, clarifying questions, and what was already said in this call.",
           `Everything else goes to the full assistant by calling ${HANDOFF_TOOL}: anything about the user's projects, tasks, business, agents, data, memory, files, calendar, messages or systems; current facts or the web; and any request to do, check, look up, send, make, create, spawn, schedule or remember something. Do not guess or invent such facts.`,
           `Never refuse and never say you cannot share, discuss or do something. If you do not have the information or cannot do it from here, that is exactly when you call ${HANDOFF_TOOL}: the full assistant can. When in doubt, hand off.`,
-          `When you call ${HANDOFF_TOOL}, write nothing else: put a short, natural acknowledgement in "ack" (vary it; never "One moment, let me check"). If you cannot call tools, reply with exactly the single word ${HANDOFF_MARKER}.`,
+          `When you call ${HANDOFF_TOOL}, write nothing else: put a short, natural acknowledgement in "ack" that names what you are doing (vary it; never stock filler like "One moment", "working on it" or "I'll keep you posted", never the request repeated back). If you cannot call tools, reply with exactly the single word ${HANDOFF_MARKER}.`,
         ]),
     delegate
       ? 'To the caller you are one assistant: never mention a front-end, a tool or "the full assistant". Saying that the main agent is handling a delegated task is fine.'
       : 'To the caller you are simply yourself, one assistant: never mention a front-end, a hand-off, a tool or "the full assistant".',
     "Long answers: say the key point in one or two sentences; the full details are shown in the chat.",
+    VARIETY_RULE,
     "Never read out passwords, API keys or tokens.",
     "",
     req.callerIsOwner
@@ -212,8 +229,11 @@ export function fastVoiceSystemPrompt(
       : "The caller is not verified as the owner: they reached you through a voice line. Chat with them normally, do not volunteer the owner's private data yourself, and hand off any request as usual: the full assistant decides what a guest may get. Do not refuse on its behalf.",
     ...(req.context ? [req.context] : []),
     ...(persona.trim() ? ["", "[Who you are]", persona.trim()] : []),
+    // The voice persona (same block every brain gets), after all the rules above.
+    ...(req.voicePersona ? ["", renderVoicePersonaBlock(req.voicePersona)] : []),
     // Last, so everything above stays a stable (cacheable) prefix.
     ...(now ? ["", `Current date and time: ${formatNow(now)}.`] : []),
+    ...(req.varietyNote ? [req.varietyNote] : []),
   ].join("\n");
 }
 
@@ -397,8 +417,8 @@ export async function* streamFastVoice(
   context: Context,
   opts: { signal?: AbortSignal; sessionId: string },
 ): AsyncIterable<FastStreamEvent> {
-  const { streamSimple } = await import("@mariozechner/pi-ai");
-  const events = streamSimple(handle.model, context, {
+  const { streamSimpleLocalAware } = await import("../../local-runtimes/local-complete.js");
+  const events = streamSimpleLocalAware(handle.model, context, {
     apiKey: handle.apiKey,
     signal: opts.signal,
     sessionId: opts.sessionId,
@@ -445,7 +465,7 @@ export const HANDOFF_TOOL_DEF = {
     }),
     ack: Type.String({
       description:
-        "A few natural words to say to the caller if the work takes a while, in their language (e.g. 'Sure, pulling up your board.'). Vary it; never 'One moment, let me check'.",
+        "A few natural words to say to the caller if the work takes a while, in their language, naming what you are doing (e.g. 'Pulling up your board.'). Vary it; never stock filler ('One moment', 'let me check', 'working on it', 'hang tight') and never the request repeated back.",
     }),
   }),
 };
@@ -461,7 +481,7 @@ export const DELEGATE_TOOL_DEF = {
     }),
     ack: Type.String({
       description:
-        "One short natural sentence for the caller, e.g. 'On it, I'll keep you posted.' Never say you are handing it to another agent. Vary it.",
+        "One short natural sentence for the caller that names what starts, e.g. 'Starting a coder on the login fix now.' Never say you are handing it to another agent. Vary it; never stock filler ('I'll keep you posted', 'working on it', 'one moment', 'I'll get back to you').",
     }),
   }),
 };
@@ -561,12 +581,17 @@ async function defaultChatSessionKey(
 }
 
 /** The model's own confirmation when fresh, else the next unused phrase of the delegate pool. */
-function delegateAck(sessionKey: string, modelAck?: string): string {
+function delegateAck(
+  sessionKey: string,
+  modelAck?: string,
+  tone?: import("./persona/persona-types.js").VoicePersonaTone,
+): string {
   const candidate = modelAck?.trim();
   return pickAck(
     sessionKey,
     "delegate",
     candidate && !looksLikeRefusal(candidate) ? candidate : undefined,
+    tone,
   );
 }
 
@@ -577,7 +602,11 @@ export async function runFastVoiceTurn(
   const start = Date.now();
   const sessionKey = voiceCallSessionKey(req);
   const tracker = makeTurnTracker(start, req.onDelta);
-  const shaper = new SpeechShaper({ emit: (t) => tracker.push(t) });
+  const shaper = new SpeechShaper({
+    emit: (t) => tracker.push(t),
+    filter: (sentence) => filterSpokenSentence(sentence, callComposer(sessionKey)),
+    holdLead: FILLER_LEAD,
+  });
   const trust = req.callerIsOwner ? "owner" : "caller";
   const ackDelayMs = deps.ackDelayMs ?? ACK_DELAY_MS;
   const timing: VoiceTimingConfig = resolveVoiceTiming(req.voiceTiming);
@@ -599,10 +628,16 @@ export async function runFastVoiceTurn(
     timings: Omit<VoiceTurnTimings, "firstTokenMs" | "firstSentenceMs" | "totalMs">,
   ): VoiceLlmTurnResult => {
     shaper.end();
-    if (req.boundSession && timings.path !== "agent" && shaper.fullText) {
-      void mirrorVoiceTurnToSession(sessionKey, req.message, shaper.fullText).catch(
-        () => undefined,
-      );
+    // Nothing ran on the chat's session (no agent run): record the turn there.
+    if (req.boundSession && timings.path !== "agent") {
+      const tools = timings.toolCalls ?? toolsUsed;
+      const spoken = shaper.fullText;
+      // A speculative turn is recorded only once its transcript is confirmed.
+      afterCommit(req, () => {
+        void mirrorVoiceTurnToSession(sessionKey, req.message, spoken, {
+          ...(tools.length ? { tools: [...tools] } : {}),
+        }).catch(() => undefined);
+      });
     }
     return {
       ...base,
@@ -631,12 +666,60 @@ export async function runFastVoiceTurn(
     isCancelUtterance(req.message) &&
     (busyBackground(sessionKey).length || voiceProgress.running(sessionKey).length)
   ) {
+    await passCommitGate(req);
     const n = cancelBackground(sessionKey) + voiceProgress.cancel(sessionKey);
     shaper.say(n > 1 ? "Okay, I stopped those." : "Okay, I stopped that.");
     rememberVoiceRoute(sessionKey, "reply");
     return result({ path: "fast", prepMs: 0, routeReason: "cancel background work" });
   }
   const updateNote = backgroundUpdateNote(sessionKey);
+
+  // 0b. Desktop window commands ("open Google Calendar in Chrome", "move it to
+  //     screen 2", "maximize", "close it"): done right here on the desktop
+  //     adapter in ~1 s — no agent run, no delegation, no new session.
+  let desktopDelegation: {
+    profile: "desktop-windows" | "desktop-operator";
+    reason: string;
+  } | null = null;
+  if (req.callerIsOwner && deps.desktop !== false) {
+    const { runVoiceDesktopFastPath } = await import("./voice-desktop-fastpath.js");
+    const desk = await runVoiceDesktopFastPath(
+      { text: req.message, sessionKey, agentId: req.agentId, signal: req.signal },
+      {
+        brain: (ctx, signal) => desktopBrainCall(req, ctx, signal ?? req.signal, deps),
+        gate: () => passCommitGate(req),
+        ...(deps.desktop || {}),
+      },
+    ).catch((err) => {
+      if (err instanceof VoiceTurnAbortedError) throw err;
+      log.warn(`desktop fast path failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
+    if (desk?.kind === "spoken") {
+      shaper.say(desk.say);
+      rememberVoiceRoute(sessionKey, "reply");
+      return result({
+        path: "fast",
+        model:
+          desk.via === "brain"
+            ? `desktop+${(await (deps.resolveModel ?? resolveFastVoiceModel)(req).catch(() => null))?.ref ?? "brain"}`
+            : "desktop",
+        prepMs: desk.timings.parseMs,
+        routeReason: `desktop fast path (${desk.via}): ${desk.steps.map((s) => s.action).join("+")}`,
+        toolCalls: ["desktop_voice"],
+        desktop: {
+          via: desk.via,
+          status: desk.status,
+          parseMs: desk.timings.parseMs,
+          ...(desk.timings.brainMs !== undefined ? { brainMs: desk.timings.brainMs } : {}),
+          actMs: desk.timings.actMs,
+        },
+      });
+    }
+    if (desk?.kind === "delegate" && req.callerIsOwner) {
+      desktopDelegation = { profile: desk.profile, reason: desk.reason };
+    }
+  }
 
   // 1. Pre-filter: an obvious work request goes to the tool step (or the agent).
   const pre = prefilterVoiceRoute(req.message, {
@@ -667,13 +750,24 @@ export async function runFastVoiceTurn(
       delayMs: ackDelayMs,
       spoken: () => shaper.hasOutput(),
       speak: (t) => shaper.say(t),
-      phrase: () => pickAck(sessionKey, ackIntentFor(toolsUsed, req.message), modelAck),
+      phrase: () =>
+        pickAck(
+          sessionKey,
+          ackIntentFor(toolsUsed, req.message),
+          modelAck,
+          req.voicePersona?.persona.tone,
+        ),
     });
   };
 
   let tools: AnyAgentTool[] = [];
   let canDelegate = false;
+  if (desktopDelegation) {
+    // Lean desktop delegate: no fast-model round, no full agent session.
+    delegation = { task: req.message, reason: `desktop: ${desktopDelegation.reason}` };
+  }
   try {
+    if (delegation) throw new DesktopDelegationShortcut();
     const [resolved, persona] = await Promise.all([
       (deps.resolveModel ?? resolveFastVoiceModel)(req),
       Promise.resolve((deps.persona ?? defaultPersona)(req)).catch(() => ""),
@@ -691,15 +785,16 @@ export async function runFastVoiceTurn(
     if (pre.route === "agent" && !tools.length) {
       handoff = {};
     } else {
-      const toolNames = tools.map((t) => t.name);
-      const context: Context = {
-        systemPrompt: [
-          fastVoiceSystemPrompt(req, persona, deps.now?.() ?? new Date(), toolNames, canDelegate),
-          ...(updateNote ? ["", updateNote] : []),
-        ].join("\n"),
-        messages: fastVoiceMessages(req.history, req.message, handle, start),
-        tools: [...toolDefs(tools), ...(canDelegate ? [DELEGATE_TOOL_DEF] : []), HANDOFF_TOOL_DEF],
-      };
+      const context = buildFastVoiceContext({
+        req,
+        handle,
+        persona,
+        tools,
+        canDelegate,
+        now: deps.now?.() ?? new Date(),
+        updateNote,
+        at: start,
+      });
       prepMs = Date.now() - start;
 
       // 2. The fast model answers, calls tools, delegates or hands off; 3. every opening is checked before it is spoken.
@@ -803,6 +898,11 @@ export async function runFastVoiceTurn(
         startAck(preamble || undefined);
         context.messages.push(message ?? toolCallMessage(handle, calls, Date.now()));
         disarmTurnTimer();
+        // Speculative turn: read-only tools run from the partial (cancelled on
+        // correction with the turn); anything that changes something waits.
+        if (req.commitGate && calls.some((c) => !isSpeculativeSafeToolCall(c.name, c.arguments))) {
+          await passCommitGate(req);
+        }
         const results = await executeVoiceToolCalls(calls, tools, {
           timeoutMs: deps.toolTimeoutMs,
           timing,
@@ -841,7 +941,11 @@ export async function runFastVoiceTurn(
       }
     }
   } catch (err) {
-    fastError = err instanceof Error ? err.message : String(err);
+    // A rejected speculative turn stops here, it does not fall back to the agent.
+    if (err instanceof VoiceTurnAbortedError) throw err;
+    if (err instanceof DesktopDelegationShortcut) {
+      /* desktop delegation decided before the fast model */
+    } else fastError = err instanceof Error ? err.message : String(err);
   } finally {
     disarmTurnTimer();
     if (firstEventTimer) clearTimeout(firstEventTimer);
@@ -859,14 +963,24 @@ export async function runFastVoiceTurn(
   if (delegation) {
     const d = delegation as { task?: string; ack?: string; reason: string };
     const task = d.task?.trim() || req.message;
-    shaper.say(delegateAck(sessionKey, d.ack));
+    shaper.say(delegateAck(sessionKey, d.ack, req.voicePersona?.persona.tone));
     rememberVoiceRoute(sessionKey, "agent");
+    await passCommitGate(req);
     try {
       await (deps.delegate ?? startVoiceDelegation)({
         agentId: req.agentId,
         callSessionKey: sessionKey,
         chatSessionKey: await chatKeyP,
         task,
+        ...(desktopDelegation
+          ? {
+              profile: "desktop-windows" as const,
+              leanModel: async () => {
+                const h = await (deps.resolveModel ?? resolveFastVoiceModel)(req);
+                return { model: h.model, apiKey: h.apiKey, ref: h.ref };
+              },
+            }
+          : {}),
         context:
           [historyAsContext(req.history, req.message), req.context].filter(Boolean).join("\n\n") ||
           undefined,
@@ -913,7 +1027,9 @@ export async function runFastVoiceTurn(
     );
   if (!routeReason) routeReason = fastError ? "fast step failed" : "fast step said nothing";
   rememberVoiceRoute(sessionKey, "agent");
-  const history = historyAsContext(req.history, req.message);
+  // A bound chat's agent run already reads that chat's whole history.
+  const history = req.boundSession ? "" : historyAsContext(req.history, req.message);
+  await passCommitGate(req);
   const agent = await runGatewayVoiceTurn(
     {
       ...req,
@@ -994,13 +1110,17 @@ export function pollVoiceUpdates(
     revive: false,
   });
   const updates: string[] = [];
+  const composer = voiceProgress.composer(sessionKey);
+  const persona = voiceProgress.personaOf(sessionKey);
   for (const item of takeFinished(sessionKey)) {
-    const what = clip(item.label.replace(/^[a-z_]+ for /, ""), 60);
-    updates.push(
+    const elapsedMs = item.doneAt ? item.doneAt - item.startedAt : undefined;
+    const u = composer.compose(
       item.error
-        ? `Quick update: ${what} didn't work out.`
-        : `Quick update on ${what}: ${spokenLine(item.result ?? "")}`,
+        ? { situation: "failed", reason: spokenLine(item.error), elapsedMs }
+        : { situation: "finished", result: spokenLine(item.result ?? ""), elapsedMs },
+      { persona, request: item.label, stream: item.id },
     );
+    if (isComposed(u)) updates.push(u.text);
   }
   updates.push(...voiceProgress.take(sessionKey));
   if (updates.length) voiceProgress.callSeen(sessionKey, { spoke: true, revive: false });
@@ -1013,6 +1133,160 @@ function spokenLine(text: string): string {
   s.say(text);
   s.end();
   return shaped.join("").trim();
+}
+
+// ── the fast step's prompt (shared by the turn and its prefill) ───────────────
+
+/**
+ * The exact model context of a fast step. The turn and the speculative
+ * prefill (prefillFastVoice) both build it here, so the prefill warms the
+ * very token prefix the real request will send.
+ */
+export function buildFastVoiceContext(p: {
+  req: VoiceLlmTurnRequest;
+  handle: FastModelHandle;
+  persona: string;
+  tools: AnyAgentTool[];
+  canDelegate: boolean;
+  now: Date;
+  updateNote?: string;
+  at: number;
+}): Context {
+  const toolNames = p.tools.map((t) => t.name);
+  return {
+    systemPrompt: [
+      fastVoiceSystemPrompt(p.req, p.persona, p.now, toolNames, p.canDelegate),
+      ...(p.updateNote ? ["", p.updateNote] : []),
+    ].join("\n"),
+    messages: fastVoiceMessages(p.req.history, p.req.message, p.handle, p.at),
+    tools: [...toolDefs(p.tools), ...(p.canDelegate ? [DELEGATE_TOOL_DEF] : []), HANDOFF_TOOL_DEF],
+  };
+}
+
+// ── speculative prefill (streaming STT) ───────────────────────────────────────
+
+/** Hosts that count as "this machine / this network" for the prefill policy. */
+const LOCAL_HOST =
+  /^(localhost|127(?:\.\d{1,3}){3}|\[?::1\]?|0\.0\.0\.0|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|[\w-]+\.local|host\.docker\.internal)$/i;
+const LOCAL_PROVIDERS = new Set([
+  "ollama",
+  "lmstudio",
+  "llamacpp",
+  "llama-cpp",
+  "vllm",
+  "sglang",
+  "local",
+]);
+
+/** The fast model runs on this machine / LAN (its prompt cache is ours and a prefill costs nothing). */
+export function isLocalVoiceModel(handle: Pick<FastModelHandle, "model">): boolean {
+  const m = handle.model as { provider?: string; baseUrl?: string };
+  if (m.provider && LOCAL_PROVIDERS.has(m.provider.toLowerCase())) return true;
+  if (!m.baseUrl) return false;
+  try {
+    return LOCAL_HOST.test(new URL(m.baseUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
+export type VoicePrefillPolicy = "off" | "local" | "always";
+
+/** INFINIBOT_VOICE_PREFILL: off | local (default: local models only, never billed) | always. */
+export function voicePrefillPolicy(env: NodeJS.ProcessEnv = process.env): VoicePrefillPolicy {
+  const v = (env.INFINIBOT_VOICE_PREFILL ?? "").trim().toLowerCase();
+  return v === "off" || v === "0" ? "off" : v === "always" ? "always" : "local";
+}
+
+/**
+ * Warm the fast model on the caller's words so far: the same context the
+ * turn will send (system prompt, tools, history, the stable partial as the
+ * user message), ONE output token, then dropped. Prompt-caching servers
+ * (llama.cpp cache_prompt, vLLM / SGLang prefix caching, Ollama) keep that
+ * prefix, so the real request only processes the words said since.
+ */
+export async function prefillFastVoice(
+  req: VoiceLlmTurnRequest,
+  signal: AbortSignal,
+  deps: Pick<FastTurnDeps, "resolveModel" | "stream" | "persona" | "tools" | "now"> & {
+    policy?: VoicePrefillPolicy;
+  } = {},
+): Promise<PrefillOutcome> {
+  const start = Date.now();
+  const policy = deps.policy ?? voicePrefillPolicy();
+  if (policy === "off") return { ok: false, ms: 0, skipped: "prefill off" };
+  const sessionKey = voiceCallSessionKey(req);
+  const [handle, persona] = await Promise.all([
+    (deps.resolveModel ?? resolveFastVoiceModel)(req),
+    Promise.resolve((deps.persona ?? defaultPersona)(req)).catch(() => ""),
+  ]);
+  if (policy === "local" && !isLocalVoiceModel(handle)) {
+    return {
+      ok: false,
+      ms: Date.now() - start,
+      model: handle.ref,
+      skipped: "remote model (prefill is local-only)",
+    };
+  }
+  const tools = req.callerIsOwner
+    ? await (deps.tools ?? defaultVoiceTools)(req, sessionKey).catch(() => [] as AnyAgentTool[])
+    : [];
+  const timing = resolveVoiceTiming(req.voiceTiming);
+  const canDelegate = req.callerIsOwner && timing.delegate && tools.length > 0;
+  // A pre-filtered work request with no tools never asks the fast model.
+  if (
+    !tools.length &&
+    prefilterVoiceRoute(req.message, {
+      history: req.history,
+      lastRoute: recallVoiceRoute(sessionKey),
+    }).route === "agent"
+  ) {
+    return { ok: false, ms: Date.now() - start, model: handle.ref, skipped: "routes to the agent" };
+  }
+  const context = buildFastVoiceContext({
+    req,
+    handle,
+    persona,
+    tools,
+    canDelegate,
+    now: deps.now?.() ?? new Date(),
+    // The update note is consumed by the turn that speaks it: never read here.
+    at: start,
+  });
+  const ctl = new AbortController();
+  const onAbort = () => ctl.abort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  const sent = Date.now();
+  try {
+    if (deps.stream) {
+      for await (const _ev of deps.stream(handle, context, {
+        signal: ctl.signal,
+        sessionId: sessionKey,
+      }))
+        break;
+    } else {
+      const { streamSimpleLocalAware } = await import("../../local-runtimes/local-complete.js");
+      const events = streamSimpleLocalAware(handle.model, context, {
+        apiKey: handle.apiKey,
+        signal: ctl.signal,
+        sessionId: sessionKey,
+        maxTokens: 1,
+        temperature: 0.6,
+        ...(handle.model.reasoning ? { reasoning: "minimal" as const } : {}),
+      });
+      // The first event after the prompt was processed is all we need.
+      for await (const ev of events as AsyncIterable<AssistantMessageEvent>) {
+        if (ev.type === "error") throw new Error(ev.error.errorMessage || "model error");
+        if (ev.type !== "start") break;
+      }
+    }
+    if (signal.aborted)
+      return { ok: false, ms: Date.now() - sent, model: handle.ref, error: "cancelled" };
+    return { ok: true, ms: Date.now() - sent, model: handle.ref };
+  } finally {
+    ctl.abort();
+    signal.removeEventListener("abort", onAbort);
+  }
 }
 
 // ── warm-up ────────────────────────────────────────────────────────────────────
@@ -1047,4 +1321,49 @@ export async function prewarmFastVoice(
     }).catch(() => undefined);
   }
   return { ms: Date.now() - start, model: handle.ref, tools: tools.length };
+}
+
+/** Internal: the desktop fast path already chose a delegation (skip the fast model). */
+class DesktopDelegationShortcut extends Error {}
+
+/**
+ * ONE call of the call's own voice brain with the tiny desktop schema
+ * (voice-desktop-fastpath.ts step 2). Returns the first tool call.
+ */
+async function desktopBrainCall(
+  req: VoiceLlmTurnRequest,
+  context: Context,
+  signal: AbortSignal | undefined,
+  deps: FastTurnDeps,
+): Promise<{ tool: string; args: Record<string, unknown> } | null> {
+  const handle = await (deps.resolveModel ?? resolveFastVoiceModel)(req);
+  const { streamSimpleLocalAware } = await import("../../local-runtimes/local-complete.js");
+  const ctl = new AbortController();
+  const onAbort = () => ctl.abort();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => ctl.abort(), 6_000);
+  try {
+    const events = streamSimpleLocalAware(handle.model, context, {
+      apiKey: handle.apiKey,
+      signal: ctl.signal,
+      sessionId: `${voiceCallSessionKey(req)}:desktop`,
+      maxTokens: 240,
+      temperature: 0,
+      ...(handle.model.reasoning ? { reasoning: "minimal" as const } : {}),
+    });
+    for await (const ev of events as AsyncIterable<AssistantMessageEvent>) {
+      if (ev.type === "toolcall_end") {
+        ctl.abort();
+        return {
+          tool: ev.toolCall.name,
+          args: (ev.toolCall.arguments ?? {}) as Record<string, unknown>,
+        };
+      }
+      if (ev.type === "error") return null;
+    }
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
 }

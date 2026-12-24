@@ -7,6 +7,42 @@
 import type { GatewayBrowserClient } from "../gateway";
 import type { AppViewState } from "../app-view-state";
 import { gatewayHttpUrl } from "../gateway-endpoint";
+import { agentAllowedMcps, collectAvailableMcpNames, withAgentMcps } from "./agent-mcp-names";
+import { editorPatchAgent, editorRpc, isUnknownMethodError, type AgentEntry } from "./agent-editor";
+
+/**
+ * Save through agents.editor.save (keeps every other field of the entry —
+ * tools.deny / profile, identity, limits… — and hot-reloads without a
+ * restart). Returns null when the gateway predates agents.editor.*, so the
+ * caller falls back to its legacy config.patch path.
+ */
+async function viaEditor(
+  state: AppViewState,
+  client: GatewayBrowserClient,
+  agentId: string,
+  build: (entry: AgentEntry) => Record<string, unknown>,
+): Promise<boolean | null> {
+  try {
+    const handled = await editorPatchAgent(client, agentId, build);
+    if (!handled) return null;
+    await loadAgentsList(state, client);
+    return true;
+  } catch (err) {
+    if (state.agentsManagementState) {
+      state.agentsManagementState.error = err instanceof Error ? err.message : String(err);
+    }
+    return false;
+  }
+}
+
+function objOf(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" && !Array.isArray(v) ? { ...(v as Record<string, unknown>) } : {};
+}
+
+function orNull(o: Record<string, unknown>): Record<string, unknown> | null {
+  for (const k of Object.keys(o)) if (o[k] === undefined) delete o[k];
+  return Object.keys(o).length ? o : null;
+}
 
 // Helper to patch config with proper format
 async function patchConfig(
@@ -133,6 +169,12 @@ export interface AgentListEntry {
   description: string;
   /** `secureOnly` — always run in Secure Mode (normal-lane runs are refused). */
   secureOnly?: boolean;
+  /** Editor fields (agents.editor.*): department / role / archived / identity look. */
+  department?: string;
+  role?: string;
+  archived?: boolean;
+  identityIcon?: string;
+  identityColor?: string;
 }
 
 export interface AgentsManagementState {
@@ -212,57 +254,57 @@ export async function loadAgentsList(
     state.agentsManagementState.defaultModel =
       (typeof defaults.model === "string" ? defaults.model : defaults.model?.primary) || "";
 
-    // Load available models from config.models.providers
-    const modelsConfig = config?.models?.providers || {};
-    const availableModels: Record<string, string[]> = {};
-    for (const [provider, providerConfig] of Object.entries(modelsConfig)) {
-      if (providerConfig && typeof providerConfig === 'object') {
-        const models = (providerConfig as any).models || {};
-        availableModels[provider] = Object.keys(models);
-      }
-    }
-    state.agentsManagementState.availableModels = availableModels;
+    // Publish the roster as soon as the config is in (sessions/models/skills
+    // fill in below): the page used to wait for every request in series,
+    // ~35 s on a busy gateway, showing "Loading agents…" the whole time.
+    const mgmt = state.agentsManagementState;
+    const rerender = () => (state as { requestUpdate?: () => void }).requestUpdate?.();
+    const publish = (sessionRows: any[]) => {
+      mgmt.agents = buildAgentEntries(agentsList, sessionRows);
+      mgmt.loading = false;
+    };
+    publish([]);
+    rerender();
 
-    // Load available skills (via skills.status - returns SkillStatusReport)
-    try {
-      const skillsRes = await client.request("skills.status", {});
-      const skillEntries = (skillsRes as any)?.skills || [];
-      state.agentsManagementState.availableSkills = skillEntries.map((s: any) => s.name).filter(Boolean);
-    } catch {
-      // Skills status unavailable
-      state.agentsManagementState.availableSkills = [];
-    }
-
-    // Load available MCP servers (external only - from federation discovery)
-    try {
-      const mcpRes = await client.request("federation.resources.mcp", {});
-      const mcpServers = (mcpRes as any)?.servers || [];
-      // Each MCP has { id, name, ... } - use name as the identifier
-      state.agentsManagementState.availableMcps = mcpServers
-        .map((m: any) => m.name || m.id)
-        .filter(Boolean)
-        .filter((name: string, idx: number, arr: string[]) => arr.indexOf(name) === idx)
-        .sort();
-    } catch {
-      // External MCP list unavailable
-      state.agentsManagementState.availableMcps = [];
-    }
-
-    // Fetch real sessions to get counts and names per agent
-    let sessionRows: any[] = [];
-    try {
-      const sessRes = (await client.request("sessions.list", {
+    // Models: config.models.providers (custom ones like llamacpp-local) plus
+    // the gateway catalog's usable picks (implicit providers like ollama).
+    // Skills (skills.status), MCP servers (MCP page / Setup › AI apps,
+    // discovered configs, federation, any an agent already allows) and the
+    // last 24 h of sessions load in parallel; each one failing is non-fatal.
+    const pinned = (agentsList as any[]).flatMap((a) => agentAllowedMcps(a));
+    const [catalogR, skillsR, mcpsR, sessR] = await Promise.allSettled([
+      client.request("models.list", {}),
+      client.request("skills.status", {}),
+      collectAvailableMcpNames((method, params) => client.request(method, params), pinned),
+      client.request("sessions.list", {
         activeMinutes: 1440, // last 24h
         limit: 100,
         includeDerivedTitles: true,
         includeLastMessage: true,
-      })) as any;
-      sessionRows = sessRes?.sessions || [];
-    } catch {
-      // Sessions unavailable � continue without
-    }
+      }),
+    ]);
+    mgmt.availableModels = agentModelChoices(
+      config?.models?.providers,
+      catalogR.status === "fulfilled" ? catalogR.value : null,
+    );
+    mgmt.availableSkills =
+      skillsR.status === "fulfilled"
+        ? (((skillsR.value as any)?.skills || []) as any[]).map((s: any) => s.name).filter(Boolean)
+        : [];
+    mgmt.availableMcps = mcpsR.status === "fulfilled" ? mcpsR.value : [];
+    const sessionRows: any[] =
+      sessR.status === "fulfilled" ? ((sessR.value as any)?.sessions || []) : [];
+    publish(sessionRows);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Unknown error";
+    state.agentsManagementState.error = msg;
+    state.agentsManagementState.loading = false;
+  }
+}
 
-    // Group sessions by agent ID
+/** Roster rows from the config list + the recent sessions (grouped per agent). */
+function buildAgentEntries(agentsList: any[], sessionRows: any[]): AgentListEntry[] {
+  // Group sessions by agent ID
     const sessionsByAgent = new Map<string, AgentSessionInfo[]>();
     for (const row of sessionRows) {
       // Parse agent ID from session key like "agent:main:main" or "agent:webdev:subagent:..."
@@ -311,7 +353,7 @@ export async function loadAgentsList(
         tools: a.tools?.allow || [],
         // Canonical config shape is `string[]`; legacy `{ allow }` still accepted.
         skills: Array.isArray(a.skills) ? (a.skills as string[]) : a.skills?.allow || [],
-        mcps: a.mcp?.allow || [],
+        mcps: agentAllowedMcps(a),
         subagents: a.subagents?.allowAgents || [],
         references: a.references || [],
         cliCommand: a.cliCommand || "",
@@ -324,16 +366,15 @@ export async function loadAgentsList(
         seedVersion: typeof a._seedVersion === "string" && a._seedVersion ? a._seedVersion : null,
         description: a.identity?.description || "",
         secureOnly: a.secureOnly === true,
+        department: typeof (a as any).department === "string" ? (a as any).department : "",
+        role: typeof (a as any).role === "string" ? (a as any).role : "",
+        archived: (a as any).archived === true,
+        identityIcon: typeof (a.identity as any)?.icon === "string" ? (a.identity as any).icon : "",
+        identityColor: typeof (a.identity as any)?.color === "string" ? (a.identity as any).color : "",
       };
     });
 
-    state.agentsManagementState.agents = agents;
-    state.agentsManagementState.loading = false;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "Unknown error";
-    state.agentsManagementState.error = msg;
-    state.agentsManagementState.loading = false;
-  }
+    return agents;
 }
 
 export async function createAgentEntry(
@@ -411,6 +452,17 @@ export async function deleteAgentEntry(
   agentId: string
 ): Promise<boolean> {
   if (!state.agentsManagementState) return false;
+  try {
+    await editorRpc.remove(client, agentId);
+    await loadAgentsList(state, client);
+    if (state.agentsManagementState.selectedAgentId === agentId) state.agentsManagementState.selectedAgentId = null;
+    return true;
+  } catch (err) {
+    if (!isUnknownMethodError(err)) {
+      state.agentsManagementState.error = err instanceof Error ? err.message : String(err);
+      return false;
+    }
+  }
 
   try {
     // Get current config
@@ -492,6 +544,13 @@ export async function updateAgentSystemPrompt(
   systemPrompt: string
 ): Promise<boolean> {
   if (!state.agentsManagementState) return false;
+  {
+    const trimmed = systemPrompt.trim();
+    const r = await viaEditor(state, client, agentId, () => ({
+      systemPrompt: trimmed && trimmed !== "default" ? trimmed : null,
+    }));
+    if (r !== null) return r;
+  }
 
   try {
     const configRes = (await client.request("config.get", {})) as any;
@@ -541,6 +600,14 @@ export async function updateAgentModel(
   model: string
 ): Promise<boolean> {
   if (!state.agentsManagementState) return false;
+  {
+    const r = await viaEditor(state, client, agentId, (entry) => {
+      if (!model || model === "default") return { model: null };
+      const cur = entry.model;
+      return { model: cur && typeof cur === "object" ? { ...(cur as Record<string, unknown>), primary: model } : model };
+    });
+    if (r !== null) return r;
+  }
 
   try {
     const configRes = (await client.request("config.get", {})) as any;
@@ -608,6 +675,12 @@ export async function updateAgentType(
   type: AgentType
 ): Promise<boolean> {
   if (!state.agentsManagementState) return false;
+  {
+    const r = await viaEditor(state, client, agentId, () =>
+      type === "native" ? { type: "native", cliCommand: null, autoApprove: null } : { type: "cli" },
+    );
+    if (r !== null) return r;
+  }
 
   try {
     const configRes = (await client.request("config.get", {})) as any;
@@ -662,6 +735,14 @@ export async function updateAgentCLIConfig(
   }
 ): Promise<boolean> {
   if (!state.agentsManagementState) return false;
+  // Only cliCommand / autoApprove are editor fields; cliArgs etc. stay on config.patch.
+  if (Object.keys(updates).every((k) => k === "cliCommand" || k === "autoApprove")) {
+    const r = await viaEditor(state, client, agentId, () => ({
+      ...("cliCommand" in updates ? { cliCommand: updates.cliCommand || null } : {}),
+      ...("autoApprove" in updates ? { autoApprove: updates.autoApprove ? true : null } : {}),
+    }));
+    if (r !== null) return r;
+  }
 
   try {
     const configRes = (await client.request("config.get", {})) as any;
@@ -695,6 +776,18 @@ export async function updateAgentTools(
   tools: string[]
 ): Promise<boolean> {
   if (!state.agentsManagementState) return false;
+  {
+    // Replace only the allow-list: deny / profile / orchestration survive.
+    const r = await viaEditor(state, client, agentId, (entry) => {
+      const t = objOf(entry.tools);
+      if (tools.length) {
+        t.allow = tools;
+        delete t.alsoAllow;
+      } else delete t.allow;
+      return { tools: orNull(t) };
+    });
+    if (r !== null) return r;
+  }
 
   try {
     const configRes = (await client.request("config.get", {})) as any;
@@ -737,6 +830,10 @@ export async function updateAgentSkills(
   skills: string[]
 ): Promise<boolean> {
   if (!state.agentsManagementState) return false;
+  {
+    const r = await viaEditor(state, client, agentId, () => ({ skills: skills.length ? skills : null }));
+    if (r !== null) return r;
+  }
 
   try {
     const configRes = (await client.request("config.get", {})) as any;
@@ -779,6 +876,10 @@ export async function updateAgentMcps(
   mcps: string[]
 ): Promise<boolean> {
   if (!state.agentsManagementState) return false;
+  {
+    const r = await viaEditor(state, client, agentId, () => ({ enabledMCPs: mcps.length ? mcps : null }));
+    if (r !== null) return r;
+  }
 
   try {
     const configRes = (await client.request("config.get", {})) as any;
@@ -793,11 +894,9 @@ export async function updateAgentMcps(
       return false;
     }
 
-    // Update MCP allowlist
-    agentsList[idx] = {
-      ...agentsList[idx],
-      mcp: mcps.length > 0 ? { allow: mcps } : undefined,
-    };
+    // Update MCP allowlist (`enabledMCPs`, the schema's field — the old
+    // `mcp: { allow }` failed config validation, so toggles never saved).
+    agentsList[idx] = withAgentMcps(agentsList[idx] as any, mcps);
 
     await patchConfig(client, { agents: {
           ...config?.agents,
@@ -821,6 +920,15 @@ export async function updateAgentSubagents(
   subagents: string[]
 ): Promise<boolean> {
   if (!state.agentsManagementState) return false;
+  {
+    // Keep maxDepth / maxChildren / model; replace only the allow-list.
+    const r = await viaEditor(state, client, agentId, (entry) => {
+      const sub = objOf(entry.subagents);
+      sub.allowAgents = subagents.length ? subagents : undefined;
+      return { subagents: orNull(sub) };
+    });
+    if (r !== null) return r;
+  }
 
   try {
     const configRes = (await client.request("config.get", {})) as any;
@@ -983,6 +1091,15 @@ async function updateAgentIdentity(
   patch: Partial<AgentIdentityConfig>,
 ): Promise<boolean> {
   if (!state.agentsManagementState) return false;
+  {
+    const r = await viaEditor(state, client, agentId, (entry) => {
+      const id = objOf(entry.identity);
+      if (patch.avatar !== undefined) id.avatar = patch.avatar || undefined;
+      if (patch.description !== undefined) id.description = patch.description || undefined;
+      return { identity: orNull(id) };
+    });
+    if (r !== null) return r;
+  }
   try {
     const configRes = (await client.request("config.get", {})) as any;
     if (!configRes) throw new Error("Failed to get current config");
@@ -1036,3 +1153,38 @@ export function defaultAvatarStyle(agentId: string): { gradient: string; initial
   return { gradient, initial };
 }
 
+/**
+ * provider → model ids for the agent model selects. `models` in a provider
+ * config is an array of `{ id }` (older configs: an id-keyed object); the
+ * catalog adds every allowed / pinned model (e.g. Ollama, which needs no
+ * provider entry). Local runtimes that are stopped still list their models.
+ */
+export function agentModelChoices(
+  providers: unknown,
+  catalog?: unknown,
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const add = (provider: string, id: unknown) => {
+    if (!provider || typeof id !== "string" || !id) return;
+    const list = (out[provider] ??= []);
+    if (!list.includes(id)) list.push(id);
+  };
+  if (providers && typeof providers === "object") {
+    for (const [provider, cfg] of Object.entries(providers as Record<string, unknown>)) {
+      const models = (cfg as { models?: unknown } | null)?.models;
+      if (Array.isArray(models)) {
+        for (const m of models) add(provider, typeof m === "string" ? m : (m as { id?: unknown })?.id);
+      } else if (models && typeof models === "object") {
+        for (const id of Object.keys(models)) add(provider, id);
+      }
+    }
+  }
+  const rows = (catalog as { models?: unknown } | null)?.models;
+  if (Array.isArray(rows)) {
+    for (const r of rows as Array<Record<string, unknown>>) {
+      if (typeof r?.provider !== "string") continue;
+      if (r.allowed === true || r.pinned === true) add(r.provider, r.id);
+    }
+  }
+  return out;
+}

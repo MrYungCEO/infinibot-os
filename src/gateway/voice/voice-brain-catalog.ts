@@ -56,6 +56,8 @@ export type VoiceBrainCliProvider = {
   model: string;
   version?: string;
   installUrl: string;
+  /** This CLI's models (agents/cli-model-catalog.ts); voice refs are `<id>/<model>`. */
+  models?: Array<{ id: string; label: string }>;
 };
 
 export type VoiceBrainCatalog = {
@@ -179,6 +181,12 @@ async function cliProviders(cfg: InfinibotConfig): Promise<VoiceBrainCliProvider
   const { buildCliRoutingStatus } = await import("../server-methods/cli-routing.js");
   const st = await buildCliRoutingStatus(cfg);
   if (!st.available) return [];
+  const { cliBackendForProvider, cliModelCatalogEntry } =
+    await import("../../agents/cli-model-catalog.js");
+  const modelsOf = (id: string) => {
+    const backend = cliBackendForProvider(id);
+    return backend ? cliModelCatalogEntry(backend).models : [];
+  };
   return st.backends.map((b) => ({
     id: b.id,
     label: b.label,
@@ -189,6 +197,7 @@ async function cliProviders(cfg: InfinibotConfig): Promise<VoiceBrainCliProvider
     model: b.model,
     ...(b.version ? { version: b.version } : {}),
     installUrl: b.installUrl,
+    models: modelsOf(b.id),
   }));
 }
 

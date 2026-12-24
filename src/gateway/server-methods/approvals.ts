@@ -1,7 +1,7 @@
 /**
  * Unified approvals RPCs (src/autonomy/approval-registry.ts).
  *
- *   approvals.list     {status?, limit?}             — pending by default
+ *   approvals.list     {status?, limit?, since?}     — pending by default; since = catch-up
  *   approvals.get      {id}
  *   approvals.wait     {id, waitSec?}                — long-poll ≤ 300s
  *   approvals.audit    {limit?}                      — audit.jsonl tail
@@ -51,11 +51,19 @@ export const approvalsHandlers: GatewayRequestHandlers = {
   "approvals.list": ({ params, respond }) => {
     const status = str(params?.status);
     const limit = typeof params?.limit === "number" ? params.limit : 100;
+    const since = typeof params?.since === "number" ? params.since : undefined;
     const records = listApprovalRequests({
       status: status && STATUSES.has(status) ? (status as ApprovalStatus | "all") : "pending",
       limit,
+      since,
     });
-    respond(true, { approvals: records, pendingCount: listApprovalRequests().length });
+    // serverNow lets a reconnecting client ask for `since: serverNow` next time
+    // without trusting its own clock.
+    respond(true, {
+      approvals: records,
+      pendingCount: listApprovalRequests().length,
+      serverNow: Date.now(),
+    });
   },
 
   "approvals.get": ({ params, respond }) => {
@@ -151,7 +159,9 @@ export const approvalsHandlers: GatewayRequestHandlers = {
         client?.connect?.client?.id ??
         "operator",
       via:
-        via === "cli" || via === "chat" || via === "discord" ? via : approvalViaFromClient(client),
+        via === "cli" || via === "chat" || via === "discord" || via === "mobile"
+          ? via
+          : approvalViaFromClient(client),
       // Verified connection facts (never params) for policy-restricted approvals.
       actor: {
         kind: "rpc",

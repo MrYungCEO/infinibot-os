@@ -420,8 +420,7 @@ export function shapeSystem(input: { connected: boolean; version?: unknown; hard
 
 export type HudCallInput = {
   phase: string;
-  engine: "local" | "robovoice";
-  mode: "cloud" | "local" | "device" | null;
+  mode: "device" | null;
   agentName: string;
   voiceRoute: string;
   muted: boolean;
@@ -439,12 +438,11 @@ const ROUTE_TEXT: Record<string, string> = {
   opencode: "OpenCode CLI",
   gemini: "Gemini CLI",
   grok: "Grok Build CLI",
-  robovoice: "Robovoice agent",
 };
 
 export function callStatus(c: HudCallInput): CallStatus {
-  const engine = c.engine === "local" ? "Local voice" : c.mode === "local" ? "Robovoice desktop" : "Robovoice cloud";
-  const route = c.engine === "local" ? ROUTE_TEXT[c.voiceRoute] ?? c.voiceRoute : ROUTE_TEXT.robovoice;
+  const engine = "InfiniBot voice";
+  const route = ROUTE_TEXT[c.voiceRoute] ?? c.voiceRoute;
   let label: string;
   let tone: Tone;
   switch (c.phase) {

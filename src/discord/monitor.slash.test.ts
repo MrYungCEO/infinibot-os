@@ -11,6 +11,7 @@ vi.mock("@buape/carbon", () => ({
     Default: 0,
   },
   Button: class {},
+  Modal: class {},
   Command: class {},
   Client: class {},
   GuildMemberAddListener: class {},

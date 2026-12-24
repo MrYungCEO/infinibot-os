@@ -151,6 +151,20 @@ class OverlayClient {
     if (!(await socketExists())) {
       await this.spawnDaemon();
     }
+    try {
+      await this.connectOnce();
+    } catch (err) {
+      // A daemon that died (killed, crashed) leaves its socket file behind:
+      // connecting is refused. Clear it, start a fresh daemon, retry once.
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ECONNREFUSED" && code !== "ENOENT") throw err;
+      await fs.unlink(socketPath()).catch(() => undefined);
+      await this.spawnDaemon();
+      await this.connectOnce();
+    }
+  }
+
+  private async connectOnce(): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       const sock = net.createConnection(socketPath(), () => {
         this.socket = sock;
@@ -289,8 +303,16 @@ class OverlayClient {
     id: string,
     geometry: HighlightGeometry,
     style: HighlightStyle = {},
+    opts: { global?: boolean } = {},
   ): Promise<Record<string, unknown>> {
-    return this.send({ op: "add_highlight", id, geometry, style });
+    // global: geometry is in all-monitor coordinates; the daemon picks the monitor.
+    return this.send({
+      op: "add_highlight",
+      id,
+      geometry,
+      style,
+      ...(opts.global ? { global: true } : {}),
+    });
   }
 
   async clearHighlight(id: string): Promise<Record<string, unknown>> {

@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ApprovalRecord } from "../autonomy/approval-registry.js";
-import { approvalNotification, handleApprovalPushEvent } from "./push-approvals.js";
+import {
+  approvalNotification,
+  approvalResolvedMessage,
+  handleApprovalPushEvent,
+} from "./push-approvals.js";
 
 const rec = (over: Partial<ApprovalRecord> = {}): ApprovalRecord =>
   ({
@@ -31,17 +35,42 @@ describe("approval push", () => {
     expect(approvalNotification(rec({ risk: "low" })).severity).toBe("warn");
   });
 
-  it("pushes only live requests", async () => {
+  it("pushes only live requests; a resolution sends the data-only clear", async () => {
     const emit = vi.fn(async () => "id");
-    await handleApprovalPushEvent({ type: "requested", record: rec() }, emit);
+    const cleared = vi.fn(async () => {});
+    await handleApprovalPushEvent({ type: "requested", record: rec() }, emit, cleared);
     await handleApprovalPushEvent(
       { type: "resolved", record: rec({ status: "approved" } as never) },
       emit,
+      cleared,
     );
     await handleApprovalPushEvent(
       { type: "requested", record: rec({ status: "denied" } as never) },
       emit,
+      cleared,
     );
     expect(emit).toHaveBeenCalledTimes(1);
+    expect(cleared).toHaveBeenCalledTimes(1);
+  });
+
+  it("the resolved message is data-only and says who decided", () => {
+    const m = approvalResolvedMessage(
+      rec({
+        status: "approved",
+        decidedBy: "@boss",
+        decidedVia: "telegram",
+        decidedAt: 0,
+      } as never),
+      "ExponentPushToken[x]",
+    );
+    expect(m.title).toBeUndefined();
+    expect(m.body).toBeUndefined();
+    expect(m._contentAvailable).toBe(true);
+    expect(m.data).toMatchObject({
+      type: "approval.resolved",
+      approvalId: "apv_1",
+      decidedVia: "telegram",
+    });
+    expect(String(m.data?.outcome)).toContain("Already approved by @boss via Telegram");
   });
 });

@@ -620,6 +620,18 @@ export const quickstartHandlers: GatewayRequestHandlers = {
    * banner from the wizard's reconnect logic instead of a silent dead tab.
    */
   "quickstart.restartGateway": async ({ respond }) => {
+    if (process.env.FLEET_TENANT_ID?.trim()) {
+      // Hosted fleet Machine: exiting stops the entrypoint, so Fly reboots the
+      // whole Machine (a full boot, which drains a throttled Machine's CPU
+      // balance). Restart in-process instead, like a config change does.
+      const { scheduleGatewaySigusr1Restart } = await import("../../infra/restart.js");
+      const scheduled = scheduleGatewaySigusr1Restart({
+        delayMs: 250,
+        reason: "quickstart.restartGateway",
+      });
+      respond(true, { ok: true, restarting: true, mode: "in-process", delayMs: scheduled.delayMs });
+      return;
+    }
     respond(true, { ok: true, restarting: true });
     // Give the WS frame a tick to flush, then exit. Code 0 so service managers
     // that treat non-zero as failure don't back off.

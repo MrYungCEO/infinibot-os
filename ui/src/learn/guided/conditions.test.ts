@@ -89,7 +89,7 @@ describe("guided conditions", () => {
     const e = env();
     expect(isListable({ kind: "pluginEnabled", plugin: "off" }, e)).toBe(false);
     expect(isListable({ kind: "surface", surface: "agents-constellation" }, e)).toBe(true);
-    expect(isListable({ kind: "surface", surface: "voice-robovoice-pipeline" }, e)).toBe(false);
+    expect(isListable({ kind: "surface", surface: "no-such-surface" }, e)).toBe(false);
     expect(isListable({ kind: "element", target: "learn:elsewhere" }, e)).toBe(true);
     expect(isListable({ kind: "route", path: "/other" }, e)).toBe(true);
     expect(isListable({ kind: "not", condition: { kind: "pluginEnabled", plugin: "on" } }, e)).toBe(false);

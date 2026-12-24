@@ -3,11 +3,8 @@
  *
  * The Agents page owns the tab; this module owns what renders inside it.
  *
- * Built in (robovoice:voice-slot): when the Robovoice plugin is enabled the
- * tab shows its <robovoice-agent-voice> card (voice-agent toggle, answers-with,
- * backend, TTS voice, test turn); otherwise a neutral note. The component is
- * lazy-loaded the first time the tab renders with the plugin on, so the Agents
- * page carries no Robovoice code until it's needed.
+ * Built in: a note that the agent talks with the voice set up in Setup › Voice
+ * (local engines or the user's own provider keys) and a way to call it.
  *
  * Another voice provider can replace the built-in renderer at startup:
  *
@@ -22,7 +19,8 @@
 import { html, type TemplateResult } from "lit";
 import type { AppViewState } from "../app-view-state";
 import type { GatewayBrowserClient } from "../gateway";
-import { PLUGIN_HOST_EVENT, isTabAvailable } from "../plugin-host.js";
+import { PLUGIN_HOST_EVENT } from "../plugin-host.js";
+import "./voice-persona-panel.js";
 
 export interface AgentVoiceSlotContext {
   agentId: string;
@@ -54,43 +52,43 @@ export function registerAgentVoiceSlot(fn: AgentVoiceSlotRenderer): () => void {
   };
 }
 
-/** True when the Robovoice plugin (and so the built-in slot's backend) is on. */
-export function isAgentVoiceSlotAvailable(): boolean {
-  return isTabAvailable("robovoice");
-}
-
-let robovoiceLoaded: Promise<unknown> | null = null;
-
 /** Microphone glyph for the empty states (glass orb, currentColor). */
 const MIC_ICON = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8.5 21h7"/></svg>`;
 
-/** Built-in renderer: Robovoice voice-agent card, or a neutral note when it's off. */
-export function renderAgentVoiceSlot(agentId: string): TemplateResult {
-  if (!isAgentVoiceSlotAvailable()) {
-    return html`<div class="gt-empty agp-voice-empty" data-testid="agent-voice-slot-off">
-      <div class="gt-empty-orb">${MIC_ICON}</div>
-      <div class="gt-empty-title">Give this agent a voice</div>
-      <p class="gt-empty-sub">Per-agent voice agents run on the Robovoice plugin. Turn it on in Setup › Plugins to give this agent a Robovoice voice. The default voice pipeline keeps working for every agent.</p>
-      <span class="gt-chip"><span class="gt-light" data-state="idle"></span>Robovoice off</span>
-    </div>`;
-  }
+function call(agentId: string): void {
+  window.dispatchEvent(new CustomEvent("infinibot:voice-call", { detail: { agentId, source: "agents-voice-tab" } }));
+}
+
+function openVoiceSetup(ctx: AgentVoiceSlotContext): void {
+  (ctx.state as unknown as { setTab?: (t: string) => void }).setTab?.("setup");
+  window.dispatchEvent(new CustomEvent("infinibot:setup-section", { detail: { section: "voice" } }));
+}
+
+/** Built-in renderer: every roster agent talks with the install's voice. */
+export function renderAgentVoiceSlot(agentId: string, ctx?: AgentVoiceSlotContext): TemplateResult {
   if (agentId.startsWith("cli:")) {
-    // Virtual CLI-coder nodes aren't roster agents; they're a voice agent's backend.
+    // Virtual CLI-coder nodes aren't roster agents; voice reaches them through routing.
     return html`<div class="gt-empty agp-voice-empty" data-testid="agent-voice-slot-cli">
       <div class="gt-empty-orb">${MIC_ICON}</div>
-      <div class="gt-empty-title">Voice runs through a roster agent</div>
-      <p class="gt-empty-sub">This CLI coder isn't a roster agent, so it has no voice agent of its own. Pick it as the <b>Backend</b> in a roster agent's Voice tab to have it answer Robovoice calls.</p>
+      <div class="gt-empty-title">Talk to it from the Voice page</div>
+      <p class="gt-empty-sub">This CLI coder isn't a roster agent. On the Voice page, switch the route to <b>CLI session</b> and pick it to talk to it directly.</p>
     </div>`;
   }
-  robovoiceLoaded ??= import("../components/robovoice-agent-voice.js");
-  return html`<div class="agp-voice-card" data-testid="agent-voice-slot">
-    <robovoice-agent-voice variant="card" agent-id=${agentId}></robovoice-agent-voice>
+  return html`<div data-testid="agent-voice-slot" style="display:grid;gap:12px;">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <button class="btn primary" data-testid="agent-voice-call" @click=${() => call(agentId)}>Call this agent</button>
+      ${ctx ? html`<button class="btn" @click=${() => openVoiceSetup(ctx)}>Voice setup</button>` : ""}
+      <span class="agp-muted" style="font-size:12px;">Engines and keys live in Setup › Voice. The persona below decides how this agent sounds.</span>
+    </div>
+    ${ctx
+      ? html`<voice-persona-panel .client=${ctx.client} .agentId=${agentId}></voice-persona-panel>`
+      : html`<p class="gt-empty-sub">It listens and speaks with the voice set up in Setup › Voice.</p>`}
   </div>`;
 }
 
-const builtin: AgentVoiceSlotRenderer = (ctx) => renderAgentVoiceSlot(ctx.agentId);
+const builtin: AgentVoiceSlotRenderer = (ctx) => renderAgentVoiceSlot(ctx.agentId, ctx);
 
-/** The active renderer: a registered provider, else the built-in Robovoice slot. */
+/** The active renderer: a registered provider, else the built-in slot. */
 export function getAgentVoiceSlot(): AgentVoiceSlotRenderer {
   return registered ?? builtin;
 }
@@ -99,7 +97,7 @@ let hostListening = false;
 
 /**
  * The Agents page re-renders when a renderer registers after it mounted, or
- * when the plugin host changes (Robovoice turned on/off while the tab is open).
+ * when the plugin host changes while the tab is open.
  */
 export function onAgentVoiceSlotChange(fn: () => void): () => void {
   listeners.add(fn);

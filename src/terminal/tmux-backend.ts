@@ -152,6 +152,38 @@ export function hasLiveSessionSync(terminalId: string): boolean {
 }
 
 /**
+ * Batched liveness (2026-12-13 gateway load): every tracked coder run probed
+ * `tmux has-session` synchronously once a second, i.e. N blocking spawns/s on
+ * the gateway event loop (~16% of its CPU with ~17 runs). One shared
+ * `list-sessions` serves all callers within `maxAgeMs`. Only for pollers that
+ * tolerate a sub-second stale view (durable runs need 2 dead polls anyway).
+ */
+let liveSessionCache: { at: number; names: Set<string> } | null = null;
+export function hasLiveSessionCached(terminalId: string, maxAgeMs = 900): boolean {
+  if (!isTmuxAvailable()) return false;
+  const now = Date.now();
+  if (!liveSessionCache || now - liveSessionCache.at > maxAgeMs) {
+    let names = new Set<string>();
+    try {
+      const out = execFileSync("tmux", tmuxArgs(["list-sessions", "-F", "#{session_name}"]), {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      names = new Set(
+        out
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean),
+      );
+    } catch {
+      // no tmux server = no sessions
+    }
+    liveSessionCache = { at: now, names };
+  }
+  return liveSessionCache.names.has(tmuxSessionName(terminalId));
+}
+
+/**
  * Capture the current pane contents (including scrollback) for the given
  * session. Used on reattach to repaint xterm.js with real history instead
  * of an empty screen.

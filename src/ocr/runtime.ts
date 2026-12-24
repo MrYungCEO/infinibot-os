@@ -11,6 +11,7 @@ import { loadConfig } from "../config/io.js";
 import { resolveStateDir } from "../config/paths.js";
 import {
   acquireRuntimeForEndpoint,
+  ollamaLoadOptionsForEndpoint,
   isLocalRuntimeInteractiveBusy,
   onLocalRuntimeInteractive,
   pickActiveVisionRuntime,
@@ -122,6 +123,7 @@ export function getOcrService(): OcrService {
               acquire: (model) =>
                 acquireRuntimeForEndpoint({ url: cfg.ollamaUrl!, model, reason: "ocr/vision" }),
               alternate: () => pickActiveVisionRuntime(cfg.ollamaUrl!),
+              loadOptions: (model: string) => ollamaLoadOptionsForEndpoint(cfg.ollamaUrl!, model),
             }
           : undefined,
       }),

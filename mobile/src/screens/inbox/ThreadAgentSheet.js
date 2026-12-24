@@ -6,11 +6,12 @@
  * and `chat` events stream deltas / final for that session.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, ActivityIndicator } from 'react-native';
+import { View, Text, ScrollView, ActivityIndicator } from 'react-native';
 
 import { useUIKit, SPACE, RADIUS, BottomSheet, Button, Field } from '../../ui-kit';
 import { withAlpha } from '../../theme/color-utils';
 import { normalizeHistory, extractChatText, composeAgentMessage, errMessage, isUnknownMethod } from './inbox-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function ThreadAgentSheet({ visible, onClose, gateway, context }) {
   const { colors, type } = useUIKit();
@@ -181,9 +182,9 @@ export function ThreadAgentSheet({ visible, onClose, gateway, context }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: SPACE.sm },
   bubble: { maxWidth: '88%', padding: SPACE.md, borderRadius: RADIUS.md, borderWidth: 1 },
-});
+}));
 
 export default ThreadAgentSheet;

@@ -36,6 +36,7 @@ import {
   getRecord,
   listEvents,
   listRecords,
+  summarizeRecordForList,
   waitForRuns,
   type CompletionRecord,
   type CompletionState,
@@ -175,7 +176,7 @@ export const verificationHandlers: GatewayRequestHandlers = {
       states: strArr(p.states) as CompletionState[] | undefined,
       limit: typeof p.limit === "number" ? Math.min(500, Math.max(1, p.limit)) : 100,
     });
-    respond(true, { records, cursor: currentCursor() });
+    respond(true, { records: records.map(summarizeRecordForList), cursor: currentCursor() });
   },
 
   "verification.get": ({ params, respond }) => {

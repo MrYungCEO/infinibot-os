@@ -1,17 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import {
-  type Api,
-  type AssistantMessage,
-  type Context,
-  complete,
-  type Model,
-} from "@mariozechner/pi-ai";
+import { type Api, type AssistantMessage, type Context, type Model } from "@mariozechner/pi-ai";
 import { discoverAuthStorage, discoverModels } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 
 import type { InfinibotConfig } from "../../config/config.js";
+import { completeLocalAware } from "../../local-runtimes/local-complete.js";
 import { resolveUserPath } from "../../utils.js";
 import { loadWebMedia } from "../../web/media.js";
 import { ensureAuthProfileStore, listProfilesForProvider } from "../auth-profiles.js";
@@ -267,7 +262,7 @@ async function runImagePrompt(params: {
       }
 
       const context = buildImageContext(params.prompt, params.base64, params.mimeType);
-      const message = (await complete(model, context, {
+      const message = (await completeLocalAware(model, context, {
         apiKey,
         maxTokens: 512,
       })) as AssistantMessage;

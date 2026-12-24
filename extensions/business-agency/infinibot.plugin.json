@@ -2444,6 +2444,126 @@
         "scope": "read"
       },
       {
+        "method": "business-agency.hub.scheduling.agent.request",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.appointments.book",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.appointments.cancel",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.appointments.confirm",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.appointments.decline",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.appointments.get",
+        "scope": "read"
+      },
+      {
+        "method": "business-agency.hub.scheduling.appointments.list",
+        "scope": "read"
+      },
+      {
+        "method": "business-agency.hub.scheduling.appointments.outcome",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.appointments.reschedule",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.calendars.delete",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.calendars.list",
+        "scope": "read"
+      },
+      {
+        "method": "business-agency.hub.scheduling.calendars.save",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.calendars.sync",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.eventTypes.delete",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.eventTypes.list",
+        "scope": "read"
+      },
+      {
+        "method": "business-agency.hub.scheduling.eventTypes.save",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.leads.delete",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.leads.export",
+        "scope": "read"
+      },
+      {
+        "method": "business-agency.hub.scheduling.leads.get",
+        "scope": "read"
+      },
+      {
+        "method": "business-agency.hub.scheduling.leads.list",
+        "scope": "read"
+      },
+      {
+        "method": "business-agency.hub.scheduling.leads.requalify",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.qualify.test",
+        "scope": "read"
+      },
+      {
+        "method": "business-agency.hub.scheduling.overview",
+        "scope": "read"
+      },
+      {
+        "method": "business-agency.hub.scheduling.relay.setup",
+        "scope": "admin"
+      },
+      {
+        "method": "business-agency.hub.scheduling.relay.sync",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.schedules.list",
+        "scope": "read"
+      },
+      {
+        "method": "business-agency.hub.scheduling.schedules.save",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.settings.get",
+        "scope": "read"
+      },
+      {
+        "method": "business-agency.hub.scheduling.settings.save",
+        "scope": "write"
+      },
+      {
+        "method": "business-agency.hub.scheduling.slots",
+        "scope": "read"
+      },
+      {
         "method": "business-agency.hub.settings.get",
         "scope": "read"
       },
@@ -4646,6 +4766,126 @@
         "target": "business-agency.hub.revenue.syncStatus"
       },
       {
+        "method": "hub.scheduling.agent.request",
+        "target": "business-agency.hub.scheduling.agent.request"
+      },
+      {
+        "method": "hub.scheduling.appointments.book",
+        "target": "business-agency.hub.scheduling.appointments.book"
+      },
+      {
+        "method": "hub.scheduling.appointments.cancel",
+        "target": "business-agency.hub.scheduling.appointments.cancel"
+      },
+      {
+        "method": "hub.scheduling.appointments.confirm",
+        "target": "business-agency.hub.scheduling.appointments.confirm"
+      },
+      {
+        "method": "hub.scheduling.appointments.decline",
+        "target": "business-agency.hub.scheduling.appointments.decline"
+      },
+      {
+        "method": "hub.scheduling.appointments.get",
+        "target": "business-agency.hub.scheduling.appointments.get"
+      },
+      {
+        "method": "hub.scheduling.appointments.list",
+        "target": "business-agency.hub.scheduling.appointments.list"
+      },
+      {
+        "method": "hub.scheduling.appointments.outcome",
+        "target": "business-agency.hub.scheduling.appointments.outcome"
+      },
+      {
+        "method": "hub.scheduling.appointments.reschedule",
+        "target": "business-agency.hub.scheduling.appointments.reschedule"
+      },
+      {
+        "method": "hub.scheduling.calendars.delete",
+        "target": "business-agency.hub.scheduling.calendars.delete"
+      },
+      {
+        "method": "hub.scheduling.calendars.list",
+        "target": "business-agency.hub.scheduling.calendars.list"
+      },
+      {
+        "method": "hub.scheduling.calendars.save",
+        "target": "business-agency.hub.scheduling.calendars.save"
+      },
+      {
+        "method": "hub.scheduling.calendars.sync",
+        "target": "business-agency.hub.scheduling.calendars.sync"
+      },
+      {
+        "method": "hub.scheduling.eventTypes.delete",
+        "target": "business-agency.hub.scheduling.eventTypes.delete"
+      },
+      {
+        "method": "hub.scheduling.eventTypes.list",
+        "target": "business-agency.hub.scheduling.eventTypes.list"
+      },
+      {
+        "method": "hub.scheduling.eventTypes.save",
+        "target": "business-agency.hub.scheduling.eventTypes.save"
+      },
+      {
+        "method": "hub.scheduling.leads.delete",
+        "target": "business-agency.hub.scheduling.leads.delete"
+      },
+      {
+        "method": "hub.scheduling.leads.export",
+        "target": "business-agency.hub.scheduling.leads.export"
+      },
+      {
+        "method": "hub.scheduling.leads.get",
+        "target": "business-agency.hub.scheduling.leads.get"
+      },
+      {
+        "method": "hub.scheduling.leads.list",
+        "target": "business-agency.hub.scheduling.leads.list"
+      },
+      {
+        "method": "hub.scheduling.leads.requalify",
+        "target": "business-agency.hub.scheduling.leads.requalify"
+      },
+      {
+        "method": "hub.scheduling.qualify.test",
+        "target": "business-agency.hub.scheduling.qualify.test"
+      },
+      {
+        "method": "hub.scheduling.overview",
+        "target": "business-agency.hub.scheduling.overview"
+      },
+      {
+        "method": "hub.scheduling.relay.setup",
+        "target": "business-agency.hub.scheduling.relay.setup"
+      },
+      {
+        "method": "hub.scheduling.relay.sync",
+        "target": "business-agency.hub.scheduling.relay.sync"
+      },
+      {
+        "method": "hub.scheduling.schedules.list",
+        "target": "business-agency.hub.scheduling.schedules.list"
+      },
+      {
+        "method": "hub.scheduling.schedules.save",
+        "target": "business-agency.hub.scheduling.schedules.save"
+      },
+      {
+        "method": "hub.scheduling.settings.get",
+        "target": "business-agency.hub.scheduling.settings.get"
+      },
+      {
+        "method": "hub.scheduling.settings.save",
+        "target": "business-agency.hub.scheduling.settings.save"
+      },
+      {
+        "method": "hub.scheduling.slots",
+        "target": "business-agency.hub.scheduling.slots"
+      },
+      {
         "method": "hub.settings.get",
         "target": "business-agency.hub.settings.get"
       },
@@ -4699,7 +4939,14 @@
       "/plugins/business-agency/webhooks/email",
       "/plugins/business-agency/webhooks/revenue",
       "/plugins/business-agency/book",
-      "/plugins/business-agency/book/ics"
+      "/plugins/business-agency/book/ics",
+      "/plugins/business-agency/meet",
+      "/plugins/business-agency/meet/embed.js",
+      "/plugins/business-agency/meet/api/event-types",
+      "/plugins/business-agency/meet/api/event",
+      "/plugins/business-agency/meet/api/request",
+      "/plugins/business-agency/meet/api/status",
+      "/plugins/business-agency/meet/api/manage"
     ],
     "services": [
       "business-hub"
@@ -4770,7 +5017,14 @@
       "/plugins/business-agency/webhooks/email",
       "/plugins/business-agency/webhooks/revenue",
       "/plugins/business-agency/book",
-      "/plugins/business-agency/book/ics"
+      "/plugins/business-agency/book/ics",
+      "/plugins/business-agency/meet",
+      "/plugins/business-agency/meet/embed.js",
+      "/plugins/business-agency/meet/api/event-types",
+      "/plugins/business-agency/meet/api/event",
+      "/plugins/business-agency/meet/api/request",
+      "/plugins/business-agency/meet/api/status",
+      "/plugins/business-agency/meet/api/manage"
     ]
   },
   "optionalPlugins": [

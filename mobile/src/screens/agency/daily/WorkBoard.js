@@ -7,11 +7,12 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { View, Text, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Card, Chip, Button, Tabs, useUIKit, SPACE, RADIUS, a11yPress } from '../../../ui-kit';
 import * as M from './daily-model';
 import { Panel, Note, PanelEmpty, PanelAction, OptionSheet } from './parts';
+import { themedStyles } from '../../../theme/themed-styles';
 
 function WorkCard({ item, state, actions, employeeName, employeeModel, onMove }) {
   const { colors, type, alpha } = useUIKit();
@@ -231,7 +232,7 @@ export function WorkBoard({ state, actions }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   card: { padding: SPACE.md, gap: SPACE.xs },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 44 },
   liveDot: { width: 8, height: 8, borderRadius: 4 },
@@ -240,4 +241,4 @@ const styles = StyleSheet.create({
   cardActions: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, marginTop: SPACE.xs },
   colHint: { borderLeftWidth: 2, paddingLeft: SPACE.sm, gap: 2, borderRadius: RADIUS.sm },
   colEmpty: { textAlign: 'center', paddingVertical: SPACE.lg, letterSpacing: 1.2 },
-});
+}));

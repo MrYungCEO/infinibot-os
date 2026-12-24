@@ -90,8 +90,8 @@ describe("core surface → plugin migrations (discipline)", () => {
 
   it("adds the plugin to an existing allowlist", () => {
     makeDisciplineDb(path.join(stateDir, "discipline.db"), { blocks: 1 });
-    const cfg = { plugins: { allow: ["robovoice"] } } as InfinibotConfig;
-    expect(run(cfg).config.plugins?.allow).toEqual(["robovoice", "discipline"]);
+    const cfg = { plugins: { allow: ["flypic"] } } as InfinibotConfig;
+    expect(run(cfg).config.plugins?.allow).toEqual(["flypic", "discipline"]);
   });
 });
 

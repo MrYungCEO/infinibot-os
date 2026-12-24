@@ -55,10 +55,12 @@ async function load() {
   const port = clampPort(stored.relayPort);
   document.getElementById("port").value = String(port);
   document.getElementById("profile-name").value = stored.profileName || "My Chrome";
-  document.getElementById("auto-attach").checked = stored.autoAttachExisting === true;
+  document.getElementById("auto-attach").checked = stored.autoAttachExisting !== false;
   setPairStatus(
     stored.pairingToken ? "ok" : "",
-    stored.pairingToken ? `Paired as ${stored.profileName || "Chrome"}.` : "Not paired yet.",
+    stored.pairingToken
+      ? `Paired as ${stored.profileName || "Chrome"}. You can close this tab.`
+      : "Not paired yet. If you started from InfiniBot's chat it pairs by itself in a few seconds; otherwise paste a code.",
   );
   updateRelayUrl(port);
   await checkRelayReachable(port);
@@ -111,4 +113,8 @@ async function pair() {
 
 document.getElementById("save").addEventListener("click", () => void save());
 document.getElementById("pair").addEventListener("click", () => void pair());
+// One-click setup pairs in the background: refresh the status when it lands.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.pairingToken) void load();
+});
 void load();

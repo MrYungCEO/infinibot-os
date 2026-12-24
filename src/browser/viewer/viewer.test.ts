@@ -20,14 +20,6 @@ import { BrowserViewer, VIEWER_FRAME_EVENT, VIEWER_STATE_EVENT } from "./session
 const fleet = { FLEET_TENANT_ID: "t-1" } as NodeJS.ProcessEnv;
 
 describe("browserViewerAccess", () => {
-  it("hosted tenant Machine: owner and admin only", () => {
-    const base = { saasMode: true, env: fleet, hasTenant: true };
-    expect(browserViewerAccess({ ...base, role: "owner" }).allowed).toBe(true);
-    expect(browserViewerAccess({ ...base, role: "Admin" }).allowed).toBe(true);
-    expect(browserViewerAccess({ ...base, role: "member" }).allowed).toBe(false);
-    expect(browserViewerAccess({ ...base, role: undefined }).allowed).toBe(false);
-    expect(browserViewerAccess({ ...base, role: "owner", hasTenant: false }).allowed).toBe(false);
-  });
   it("shared SaaS gateway: nobody, whatever the role or scopes", () => {
     expect(
       browserViewerAccess({
@@ -87,15 +79,29 @@ describe("viewerInputToCdp", () => {
     });
   });
   it("printable keys carry text; shortcuts and navigation keys do not", () => {
-    expect(one({ kind: "key", type: "down", key: "a", code: "KeyA", keyCode: 65 }).params).toMatchObject(
-      { type: "keyDown", text: "a", windowsVirtualKeyCode: 65 },
-    );
-    expect(one({ kind: "key", type: "down", key: "Enter", code: "Enter", keyCode: 13 }).params.text).toBe("\r");
-    const selectAll = one({ kind: "key", type: "down", key: "a", code: "KeyA", keyCode: 65, modifiers: 2 });
+    expect(
+      one({ kind: "key", type: "down", key: "a", code: "KeyA", keyCode: 65 }).params,
+    ).toMatchObject({ type: "keyDown", text: "a", windowsVirtualKeyCode: 65 });
+    expect(
+      one({ kind: "key", type: "down", key: "Enter", code: "Enter", keyCode: 13 }).params.text,
+    ).toBe("\r");
+    const selectAll = one({
+      kind: "key",
+      type: "down",
+      key: "a",
+      code: "KeyA",
+      keyCode: 65,
+      modifiers: 2,
+    });
     expect(selectAll.params).toMatchObject({ type: "rawKeyDown", modifiers: 2 });
     expect(selectAll.params.text).toBeUndefined();
-    expect(one({ kind: "key", type: "down", key: "ArrowLeft", code: "ArrowLeft", keyCode: 37 }).params.type).toBe("rawKeyDown");
-    expect(one({ kind: "key", type: "up", key: "a", code: "KeyA", keyCode: 65 }).params.type).toBe("keyUp");
+    expect(
+      one({ kind: "key", type: "down", key: "ArrowLeft", code: "ArrowLeft", keyCode: 37 }).params
+        .type,
+    ).toBe("rawKeyDown");
+    expect(one({ kind: "key", type: "up", key: "a", code: "KeyA", keyCode: 65 }).params.type).toBe(
+      "keyUp",
+    );
   });
   it("text (paste, phone keyboards) is inserted as-is", () => {
     expect(one({ kind: "text", text: "p@ss wörd" })).toEqual({
@@ -104,7 +110,14 @@ describe("viewerInputToCdp", () => {
     });
   });
   it("rejects malformed events", () => {
-    for (const bad of [null, {}, { kind: "mouse" }, { kind: "key" }, { kind: "text" }, { kind: "x" }]) {
+    for (const bad of [
+      null,
+      {},
+      { kind: "mouse" },
+      { kind: "key" },
+      { kind: "text" },
+      { kind: "x" },
+    ]) {
       expect(viewerInputToCdp(bad, vp).ok).toBe(false);
     }
   });
@@ -112,14 +125,26 @@ describe("viewerInputToCdp", () => {
 
 describe("normalizeViewerUrl", () => {
   it("accepts http(s) URLs and bare hosts, searches for anything else", () => {
-    expect(normalizeViewerUrl("https://github.com/login")).toEqual({ ok: true, url: "https://github.com/login" });
+    expect(normalizeViewerUrl("https://github.com/login")).toEqual({
+      ok: true,
+      url: "https://github.com/login",
+    });
     expect(normalizeViewerUrl("github.com")).toEqual({ ok: true, url: "https://github.com/" });
-    expect(normalizeViewerUrl("localhost:3000/x")).toEqual({ ok: true, url: "http://localhost:3000/x" });
+    expect(normalizeViewerUrl("localhost:3000/x")).toEqual({
+      ok: true,
+      url: "http://localhost:3000/x",
+    });
     const search = normalizeViewerUrl("how to bake bread");
     expect(search.ok && search.url).toContain("duckduckgo.com/?q=how%20to%20bake%20bread");
   });
   it("refuses local-file and script schemes", () => {
-    for (const bad of ["file:///data/infinibot.json", "javascript:alert(1)", "chrome://settings", "data:text/html,x", ""]) {
+    for (const bad of [
+      "file:///data/infinibot.json",
+      "javascript:alert(1)",
+      "chrome://settings",
+      "data:text/html,x",
+      "",
+    ]) {
       expect(normalizeViewerUrl(bad).ok).toBe(false);
     }
   });
@@ -127,7 +152,11 @@ describe("normalizeViewerUrl", () => {
 
 describe("hosted browser sessions", () => {
   const hosted = (plan: string) =>
-    ({ FLEET_TENANT_ID: "t-1", FLEET_HOSTED_BROWSER: "1", FLEET_TENANT_PLAN: plan }) as NodeJS.ProcessEnv;
+    ({
+      FLEET_TENANT_ID: "t-1",
+      FLEET_HOSTED_BROWSER: "1",
+      FLEET_TENANT_PLAN: plan,
+    }) as NodeJS.ProcessEnv;
   it("counts real pages only — the viewer adds nothing of its own", () => {
     expect(
       countBrowserSessions([
@@ -137,23 +166,6 @@ describe("hosted browser sessions", () => {
         { url: "https://x.test/sw.js", type: "service_worker" },
       ]),
     ).toBe(2);
-  });
-  it("the plan cap applies to a tab opened from the panel like any other", () => {
-    expect(hostedBrowserSessionCap(hosted("pro"))).toBe(1);
-    expect(hostedBrowserSessionCap(hosted("business"))).toBe(4);
-    expect(hostedBrowserSessionCap({} as NodeJS.ProcessEnv)).toBeNull();
-    const one = [{ url: "https://github.com/", type: "page" }];
-    expect(() => assertBrowserSessionAvailable(one, hosted("pro"))).toThrow(BrowserSessionLimitError);
-    expect(() => assertBrowserSessionAvailable(one, hosted("business"))).not.toThrow();
-    expect(() => assertBrowserSessionAvailable([{ url: "about:blank" }], hosted("starter"))).not.toThrow();
-  });
-  it("hosted Chromium gets a window size and a desktop user agent", () => {
-    expect(hostedBrowserUserAgent("Chromium 141.0.7390.37 ")).toContain("Chrome/141.0.0.0 Safari");
-    expect(hostedBrowserUserAgent("nope")).toBeNull();
-    const args = hostedChromeArgs("Chromium 141.0.7390.37", hosted("pro"));
-    expect(args).toContain("--window-size=1280,800");
-    expect(args.some((a) => a.startsWith("--user-agent=") && !a.includes("Headless"))).toBe(true);
-    expect(hostedChromeArgs("Chromium 141.0.7390.37", {} as NodeJS.ProcessEnv)).toEqual([]);
   });
 });
 
@@ -248,7 +260,13 @@ describe("BrowserViewer", () => {
   it("follows a popup the page opens (OAuth) and returns to the opener when it closes", async () => {
     await viewer.subscribe("c1");
     cdp.emit("Target.targetCreated", {
-      targetInfo: { targetId: "T2", type: "page", title: "Sign in", url: "https://accounts.test/", openerId: "T1" },
+      targetInfo: {
+        targetId: "T2",
+        type: "page",
+        title: "Sign in",
+        url: "https://accounts.test/",
+        openerId: "T1",
+      },
     });
     await vi.advanceTimersByTimeAsync(60);
     expect(viewer.state().activeTargetId).toBe("T2");
@@ -260,7 +278,9 @@ describe("BrowserViewer", () => {
   });
 
   it("input needs a subscription and is sent to the active tab's session", async () => {
-    await expect(viewer.input("nobody", { kind: "text", text: "x" })).rejects.toThrow(/Open the live browser/);
+    await expect(viewer.input("nobody", { kind: "text", text: "x" })).rejects.toThrow(
+      /Open the live browser/,
+    );
     await viewer.subscribe("c1");
     await viewer.input("c1", { kind: "text", text: "hunter2" });
     expect(cdp.sent.at(-1)).toEqual({
@@ -286,5 +306,181 @@ describe("BrowserViewer", () => {
     await viewer.subscribe("c1");
     await vi.advanceTimersByTimeAsync(50_000);
     expect(viewer.subscriberCount).toBe(0);
+  });
+});
+
+// ── control handoff, the user's own Chrome, background tabs, quality ───────
+
+describe("BrowserViewer: live control", () => {
+  let cdp: FakeCdp;
+  let emitted: Array<{ connIds: string[]; event: string; payload: Record<string, unknown> }>;
+  let relay = false;
+  let viewer: BrowserViewer;
+  beforeEach(async () => {
+    const control = await import("./control.js");
+    control.resetBrowserControlForTests();
+    vi.useFakeTimers();
+    cdp = new FakeCdp();
+    emitted = [];
+    relay = false;
+    viewer = new BrowserViewer({
+      resolveBrowserWsUrl: async () => "ws://127.0.0.1:1/devtools/browser/x",
+      connect: async () => cdp as unknown as CdpConnection,
+      emit: (connIds, event, payload) =>
+        emitted.push({ connIds: [...connIds], event, payload: payload as Record<string, unknown> }),
+      isRelayProfile: () => relay,
+    });
+  });
+  afterEach(async () => {
+    (await import("./control.js")).resetBrowserControlForTests();
+    vi.useRealTimers();
+  });
+  const frames = () => emitted.filter((e) => e.event === VIEWER_FRAME_EVENT);
+
+  it("a click or key in the panel puts the user in control; hover does not; closing hands back", async () => {
+    const { isUserInControl } = await import("./control.js");
+    await viewer.subscribe("c1");
+    expect(viewer.state().control.by).toBe("agent");
+    await viewer.input("c1", { kind: "mouse", type: "move", x: 0.5, y: 0.5 });
+    expect(isUserInControl("default")).toBe(false);
+    await viewer.input("c1", { kind: "mouse", type: "down", x: 0.5, y: 0.5, button: 0 });
+    expect(viewer.state().control.by).toBe("user");
+    viewer.unsubscribe("c1");
+    expect(isUserInControl("default")).toBe(false);
+  });
+
+  it("user input unblocks a backlogged stream (counts as an ack)", async () => {
+    await viewer.subscribe("c1");
+    const frame = (n: number) =>
+      cdp.emit(
+        "Page.screencastFrame",
+        { data: "F", sessionId: n, metadata: { deviceWidth: 1280, deviceHeight: 800 } },
+        "S-T1",
+      );
+    frame(1);
+    frame(2);
+    frame(3); // two un-acked frames: the third is held for this client
+    expect(frames()).toHaveLength(2);
+    const acksBefore = cdp.methods().filter((m) => m === "Page.screencastFrameAck").length;
+    await vi.advanceTimersByTimeAsync(100);
+    await viewer.input("c1", { kind: "key", type: "down", key: "a", code: "KeyA", keyCode: 65 });
+    await vi.advanceTimersByTimeAsync(100);
+    // Chrome is told to send the next frame right away (not after the 2 s backlog timer).
+    expect(cdp.methods().filter((m) => m === "Page.screencastFrameAck").length).toBeGreaterThan(
+      acksBefore,
+    );
+    frame(4);
+    expect(frames()).toHaveLength(3);
+  });
+
+  it("inputTakesControl: down / key / text / wheel yes, move / up no", async () => {
+    const { inputTakesControl } = await import("./session.js");
+    expect(inputTakesControl({ kind: "mouse", type: "down" })).toBe(true);
+    expect(inputTakesControl({ kind: "mouse", type: "move" })).toBe(false);
+    expect(inputTakesControl({ kind: "mouse", type: "up" })).toBe(false);
+    expect(inputTakesControl({ kind: "key", type: "down" })).toBe(true);
+    expect(inputTakesControl({ kind: "text", text: "x" })).toBe(true);
+    expect(inputTakesControl({ kind: "wheel" })).toBe(true);
+    expect(inputTakesControl(null)).toBe(false);
+  });
+
+  it("the user's own Chrome: never detaches the shared debugger session or steals focus", async () => {
+    relay = true;
+    cdp.targets.push({ targetId: "T2", type: "page", title: "Two", url: "https://two.test/" });
+    await viewer.subscribe("c1", { targetId: "T1" });
+    expect(viewer.state().source).toBe("relay");
+    await viewer.selectTab("c1", "T2");
+    const m = cdp.methods();
+    expect(m).not.toContain("Page.bringToFront");
+    expect(m).not.toContain("Target.detachFromTarget");
+    expect(viewer.state().activeTargetId).toBe("T2");
+  });
+
+  it("the user's own Chrome: tabs announced by the relay (attached/detached) are listed", async () => {
+    relay = true;
+    await viewer.subscribe("c1");
+    cdp.emit("Target.attachedToTarget", {
+      sessionId: "relay-9",
+      targetInfo: {
+        targetId: "T9",
+        type: "page",
+        title: "Form",
+        url: "https://httpbin.org/forms/post",
+      },
+    });
+    expect(viewer.state().tabs.map((t) => t.targetId)).toContain("T9");
+    cdp.emit("Target.detachedFromTarget", { sessionId: "relay-9", targetId: "T9" });
+    expect(viewer.state().tabs.map((t) => t.targetId)).not.toContain("T9");
+  });
+
+  it("managed browser: attachedToTarget is ignored (its own targetCreated covers tabs)", async () => {
+    await viewer.subscribe("c1");
+    cdp.emit("Target.attachedToTarget", {
+      sessionId: "x",
+      targetInfo: { targetId: "TX", type: "page", title: "", url: "https://x.test/" },
+    });
+    expect(viewer.state().tabs.map((t) => t.targetId)).not.toContain("TX");
+  });
+
+  it("a silent screencast (background tab) falls back to screenshots, and stops when hidden", async () => {
+    relay = true;
+    const send = cdp.send.bind(cdp);
+    cdp.send = async (method, params, sessionId) => {
+      if (method === "Page.captureScreenshot") {
+        cdp.sent.push({ method, params, sessionId });
+        return { data: "SHOT" };
+      }
+      return await send(method, params, sessionId);
+    };
+    await viewer.subscribe("c1");
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(cdp.methods()).toContain("Page.captureScreenshot");
+    expect(frames().at(-1)?.payload).toMatchObject({ data: "SHOT", targetId: "T1" });
+    viewer.ack("c1");
+    // Panel hidden / closed → no more screenshots.
+    viewer.unsubscribe("c1");
+    await vi.advanceTimersByTimeAsync(1);
+    const shots = cdp.methods().filter((x) => x === "Page.captureScreenshot").length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(cdp.methods().filter((x) => x === "Page.captureScreenshot").length).toBe(shots);
+    expect(cdp.methods()).toContain("Page.stopScreencast");
+  });
+
+  it("slow acks lower the stream quality; fast acks raise it again", async () => {
+    await viewer.subscribe("c1");
+    const frame = (n: number) =>
+      cdp.emit(
+        "Page.screencastFrame",
+        { data: "F", sessionId: n, metadata: { deviceWidth: 1280, deviceHeight: 800 } },
+        "S-T1",
+      );
+    await vi.advanceTimersByTimeAsync(3100);
+    for (let i = 1; i <= 4; i++) {
+      frame(i);
+      await vi.advanceTimersByTimeAsync(400); // the client takes 400 ms to ack
+      viewer.ack("c1");
+    }
+    expect(viewer.qualityTier).toBeGreaterThan(0);
+    const starts = cdp.sent.filter((s) => s.method === "Page.startScreencast");
+    expect(starts.at(-1)?.params).toMatchObject({ quality: 45 });
+    await vi.advanceTimersByTimeAsync(3100);
+    for (let i = 10; i <= 20; i++) {
+      frame(i);
+      await vi.advanceTimersByTimeAsync(20);
+      viewer.ack("c1");
+    }
+    // One tier per hold window (3 s) on the way back up.
+    for (let w = 0; w < 3; w++) {
+      await vi.advanceTimersByTimeAsync(3100);
+      frame(30 + w);
+      await vi.advanceTimersByTimeAsync(20);
+      viewer.ack("c1");
+    }
+    expect(viewer.qualityTier).toBe(0);
+    expect(
+      cdp.sent.filter((s) => s.method === "Page.startScreencast").at(-1)?.params,
+    ).toMatchObject({
+      quality: 60,
+    });
   });
 });

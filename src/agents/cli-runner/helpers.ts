@@ -149,6 +149,8 @@ export type CliOutput = {
   text: string;
   sessionId?: string;
   usage?: CliUsage;
+  /** Image files the CLI generated this turn (streaming backends). */
+  imagePaths?: string[];
 };
 
 function buildModelAliasLines(cfg?: InfinibotConfig) {
@@ -178,6 +180,8 @@ export function buildSystemPrompt(params: {
   contextFiles?: EmbeddedContextFile[];
   modelDisplay: string;
   agentId?: string;
+  /** Owner full access (tools.profile "owner", the owner's own session). */
+  ownerAccess?: boolean;
 }) {
   const defaultModelRef = resolveDefaultModelForAgent({
     cfg: params.config ?? {},
@@ -215,6 +219,7 @@ export function buildSystemPrompt(params: {
     userTimeFormat,
     contextFiles: params.contextFiles,
     ttsHint,
+    ownerAccess: params.ownerAccess,
     customSystemPrompt:
       params.config?.agents?.list?.find((a) => a.id === params.agentId)?.systemPrompt ??
       params.config?.agents?.defaults?.systemPrompt,

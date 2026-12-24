@@ -3973,7 +3973,7 @@ function linkAlpha(v) {
 var A = ["Infini", "Kingly", "Robo", "Fly", "Omni", "Solar", "Vault", "Nova", "Apex", "Quantum", "Atlas", "Echo", "Prime", "Zen", "Orbit", "Pulse"];
 var B = ["Bot", "Pic", "Voice", "Trade", "Clinic", "Studio", "Market", "Cloud", "Ops", "Hub", "Flow", "Lab", "Desk", "Park", "Swarm", "Mesh"];
 var C = ["landing page", "plugin", "mobile app", "dashboard", "redesign", "launch", "pricing", "onboarding", "API", "billing", "case study", "video", "docs", "migration", "audit", "integration"];
-var PEOPLE = ["Ada Example", "Acme Inc", "Sam Sample", "Riley Demo", "Bright Bakery", "Jordan Test", "Fadul", "Richmond", "King", "Case Study Co", "Big Robots", "Pattaya Robot", "Doctor AI", "Lumen Dental", "Nordic Haus", "Sato Holdings"];
+var PEOPLE = ["Ada Example", "Acme Inc", "Sam Sample", "Riley Demo", "Bright Bakery", "Jordan Test", "Morgan", "Taylor", "Casey", "Case Study Co", "Blue Robots", "Harbor Clinic", "Lumen Dental", "Nordic Haus", "Sato Holdings"];
 function makeLiveShapedSnapshot(withTasks = false, seed = 7) {
   let s = seed >>> 0;
   const rnd = () => (s = Math.imul(s, 1664525) + 1013904223 >>> 0) / 4294967296;

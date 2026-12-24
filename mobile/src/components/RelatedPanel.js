@@ -25,7 +25,7 @@
  */
 
 import React, { useCallback, useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import { View, Text, ScrollView } from 'react-native';
 
 import {
   Card,
@@ -46,6 +46,7 @@ import {
   objectTypeLabel,
   shortId,
 } from '../kis/vocab';
+import { themedStyles } from '../theme/themed-styles';
 
 /** Stable section order; any drift type the gateway introduces is appended. */
 function orderedTypes(byType) {
@@ -230,13 +231,13 @@ export function RelatedPanel({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   wrap: { marginTop: SPACE.xl, gap: SPACE.sm },
   head: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   headSpacer: { flex: 1 },
   crumbs: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingVertical: SPACE.xs },
   section: { gap: SPACE.xs },
   sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-});
+}));
 
 export default RelatedPanel;

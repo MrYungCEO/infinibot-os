@@ -220,35 +220,6 @@ describe("parseManifestV2", () => {
     const v1 = loadPluginManifest(dir);
     expect(v1.ok && v1.manifest.v2).toBeUndefined();
   });
-
-  it("the bundled infinicode manifest is a valid v2 manifest", () => {
-    const res = loadPluginManifest(path.resolve(__dirname, "../../extensions/infinicode"));
-    expect(res.ok).toBe(true);
-    if (!res.ok) return;
-    expect(res.manifest.v2?.contributes.pages[0]).toMatchObject({
-      tab: "inficode",
-      builtin: "inficode",
-    });
-    // 8 push/fleet/command methods + 3 push-token methods (HTTPS push for InfiniBot Cloud).
-    expect(res.manifest.v2?.contributes.rpc).toHaveLength(11);
-    expect(res.manifest.v2?.contributes.selfAuthHttp).toEqual([
-      "/plugins/infinicode/push",
-      "/plugins/infinicode/node/commands",
-    ]);
-  });
-
-  it("the bundled Products manifest declares both sub-views and compatibility aliases", () => {
-    const res = loadPluginManifest(path.resolve(__dirname, "../../extensions/products"));
-    expect(res.ok).toBe(true);
-    if (!res.ok) return;
-    expect(res.manifest.v2?.contributes.pages.map((p) => p.tab)).toEqual([
-      "products",
-      "product-portfolio",
-    ]);
-    expect(
-      res.manifest.v2?.contributes.rpc.find((r) => r.method === "products.portfolio.list")?.aliases,
-    ).toEqual(["product.list"]);
-  });
 });
 
 describe("loader: v2 declared capabilities", () => {

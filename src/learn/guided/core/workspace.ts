@@ -1,22 +1,22 @@
 import type { LearnTrack } from "../types.js";
 
 /**
- * Workspace — the per-project studio (/workspace): a workspace agent chat
+ * App Builder — the per-project studio (/workspace): an App Builder agent chat
  * beside a live preview of the running app, element selection for visual
  * edits, Git checkpoints, and the workbench/terminal drawers.
  */
 export const track: LearnTrack = {
   id: "workspace",
-  title: "Workspace: live preview & visual edit",
+  title: "App Builder: live preview & visual edit",
   summary:
     "Bind a local project folder, run its live preview, and change it by pointing at elements and describing the edit.",
   overview: [
-    "**Workspace** (Agents › Workspace, `/workspace`) is a studio for one project at a time. On the left is a **workspace agent** chat, and on the right a **live preview** of the running app. Everything is scoped to one local folder.",
+    "**App Builder** (Agents › App Builder, `/workspace`) is a studio for one project at a time. On the left is an **App Builder agent** chat, and on the right a **live preview** of the running app. Everything is scoped to one local folder.",
     "",
-    "A *workspace* is a local directory bound to a project. Once you add one, InfiniBot detects the framework, starts its dev server for the preview, and lets the agent edit files in that folder only. Before every agent turn it takes a **Git checkpoint**, so any change can be diffed or reverted.",
+    "An *app* is a local directory bound to a project. Once you add one, InfiniBot detects the framework, starts its dev server for the preview, and lets the agent edit files in that folder only. Before every agent turn it takes a **Git checkpoint**, so any change can be diffed or reverted.",
     "",
     "This track covers:",
-    "- **Workspaces.** Picking, searching and adding one.",
+    "- **Apps.** Picking, searching and adding one.",
     "- **The live preview.** Dev server status, device widths, routes and the actions menu.",
     "- **Visual edit.** Select an element in the preview, describe the change, review the checkpoint.",
     "",
@@ -62,13 +62,13 @@ export const track: LearnTrack = {
         {
           id: "add",
           title: "Adding a workspace",
-          body: "**+ Add workspace** asks for a project type (web, app, document, PDF or presentation) and a local folder, with your recent folders one click away. It registers the folder; your files aren't changed.",
+          body: "**+ Add app** asks for a project type (web, app, document, PDF or presentation) and a local folder, with your recent folders one click away. It registers the folder; your files aren't changed.",
           target: ["learn:workspace-picker-add", "learn:workspace-picker"],
         },
         {
           id: "scope",
           title: "What a workspace gives you",
-          body: "The folder's files become editable here, the workspace agent works only inside that folder, and kanban tasks for the matching project show up alongside it.",
+          body: "The folder's files become editable here, the App Builder agent works only inside that folder, and kanban tasks for the matching project show up alongside it.",
           target: ["learn:workspace-empty", "learn:workspace-chat", "learn:workspace-header"],
           placement: "center",
         },

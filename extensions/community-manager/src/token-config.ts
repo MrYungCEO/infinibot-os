@@ -27,7 +27,13 @@ export type ConfigWriter = {
   /** Current token for the community account, or null (never log it). */
   token(): string | null;
   account(): AccountState;
-  saveToken(accountId: string, token: string, botName?: string): Promise<void>;
+  /**
+   * `enableDiscord`: also switch the Discord channel plugin on in the same write (one
+   * planned gateway restart instead of two). Only passed when the user agreed to restart.
+   */
+  saveToken(accountId: string, token: string, botName?: string, opts?: { enableDiscord?: boolean }): Promise<void>;
+  /** Turn the Discord channel plugin on (a `plugins.*` write: the gateway restarts once). */
+  enableDiscord(): Promise<void>;
   bindGuild(accountId: string, guildId: string, agentId: string): Promise<void>;
 };
 
@@ -60,7 +66,7 @@ export function createConfigWriter(deps: {
       };
     },
 
-    async saveToken(accountId, token, botName) {
+    async saveToken(accountId, token, botName, opts) {
       if (!token) throw new Error("token required");
       const cfg = deps.loadConfig();
       const channels = { ...cfg.channels };
@@ -76,7 +82,13 @@ export function createConfigWriter(deps: {
       };
       discord.accounts = accounts;
       channels.discord = discord;
-      await deps.writeConfigFile({ ...cfg, channels });
+      await deps.writeConfigFile({ ...cfg, channels, ...(opts?.enableDiscord ? { plugins: withDiscordOn(cfg.plugins) } : {}) });
+    },
+
+    async enableDiscord() {
+      const cfg = deps.loadConfig();
+      if (cfg.plugins?.entries?.discord?.enabled === true) return;
+      await deps.writeConfigFile({ ...cfg, plugins: withDiscordOn(cfg.plugins) });
     },
 
     async bindGuild(accountId, guildId, agentId) {
@@ -89,4 +101,14 @@ export function createConfigWriter(deps: {
       await deps.writeConfigFile({ ...cfg, bindings });
     },
   };
+}
+
+function withDiscordOn(plugins: AnyConfig | undefined): AnyConfig {
+  const p = { ...plugins };
+  const entries = { ...p.entries };
+  entries.discord = { ...entries.discord, enabled: true };
+  p.entries = entries;
+  // An allow-list that omits discord would keep it off even when enabled.
+  if (Array.isArray(p.allow) && !p.allow.includes("discord")) p.allow = [...p.allow, "discord"];
+  return p;
 }

@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { runClaudeCliAgent, runCliAgent } from "./claude-cli-runner.js";
@@ -94,6 +95,8 @@ describe("runClaudeCliAgent (streaming)", () => {
   beforeEach(() => {
     calls.length = 0;
     scripts = [];
+    // Each test is a fresh chat: no earlier turns to hand off.
+    rmSync(TEST_SESSION_FILE, { force: true });
   });
 
   it("starts a new session with --session-id, prompt on stdin, InfiniBot MCP tools", async () => {
@@ -105,9 +108,19 @@ describe("runClaudeCliAgent (streaming)", () => {
     expect(argv).toContain("stream-json");
     expect(argv).toContain("--include-partial-messages");
     expect(argv).toContain("--strict-mcp-config");
-    expect(argv[argv.indexOf("--allowedTools") + 1]).toBe("mcp__infinibot");
-    // Built-in tools off; no permission bypass needed.
-    expect(argv[argv.indexOf("--tools") + 1]).toBe("");
+    const allowed = argv.indexOf("--allowedTools");
+    expect(argv[allowed + 1]).toBe("mcp__infinibot");
+    // Read-only built-ins, like the same CLI in a terminal; pre-approved so a
+    // headless turn never stalls. Never writes/shell, never a bypass flag.
+    expect(argv[argv.indexOf("--tools") + 1]).toBe("Read,Grep,Glob,WebSearch,WebFetch");
+    expect(argv.slice(allowed + 1, allowed + 7)).toEqual([
+      "mcp__infinibot",
+      "Read",
+      "Grep",
+      "Glob",
+      "WebSearch",
+      "WebFetch",
+    ]);
     expect(argv).not.toContain("--dangerously-skip-permissions");
     expect(argv).not.toContain("hi");
     expect(calls[0]!.stdin).toBe("hi");
@@ -163,8 +176,14 @@ describe("runClaudeCliAgent (streaming)", () => {
       { match: (c) => c.stdin === "b-1", lines: claudeTurn("b", ["B1"]) },
       { match: (c) => c.stdin === "a-2", lines: claudeTurn("a", ["A2"]) },
     );
+    // Each chat has its own transcript; a-2 resumes the CLI session a-1 started.
+    const fileA = `${TEST_SESSION_FILE}.a`;
+    const fileB = `${TEST_SESSION_FILE}.b`;
+    rmSync(fileA, { force: true });
+    rmSync(fileB, { force: true });
     const a1 = runCliAgent({
       ...base,
+      sessionFile: fileA,
       provider: "claude-cli",
       sessionId: "A",
       sessionKey: "agent:main:a",
@@ -173,6 +192,7 @@ describe("runClaudeCliAgent (streaming)", () => {
     });
     const b1 = runCliAgent({
       ...base,
+      sessionFile: fileB,
       provider: "claude-cli",
       sessionId: "B",
       sessionKey: "agent:main:b",
@@ -181,11 +201,13 @@ describe("runClaudeCliAgent (streaming)", () => {
     });
     const a2 = runCliAgent({
       ...base,
+      sessionFile: fileA,
       provider: "claude-cli",
       sessionId: "A",
       sessionKey: "agent:main:a",
       prompt: "a-2",
       runId: "a2",
+      cliSessionId: "a",
     });
     // Chat B finishes while chat A's first turn is still running.
     expect((await b1).payloads?.[0]?.text).toBe("B1");
@@ -253,8 +275,9 @@ describe("runClaudeCliAgent (streaming)", () => {
     expect((err as Error).message).toMatch(/isn't installed/);
   });
 
-  it("reports a timeout", async () => {
-    scripts.push({ timedOut: true, code: null });
+  it("reports a timeout (after one safe retry of a quick, silent timeout)", async () => {
+    scripts.push({ timedOut: true, code: null }, { timedOut: true, code: null });
+    const before = calls.length;
     const err = await runCliAgent({
       ...base,
       provider: "claude-cli",
@@ -263,6 +286,7 @@ describe("runClaudeCliAgent (streaming)", () => {
       runId: "r8",
     }).catch((e) => e);
     expect((err as FailoverError).reason).toBe("timeout");
+    expect(calls.length - before).toBe(2);
   });
 
   it("refuses Secure Mode sessions for cloud CLIs, naming who receives the data", async () => {
@@ -280,10 +304,77 @@ describe("runClaudeCliAgent (streaming)", () => {
   });
 });
 
+describe("brain switch on one chat (hand-off)", () => {
+  beforeEach(() => {
+    calls.length = 0;
+    scripts = [];
+  });
+
+  it("claude-cli → codex-cli: Codex waits for Claude's turn, then gets it as history", async () => {
+    const file = `${TEST_SESSION_FILE}.switch`;
+    rmSync(file, { force: true });
+    const gate = deferred();
+    scripts.push(
+      {
+        match: (c) => c.stdin === "the code word is heron",
+        lines: claudeTurn("cl-1", ["Noted: heron."]),
+        gate: gate.promise,
+      },
+      {
+        match: (c) => c.argv[0] === "codex",
+        lines: [
+          JSON.stringify({ type: "thread.started", thread_id: "th-x" }),
+          JSON.stringify({
+            type: "item.completed",
+            item: { type: "agent_message", text: "heron" },
+          }),
+        ],
+      },
+    );
+    const sessionKey = "agent:kv-manager:contact";
+    const first = runCliAgent({
+      ...base,
+      sessionFile: file,
+      provider: "claude-cli",
+      sessionId: "S",
+      sessionKey,
+      prompt: "the code word is heron",
+      runId: "sw1",
+    });
+    // Sent while Claude is still answering: the switch must queue behind it.
+    const second = runCliAgent({
+      ...base,
+      sessionFile: file,
+      provider: "codex-cli",
+      model: "default",
+      sessionId: "S",
+      sessionKey,
+      prompt: "what is the code word?",
+      runId: "sw2",
+    });
+    // Wait for Claude's turn to reach the CLI (no fixed sleep: slow under load),
+    // then give Codex time to (wrongly) start alongside it.
+    await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 5000, interval: 10 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.argv[0]).toBe("claude");
+    gate.resolve();
+    await first;
+    expect((await second).payloads?.[0]?.text).toBe("heron");
+    const codexStdin = calls[1]!.stdin ?? "";
+    expect(codexStdin).toContain("[Conversation hand-off");
+    expect(codexStdin).toContain("User: the code word is heron");
+    expect(codexStdin).toContain("Assistant: Noted: heron.");
+    expect(codexStdin).toMatch(/\[New message\]\nwhat is the code word\?$/);
+  });
+});
+
 describe("runCliAgent codex-cli", () => {
   beforeEach(() => {
     calls.length = 0;
     scripts = [];
+    // Each test is a fresh chat: no earlier turns to hand off.
+    rmSync(TEST_SESSION_FILE, { force: true });
   });
 
   it("streams codex JSONL, inlines the system prompt on the first turn and resumes by thread id", async () => {
@@ -304,7 +395,10 @@ describe("runCliAgent codex-cli", () => {
     });
     const argv1 = calls[0]!.argv;
     expect(argv1.slice(0, 2)).toEqual(["codex", "exec"]);
-    expect(argv1).toContain("read-only");
+    // Read-only filesystem via the chat permission profile (network on), not `--sandbox read-only`.
+    expect(argv1).toContain('default_permissions="infinibot-chat"');
+    expect(argv1).toContain('permissions.infinibot-chat.filesystem={":root"="read"}');
+    expect(argv1).not.toContain("--sandbox");
     expect(argv1).not.toContain("--model");
     expect(argv1.some((a) => a.startsWith("mcp_servers.infinibot.command="))).toBe(true);
     expect(calls[0]!.stdin).toMatch(/---\n\nremember PLUM$/);

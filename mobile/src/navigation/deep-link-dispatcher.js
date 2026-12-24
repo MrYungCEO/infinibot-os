@@ -28,7 +28,35 @@ export function openDeepLink(link) {
   return true;
 }
 
+// ── Alerts ─────────────────────────────────────────────────────────────
+// "The user tapped this alert" (push, in-app banner) opens that alert in its
+// own sheet — never the Alerts list, and never on a plain cold start.
+let alertHandler = null;
+const alertQueue = [];
+
+export function setAlertHandler(fn) {
+  alertHandler = typeof fn === 'function' ? fn : null;
+  if (alertHandler) {
+    while (alertQueue.length) {
+      try { alertHandler(alertQueue.shift()); } catch {}
+    }
+  }
+}
+
+/** Open one alert's sheet; returns true when handled now, false when queued. */
+export function openAlert(alert) {
+  if (!alert || typeof alert !== 'object') return false;
+  if (!alertHandler) {
+    alertQueue.push(alert);
+    return false;
+  }
+  alertHandler(alert);
+  return true;
+}
+
 export function __resetDispatcherForTests() {
   handler = null;
   queue.length = 0;
+  alertHandler = null;
+  alertQueue.length = 0;
 }

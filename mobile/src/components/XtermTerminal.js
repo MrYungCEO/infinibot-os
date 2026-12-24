@@ -23,7 +23,7 @@ import React, {
   useMemo,
   useRef,
 } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import {
   XTERM_CSS,
@@ -32,9 +32,15 @@ import {
 } from '../assets/xterm-bundle.generated';
 import { TERMINAL_COLORS as C, ANSI_COLORS } from '../constants/terminal-theme';
 import { COLORS } from '../constants/theme';
+import { withAlpha } from '../theme/color-utils';
+import { useAppearance } from './ScreenBackdrop';
+
+// See-through: the pane around it holds the colour, so the page's photo shows
+// faintly behind the text, as on the web.
+const CLEAR = 'rgba(0,0,0,0)';
 
 const DEFAULT_THEME = {
-  background: C.bg0,
+  background: CLEAR,
   foreground: C.text,
   cursor: C.gold,
   cursorAccent: C.bg0,
@@ -103,6 +109,7 @@ function buildHtml({ theme, initialCols, initialRows }) {
       cursorBlink: true,
       scrollback: 5000,
       allowProposedApi: true,
+      allowTransparency: true,
       convertEol: false,
       macOptionIsMeta: true,
       cols: INIT.cols || 80,
@@ -209,6 +216,28 @@ true;
 </html>`;
 }
 
+// The web build has no WebView: the same page runs in a same-origin iframe with
+// the same two calls, so everything below stays identical on both.
+const WebFrame = forwardRef(function WebFrame({ html, onMessage, backgroundColor }, ref) {
+  const frame = useRef(null);
+  const handler = useRef(onMessage);
+  handler.current = onMessage;
+  useImperativeHandle(ref, () => ({ injectJavaScript: (js) => frame.current?.contentWindow?.eval(js) }), []);
+  useEffect(() => {
+    const onWindowMessage = (e) => {
+      if (e.source !== frame.current?.contentWindow || typeof e.data !== 'string') return;
+      handler.current?.({ nativeEvent: { data: e.data } });
+    };
+    window.addEventListener('message', onWindowMessage);
+    return () => window.removeEventListener('message', onWindowMessage);
+  }, []);
+  const doc = useMemo(
+    () => html.replace('<head>', '<head><script>window.ReactNativeWebView={postMessage:function(s){parent.postMessage(s,"*")}};</script>'),
+    [html],
+  );
+  return <iframe ref={frame} srcDoc={doc} title="Terminal" style={{ border: 0, width: '100%', height: '100%', backgroundColor }} />;
+});
+
 export const XtermTerminal = forwardRef(function XtermTerminal(
   {
     initialBuffer = '',
@@ -232,6 +261,7 @@ export const XtermTerminal = forwardRef(function XtermTerminal(
     initialBufferRef.current = initialBuffer;
   }, [initialBuffer]);
 
+  const { photo } = useAppearance();
   const mergedTheme = useMemo(
     () => ({ ...DEFAULT_THEME, ...(theme || {}) }),
     [theme],
@@ -328,7 +358,10 @@ export const XtermTerminal = forwardRef(function XtermTerminal(
   );
 
   return (
-    <View style={[styles.container, { backgroundColor: mergedTheme.background }, style]}>
+    <View style={[styles.container, { backgroundColor: mergedTheme.background === CLEAR ? withAlpha(C.bg0, photo ? 0.62 : 1) : mergedTheme.background }, style]}>
+      {Platform.OS === 'web' ? (
+        <WebFrame ref={webRef} html={html} onMessage={handleMessage} backgroundColor={mergedTheme.background} />
+      ) : (
       <WebView
         ref={webRef}
         originWhitelist={['*']}
@@ -353,6 +386,7 @@ export const XtermTerminal = forwardRef(function XtermTerminal(
         // Don't escalate JS errors — the bridge already postMessages them.
         onError={(e) => console.warn('[XtermTerminal] webview error', e?.nativeEvent)}
       />
+      )}
     </View>
   );
 });

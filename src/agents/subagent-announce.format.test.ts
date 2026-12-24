@@ -98,6 +98,45 @@ describe("subagent announce formatting", () => {
     expect(msg).toContain("Stats:");
   });
 
+  it("starts with a hidden UI marker and still carries the model-facing instructions", async () => {
+    const { runSubagentAnnounceFlow } = await import("./subagent-announce.js");
+    const { SUBAGENT_ANNOUNCE_MARKER } = await import("./subagent-announce-marker.js");
+    await runSubagentAnnounceFlow({
+      childSessionKey: "agent:main:subagent:test",
+      childRunId: "run-marker",
+      requesterSessionKey: "agent:main:main",
+      requesterDisplayKey: "main",
+      task: "do thing",
+      label: "Fix the chat composer",
+      timeoutMs: 1000,
+      cleanup: "keep",
+      waitForCompletion: false,
+      startedAt: 1_000,
+      endedAt: 63_000,
+      outcome: { status: "ok" },
+    });
+    const call = agentSpy.mock.calls[0]?.[0] as { params?: { message?: string } };
+    const msg = call?.params?.message as string;
+    const first = msg.split("\n")[0];
+    expect(first.startsWith(`<!--${SUBAGENT_ANNOUNCE_MARKER} `)).toBe(true);
+    expect(first.endsWith("-->")).toBe(true);
+    const payload = JSON.parse(first.slice(`<!--${SUBAGENT_ANNOUNCE_MARKER} `.length, -3));
+    expect(payload).toMatchObject({
+      v: 1,
+      runId: "run-marker",
+      title: "Fix the chat composer",
+      status: "unverified",
+      findings: "raw subagent reply",
+      runtime: expect.any(String),
+    });
+    expect(JSON.stringify(payload)).not.toMatch(/agent:main|sessionKey|\.jsonl|tokens/);
+    // The model still gets the full announce + instructions.
+    expect(msg).toContain("background task");
+    expect(msg).toContain("Findings:");
+    expect(msg).toContain("Summarize this naturally");
+    expect(msg).toContain("NO_REPLY");
+  });
+
   it("does not deliver a voice-call announce to a text channel", async () => {
     const { runSubagentAnnounceFlow } = await import("./subagent-announce.js");
     const key = "agent:main:voicecall-owner:robovoice:loc_robopark-infinibot-x:dlg-3d3d2b40";

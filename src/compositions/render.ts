@@ -39,6 +39,8 @@ import {
 import { resolveFfmpegBin } from "../media/silence-cutter.js";
 import { resolveStateDir } from "../config/paths.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { withGpuLease } from "../infra/gpu-broker.js";
+import { ensureProducerChrome } from "./chrome-path.js";
 import { assetsDir } from "./project-dir.js";
 import { getCompositionsStore } from "./store.js";
 import type { CompositionWithChildren } from "./types.js";
@@ -208,8 +210,14 @@ function stageAssets(
  *   harnesses and any consumer that hands the raw HTML to another
  *   renderer the same contract surface.
  */
-function injectHfRuntime(html: string): string {
+function injectHfRuntime(html: string, dims?: { width: number; height: number }): string {
   let out = html;
+  // 0. Canvas size: the producer reads data-width/data-height off the
+  //    `[data-composition-id]` root and silently falls back to 1080x1920
+  //    (portrait) when they are missing — so a 1280x720 composition came
+  //    out as a squeezed portrait MP4. Stamp the authored size.
+  if (dims && dims.width > 0 && dims.height > 0)
+    out = stampCanvasSize(out, dims.width, dims.height);
   // 1. Copy data-composition-duration onto data-duration so the bridge
   //    can find a positive declared duration when the player hasn't yet
   //    started reporting its own.
@@ -237,6 +245,17 @@ function injectHfRuntime(html: string): string {
   return out;
 }
 
+/** Set data-width/data-height on the first `[data-composition-id]` tag (replacing any existing values). */
+export function stampCanvasSize(html: string, width: number, height: number): string {
+  return html.replace(
+    /<([a-zA-Z][\w-]*)(\s[^>]*?data-composition-id=[^>]*)>/,
+    (_m, tag: string, attrs: string) => {
+      const clean = attrs.replace(/\sdata-(width|height)="[^"]*"/g, "");
+      return `<${tag}${clean} data-width="${Math.round(width)}" data-height="${Math.round(height)}">`;
+    },
+  );
+}
+
 export function buildRenderHtml(comp: CompositionWithChildren): string {
   const t = compositionToHyperframes(comp);
   const html = generateHyperframesHtml(t.elements, t.totalDuration, t.options);
@@ -248,7 +267,10 @@ export function buildRenderHtml(comp: CompositionWithChildren): string {
   // sourceDurationSec — the editor's `quickAdd`s already write this on
   // upload, so the only "unresolved" cases are clips authored by a
   // remote agent or imported HTML.
-  return injectHfRuntime(applyTimingCompiler(html, comp));
+  return injectHfRuntime(applyTimingCompiler(html, comp), {
+    width: comp.widthPx,
+    height: comp.heightPx,
+  });
 }
 
 /**
@@ -393,7 +415,20 @@ export async function startRender(opts: StartRenderOptions): Promise<RenderJob> 
     );
   }
 
-  void run(job, comp, opts).catch((err) => {
+  // Chrome GPU raster + NVENC: small, but queue behind whole-card jobs instead of OOM-racing them.
+  void withGpuLease(
+    "video-render",
+    `infinibot:render:${comp.slug || comp.id}`,
+    () => (job.status === "cancelled" ? Promise.resolve() : run(job, comp, opts)),
+    {
+      priority: "owner",
+      maxSec: 3 * 3600,
+      onWait: (l) =>
+        log.info(
+          `render ${job.id} waiting for the GPU: ${l.waitReason ?? l.status} (ETA ${l.etaSec ?? "?"}s)`,
+        ),
+    },
+  ).catch((err) => {
     if (job.status !== "cancelled") {
       job.status = "failed";
       job.error = err instanceof Error ? err.message : String(err);
@@ -456,6 +491,7 @@ async function run(
   stageAssets(comp, translation.elements, projectDir);
   const html = injectHfRuntime(
     generateHyperframesHtml(translation.elements, translation.totalDuration, translation.options),
+    { width: comp.widthPx, height: comp.heightPx },
   );
   writeFileSync(join(projectDir, "index.html"), html, "utf-8");
 
@@ -474,6 +510,7 @@ async function run(
 
   try {
     job.status = "rendering";
+    ensureProducerChrome();
     await executeRenderJob(
       hfJob,
       projectDir,
@@ -599,10 +636,11 @@ export async function captureFrame(opts: CaptureFrameOptions): Promise<CapturedF
   try {
     const translation = compositionToHyperframes(comp);
     stageAssets(comp, translation.elements, projectDir);
-    const html = generateHyperframesHtml(
-      translation.elements,
-      translation.totalDuration,
-      translation.options,
+    // Same contract as the full render: runtime inlined (else the frame
+    // capture times out waiting for window.__hf) + the canvas size stamped.
+    const html = injectHfRuntime(
+      generateHyperframesHtml(translation.elements, translation.totalDuration, translation.options),
+      { width: comp.widthPx, height: comp.heightPx },
     );
     writeFileSync(join(projectDir, "index.html"), html, "utf-8");
 
@@ -612,6 +650,7 @@ export async function captureFrame(opts: CaptureFrameOptions): Promise<CapturedF
       quality: "draft",
       format: "mp4",
     });
+    ensureProducerChrome();
     await executeRenderJob(hfJob, projectDir, outMp4);
 
     const pngBuf = await new Promise<Buffer>((res, rej) => {

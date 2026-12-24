@@ -1,9 +1,9 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
-import { BlurView } from 'expo-blur';
+import { View, Text, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { PulsingDot } from './PulsingDot';
 import { COLORS, FONTS, SPACING } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
 
 const STATUS_CONFIG = {
   disconnected: { color: COLORS.textMuted, label: 'OFFLINE', canReconnect: true },
@@ -21,7 +21,7 @@ export function ConnectionStatus({ status, onReconnect }) {
       onPress={config.canReconnect ? onReconnect : undefined}
       activeOpacity={config.canReconnect ? 0.7 : 1}
     >
-      <BlurView intensity={30} tint="dark" style={styles.blur}>
+      <View style={styles.blur}>
         <View style={styles.container}>
           <View style={styles.left}>
             <PulsingDot color={config.color} size={6} />
@@ -41,12 +41,12 @@ export function ConnectionStatus({ status, onReconnect }) {
             )}
           </View>
         </View>
-      </BlurView>
+      </View>
     </TouchableOpacity>
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   wrapper: {
     overflow: 'hidden',
   },
@@ -60,7 +60,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: SPACING.lg,
     paddingVertical: 6,
-    backgroundColor: 'rgba(5, 5, 5, 0.6)',
+    backgroundColor: COLORS.glassThin,
   },
   left: {
     flexDirection: 'row',
@@ -87,4 +87,4 @@ const styles = StyleSheet.create({
     color: COLORS.success,
     opacity: 0.5,
   },
-});
+}));

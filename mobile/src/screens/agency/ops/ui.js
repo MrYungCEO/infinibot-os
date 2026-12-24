@@ -4,7 +4,8 @@
  * avatars and confirm-on-second-tap buttons. Theme tokens only.
  */
 import React, { useMemo, useState } from 'react';
-import { View, Text, Pressable, StyleSheet, useWindowDimensions, TextInput } from 'react-native';
+import { View, Text, Pressable, StyleSheet, TextInput } from 'react-native';
+import { useSceneDimensions } from '../../../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import {
   BottomSheet,
@@ -22,9 +23,10 @@ import {
 } from '../../../ui-kit';
 import { withAlpha } from '../../../theme/color-utils';
 import { DateField, DatePickerPanel } from '../../../components/DatePicker';
+import { themedStyles } from '../../../theme/themed-styles';
 
 export function useCols(min = 2, wide = 3, breakpoint = 700) {
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   return width >= breakpoint ? wide : min;
 }
 
@@ -434,7 +436,7 @@ export function Mono({ children, style, tone }) {
   return <Text style={[type.monoSmall, { color: tone ? toneOf(tone, colors) : colors.textSecondary, fontFamily: MONO_FAMILY }, style]}>{children}</Text>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   panelHead: { flexDirection: 'row', alignItems: 'flex-start', gap: SPACE.sm, marginBottom: SPACE.sm },
   headRight: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, justifyContent: 'flex-end', maxWidth: '55%' },
   row: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
@@ -450,4 +452,4 @@ const styles = StyleSheet.create({
   search: { minHeight: 44, paddingHorizontal: SPACE.md, borderBottomWidth: 1 },
   autonomy: { borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.sm, minHeight: 44, gap: 2 },
   footer: { flexDirection: 'row', gap: SPACE.sm },
-});
+}));

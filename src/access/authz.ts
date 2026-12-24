@@ -568,6 +568,23 @@ export const METHOD_RULES: Record<string, Rule> = {
       ? ALLOW
       : deny("session not visible");
   },
+  "chat.history.message": (r) => {
+    const key = str(r.params, "sessionKey");
+    if (!key) return deny("sessionKey required");
+    if (isOwnSessionKey(r.ctx.user.id, key)) return ALLOW;
+    return canResource(r.store, r.ctx, "sessions", key, "view")
+      ? ALLOW
+      : deny("session not visible");
+  },
+  "chat.turn.snapshot": (r) => {
+    const key = str(r.params, "sessionKey");
+    // The all-sessions form is owner-only (owner connections never get here).
+    if (!key) return deny("sessionKey required");
+    if (isOwnSessionKey(r.ctx.user.id, key)) return ALLOW;
+    return canResource(r.store, r.ctx, "sessions", key, "view")
+      ? ALLOW
+      : deny("session not visible");
+  },
   "chat.send": (r) => chatWrite(r),
   "chat.abort": (r) => chatWrite(r),
 

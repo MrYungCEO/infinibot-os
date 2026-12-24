@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const telegramCfg = {
   enabled: true,
   defaultChatId: "123456789",
-  allowFrom: ["8390923206", "123456789"],
+  allowFrom: ["1000000001", "123456789"],
 };
 vi.mock("../config/config.js", () => ({
   loadConfig: () => ({ channels: { telegram: telegramCfg } }),

@@ -34,26 +34,31 @@ import {
   ScrollView,
   Animated,
   Easing,
-  Dimensions,
   PanResponder,
   Pressable,
   Alert,
   Platform,
   Linking,
-  Modal,
+
   ActivityIndicator,
   TextInput,
 } from 'react-native';
+import { Modal, useSceneDimensions } from '../lib/layout/use-layout';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { BlurView } from 'expo-blur';
+import { GlassLayer } from '../ui-kit/Glass';
 import * as Clipboard from 'expo-clipboard';
 
 import { COLORS, SPACING, FONTS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
+import { ModalGlass } from '../ui-kit/Glass';
 
-const { height: SCREEN_HEIGHT } = Dimensions.get('window');
-
-const SNAP_SMALL = Math.min(420, Math.round(SCREEN_HEIGHT * 0.55));
-const SNAP_LARGE = Math.round(SCREEN_HEIGHT * 0.88);
+/** Sheet heights for the current window; a phone on its side needs most of it even when small. */
+export function sheetSnaps(height) {
+  return {
+    small: Math.min(420, Math.round(height * (height < 500 ? 0.72 : 0.55))),
+    large: Math.round(height * (height < 500 ? 0.94 : 0.88)),
+  };
+}
 
 const STATUS_COLORS = {
   idle:      '#64748B',
@@ -431,6 +436,7 @@ function FileDiffModal({ gateway, runId, file, onClose }) {
     <Modal visible animationType="slide" transparent onRequestClose={onClose}>
       <Pressable style={styles.fdBackdrop} onPress={onClose} />
       <View style={styles.fdSheet}>
+        <ModalGlass sheet radius={22} />
         <View style={styles.fdGripWrap}><View style={styles.grip} /></View>
         <View style={styles.fdHead}>
           <View style={{ flex: 1, minWidth: 0 }}>
@@ -737,7 +743,7 @@ function FilesTouchedList({ files, totalCount, gateway, runId }) {
           </View>
         ))}
         {totalCount && totalCount > files.length ? (
-          <View style={[styles.fileBadge, { borderColor: 'rgba(255,255,255,0.18)' }]}>
+          <View style={[styles.fileBadge, { borderColor: COLORS.borderStrong }]}>
             <Text style={[styles.fileBadgeText, { color: COLORS.textMuted }]}>
               {totalCount} TOTAL
             </Text>
@@ -960,6 +966,8 @@ export function AgentFocusSheet({
   const insetBottom = 12; // sheet has its own bottom padding; safe-area handled by host
 
   const [expanded, setExpanded] = useState(false);
+  const { height: windowHeight } = useSceneDimensions();
+  const { small: SNAP_SMALL, large: SNAP_LARGE } = useMemo(() => sheetSnaps(windowHeight), [windowHeight]);
 
   // Animated sheet height so drag/snap is smooth.
   const heightAnim = useRef(new Animated.Value(SNAP_SMALL)).current;
@@ -1000,7 +1008,14 @@ export function AgentFocusSheet({
           clamped > (SNAP_SMALL + SNAP_LARGE) / 2 ? SNAP_LARGE : SNAP_SMALL;
       }
     });
-  }, [heightAnim]);
+  }, [heightAnim, SNAP_SMALL, SNAP_LARGE]);
+
+  // Rotated while open: keep the same state (small / expanded) at the new size.
+  useEffect(() => {
+    const h = expanded ? SNAP_LARGE : SNAP_SMALL;
+    heightAnim.setValue(h);
+    lastHeightRef.current = h;
+  }, [SNAP_SMALL, SNAP_LARGE]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Holds the latest detail-refresh fn; toggleExpand is defined before the
   // detail hook, so it reads through this ref to avoid a TDZ on the binding.
@@ -1009,7 +1024,7 @@ export function AgentFocusSheet({
   const toggleExpand = useCallback(() => {
     if (!expanded) { try { refreshDetailRef.current?.(); } catch {} }
     snapTo(expanded ? SNAP_SMALL : SNAP_LARGE);
-  }, [expanded, snapTo]);
+  }, [expanded, snapTo, SNAP_SMALL, SNAP_LARGE]);
 
   // PanResponder bound to the grip so the scrollview keeps scrolling cleanly.
   const dragStartRef = useRef(SNAP_SMALL);
@@ -1037,7 +1052,7 @@ export function AgentFocusSheet({
           snapTo(lastHeightRef.current);
         },
       }),
-    [heightAnim, snapTo],
+    [heightAnim, snapTo, SNAP_SMALL, SNAP_LARGE],
   );
 
   // ── live data ──
@@ -1264,11 +1279,6 @@ export function AgentFocusSheet({
 
   return (
     <View style={styles.wrap} pointerEvents="box-none">
-      <BlurView
-        intensity={70}
-        tint="dark"
-        style={[StyleSheet.absoluteFill, styles.blur]}
-      />
       <Animated.View
         style={[
           styles.sheet,
@@ -1280,6 +1290,7 @@ export function AgentFocusSheet({
           },
         ]}
       >
+        <GlassLayer tier="thick" radius={24} />
         {/* Drag handle (PanResponder bound here) */}
         <View {...panResponder.panHandlers} style={styles.gripWrap}>
           <View style={styles.grip} />
@@ -1645,7 +1656,7 @@ export function AgentFocusSheet({
 
 // ─── styles ───────────────────────────────────────────────────────────
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   wrap: {
     position: 'absolute',
     left: 0,
@@ -1667,11 +1678,9 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 24,
     borderBottomLeftRadius: 20,
     borderBottomRightRadius: 20,
-    backgroundColor: 'rgba(10,10,16,0.82)',
     borderWidth: 1,
     shadowOffset: { width: 0, height: 0 },
     shadowRadius: 16,
-    elevation: 14,
     overflow: 'hidden',
   },
 
@@ -1768,7 +1777,7 @@ const styles = StyleSheet.create({
   // Progress
   progressTrack: {
     height: 3,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 2,
     overflow: 'hidden',
     marginTop: 4,
@@ -1803,7 +1812,7 @@ const styles = StyleSheet.create({
   sectionLabelRule: {
     flex: 1,
     height: 1,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: COLORS.glassThin,
     marginLeft: 4,
   },
 
@@ -1814,7 +1823,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 5,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.04)',
+    borderBottomColor: COLORS.border,
     gap: SPACING.sm,
   },
   metaLabel: {
@@ -1850,14 +1859,14 @@ const styles = StyleSheet.create({
 
   // Task
   taskBlock: {
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 10,
     padding: 10,
     marginTop: 4,
   },
 
   closeoutCard: {
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 10,
     padding: 10,
     marginTop: 4,
@@ -1875,12 +1884,12 @@ const styles = StyleSheet.create({
   commitMetaRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
   commitBranch: {
     fontSize: 11, fontWeight: '600', color: COLORS.text,
-    backgroundColor: 'rgba(255,255,255,0.06)', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 4,
+    backgroundColor: COLORS.glassThin, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 4,
   },
   commitStat: { fontSize: 11, color: COLORS.textMuted },
   commitInput: {
     color: COLORS.text, fontSize: 12, minHeight: 38, maxHeight: 90,
-    backgroundColor: 'rgba(0,0,0,0.30)', borderColor: 'rgba(255,255,255,0.14)', borderWidth: 1,
+    backgroundColor: COLORS.glassThin, borderColor: COLORS.borderStrong, borderWidth: 1,
     borderRadius: 6, paddingHorizontal: 9, paddingVertical: 7, textAlignVertical: 'top',
   },
   commitActions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
@@ -1888,7 +1897,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', gap: 6,
     backgroundColor: '#16A34A', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8,
   },
-  commitFinishText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  commitFinishText: { color: COLORS.text, fontSize: 12, fontWeight: '700' },
   commitSchedule: { fontSize: 11, color: COLORS.textMuted, textDecorationLine: 'underline' },
   commitEmptyRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   commitEmptyText: { flex: 1, fontSize: 12, color: COLORS.textMuted },
@@ -1918,7 +1927,7 @@ const styles = StyleSheet.create({
   },
   closeoutError: {
     ...FONTS.small,
-    color: '#FCA5A5',
+    color: COLORS.error,
     lineHeight: 16,
   },
   closeoutHeadline: {
@@ -1968,11 +1977,11 @@ const styles = StyleSheet.create({
   // Transcript
   transcriptBlock: {
     marginTop: 10,
-    backgroundColor: 'rgba(0,0,0,0.45)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 10,
     padding: 10,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.05)',
+    borderColor: COLORS.border,
   },
   transcriptHeader: {
     flexDirection: 'row',
@@ -2020,7 +2029,7 @@ const styles = StyleSheet.create({
     marginTop: 8,
     paddingTop: 6,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.05)',
+    borderTopColor: COLORS.border,
   },
   openActivityText: {
     ...FONTS.tiny,
@@ -2036,7 +2045,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.04)',
+    borderBottomColor: COLORS.border,
   },
   federationNode: {
     ...FONTS.small,
@@ -2088,7 +2097,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: 4,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.04)',
+    borderBottomColor: COLORS.border,
   },
   fileActLetter: {
     ...FONTS.tiny,
@@ -2128,15 +2137,16 @@ const styles = StyleSheet.create({
   },
   fdSheet: {
     position: 'absolute',
-    left: 0,
-    right: 0,
     bottom: 0,
-    height: Math.round(SCREEN_HEIGHT * 0.9),
-    backgroundColor: 'rgba(10,10,16,0.98)',
+    alignSelf: 'center',
+    width: '100%',
+    maxWidth: 720,
+    height: '90%',
+    backgroundColor: 'transparent',
     borderTopLeftRadius: 22,
     borderTopRightRadius: 22,
     borderTopWidth: 1,
-    borderColor: 'rgba(255,255,255,0.10)',
+    borderColor: 'transparent',
     paddingHorizontal: SPACING.lg,
     paddingBottom: SPACING.lg,
   },
@@ -2150,7 +2160,7 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
     paddingBottom: 8,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.06)',
+    borderBottomColor: COLORS.border,
   },
   fdTitle: {
     ...FONTS.heading,
@@ -2189,7 +2199,7 @@ const styles = StyleSheet.create({
   },
   fdBody: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.35)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 8,
     marginVertical: 6,
   },
@@ -2204,7 +2214,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   fdAdd: { color: '#86EFAC', backgroundColor: 'rgba(34,197,94,0.10)' },
-  fdDel: { color: '#FCA5A5', backgroundColor: 'rgba(239,68,68,0.10)' },
+  fdDel: { color: COLORS.error, backgroundColor: 'rgba(239,68,68,0.10)' },
   fdCtx: { color: COLORS.textMuted },
   fdHunk: { color: '#A5B4FC', backgroundColor: 'rgba(129,140,248,0.10)' },
   fdActions: {
@@ -2213,7 +2223,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingTop: SPACING.sm,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.06)',
+    borderTopColor: COLORS.border,
     gap: 6,
   },
   fileToggleText: {
@@ -2228,7 +2238,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: 7,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.04)',
+    borderBottomColor: COLORS.border,
   },
   contentRowTitle: {
     ...FONTS.small,
@@ -2250,7 +2260,7 @@ const styles = StyleSheet.create({
     paddingTop: SPACING.sm,
     marginTop: 4,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.06)',
+    borderTopColor: COLORS.border,
     gap: 6,
   },
   chip: {
@@ -2261,7 +2271,7 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 10,
     borderWidth: 1,
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    backgroundColor: COLORS.glassThin,
     flexShrink: 1,
   },
   chipText: {
@@ -2270,6 +2280,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.4,
   },
-});
+}));
 
 export default AgentFocusSheet;

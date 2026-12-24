@@ -111,6 +111,22 @@ type RawModelRow = {
  * `provider/model` refs `sessions.patch { model }` accepts. Shared by the app's
  * catalog loader (grid panels) and the webchat picker.
  */
+/**
+ * A ref on a local engine: `ollama/…`, `vllm/…`, `llamacpp/…`, `strata/…`,
+ * `basalt/…` and the custom provider ids people and the Local Models hub give
+ * them (`llamacpp-local/…`, `strata-qwen4/…`, `basalt-qwen4/…`, `vllm-local/…`).
+ * Hosted variants (`ollama-cloud/…`) are not local. Mirrors the gateway's
+ * agents/local-provider-id.ts.
+ */
+export function isLocalRef(ref: string | null | undefined): boolean {
+  return Boolean(
+    ref &&
+      /^(?:ollama|vllm|lmstudio|lm-studio|llama-?cpp|strata|basalt)(?:[-_.](?!cloud(?:[-_./]|$))[a-z0-9_.-]*)?\//i.test(
+        ref,
+      ),
+  );
+}
+
 export function normalizeModelsList(res: { models?: unknown } | null | undefined): ModelOption[] {
   const rows = Array.isArray(res?.models) ? (res.models as RawModelRow[]) : [];
   return rows

@@ -146,7 +146,7 @@ export default function compactionSafeguardExtension(api: ExtensionAPI): void {
     const toolFailureSection = formatToolFailuresSection(toolFailures);
     const fallbackSummary = `${FALLBACK_SUMMARY}${toolFailureSection}${fileOpsSummary}`;
 
-    const model = ctx.model;
+    const model = ctx.model ?? getCompactionSafeguardRuntime(ctx.sessionManager)?.model;
     if (!model) {
       return {
         compaction: {

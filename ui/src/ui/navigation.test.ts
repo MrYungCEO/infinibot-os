@@ -133,8 +133,9 @@ describe("tabFromPath", () => {
     expect(tabFromPath("/sessions")).toBe("sessions");
   });
 
-  it("returns dashboard for root path", () => {
-    expect(tabFromPath("/")).toBe("dashboard");
+  it("returns the chat for root path (chat-first)", () => {
+    expect(tabFromPath("/")).toBe("webchat");
+    expect(tabFromPath("/dashboard")).toBe("dashboard");
   });
 
   it("handles base paths", () => {
@@ -182,7 +183,7 @@ describe("inferBasePathFromPathname", () => {
 describe("TAB_GROUPS", () => {
   it("contains all expected groups", () => {
     const labels = TAB_GROUPS.map((g) => g.label);
-    expect(labels).toEqual(["Home", "Chat & Voice", "Work", "Agents", "Settings"]);
+    expect(labels).toEqual(["Home", "Chat & Voice", "Work", "Agents", "Computer", "Settings"]);
   });
 
   it("all tabs are unique", () => {

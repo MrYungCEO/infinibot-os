@@ -19,11 +19,12 @@ import {
   getEmailRuntime,
   getEmailSettings,
   HUB_HTTP_BASE,
-  resolveBaseUrl,
+  resolvePublicEmailBase,
   type BusinessHubHooks,
   type TransportFactory,
 } from "./config.js";
 import { pollInboundForReplies, type InboundReader } from "./feedback.js";
+import { findPrivateUrls, isPrivateUrl } from "./layout.js";
 import { resolveSender, senderFromAddress, transportFor, type SenderRef } from "./senders.js";
 import { isSuppressed } from "./suppression.js";
 import { getTemplate, htmlToText, renderEmail } from "./templates.js";
@@ -90,7 +91,7 @@ export function prepareEmail(
     sendId: string;
     toEmail: string;
     contact: Contact | null;
-    template: { subject: string; html: string; text: string };
+    template: { subject: string; html: string; text: string; layout?: string | null };
     sender: SenderConfig;
     transport: EmailTransport;
     fromName?: string | null;
@@ -100,22 +101,32 @@ export function prepareEmail(
     trackClicks: boolean;
     utmCampaign?: string | null;
     footer: boolean;
-    baseUrl: string;
+    /**
+     * PUBLIC origin for tracking + signed unsubscribe links. Null (or a
+     * private Tailscale / LAN / localhost origin) ⇒ no click wrapping, no
+     * open pixel, links go direct with UTMs, unsubscribe is a mailto.
+     */
+    baseUrl: string | null;
     vars?: Record<string, unknown>;
   },
 ): PreparedEmail {
-  const urls = hubUrls(p.baseUrl);
-  const ownPrefix = `${p.baseUrl}${HUB_HTTP_BASE}/`;
+  const base = p.baseUrl && !isPrivateUrl(p.baseUrl) ? p.baseUrl : null;
+  const urls = base ? hubUrls(base) : null;
+  const ownPrefix = base ? `${base}${HUB_HTTP_BASE}/` : "\u0000no-own-prefix";
   const fromAddress = normalizeEmail(p.fromEmail) ?? senderFromAddress(p.sender);
   if (!fromAddress) throw new Error("no From address: set fromEmail on the campaign or sender");
   const fromName = p.fromName ?? p.sender.fromName ?? null;
-  const unsubToken = signToken(db, {
-    t: "u",
-    e: p.toEmail,
-    s: p.sendId,
-    ...(p.contact ? { c: p.contact.id } : {}),
-  });
-  const unsubscribeUrl = urls.unsubscribe(unsubToken);
+  const mailtoUnsubscribe = `mailto:${fromAddress}?subject=Unsubscribe`;
+  const unsubscribeUrl = urls
+    ? urls.unsubscribe(
+        signToken(db, {
+          t: "u",
+          e: p.toEmail,
+          s: p.sendId,
+          ...(p.contact ? { c: p.contact.id } : {}),
+        }),
+      )
+    : mailtoUnsubscribe;
   const r = renderEmail(db, p.template, p.contact, {
     unsubscribeUrl,
     senderName: fromName,
@@ -123,17 +134,19 @@ export function prepareEmail(
     footer: p.footer,
     vars: p.vars,
   });
-  const wrap = (url: string) =>
-    urls.click(signToken(db, { t: "k", s: p.sendId, u: withUtm(url, p.utmCampaign ?? null) }));
   let html = r.html;
   let text = r.text;
-  if (p.trackClicks) {
+  if (p.trackClicks && urls) {
+    const wrap = (url: string) =>
+      urls.click(signToken(db, { t: "k", s: p.sendId, u: withUtm(url, p.utmCampaign ?? null) }));
     if (html) html = rewriteLinks(html, ownPrefix, wrap);
     text = rewriteTextLinks(text, ownPrefix, wrap);
-  } else if (p.utmCampaign && html) {
-    html = rewriteLinks(html, ownPrefix, (u) => withUtm(u, p.utmCampaign ?? null));
+  } else if (p.utmCampaign) {
+    const utm = (u: string) => withUtm(u, p.utmCampaign ?? null);
+    if (html) html = rewriteLinks(html, ownPrefix, utm);
+    text = rewriteTextLinks(text, ownPrefix, utm);
   }
-  if (p.trackOpens && html) {
+  if (p.trackOpens && urls && html) {
     const pixel = `<img src="${urls.open(signToken(db, { t: "o", s: p.sendId }))}" width="1" height="1" alt="" style="display:block;border:0;width:1px;height:1px">`;
     html = /<\/body>/i.test(html)
       ? html.replace(/<\/body>/i, `${pixel}</body>`)
@@ -149,12 +162,22 @@ export function prepareEmail(
     text: text || undefined,
     replyTo: p.replyTo ?? p.sender.replyTo ?? null,
     messageId: `<ib-${p.sendId}.${randomBytes(4).toString("hex")}@${domain}>`,
-    headers: {
-      "List-Unsubscribe": `<${unsubscribeUrl}>`,
-      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-      "X-IB-Send": p.sendId,
-    },
+    headers: urls
+      ? {
+          "List-Unsubscribe": `<${unsubscribeUrl}>`,
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+          "X-IB-Send": p.sendId,
+        }
+      : { "List-Unsubscribe": `<${mailtoUnsubscribe}>`, "X-IB-Send": p.sendId },
   };
+  // Hard guard: nothing recipients cannot open (Tailscale, LAN, localhost) ever leaves.
+  const leaks = findPrivateUrls(
+    `${msg.html ?? ""}\n${msg.text ?? ""}\n${Object.values(msg.headers ?? {}).join("\n")}`,
+  );
+  if (leaks.length)
+    throw new Error(
+      `refusing to send: private URL(s) recipients cannot open: ${leaks.slice(0, 3).join(", ")} — edit the template, or set a public base URL in Email settings`,
+    );
   return { msg, subject: r.subject, warnings: r.warnings };
 }
 
@@ -310,7 +333,7 @@ export async function runDueSends(
     gDay - countSentSince(db, now - 86_400_000),
     deps.maxPerRun ?? 500,
   );
-  const baseUrl = resolveBaseUrl(db, deps.baseUrl);
+  const baseUrl = resolvePublicEmailBase(db, deps.baseUrl);
   const campaigns = (
     db
       .prepare("SELECT id FROM email_campaigns WHERE status = 'active' ORDER BY started_at")
@@ -321,7 +344,9 @@ export async function runDueSends(
 
   for (const c of campaigns) {
     if (!baseUrl) {
-      out.errors.push("no public base URL configured — sends paused");
+      out.errors.push(
+        "no PUBLIC base URL configured (Tailscale / localhost do not count) — campaign sends paused",
+      );
       break;
     }
     const due = db
@@ -524,9 +549,12 @@ export async function testSend(
     accountId: c.sender.accountId,
   });
   const transport = transportFor(sender);
-  const baseUrl = resolveBaseUrl(db, opts.baseUrl);
+  const baseUrl = resolvePublicEmailBase(db, opts.baseUrl);
   const warnings: string[] = [];
-  if (!baseUrl) warnings.push("no public base URL — links point at localhost and will not work");
+  if (!baseUrl)
+    warnings.push(
+      "no public base URL — links go direct (UTMs kept), no open/click tracking, unsubscribe is a mailto",
+    );
   const contact = opts.contactId ? getContact(db, opts.contactId) : null;
   const sendId = hubId("es");
   const now = opts.now ?? Date.now();
@@ -544,7 +572,7 @@ export async function testSend(
     trackClicks: c.trackClicks,
     utmCampaign: c.utmCampaign,
     footer: true,
-    baseUrl: baseUrl ?? "http://localhost:18789",
+    baseUrl,
   });
   insertSend(db, {
     id: sendId,
@@ -571,6 +599,8 @@ export type SendOneInput = {
   subject?: string;
   html?: string;
   text?: string;
+  /** Override the template's layout (`none` / `kv-premium`). */
+  layout?: string | null;
   fromName?: string | null;
   fromEmail?: string | null;
   replyTo?: string | null;
@@ -602,12 +632,13 @@ export async function sendOne(
     subject: input.subject ?? tpl?.subject ?? "",
     html: input.html ?? tpl?.html ?? "",
     text: input.text ?? tpl?.text ?? "",
+    layout: input.layout ?? tpl?.layout ?? "none",
   };
   if (!template.subject.trim()) throw new Error("subject required");
   if (!template.html.trim() && !template.text.trim()) throw new Error("body required");
   const sender = resolveSender(db, input.sender);
   const transport = transportFor(sender);
-  const baseUrl = resolveBaseUrl(db, input.baseUrl);
+  const baseUrl = resolvePublicEmailBase(db, input.baseUrl);
   const track = !!baseUrl;
   const sendId = hubId("es");
   const prepared = prepareEmail(db, {
@@ -623,13 +654,9 @@ export async function sendOne(
     trackOpens: track && input.trackOpens !== false,
     trackClicks: track && input.trackClicks !== false,
     footer: input.footer === true,
-    baseUrl: baseUrl ?? "http://localhost:18789",
+    baseUrl,
     vars: input.vars,
   });
-  if (!baseUrl && prepared.msg.headers) {
-    delete prepared.msg.headers["List-Unsubscribe"];
-    delete prepared.msg.headers["List-Unsubscribe-Post"];
-  }
   insertSend(db, {
     id: sendId,
     emailCampaignId: null,

@@ -10,7 +10,7 @@
  * Pairs / tokens / mode persist per device (same defaults as the web).
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, ScrollView, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Svg, { Circle, Defs, LinearGradient, Path, Stop } from 'react-native-svg';
 
@@ -20,6 +20,7 @@ import {
   parseDexToken, tradingViewUrl,
 } from '../grid-data';
 import { PanelEmpty, PanelError, PanelLoading, withTimeout } from '../panel-kit';
+import { themedStyles } from '../../../theme/themed-styles';
 
 const MODE_KEY = 'infinibot-chart-mode';
 const PAIRS_KEY = 'infinibot-chart-tv-pairs';
@@ -234,7 +235,7 @@ function TokenStats({ address, refreshSignal }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   flex: { flex: 1 },
   pad: { padding: SPACE.sm, gap: SPACE.sm, paddingBottom: SPACE.lg },
@@ -249,4 +250,4 @@ const styles = StyleSheet.create({
   changes: { flexDirection: 'row', justifyContent: 'space-between' },
   change: { alignItems: 'center', flex: 1 },
   statsRow: { flexDirection: 'row', gap: SPACE.sm },
-});
+}));

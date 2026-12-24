@@ -37,8 +37,10 @@ export type RuntimeStatus = {
   state: RuntimeState;
   healthy: boolean;
   holdsGpu: boolean;
-  loadedModels: Array<{ name: string; vramMb: number }>;
+  loadedModels: Array<{ name: string; vramMb: number; sizeMb?: number; contextLength?: number }>;
   inflight: number;
+  stopMethod?: "stop" | "unload" | "service-stop";
+  stopHint?: string;
   lastUsedAt?: number;
   idleStopMinutes: number;
   idleStopAt?: number;
@@ -72,6 +74,85 @@ export type LocalRuntimesState = {
   error: string | null;
   /** Runtime id with a Start/Stop click in flight. */
   pending: string | null;
+  models: LocalModelRow[];
+  /** Latest sample per session key ("" when a run has none). */
+  speed: Record<string, LocalSpeedSample>;
+  /** The last control failed because runs are active; offer an explicit force. */
+  forceOffer: { id: string; method: ControlMethod; message: string } | null;
+};
+
+type ControlMethod = "localRuntimes.start" | "localRuntimes.stop";
+
+export type ParamCapability = {
+  key: string;
+  group: "load" | "inference";
+  label: string;
+  hint: string;
+  kind: "int" | "float" | "text" | "list" | "longtext" | "choice";
+  min?: number;
+  max?: number;
+  step?: number;
+  choices?: string[];
+  applies: "none" | "reload" | "restart";
+  supported: boolean;
+  unsupportedReason?: string;
+};
+
+export type ModelSpeed = {
+  at: number;
+  source: "engine" | "measured";
+  tokensPerSec?: number;
+  promptTokensPerSec?: number;
+  outputTokens?: number;
+  promptTokens?: number;
+  ttftMs?: number;
+  loadMs?: number;
+};
+
+export type LocalSettings = {
+  load?: Record<string, unknown>;
+  inference?: Record<string, unknown>;
+};
+
+export type LocalModelRow = {
+  runtimeId: string;
+  runtimeLabel: string;
+  engine: "ollama" | "vllm" | "openai" | "llamacpp" | "strata" | "basalt" | "lmstudio";
+  model: string;
+  provider: string;
+  loaded: boolean;
+  /** Set after Apply when the engine restarts to take new load settings. */
+  restarting?: boolean;
+  maxContext?: number;
+  defaults: Record<string, unknown>;
+  settings: LocalSettings;
+  params: ParamCapability[];
+  memoryEstimateMb?: number;
+  memoryNote?: string;
+  speed?: ModelSpeed;
+  family?: string;
+  quantization?: string;
+  /** Context a run really uses (saved, else shipped for this server). */
+  effectiveContext?: number;
+  kvCache?: {
+    type: "f16" | "q8_0" | "q4_0";
+    quantized: boolean;
+    source: string;
+    contextWhenQuantized?: number;
+    enableCommand: string;
+    dropInPath: string;
+    dropIn: string;
+  };
+};
+
+export type LocalSpeedSample = ModelSpeed & {
+  phase: "live" | "final";
+  runId?: string;
+  sessionKey?: string;
+  runtimeId: string;
+  engine: string;
+  model: string;
+  elapsedMs: number;
 };
 
 type RequestClient = {
@@ -86,6 +167,9 @@ let state: LocalRuntimesState = {
   loading: false,
   error: null,
   pending: null,
+  models: [],
+  speed: {},
+  forceOffer: null,
 };
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -111,6 +195,12 @@ function syncPoll(): void {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+}
+
+/** Any gateway call through the attached client (Local Models hub + settings panel). */
+export async function localRequest<T = unknown>(method: string, params?: unknown): Promise<T> {
+  if (!client) throw new Error("Not connected to the gateway");
+  return client.request<T>(method, params ?? {});
 }
 
 export function getLocalRuntimesState(): LocalRuntimesState {
@@ -182,15 +272,21 @@ export function handleLocalRuntimesEvent(event: string, payload: unknown): boole
   return true;
 }
 
-async function control(method: "localRuntimes.start" | "localRuntimes.stop", id: string): Promise<boolean> {
+async function control(method: ControlMethod, id: string, force = false): Promise<boolean> {
   if (!client) return false;
-  set({ pending: id, error: null });
+  set({ pending: id, error: null, forceOffer: null });
   try {
-    await client.request(method, { id });
+    // Waiting lets a refusal (active runs, no VRAM) reach the button that asked.
+    await client.request(method, { id, wait: true, ...(force ? { force: true } : {}) });
     await refreshLocalRuntimes();
+    void refreshLocalModels();
     return true;
   } catch (err) {
-    set({ error: err instanceof Error ? err.message : String(err) });
+    const message = err instanceof Error ? err.message : String(err);
+    set({
+      error: message,
+      forceOffer: /still active/.test(message) ? { id, method, message } : null,
+    });
     return false;
   } finally {
     // Start returns at once; keep "pending" until the swap event clears it.
@@ -202,6 +298,67 @@ async function control(method: "localRuntimes.start" | "localRuntimes.stop", id:
 
 export const startLocalRuntime = (id: string) => control("localRuntimes.start", id);
 export const stopLocalRuntime = (id: string) => control("localRuntimes.stop", id);
+/** Only ever from an explicit "End those runs" click. */
+export function forceLocalRuntime(): Promise<boolean> {
+  const offer = state.forceOffer;
+  return offer ? control(offer.method, offer.id, true) : Promise.resolve(false);
+}
+
+export async function refreshLocalModels(): Promise<LocalModelRow[]> {
+  if (!client) return state.models;
+  try {
+    const res = await client.request<{ models?: LocalModelRow[] }>("localRuntimes.models", {});
+    set({ models: res?.models ?? [] });
+  } catch {
+    // older gateway: the settings list just stays empty
+  }
+  return state.models;
+}
+
+export async function saveLocalModelSettings(
+  row: LocalModelRow,
+  settings: LocalSettings | null,
+): Promise<LocalModelRow | null> {
+  if (!client) return null;
+  const res = await client.request<{ model: LocalModelRow | null }>(
+    settings ? "localRuntimes.modelSettings.set" : "localRuntimes.modelSettings.reset",
+    { runtimeId: row.runtimeId, model: row.model, ...(settings ? { settings } : {}) },
+  );
+  await refreshLocalModels();
+  return res?.model ?? null;
+}
+
+/** Route an agent event; true when it was a local speed sample. */
+export function handleLocalSpeedEvent(payload: unknown): boolean {
+  const s = parseLocalSpeedNotice(payload);
+  if (!s) return false;
+  set({ speed: { ...state.speed, [s.sessionKey ?? ""]: s } });
+  return true;
+}
+
+export function parseLocalSpeedNotice(payload: unknown): LocalSpeedSample | null {
+  if (!payload || typeof payload !== "object") return null;
+  const p = payload as { stream?: unknown; runId?: unknown; sessionKey?: unknown; data?: unknown };
+  if (p.stream !== "notice" || !p.data || typeof p.data !== "object") return null;
+  const d = p.data as Record<string, unknown>;
+  if (d.kind !== "local_speed") return null;
+  return {
+    ...(d as unknown as LocalSpeedSample),
+    at: Date.now(),
+    runId: typeof p.runId === "string" ? p.runId : undefined,
+    sessionKey: typeof p.sessionKey === "string" ? p.sessionKey : undefined,
+  };
+}
+
+export function formatTps(n: number | undefined): string {
+  if (n === undefined) return "–";
+  return `${n >= 100 ? Math.round(n) : n.toFixed(1)} tok/s`;
+}
+
+export function formatMs(ms: number | undefined): string {
+  if (ms === undefined) return "–";
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms)} ms`;
+}
 
 /** Agent `notice` with kind `runtime_status` (the chat status line). */
 export type RuntimeStatusNotice = {
@@ -245,7 +402,16 @@ export function formatMb(mb: number): string {
 
 export function resetLocalRuntimesForTests(): void {
   client = null;
-  state = { status: null, unsupported: null, loading: false, error: null, pending: null };
+  state = {
+    status: null,
+    unsupported: null,
+    loading: false,
+    error: null,
+    pending: null,
+    models: [],
+    speed: {},
+    forceOffer: null,
+  };
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = null;
 }

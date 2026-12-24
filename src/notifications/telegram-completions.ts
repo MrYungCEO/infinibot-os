@@ -26,6 +26,7 @@ import { getProgress } from "../agents/subagent-progress.js";
 import { resolveSessionAgentId } from "../agents/agent-scope.js";
 import { resolveAgentTelegramToken } from "../agents/agent-integration-config.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { resolveAlertChatId } from "../infra/alert-channels.js";
 import { buildDeepLink } from "./links.js";
 import { gatewayWebUrl } from "./public-base.js";
 
@@ -145,6 +146,38 @@ export function buildMessage(
   return `🔄 **${label}** — started${openLink(webUrl)}`;
 }
 
+// ── Routing ───────────────────────────────────────────────────────────────────
+
+/**
+ * Did the owner ask for this run in a chat? True only for spawned sub-agent /
+ * coder runs whose requester is a Telegram or web chat. Those pings stay in
+ * the owner DM; every other run (cron, heartbeat, MCP/orchestrator spawns,
+ * plain agent turns) is background activity.
+ */
+export function isOwnerRequestedRun(
+  origin: { channel?: string | null } | null | undefined,
+): boolean {
+  const ch = String(origin?.channel ?? "")
+    .trim()
+    .toLowerCase();
+  return ch === "telegram" || ch === "webchat";
+}
+
+/**
+ * Chat for a completion ping: owner-requested → the owner DM (`ownerChatId`);
+ * background → the "Agents: Activity" channel (alert-channels.json key
+ * "agents"), falling back to the owner DM when the channel is not mapped.
+ */
+export function resolveCompletionChatId(
+  ownerChatId: string,
+  origin: { channel?: string | null } | null | undefined,
+  opts: { path?: string } = {},
+): { chatId: string; routed: "dm" | "agents" } {
+  if (isOwnerRequestedRun(origin)) return { chatId: ownerChatId, routed: "dm" };
+  const ch = resolveAlertChatId("agents", null, opts);
+  return ch ? { chatId: ch, routed: "agents" } : { chatId: ownerChatId, routed: "dm" };
+}
+
 // ── Dispatcher ────────────────────────────────────────────────────────────────
 
 async function handleEvent(evt: AgentEventPayload, phase: string): Promise<void> {
@@ -185,6 +218,10 @@ async function handleEvent(evt: AgentEventPayload, phase: string): Promise<void>
   chatId = target.chatId?.trim() ?? "";
   if (!telegramEnabled || !chatId) return;
 
+  // Background runs → "Agents: Activity" channel; owner-requested → DM.
+  const route = resolveCompletionChatId(chatId, getProgress(evt.runId)?.requesterOrigin);
+  chatId = route.chatId;
+
   const startedAt = runStartCache.get(evt.runId);
   const label = resolveLabel(evt.runId, evt.sessionKey, data.label);
   let webUrl: string | null = null;
@@ -212,18 +249,21 @@ async function handleEvent(evt: AgentEventPayload, phase: string): Promise<void>
   // bot token when configured, otherwise fall back to the global token (resolved
   // inside send.js when we pass no token).
   let token = "";
-  try {
-    const cfg = loadConfig();
-    const agentId = resolveSessionAgentId({ sessionKey: evt.sessionKey, config: cfg });
-    token = resolveAgentTelegramToken(cfg, agentId).token;
-  } catch {
-    // Config unreadable — fall back to send.js global resolution.
+  // Channel posts must use the main bot (the only admin there): no agent token.
+  if (route.routed === "dm") {
+    try {
+      const cfg = loadConfig();
+      const agentId = resolveSessionAgentId({ sessionKey: evt.sessionKey, config: cfg });
+      token = resolveAgentTelegramToken(cfg, agentId).token;
+    } catch {
+      // Config unreadable — fall back to send.js global resolution.
+    }
   }
 
   // Lazy import — avoids loading telegram deps when feature is disabled.
   const { sendMessageTelegram } = await import("../telegram/send.js");
   const sent = await sendMessageTelegram(chatId, text, token ? { token } : undefined);
-  log.info("sent", { runId: evt.runId, phase, label });
+  log.info("sent", { runId: evt.runId, phase, label, routed: route.routed });
   if (evidence && plan?.picked.length) {
     void evidence.attachVerificationEvidence(evt.runId, sent?.messageId, {
       chatId,

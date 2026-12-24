@@ -4,21 +4,25 @@
  */
 import React, { useState, useCallback } from 'react';
 import {
-  View, Text, StyleSheet, Modal, TouchableOpacity, TextInput,
-  ScrollView, KeyboardAvoidingView, Platform, Switch
+  View, Text, TouchableOpacity, TextInput,
+  ScrollView, KeyboardAvoidingView, Platform
 } from 'react-native';
+import { Switch } from '../ui-kit/Switch';
+import { Modal } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
+import { ModalGlass } from '../ui-kit/Glass';
 
 // Status colors
 const STATUS_COLORS = {
   default: { bg: 'rgba(107,114,128,0.15)', text: '#9ca3af' },
   gray: { bg: 'rgba(107,114,128,0.15)', text: '#9ca3af' },
-  blue: { bg: 'rgba(59,130,246,0.15)', text: '#60a5fa' },
-  green: { bg: 'rgba(34,197,94,0.15)', text: '#4ade80' },
+  blue: { bg: 'rgba(59,130,246,0.15)', get text() { return COLORS.info; } },
+  green: { bg: 'rgba(34,197,94,0.15)', get text() { return COLORS.success; } },
   yellow: { bg: COLORS.primaryLight, text: COLORS.primary },
   orange: { bg: 'rgba(234,88,12,0.15)', text: '#fb923c' },
-  red: { bg: 'rgba(239,68,68,0.15)', text: '#f87171' },
+  red: { bg: 'rgba(239,68,68,0.15)', get text() { return COLORS.error; } },
   purple: { bg: 'rgba(168,85,247,0.15)', text: '#c084fc' },
   pink: { bg: 'rgba(236,72,153,0.15)', text: '#f472b6' },
   brown: { bg: 'rgba(161,98,7,0.15)', text: '#d97706' },
@@ -102,7 +106,7 @@ function SelectEditor({ value, onChange, options = [] }) {
             style={[styles.optionItem, isSelected && styles.optionItemSelected]}
             onPress={() => onChange(opt.name)}
           >
-            <View style={[styles.optionBadge, { backgroundColor: colors.bg }]}>
+            <View style={[styles.optionBadge, { backgroundColor: colors.glassThin }]}>
               <Text style={[styles.optionBadgeText, { color: colors.text }]}>
                 {opt.name}
               </Text>
@@ -145,7 +149,7 @@ function MultiSelectEditor({ value = [], onChange, options = [] }) {
             <View style={[styles.checkbox, isSelected && styles.checkboxActive]}>
               {isSelected && <Ionicons name="checkmark" size={12} color={COLORS.primary} />}
             </View>
-            <View style={[styles.optionBadge, { backgroundColor: colors.bg }]}>
+            <View style={[styles.optionBadge, { backgroundColor: colors.glassThin }]}>
               <Text style={[styles.optionBadgeText, { color: colors.text }]}>
                 {opt.name}
               </Text>
@@ -312,6 +316,7 @@ export function SimplePropertyEditorModal({
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <View style={styles.modalContainer}>
+          <ModalGlass sheet radius={20} />
           {/* Header */}
           <View style={styles.header}>
             <TouchableOpacity onPress={onCancel} style={styles.closeBtn}>
@@ -352,18 +357,18 @@ export function SimplePropertyEditorModal({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   overlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.75)',
     justifyContent: 'flex-end',
   },
   modalContainer: {
-    backgroundColor: '#0a0a0a',
+    backgroundColor: 'transparent',
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     borderWidth: 1,
-    borderColor: COLORS.primaryLight,
+    borderColor: 'transparent',
     maxHeight: '80%',
   },
   
@@ -417,7 +422,7 @@ const styles = StyleSheet.create({
   
   // Text input
   textInput: {
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
     borderColor: COLORS.primaryLight,
     borderRadius: 10,
@@ -454,7 +459,7 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     paddingHorizontal: 12,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.03)',
+    borderBottomColor: COLORS.border,
   },
   optionItemSelected: {
     backgroundColor: COLORS.primaryDim,
@@ -534,10 +539,10 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingVertical: 14,
     alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: COLORS.border,
   },
   cancelBtnText: {
     fontSize: 14,
@@ -561,6 +566,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.primary,
   },
-});
+}));
 
 export default SimplePropertyEditorModal;

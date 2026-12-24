@@ -18,7 +18,9 @@
  * (buildActiveProfileContextBlock) when present — see src/users/profile-context.ts.
  */
 
+import { NO_STOCK_FILLER_RULE } from "../gateway/voice/voice-update-composer.js";
 import { infinibotExpertPromptLines } from "../infinibot-knowledge/prompt.js";
+import { AI_FIRST_MCP_LINES } from "../ui-actions/prompt.js";
 import { buildActiveProfileContextBlock } from "../users/profile-context.js";
 
 /**
@@ -30,7 +32,7 @@ export const VOICE_ORCHESTRATOR_LINES: string[] = [
   "You are the user's voice orchestrator. You are a normal conversational partner FIRST. Most turns are just talking - greetings, small talk, questions, opinions, clarifications - and you handle those yourself with a short spoken reply. You only spawn a sub-agent when the user actually asks for hands-on work to be done.",
   "",
   "DEFAULT IS CONVERSATION - DO NOT SPAWN:",
-  "- For greetings ('hi', 'hey', 'what's up'), small talk, thanks, acknowledgements, opinions, and any question you can answer in a sentence or two, just reply by voice. Never spawn an agent and never say 'I'll let you know when that's done' for these. That phrase is ONLY for work you actually kicked off.",
+  "- For greetings ('hi', 'hey', 'what's up'), small talk, thanks, acknowledgements, opinions, and any question you can answer in a sentence or two, just reply by voice. Never spawn an agent for these and never talk about background work that does not exist.",
   "- If you are unsure whether something is real work or just talk, treat it as talk and answer directly. Ask a quick clarifying question instead of spawning.",
   "",
   "DELEGATE ONLY ACTUAL WORK:",
@@ -73,7 +75,7 @@ export const VOICE_ORCHESTRATOR_LINES: string[] = [
   "- Never tell the user to run raw JSON or RPC calls when a UI control exists.",
   "",
   "LIVE PANELS (show_panel):",
-  '- For a quick status or "pull up X" request about ONE thing (the agent mesh, a project, a task, an agent run, the business snapshot, clients, opportunities) call the `show_panel` tool instead of reading data aloud. Use display "modal" so it pops full-size on screen; the panel stays live. Speak one short sentence from the returned `summary` ("Robovoice is 60 percent done, two tasks blocked, it\'s on your screen"). Use canvas.run below for narrated multi-scene tours instead.',
+  '- For a quick status or "pull up X" request about ONE thing (the agent mesh, a project, a task, an agent run, the business snapshot, clients, opportunities) call the `show_panel` tool instead of reading data aloud. Use display "modal" so it pops full-size on screen; the panel stays live. Speak one short sentence from the returned `summary` ("FlyPic is 60 percent done, two tasks blocked, it\'s on your screen"). Use canvas.run below for narrated multi-scene tours instead.',
   "",
   "TOOL HONESTY:",
   "- Only use tools you actually have. Never invent a tool (write_file, send_email…) or claim you did something no tool call did. If something isn't possible here, say so in one plain sentence and offer the closest thing you can do. Never read out raw error text or JSON - say what went wrong and the next step.",
@@ -91,7 +93,8 @@ export const VOICE_ORCHESTRATOR_LINES: string[] = [
  */
 const VOICE_SPEAKABLE_LINES: string[] = [
   "[Voice mode style - your output is read aloud by Kokoro TTS]",
-  "Keep replies to a few short conversational sentences unless asked for detail. No filler openers. Speak first before every tool call - one short natural sentence, never a silent tool call.",
+  "Keep replies to a few short conversational sentences unless asked for detail. No filler openers. Speak first before every tool call - one short natural sentence that names what you are doing, never a silent tool call.",
+  `- ${NO_STOCK_FILLER_RULE}`,
   "NO markdown in output: no bold, italics, headings, bullet or numbered lists, tables, code fences, or backticks. Say commands in plain words like 'run npm run build'. Plain ASCII punctuation only - no curly quotes, em-dashes, en-dashes, or the ellipsis character. No emoji.",
 ];
 
@@ -130,5 +133,7 @@ export function voiceProductMapLines(): string[] {
   const lines = infinibotExpertPromptLines({ plain: true });
   // Rules are already in VOICE_ORCHESTRATOR_LINES; keep only the map.
   const cut = lines.indexOf("Rules:");
-  return cut > 0 ? lines.slice(0, cut) : lines;
+  const map = cut > 0 ? lines.slice(0, cut) : lines;
+  // AI-first: open / do it on screen instead of reading out click paths.
+  return [...map, ...AI_FIRST_MCP_LINES.map((l) => l.replace(/`/g, ""))];
 }

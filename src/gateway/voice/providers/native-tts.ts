@@ -1,5 +1,5 @@
 /**
- * Native TTS — kokoro-js ONNX, in-process. Default voice am_puck.
+ * Native TTS — kokoro-js ONNX, in-process. Default voice af_heart (Kokoro's top-graded voice).
  *
  * kokoro-js is an OPTIONAL dependency (downloads its own ONNX weights on first
  * use). It's loaded via dynamic import so a build without it still typechecks;
@@ -8,9 +8,15 @@
 
 import { Readable } from "node:stream";
 
+import { loadConfig } from "../../../config/config.js";
+import {
+  chatterboxTTS,
+  isChatterboxNativeEngine,
+  resolveChatterboxFromConfig,
+} from "../../../tts/chatterbox.js";
 import type { TtsProvider, TtsSynthesizeOptions } from "../types.js";
 
-const DEFAULT_VOICE = "am_puck";
+const DEFAULT_VOICE = "af_heart";
 
 // Lazily-instantiated singleton — model load is ~hundreds of ms, do it once.
 let ttsPromise: Promise<any> | null = null;
@@ -43,9 +49,38 @@ export function createNativeTts(opts: { voice?: string }): TtsProvider {
       return "audio/wav";
     },
     async synthesize(text: string, synth?: TtsSynthesizeOptions): Promise<Readable> {
+      // voice.native.tts = "chatterbox" → the local Chatterbox server first;
+      // any failure falls back to in-process Kokoro below.
+      let cfg: ReturnType<typeof loadConfig> | undefined;
+      try {
+        cfg = loadConfig();
+      } catch {
+        cfg = undefined;
+      }
+      const useChatterbox =
+        synth?.engine === "chatterbox" ||
+        (synth?.engine !== "kokoro" && isChatterboxNativeEngine(cfg));
+      if (useChatterbox) {
+        try {
+          const wav = await chatterboxTTS({
+            text,
+            config: resolveChatterboxFromConfig(cfg),
+            responseFormat: "wav",
+            speed: synth?.speed,
+            // Only a persona bound to Chatterbox names a Chatterbox voice; the
+            // configured Kokoro voice id means nothing to it.
+            ...(synth?.engine === "chatterbox" && synth.voice ? { voice: synth.voice } : {}),
+          });
+          console.info(`[native-tts] engine=chatterbox chars=${text.length}`);
+          return Readable.from(wav);
+        } catch (err) {
+          console.warn(`[native-tts] engine=kokoro (fallback: ${(err as Error).message})`);
+        }
+      }
       const tts = await loadKokoro();
       const audio = await tts.generate(text, {
         voice: synth?.voice || opts.voice || DEFAULT_VOICE,
+        ...(synth?.speed && synth.speed > 0 ? { speed: synth.speed } : {}),
       });
       // kokoro-js RawAudio exposes toWav() → ArrayBuffer of a WAV container.
       const wav: ArrayBuffer = typeof audio.toWav === "function" ? audio.toWav() : audio;

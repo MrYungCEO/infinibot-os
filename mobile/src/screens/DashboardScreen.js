@@ -32,21 +32,19 @@ import {
   ScrollView,
   TouchableOpacity,
   RefreshControl,
-  Dimensions,
   Platform,
   Image,
   Alert,
   Vibration,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
-import { BlurView } from 'expo-blur';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useDockSpace, useSceneDimensions } from '../lib/layout/use-layout';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import Swipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
 import { SwipeReveal } from '../components/SwipeReveal';
 import { COLORS, FONT_FAMILY } from '../constants/theme';
-import { withAlpha, innerTopHighlight } from '../theme/color-utils';
+import { withAlpha } from '../theme/color-utils';
 import { Sparkline, BarChart, Donut, Gauge, DayTimeline } from '../components/DashboardCharts';
 import { ProactiveSection } from '../components/ProactiveSection';
 import { TodaysPriorities } from '../components/TodaysPriorities';
@@ -62,11 +60,10 @@ import {
   getRecDismissed,
   setRecDismissed,
 } from '../utils/storage';
+import { themedStyles } from '../theme/themed-styles';
+import { GlassLayer } from '../ui-kit/Glass';
 
-const { width: SCREEN_W } = Dimensions.get('window');
-const DOCK_BOTTOM_SPACE = 96;
 const H_PAD = 14;
-const CARD_W = SCREEN_W - H_PAD * 2;
 
 // ============================================================
 // Helpers
@@ -918,19 +915,7 @@ function GreetingHeader({ name, runningCount, nodesOnline, nodesTotal }) {
 
   return (
     <View style={styles.greeting}>
-      <BlurView intensity={Platform.OS === 'android' ? 45 : 60} tint="dark" style={StyleSheet.absoluteFill} />
-      <LinearGradient
-        colors={[withAlpha(COLORS.primary, 0.22), withAlpha(COLORS.primary, 0.06), 'rgba(0,0,0,0.4)']}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={StyleSheet.absoluteFill}
-        pointerEvents="none"
-      />
-      <LinearGradient colors={innerTopHighlight} start={{ x: 0, y: 0 }} end={{ x: 0, y: 0.55 }} style={StyleSheet.absoluteFill} pointerEvents="none" />
-      <View
-        style={[StyleSheet.absoluteFill, { borderRadius: 22, borderWidth: 1, borderColor: withAlpha(COLORS.primary, 0.18) }]}
-        pointerEvents="none"
-      />
+      <GlassLayer radius={22} />
       <View style={styles.greetingInner}>
         <Text style={styles.greetingEyebrow}>INFINIBOT · COMMAND CENTER</Text>
         <Text style={styles.greetingTitle}>
@@ -989,6 +974,8 @@ function KpiStrip({ d }) {
 // ============================================================
 export function DashboardScreen({ gateway, navigation }) {
   const insets = useSafeAreaInsets();
+  const dock = useDockSpace();
+  const CARD_W = useSceneDimensions().width - H_PAD * 2;
   const { data, loading, reload } = useDashboardData(gateway);
   const d = useDerived(data);
   const [refreshing, setRefreshing] = useState(false);
@@ -1210,7 +1197,7 @@ export function DashboardScreen({ gateway, navigation }) {
     <GestureHandlerRootView style={[styles.root, secureFrameStyle(themeColors, secureOn)]}>
     <ScrollView
       style={styles.root}
-      contentContainerStyle={{ paddingTop: insets.top + 8, paddingBottom: DOCK_BOTTOM_SPACE + insets.bottom + 24, paddingHorizontal: H_PAD }}
+      contentContainerStyle={{ paddingTop: insets.top + 8, paddingBottom: Math.min(96, dock.bottom) + insets.bottom + 24, paddingHorizontal: H_PAD }}
       showsVerticalScrollIndicator={false}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={COLORS.primary} colors={[COLORS.primary]} />}
     >
@@ -2092,7 +2079,7 @@ export function DashboardScreen({ gateway, navigation }) {
 // ============================================================
 // Styles
 // ============================================================
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1, backgroundColor: 'transparent' },
 
   // Greeting
@@ -2108,7 +2095,7 @@ const styles = StyleSheet.create({
 
   // Card
   card: {
-    backgroundColor: 'rgba(14,14,20,0.78)',
+    backgroundColor: COLORS.glassPanel,
     borderRadius: 18,
     borderWidth: 1,
     borderColor: withAlpha(COLORS.primary, 0.08),
@@ -2210,8 +2197,9 @@ const styles = StyleSheet.create({
   // KPI grid
   kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   kpiTile: {
-    width: (CARD_W - 20) / 3,
-    backgroundColor: 'rgba(14,14,20,0.78)',
+    flexBasis: '30%',
+    flexGrow: 1,
+    backgroundColor: COLORS.glassPanel,
     borderRadius: 14,
     borderWidth: 1,
     borderColor: withAlpha(COLORS.primary, 0.08),
@@ -2294,7 +2282,7 @@ const styles = StyleSheet.create({
   laneHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
   laneTitle: { fontFamily: FONT_FAMILY.bold, fontSize: 12 },
   laneCount: { fontFamily: FONT_FAMILY.bold, fontSize: 12, color: COLORS.textMuted },
-  laneCard: { backgroundColor: 'rgba(20,20,28,0.7)', borderRadius: 8, padding: 8, marginBottom: 6 },
+  laneCard: { backgroundColor: COLORS.glassPanel, borderRadius: 8, padding: 8, marginBottom: 6 },
   laneCardTxt: { fontFamily: FONT_FAMILY.regular, fontSize: 11.5, color: COLORS.textSecondary },
   laneEmpty: { fontFamily: FONT_FAMILY.regular, fontSize: 12, color: COLORS.textMuted, textAlign: 'center', paddingVertical: 8 },
 
@@ -2305,7 +2293,7 @@ const styles = StyleSheet.create({
 
   // Content surfaces
   surfaceGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  surfaceTile: { width: (CARD_W - 52) / 3, backgroundColor: withAlpha(COLORS.text, 0.04), borderRadius: 12, padding: 11, alignItems: 'center' },
+  surfaceTile: { flexBasis: '28%', flexGrow: 1, backgroundColor: withAlpha(COLORS.text, 0.04), borderRadius: 12, padding: 11, alignItems: 'center' },
   surfaceCount: { fontFamily: FONT_FAMILY.bold, fontSize: 20 },
   surfaceName: { fontFamily: FONT_FAMILY.medium, fontSize: 11, color: COLORS.text, marginTop: 2, textTransform: 'capitalize' },
   surfaceSub: { fontFamily: FONT_FAMILY.regular, fontSize: 10, color: COLORS.textMuted, marginTop: 1 },
@@ -2322,9 +2310,9 @@ const styles = StyleSheet.create({
 
   // Quick nav
   navGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  navTile: { width: (CARD_W - 62) / 4, alignItems: 'center', paddingVertical: 6 },
+  navTile: { width: '22%', alignItems: 'center', paddingVertical: 6 },
   navIcon: { width: 46, height: 46, borderRadius: 14, alignItems: 'center', justifyContent: 'center', marginBottom: 6 },
   navLabel: { fontFamily: FONT_FAMILY.medium, fontSize: 10.5, color: COLORS.textSecondary, textAlign: 'center' },
-});
+}));
 
 export default DashboardScreen;

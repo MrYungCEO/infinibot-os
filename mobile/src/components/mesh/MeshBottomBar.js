@@ -29,7 +29,7 @@ function ZoomBtn({ icon, onPress, a11y, on }) {
 export function MeshBottomBar({ heat, onHeat, completedCount, onCompleted, onZoomIn, onZoomOut, onFit, labelsHidden, onToggleLabels, caption, bottom, compact }) {
   return (
     <>
-      <View style={[styles.zoomCol, { bottom: bottom + 52 }]} pointerEvents="box-none">
+      <View style={[styles.zoomCol, { bottom: bottom + 52 }]} testID="mesh-zoom">
         <ZoomBtn icon="plus" onPress={onZoomIn} a11y="Zoom in" />
         <ZoomBtn icon="minus" onPress={onZoomOut} a11y="Zoom out" />
         <ZoomBtn icon="fit" onPress={onFit} a11y="Fit the whole mesh" />
@@ -67,16 +67,16 @@ export function MeshBottomBar({ heat, onHeat, completedCount, onCompleted, onZoo
 const styles = StyleSheet.create({
   row: { position: 'absolute', left: 8, right: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   missions: { flexDirection: 'row', alignItems: 'center', gap: 2, padding: 3, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(212,175,55,0.35)', backgroundColor: 'rgba(10,8,4,0.86)', flexShrink: 1 },
-  mission: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, minHeight: 36, justifyContent: 'center', borderRadius: 9 },
+  mission: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 9, minHeight: 32, justifyContent: 'center', borderRadius: 9 },
   missionOn: { backgroundColor: '#e9c46a' },
   missionText: { color: '#f3e7c4', fontSize: 11, fontWeight: '600' },
   missionTextOn: { color: '#1a1408' },
-  completed: { flexDirection: 'row', alignItems: 'center', minHeight: 40, paddingLeft: 12, paddingRight: 6, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(212,175,55,0.55)', backgroundColor: 'rgba(10,8,4,0.9)' },
+  completed: { flexDirection: 'row', alignItems: 'center', minHeight: 36, paddingLeft: 11, paddingRight: 6, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(212,175,55,0.55)', backgroundColor: 'rgba(10,8,4,0.9)' },
   completedText: { color: GOLD_LT, fontSize: 12, fontWeight: '700' },
   badge: { minWidth: 26, height: 22, paddingHorizontal: 6, borderRadius: 11, backgroundColor: GOLD, alignItems: 'center', justifyContent: 'center' },
   badgeText: { color: '#1a1408', fontSize: 11, fontWeight: '800' },
-  zoomCol: { position: 'absolute', right: 10, gap: 8 },
-  zoom: { width: 34, height: 34, borderRadius: 7, borderWidth: 1.5, borderColor: 'rgba(212,175,55,0.75)', backgroundColor: 'rgba(10,8,4,0.85)', alignItems: 'center', justifyContent: 'center' },
+  zoomCol: { position: 'absolute', right: 8, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(212,175,55,0.45)', backgroundColor: 'rgba(10,8,4,0.9)', overflow: 'hidden' },
+  zoom: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
   zoomOn: { backgroundColor: 'rgba(212,175,55,0.25)' },
   caption: { position: 'absolute', alignSelf: 'center', maxWidth: '80%', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16, paddingVertical: 7, borderRadius: 999, backgroundColor: 'rgba(10,14,26,0.72)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
   captionText: { color: '#e4e4e7', fontSize: 12, fontFamily: MONO, flexShrink: 1 },

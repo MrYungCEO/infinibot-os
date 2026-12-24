@@ -23,6 +23,18 @@ import { buildGridLiveActionPreamble } from "./grid-live-action-prompt.js";
 import { buildDocLiveActionPreamble } from "./doc-live-action-prompt.js";
 import { getVoiceRoute } from "./server-voice-config.js";
 import { voiceTurnNeedsTools } from "./voice-fast-path.js";
+import { onAgentEvent } from "../infra/agent-events.js";
+import { gatePersonaForAudience } from "./voice/persona/persona-audience.js";
+import { resolveVoicePersona } from "./voice/persona/persona-resolve.js";
+import {
+  callComposer,
+  filterSpokenSentence,
+  describeStep,
+  isComposed,
+  NO_STOCK_FILLER_RULE,
+  updatePersonaOf,
+  type UpdateFacts,
+} from "./voice/voice-update-composer.js";
 import {
   VOICE_ORCHESTRATOR_LINES,
   voiceProductMapLines,
@@ -39,7 +51,14 @@ import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
 import { loadSessionEntry } from "./session-utils.js";
 import { formatForLog } from "./ws-log.js";
 import { STATE_DIR } from "../config/paths.js";
-import { isCoderBackendId } from "../agents/coder-backend/types.js";
+import { isCoderBackendId, type CoderBackendId } from "../agents/coder-backend/types.js";
+import { loadConfig } from "../config/config.js";
+import {
+  isChatSessionBusy,
+  registerChatQueueBusyProbe,
+  resolveVoiceBargeIn,
+  scheduleChatQueueDrain,
+} from "./chat-queue.js";
 
 interface VoiceAttachment {
   id?: string;
@@ -104,6 +123,68 @@ function materializeAttachments(attachments: VoiceAttachment[]): {
 // client as the first SSE event. Additive — nothing else reads this map.
 const voiceRunAbortControllers = new Map<string, AbortController>();
 
+// ── Voice turn queue ────────────────────────────────────────────────────────
+// With barge-in off (the default) a new utterance never kills the running
+// turn: it waits for the session's previous voice turn (FIFO) and for any
+// chat turn on the same session, then runs. Voice turns also count as "busy"
+// for the chat message queue, so typed messages wait behind them too.
+const voiceSessionTails = new Map<string, Promise<void>>();
+const voiceActiveSessions = new Map<string, number>();
+registerChatQueueBusyProbe((sessionKey) => (voiceActiveSessions.get(sessionKey) ?? 0) > 0);
+
+const VOICE_QUEUE_MAX_WAIT_MS = 15 * 60_000;
+
+/** Take the session's voice slot (FIFO). Resolves to a release function. */
+export async function acquireVoiceTurnSlot(
+  sessionKey: string,
+  opts: { maxWaitMs?: number; pollMs?: number; onWaiting?: () => void } = {},
+): Promise<() => void> {
+  const prev = voiceSessionTails.get(sessionKey) ?? Promise.resolve();
+  let release!: () => void;
+  const mine = new Promise<void>((r) => (release = r));
+  const tail = prev.then(() => mine);
+  voiceSessionTails.set(sessionKey, tail);
+  const deadline = Date.now() + (opts.maxWaitMs ?? VOICE_QUEUE_MAX_WAIT_MS);
+  let announced = false;
+  const announce = () => {
+    if (!announced) {
+      announced = true;
+      opts.onWaiting?.();
+    }
+  };
+  const settledPrev = await Promise.race([
+    prev.then(() => true),
+    new Promise<boolean>((r) => {
+      // Announce right away when there is a turn ahead of us.
+      setTimeout(() => r(false), 0);
+    }),
+  ]);
+  if (!settledPrev) {
+    announce();
+    await Promise.race([
+      prev,
+      new Promise((r) => setTimeout(r, Math.max(0, deadline - Date.now()))),
+    ]);
+  }
+  // A chat turn (typed message, queued item) on the same session also holds us.
+  while (isChatSessionBusy(sessionKey) && Date.now() < deadline) {
+    announce();
+    await new Promise((r) => setTimeout(r, opts.pollMs ?? 300));
+  }
+  voiceActiveSessions.set(sessionKey, (voiceActiveSessions.get(sessionKey) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const n = (voiceActiveSessions.get(sessionKey) ?? 1) - 1;
+    if (n > 0) voiceActiveSessions.set(sessionKey, n);
+    else voiceActiveSessions.delete(sessionKey);
+    release();
+    if (voiceSessionTails.get(sessionKey) === tail) voiceSessionTails.delete(sessionKey);
+    scheduleChatQueueDrain(sessionKey);
+  };
+}
+
 /**
  * Abort the in-flight voice dispatch for `runId`, if one is registered.
  * Returns true when a live run was found and aborted. Invoked by the cancel
@@ -146,6 +227,13 @@ export async function handleVoiceChatCancelRequest(
     if (!runId) {
       res.writeHead(400, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "runId required" }));
+      return true;
+    }
+    if (!resolveVoiceBargeIn(loadConfig())) {
+      // Barge-in is off: new speech queues behind this turn instead of killing it.
+      console.log(`[VoiceChatStream] cancel runId=${runId} ignored (voice barge-in off → queued)`);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, cancelled: false, queued: true, runId }));
       return true;
     }
     const cancelled = cancelVoiceRun(runId);
@@ -372,10 +460,10 @@ export async function handleVoiceChatStreamRequest(
       "- Spell out abbreviations TTS mangles. 'GitHub' and 'API' are fine for technical users. Prefer 'link' or 'address' over 'URL' when context is non-technical.",
       "",
       "NARRATION - speak first, no silent tool calls:",
-      '- Before EVERY tool call, emit one short natural sentence: e.g. "Let me check your screen." "One moment, pulling that up." "Reading that file now." Never call a tool silently.',
-      '- After a tool returns and before the next call, briefly say what you found or what comes next: e.g. "Got it, found the project." "That file is large, skimming now." "Okay, three options here, picking the right one."',
-      '- On multi-step work (3 or more tools), give a brief progress beat every 2 to 3 calls: "Still on it, about halfway." "Almost done, one more step."',
-      '- Casual fillers welcome: "Hmm", "Got it", "One sec", "Okay". Sounds human, fills micro-gaps.',
+      '- Before a tool call, say in one short sentence what you are about to do and with what, e.g. "Opening your board." "Reading the deploy log." "Searching the web for Kokoro voices." Never stock filler.',
+      '- After a tool returns and before the next call, briefly say what you found or what comes next: e.g. "Found the project." "That file is large, skimming the errors." "Three options here, picking the cheapest."',
+      '- On multi-step work (3 or more tools), give a progress beat only when something concrete changed: the step you are on, a number, a file or page, or what is left. Never "still on it", "almost done" or "one more step" without the detail.',
+      `- ${NO_STOCK_FILLER_RULE}`,
       "- After the final tool, summarize in 1 to 3 sentences. Do not repeat earlier narration verbatim.",
       "",
       // ── Voice response discipline (task requests) ────────────────────────
@@ -423,6 +511,8 @@ export async function handleVoiceChatStreamRequest(
     });
 
     const sendEvent = (data: object) => {
+      // The client may have left while the run keeps going (barge-in off).
+      if (res.writableEnded || res.destroyed) return;
       res.write(`data: ${JSON.stringify(data)}\n\n`);
     };
 
@@ -562,7 +652,7 @@ export async function handleVoiceChatStreamRequest(
         const m = buffer.match(/"runId"\s*:\s*"(coder-[A-Za-z0-9_-]+)"/);
         const ref = m ? m[1].slice(-6) : "started";
         console.log(`[VoiceChatStream] claude_coder receipt intercepted (ref=${ref})`);
-        buffer = `On it — I'll let you know when that's done. Reference ${ref}.`;
+        buffer = `${composeWait({ situation: "started", worker: "coder" }) || "A coder run started."} Reference ${ref}.`;
       }
 
       let i = 0;
@@ -586,7 +676,8 @@ export async function handleVoiceChatStreamRequest(
         }
 
         if (isBreak) {
-          const chunk = buffer.slice(chunkStart, i + 1).trim();
+          // The brain's own words: stock filler / repeated hold lines are cut before TTS.
+          const chunk = filterSpokenSentence(buffer.slice(chunkStart, i + 1), composer).trim();
           if (chunk) {
             sentenceCount++;
             emittedRealText = true;
@@ -601,35 +692,82 @@ export async function handleVoiceChatStreamRequest(
       buffer = buffer.slice(chunkStart);
 
       if (final && buffer.trim()) {
-        sentenceCount++;
-        emittedRealText = true;
-        sendEvent({ text: buffer.trim(), index: sentenceCount, final: true });
+        const last = filterSpokenSentence(buffer, composer).trim();
         buffer = "";
+        if (last) {
+          sentenceCount++;
+          emittedRealText = true;
+          sendEvent({ text: last, index: sentenceCount, final: true });
+        }
       }
     };
 
-    // Heartbeat: if the LLM goes silent for >HEARTBEAT_GAP_MS (e.g. during a
-    // long tool call), emit a short filler so the user hears the agent is
-    // still alive. Cycles through a few options to feel less canned. Stops
-    // once the dispatch completes.
+    // Waits are covered by the shared update composer (voice-update-composer.ts):
+    // only when a tool is visibly slow (its name and time are the facts), at
+    // most one line per gap (45 s), never a repeat of what this voice session
+    // heard, never stock filler. No tool and no milestone = silence.
     let lastDeliveryAt = Date.now();
-    const HEARTBEAT_GAP_MS = 6000;
-    const HEARTBEAT_FILLERS = [
-      "Still working on it.",
-      "One moment.",
-      "Almost there.",
-      "Still going.",
-      "Hang tight.",
-    ];
-    let heartbeatIdx = 0;
+    const turnStartedAt = Date.now();
+    const SLOW_TOOL_MS = 10_000;
+    const composer = callComposer(`voice-stream:${sessionKey}`);
+    let updatePersona: ReturnType<typeof updatePersonaOf>;
+    try {
+      // The in-app voice stream is the owner's own app (local provider).
+      const resolved = gatePersonaForAudience(resolveVoicePersona(cfg, agentId), {
+        surface: "voice",
+        callerIsOwner: true,
+        provider: "local",
+      });
+      updatePersona = updatePersonaOf(resolved?.persona);
+    } catch {
+      updatePersona = undefined;
+    }
+    const composeWait = (facts: UpdateFacts): string => {
+      const u = composer.compose(facts, {
+        persona: updatePersona,
+        request: message,
+        stream: runId,
+      });
+      return isComposed(u) ? u.text : "";
+    };
+    let currentTool: { name: string; at: number; detail?: string } | null = null;
+    const unsubscribeTools = onAgentEvent((evt) => {
+      if (evt.runId !== runId || evt.stream !== "tool") return;
+      const name = typeof evt.data?.name === "string" ? evt.data.name : "";
+      const phase = evt.data?.phase;
+      if (phase === "start" && name) {
+        const args = (evt.data?.args ?? {}) as Record<string, unknown>;
+        const detail = ["file_path", "path", "command", "query", "url", "pattern"]
+          .map((k) => args[k])
+          .find((v): v is string => typeof v === "string" && !!v.trim());
+        currentTool = { name, at: Date.now(), detail };
+      } else if (phase === "result" || phase === "end" || phase === "error") {
+        currentTool = null;
+      }
+    });
     const heartbeatTimer = setInterval(() => {
-      const idleMs = Date.now() - lastDeliveryAt;
-      if (idleMs < HEARTBEAT_GAP_MS) return;
-      const filler = HEARTBEAT_FILLERS[heartbeatIdx % HEARTBEAT_FILLERS.length];
-      heartbeatIdx++;
+      const now = Date.now();
+      if (now - lastDeliveryAt < 8_000) return;
+      let line = "";
+      if (currentTool && now - currentTool.at >= SLOW_TOOL_MS) {
+        const step = describeStep(
+          currentTool.name,
+          `${currentTool.name}: ${currentTool.detail ?? ""}`,
+        );
+        line = composeWait({
+          situation: "slow-tool",
+          tool: currentTool.name,
+          elapsedMs: now - currentTool.at,
+          activity: step?.activity,
+          target: step?.target,
+        });
+      } else if (!currentTool) {
+        line = composeWait({ situation: "long-wait", elapsedMs: now - turnStartedAt });
+      }
+      if (!line) return;
       sentenceCount++;
-      sendEvent({ text: filler, index: sentenceCount, heartbeat: true });
-      lastDeliveryAt = Date.now();
+      sendEvent({ text: line, index: sentenceCount, heartbeat: true });
+      lastDeliveryAt = now;
     }, 2000);
 
     const dispatcher = createReplyDispatcher({
@@ -642,8 +780,16 @@ export async function handleVoiceChatStreamRequest(
         // Speak a short apology so a dispatch failure isn't dead air — the
         // raw `error` event only shows in the transcript/log, not TTS.
         sentenceCount++;
+        const reason = String((err as Error)?.message ?? err)
+          .replace(/\s+/g, " ")
+          .slice(0, 120);
         sendEvent({
-          text: "Sorry, I hit an error handling that. Please try again.",
+          text:
+            composeWait({
+              situation: "failed",
+              reason: `the reply failed with ${reason}`,
+              elapsedMs: Date.now() - turnStartedAt,
+            }) || "That reply failed with an error; saying it again usually gets through.",
           index: sentenceCount,
           final: true,
         });
@@ -664,12 +810,21 @@ export async function handleVoiceChatStreamRequest(
     // dispatch by runId via cancelVoiceRun() (see cancel endpoint above).
     voiceRunAbortControllers.set(runId, abortController);
 
-    // Handle client disconnect
+    // Handle client disconnect. With barge-in off the turn keeps running to
+    // the end (its reply lands in the transcript) — leaving the stream early
+    // (an interrupted TTS, a newer utterance) must not kill the agent's work.
+    const voiceBargeIn = resolveVoiceBargeIn(cfg);
     req.on("close", () => {
+      clearInterval(heartbeatTimer);
+      if (!voiceBargeIn && !res.writableEnded) {
+        console.log(
+          "[VoiceChatStream] Client disconnected — letting the turn finish (barge-in off)",
+        );
+        return;
+      }
       console.log("[VoiceChatStream] Client disconnected");
       abortController.abort();
       voiceRunAbortControllers.delete(runId);
-      clearInterval(heartbeatTimer);
     });
 
     // Record live-action mode for this session BEFORE we dispatch. The
@@ -710,18 +865,24 @@ export async function handleVoiceChatStreamRequest(
         // Per-call backend override: surfaces with the universal
         // <agent-cli-selector> pass a CoderBackendId in `data.backend`.
         // Falls back to the configured default when omitted/invalid.
-        const reqBackend = isCoderBackendId(data.backend) ? data.backend : undefined;
+        // Otherwise the persisted route itself names the backend: a saved
+        // "grok" route used to fall through to claude_coder's default
+        // (claude-code), so Grok picks were answered by Claude Code.
+        const resolvedBackend = resolveVoiceStreamBackend(data.backend, voiceRoute);
+        console.log(
+          `[VoiceChatStream] voice turn routing: route=${voiceRoute} backend=${resolvedBackend} (${isCoderBackendId(data.backend) ? "request" : "saved route"}) session=${sessionKey}`,
+        );
         const spawnResult = (await coder.execute(`voice-${runId}`, {
           task: message,
           mode: "detach",
-          ...(reqBackend ? { backend: reqBackend } : {}),
+          backend: resolvedBackend,
         })) as { content?: Array<{ text?: string }> } | undefined;
         // Surface a single SSE chunk so the voice loop has something to
         // speak / log. The actual claude-code work continues async; the
         // subagent-progress system tracks it from here on.
         const rawSummary =
           spawnResult?.content?.[0]?.text ??
-          "Spawned Claude Code sub-agent for your request. Track its progress in the Subagents tab.";
+          `Spawned a ${resolvedBackend} sub-agent for your request. Track its progress in the Subagents tab.`;
         // Replace the raw spawn-receipt JSON with a spoken acknowledgement
         // — same intercept the gateway_agent path uses inside flushChunks.
         // Without this, TTS would read the JSON keys/punctuation aloud.
@@ -730,16 +891,17 @@ export async function handleVoiceChatStreamRequest(
           const m = rawSummary.match(/"runId"\s*:\s*"(coder-[A-Za-z0-9_-]+)"/);
           const ref = m ? m[1].slice(-6) : "started";
           console.log(`[VoiceChatStream] claude_coder receipt intercepted (ref=${ref})`);
-          summary = `On it — I'll let you know when that's done. Reference ${ref}.`;
+          summary = `${composeWait({ situation: "started", worker: "coder" }) || "A coder run started."} Reference ${ref}.`;
         }
         sentenceCount++;
         sendEvent({ text: summary, index: sentenceCount, final: true });
       } catch (err) {
         sendEvent({
-          error: `claude_code voice route failed: ${(err as Error).message ?? String(err)}`,
+          error: `${voiceRoute} voice route failed: ${(err as Error).message ?? String(err)}`,
         });
       } finally {
         clearInterval(heartbeatTimer);
+        unsubscribeTools();
         voiceRunAbortControllers.delete(runId);
       }
       res.write("data: [DONE]\n\n");
@@ -747,6 +909,25 @@ export async function handleVoiceChatStreamRequest(
       return true;
     }
 
+    console.log(
+      `[VoiceChatStream] voice turn routing: route=gateway_agent agent=${agentId} session=${sessionKey}${voiceFastPath ? " fast-path" : ""}`,
+    );
+    // Queue behind a turn already running on this session (barge-in off).
+    const releaseVoiceSlot = voiceBargeIn
+      ? () => undefined
+      : await acquireVoiceTurnSlot(sessionKey, {
+          onWaiting: () => {
+            sentenceCount++;
+            lastDeliveryAt = Date.now();
+            sendEvent({
+              text:
+                composeWait({ situation: "queued", running: 1 }) ||
+                "One task is ahead of this one; it starts right after.",
+              index: sentenceCount,
+              queued: true,
+            });
+          },
+        });
     try {
       await dispatchInboundMessage({
         ctx,
@@ -770,7 +951,9 @@ export async function handleVoiceChatStreamRequest(
       });
     } finally {
       clearInterval(heartbeatTimer);
+      unsubscribeTools();
       voiceRunAbortControllers.delete(runId);
+      releaseVoiceSlot();
     }
 
     // Send any remaining buffer
@@ -797,6 +980,7 @@ export async function handleVoiceChatStreamRequest(
     }
 
     // Send done signal
+    if (res.writableEnded || res.destroyed) return true;
     res.write("data: [DONE]\n\n");
     res.end();
 
@@ -809,4 +993,22 @@ export async function handleVoiceChatStreamRequest(
     }
     return true;
   }
+}
+
+/** voice_route setting → coder backend id ("claude_code" → "claude-code"). */
+const VOICE_ROUTE_BACKEND: Record<string, CoderBackendId> = {
+  claude_code: "claude-code",
+  opencode: "opencode",
+  codex: "codex",
+  gemini: "gemini",
+  grok: "grok",
+};
+
+/**
+ * Backend for a CLI-routed voice turn: the request's own <agent-cli-selector>
+ * choice, else the persisted voice_route. Never an implicit claude-code.
+ */
+export function resolveVoiceStreamBackend(requested: unknown, voiceRoute: string): CoderBackendId {
+  if (isCoderBackendId(requested)) return requested;
+  return VOICE_ROUTE_BACKEND[voiceRoute] ?? "claude-code";
 }

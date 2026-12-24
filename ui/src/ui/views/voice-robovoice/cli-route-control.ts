@@ -10,7 +10,7 @@
  * tmux survivors, running claude/codex/opencode/gemini coder runs, with cwd
  * and status) and every installed CLI, each with "Start new session" in a
  * chosen folder. The choice is stored gateway-side (voice.cliRoute.set), so a
- * Robovoice call follows it with no Robovoice change; the page mirrors it in
+ * voice call (any device) follows it; the page mirrors it in
  * localStorage for instant paint and points <voice-terminal-stream> at the
  * routed pane so its live output shows under the call.
  *
@@ -204,6 +204,7 @@ export class VoiceCliRouteControl extends LitElement {
     .btn.icon { padding: 6px; }
     .note { font-size: 12px; padding: 9px 11px; border-radius: var(--glass-radius-sm, 10px); background: rgba(245, 185, 66, 0.08); border: 1px solid rgba(245, 185, 66, 0.3); color: #f5c76a; }
     .note.err { background: rgba(239, 91, 91, 0.08); border-color: rgba(239, 91, 91, 0.35); color: #ff9c9c; }
+    .note.pin { background: rgba(255, 255, 255, 0.03); border-color: rgba(230, 193, 90, 0.22); color: var(--glass-text-dim, rgba(255, 255, 255, 0.62)); }
     .missing { font-size: 11.5px; color: var(--glass-fg-4, rgba(244, 239, 226, 0.45)); margin: 6px 4px 0; }
     .status { display: grid; gap: 8px; padding: 12px; border-radius: var(--glass-radius, 14px); background: var(--glass-tint, rgba(230, 193, 90, 0.05)); border: 1px solid var(--glass-gold-a16, rgba(230, 193, 90, 0.16)); }
     .status .line { display: flex; align-items: center; gap: 8px; font-size: 12.5px; flex-wrap: wrap; }
@@ -524,6 +525,11 @@ export class VoiceCliRouteControl extends LitElement {
     if (r.mode !== "cli" || !r.target) {
       return html`<div class="status" data-testid="voice-cli-status">
         <div class="line"><span class="tag gold"><span class="dot" style="background:var(--glass-gold,#e6c15a)"></span>API</span> ${brainSummary(r.model, this.brainCatalog).detail}</div>
+        ${p.brainFailure
+          ? html`<div class="note err" role="alert" data-testid="voice-brain-failure" title=${p.brainFailure.message}>${p.brainFailure.notice}</div>`
+          : r.model
+            ? html`<div class="note pin" data-testid="voice-brain-pinned">Only this brain answers your calls. If it fails, you'll hear why. It never switches to another model on its own.</div>`
+            : nothing}
         ${r.fallback && Date.now() - Date.parse(r.fallback.at) < 30 * 60_000
           ? html`<div class="note fb" title=${r.fallback.reason}>Switched back from ${r.fallback.target?.label ?? "the CLI session"}: it stopped running.</div>`
           : nothing}

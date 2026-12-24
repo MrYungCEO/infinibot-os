@@ -514,7 +514,7 @@ export class LocalVoiceSetup extends LitElement {
   private fallbacks(prominent = false): TemplateResult | typeof nothing {
     if (this.context !== "onboarding") return nothing;
     return html`<div class="lvs-fallback ${prominent ? "is-prominent" : ""}">
-      <button class="lvs-link" data-testid="lvs-use-cloud" @click=${() => this.emit("use-cloud")}>${icon("globe")} Use Cloud voice (Robovoice) instead</button>
+      <button class="lvs-link" data-testid="lvs-use-cloud" @click=${() => this.emit("use-cloud")}>${icon("globe")} Use a cloud voice with your own key instead</button>
       <button class="lvs-link" data-testid="lvs-skip" @click=${() => this.emit("skip-voice")}>Skip for now</button>
     </div>`;
   }

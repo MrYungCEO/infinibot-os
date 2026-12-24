@@ -1,7 +1,8 @@
 import React from 'react';
-import { View, Text, StyleSheet, Platform } from 'react-native';
+import { View, Text, Platform } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 const NOTION_COLORS = {
   default: { bg: COLORS.surface, text: COLORS.text },
@@ -228,7 +229,7 @@ function formatDate(dateStr, compact) {
   });
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   empty: {
     color: COLORS.textMuted,
     fontSize: 13,
@@ -378,4 +379,4 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
-});
+}));

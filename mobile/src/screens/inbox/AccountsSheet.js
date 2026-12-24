@@ -11,7 +11,8 @@
  * cannot reach — so those open the web inbox in the WebSurface host.
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, StyleSheet, Switch, Alert, Platform } from 'react-native';
+import { View, Text, Alert, Platform } from 'react-native';
+import { Switch } from '../../ui-kit/Switch';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useUIKit, SPACE, HIT, BottomSheet, Button, Field, Card, Chip, EmptyState, SkeletonRow } from '../../ui-kit';
@@ -26,6 +27,7 @@ import {
   ACCOUNT_KIND_LABEL,
   errMessage,
 } from './inbox-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 const HEALTH_TONE = { ok: 'success', error: 'danger', unknown: 'neutral', off: 'neutral' };
 const HEALTH_LABEL = { ok: 'ok', error: 'failing', unknown: 'untested', off: 'off' };
@@ -299,11 +301,11 @@ export function AccountsSheet({ visible, onClose, gateway, onOpenWeb }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, marginTop: SPACE.sm },
   actions: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, marginTop: SPACE.sm, flexWrap: 'wrap' },
   switchRow: { flexDirection: 'row', alignItems: 'center', minHeight: HIT.min, borderBottomWidth: 1 },
-});
+}));
 
 export default AccountsSheet;

@@ -12,7 +12,6 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
-  StyleSheet,
   ScrollView,
   TouchableOpacity,
   RefreshControl,
@@ -23,9 +22,11 @@ import {
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useDockSpace } from '../lib/layout/use-layout';
 import { COLORS, SPACING, FONTS } from '../constants/theme';
 import { GlassCard } from '../components/GlassCard';
 import { withAlpha } from '../theme/color-utils';
+import { themedStyles } from '../theme/themed-styles';
 
 // ─── Color helpers ────────────────────────────────────────────────────────────
 
@@ -317,8 +318,10 @@ function Tag({ icon, label, color }) {
 
 // ─── Main screen ──────────────────────────────────────────────────────────────
 
-export default function AutonomyScreen({ gateway, navigation }) {
+/** `embedded`: inside the Agents hub, which has its own header; `active` false stops polling. */
+export default function AutonomyScreen({ gateway, navigation, embedded = false, active = true }) {
   const insets = useSafeAreaInsets();
+  const dock = useDockSpace();
   const { status: connStatus, sendReq } = gateway || {};
   const connected = connStatus === 'connected';
   const sendRequest = sendReq;
@@ -342,12 +345,12 @@ export default function AutonomyScreen({ gateway, navigation }) {
   }, [connected, sendRequest]);
 
   useEffect(() => {
-    if (connected) {
+    if (connected && active) {
       loadStatus();
       const interval = setInterval(loadStatus, 30000);
       return () => clearInterval(interval);
     }
-  }, [connected, loadStatus]);
+  }, [connected, active, loadStatus]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -522,7 +525,7 @@ export default function AutonomyScreen({ gateway, navigation }) {
 
   // Floating back button — this screen is a header-less modal, so it needs
   // its own dismiss affordance on every state (connected, loading, error, ready).
-  const BackBtn = () => (
+  const BackBtn = () => (embedded ? null : (
     <TouchableOpacity
       onPress={() => navigation?.goBack?.()}
       style={[styles.modalBackBtn, { top: Math.max(insets.top, 10) + 4 }]}
@@ -532,13 +535,13 @@ export default function AutonomyScreen({ gateway, navigation }) {
     >
       <Ionicons name="chevron-back" size={22} color={COLORS.primary} />
     </TouchableOpacity>
-  );
+  ));
 
   // ── Early-out states ───────────────────────────────────────────────────────
 
   if (!connected) {
     return (
-      <View style={styles.center}>
+      <View style={[styles.center, { backgroundColor: COLORS.background }]}>
         <BackBtn />
         <GlassCard style={styles.fullStateCard} tint="neutral" cornerAccents>
           <View style={styles.fullStateInner}>
@@ -556,7 +559,7 @@ export default function AutonomyScreen({ gateway, navigation }) {
 
   if (loading) {
     return (
-      <View style={styles.center}>
+      <View style={[styles.center, { backgroundColor: COLORS.background }]}>
         <BackBtn />
         <ActivityIndicator size="large" color={COLORS.primary} />
         <Text style={styles.loadingText}>Loading autonomy status…</Text>
@@ -566,7 +569,7 @@ export default function AutonomyScreen({ gateway, navigation }) {
 
   if (error) {
     return (
-      <View style={styles.center}>
+      <View style={[styles.center, { backgroundColor: COLORS.background }]}>
         <BackBtn />
         <GlassCard style={styles.fullStateCard} tint="danger" cornerAccents>
           <View style={styles.fullStateInner}>
@@ -590,11 +593,13 @@ export default function AutonomyScreen({ gateway, navigation }) {
   const accent = isPaused ? COLORS.warning : COLORS.success;
 
   return (
-    <View style={{ flex: 1 }}>
+    <View style={{ flex: 1, backgroundColor: COLORS.background }}>
     <BackBtn />
     <ScrollView
       style={styles.container}
-      contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, 10) + 52 }]}
+      contentContainerStyle={[styles.content, embedded
+        ? { paddingTop: SPACING.md, paddingBottom: dock.bottom + insets.bottom }
+        : { paddingTop: Math.max(insets.top, 10) + 52 }]}
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
@@ -1122,7 +1127,7 @@ export default function AutonomyScreen({ gateway, navigation }) {
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: { flex: 1 },
   content: { padding: SPACING.md, paddingBottom: 88 },
   modalBackBtn: {
@@ -1226,7 +1231,7 @@ const styles = StyleSheet.create({
   },
   statCard: {
     flex: 1,
-    backgroundColor: withAlpha(COLORS.surfaceTint || '#000', 0.32),
+    backgroundColor: COLORS.glassPanel,
     borderColor: withAlpha(COLORS.primary, 0.16),
     borderWidth: 1,
     borderRadius: 14,
@@ -1264,7 +1269,7 @@ const styles = StyleSheet.create({
   },
   statSubtext: {
     ...FONTS.tiny,
-    color: COLORS.textTertiary,
+    color: COLORS.textMuted,
     fontSize: 9,
     marginTop: 2,
   },
@@ -1349,7 +1354,7 @@ const styles = StyleSheet.create({
     marginTop: SPACING.md,
     padding: SPACING.sm + 2,
     borderRadius: 8,
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    backgroundColor: COLORS.glassThin,
     borderLeftWidth: 2,
     borderLeftColor: withAlpha(COLORS.primary, 0.45),
   },
@@ -1380,7 +1385,7 @@ const styles = StyleSheet.create({
   },
   emptyHint: {
     ...FONTS.small,
-    color: COLORS.textTertiary,
+    color: COLORS.textMuted,
     fontSize: 12,
   },
 
@@ -1407,7 +1412,7 @@ const styles = StyleSheet.create({
   },
   actProgressSuffix: {
     ...FONTS.tiny,
-    color: COLORS.textTertiary,
+    color: COLORS.textMuted,
     fontWeight: '500',
   },
   actKvRow: {
@@ -1425,14 +1430,14 @@ const styles = StyleSheet.create({
   },
   softDivider: {
     height: 1,
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: COLORS.glassThin,
     marginVertical: SPACING.sm,
   },
 
   // ── Progress bar ──────────────────────────────────────────────────
   barTrack: {
     height: 5,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 4,
     overflow: 'hidden',
   },
@@ -1494,7 +1499,7 @@ const styles = StyleSheet.create({
   taskRow: { paddingVertical: SPACING.md },
   taskRowDivider: {
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.05)',
+    borderTopColor: COLORS.border,
   },
   taskRowHeader: {
     flexDirection: 'row',
@@ -1586,7 +1591,7 @@ const styles = StyleSheet.create({
   auditTime: {
     ...FONTS.tiny,
     fontSize: 10,
-    color: COLORS.textTertiary,
+    color: COLORS.textMuted,
     marginLeft: SPACING.sm,
     fontFamily: 'monospace',
   },
@@ -1607,11 +1612,11 @@ const styles = StyleSheet.create({
   auditFooter: {
     ...FONTS.tiny,
     fontSize: 10,
-    color: COLORS.textTertiary,
+    color: COLORS.textMuted,
     textAlign: 'center',
     paddingVertical: SPACING.sm,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.04)',
+    borderTopColor: COLORS.border,
     letterSpacing: 0.6,
   },
 
@@ -1632,4 +1637,4 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.6,
   },
-});
+}));

@@ -10,6 +10,7 @@
  */
 import {
   filterModels,
+  isLocalRef,
   getUniqueProviders,
   type ModelFilterState,
   type ModelOption,
@@ -55,9 +56,40 @@ export type PickerSections = {
   groups: Array<{ provider: string; models: ModelOption[] }>;
   /** Providers without credentials, with their models that match (browse-only). */
   offline: Array<{ provider: string; count: number; models: ModelOption[] }>;
-  /** Selectable models across `mine` + `groups`. */
+  /**
+   * `localFirst` only: every model on a local engine (running or stopped on
+   * demand), whatever its allowlist state. Empty otherwise.
+   */
+  local: ModelOption[];
+  /** `localFirst` only: models served through a subscription CLI login. */
+  cli: ModelOption[];
+  /** Selectable models across `local` + `mine` + `cli` + `groups`. */
   total: number;
 };
+
+/**
+ * Models on a local engine (Ollama, llama.cpp, vLLM, LM Studio — including
+ * custom provider ids like `llamacpp-local`), in catalog order. The gateway
+ * marks them `free: "local"`; the ref shape is the fallback. A runtime that is
+ * stopped on demand still lists its models: picking one starts it.
+ */
+export function localModelIds(models: ModelOption[]): string[] {
+  return models
+    .filter((m) => !m.unconfigured && m.available !== false && !m.unavailable && (m.free === "local" || isLocalRef(m.id)))
+    .map((m) => m.id);
+}
+
+/**
+ * Provider groups for flat model menus (grid panel): local engines first
+ * (llama.cpp, Ollama…), then providers with the user's own picks, then A→Z.
+ */
+export function orderModelGroups<T extends Pick<ModelOption, "id" | "free" | "pinned" | "allowed">>(
+  grouped: Map<string, T[]>,
+): Array<[string, T[]]> {
+  const rank = (list: T[]) =>
+    list.some((m) => m.free === "local" || isLocalRef(m.id)) ? 0 : list.some((m) => m.pinned || m.allowed) ? 1 : 2;
+  return [...grouped.entries()].sort(([a, x], [b, y]) => rank(x) - rank(y) || a.localeCompare(b));
+}
 
 /**
  * A provider the user pays for is connected (it has usable models that aren't
@@ -76,6 +108,19 @@ export function hasPaidProviderConnected(models: ModelOption[]): boolean {
 
 const freeRank = (m: ModelOption) => (m.free ? 0 : 1);
 
+/** On a local engine, by catalog (`free: "local"`) or by ref shape. */
+export function isLocalModel(m: Pick<ModelOption, "id" | "free">): boolean {
+  return m.free === "local" || isLocalRef(m.id);
+}
+
+/**
+ * Served through a subscription CLI login (Claude Code, Codex, Gemini CLI…):
+ * `claude-cli/…`, `codex-cli/…`, `google-gemini-cli`, `openai-codex`.
+ */
+export function isCliProvider(provider: string | null | undefined): boolean {
+  return Boolean(provider && /(?:^|-)cli$|^openai-codex$|^claude-code$/i.test(provider));
+}
+
 export function buildPickerSections(
   models: ModelOption[],
   filter: ModelFilterState,
@@ -85,6 +130,11 @@ export function buildPickerSections(
     freeFirst?: boolean;
     /** models.list `providers` — free-tier facts for group / connect rows. */
     providerInfo?: ReadonlyMap<string, ProviderInfo>;
+    /**
+     * Sectioned menu: "On this machine" (every local model, stopped ones too)
+     * first, then "Your models", "CLI logins" and the cloud providers.
+     */
+    localFirst?: boolean;
   } = {},
 ): PickerSections {
   const info = opts.providerInfo;
@@ -92,12 +142,19 @@ export function buildPickerSections(
   // Filters run over the whole catalog — never just the allowlisted subset.
   const matching = filterModels(models, filter);
   const usable = matching.filter((m) => m.available !== false);
-  const mine = usable.filter(isMine);
+  const sectioned = opts.localFirst === true;
+  // A stopped engine's models still count as installed: picking one starts it.
+  const local = sectioned
+    ? matching.filter((m) => !m.unconfigured && isLocalModel(m) && (!opts.onlyMine || isMine(m)))
+    : [];
+  const cli = sectioned ? usable.filter((m) => !isLocalModel(m) && isCliProvider(m.provider) && (!opts.onlyMine || isMine(m))) : [];
+  const special = new Set([...local, ...cli]);
+  const mine = usable.filter((m) => isMine(m) && !special.has(m));
 
   const byProvider = new Map<string, ModelOption[]>();
   if (!opts.onlyMine) {
     for (const m of usable) {
-      if (isMine(m)) continue;
+      if (isMine(m) || special.has(m)) continue;
       const key = m.provider ?? "other";
       const list = byProvider.get(key);
       if (list) list.push(m);
@@ -122,7 +179,7 @@ export function buildPickerSections(
   const offlineModels = new Map<string, ModelOption[]>();
   if (!opts.onlyMine) {
     for (const m of matching) {
-      if (m.available !== false || !m.provider) continue;
+      if (m.available !== false || !m.provider || special.has(m)) continue;
       const list = offlineModels.get(m.provider);
       if (list) list.push(m);
       else offlineModels.set(m.provider, [m]);
@@ -159,23 +216,43 @@ export function buildPickerSections(
     mine,
     groups,
     offline,
-    total: mine.length + groups.reduce((n, g) => n + g.models.length, 0),
+    local,
+    cli,
+    total: local.length + mine.length + cli.length + groups.reduce((n, g) => n + g.models.length, 0),
   };
 }
 
 export type PickerRow =
-  | { kind: "head"; key: string; label: string; count: number; mine: boolean }
+  | {
+      kind: "head";
+      key: string;
+      label: string;
+      count: number;
+      mine: boolean;
+      /** Which part of a sectioned menu this header opens (provider heads: "cloud"). */
+      section?: "local" | "mine" | "cli" | "cloud";
+    }
   | { kind: "model"; model: ModelOption; mine: boolean };
 
 /** Sections → the flat, in-order row list ("Your models" first). */
 export function flattenSections(sections: PickerSections): PickerRow[] {
   const rows: PickerRow[] = [];
+  const local = sections.local ?? [];
+  const cli = sections.cli ?? [];
+  if (local.length) {
+    rows.push({ kind: "head", key: "__local__", label: "On this machine", count: local.length, mine: true, section: "local" });
+    for (const model of local) rows.push({ kind: "model", model, mine: isMine(model) });
+  }
   if (sections.mine.length) {
-    rows.push({ kind: "head", key: "__mine__", label: "Your models", count: sections.mine.length, mine: true });
+    rows.push({ kind: "head", key: "__mine__", label: "Your models", count: sections.mine.length, mine: true, section: "mine" });
     for (const model of sections.mine) rows.push({ kind: "model", model, mine: true });
   }
+  if (cli.length) {
+    rows.push({ kind: "head", key: "__cli__", label: "CLI logins", count: cli.length, mine: true, section: "cli" });
+    for (const model of cli) rows.push({ kind: "model", model, mine: isMine(model) });
+  }
   for (const g of sections.groups) {
-    rows.push({ kind: "head", key: g.provider, label: g.provider, count: g.models.length, mine: false });
+    rows.push({ kind: "head", key: g.provider, label: g.provider, count: g.models.length, mine: false, section: "cloud" });
     for (const model of g.models) rows.push({ kind: "model", model, mine: false });
   }
   return rows;

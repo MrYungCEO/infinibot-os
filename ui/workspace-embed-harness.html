@@ -1,0 +1,20 @@
+<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#000}#w{height:100vh}</style></head><body>
+<ib-workspace id="w"></ib-workspace>
+<script type="module">
+import { defineWorkspace } from '../dist/workspace-embed/ib-workspace.js';
+defineWorkspace();
+const P='/home/m/InfiniBot/projects/bakery';
+const files={[P+'/index.html']:'<!doctype html><h1 style="color:gold">Bakery</h1>',[P+'/styles.css']:'h1{}'};
+const subs=new Set(); const hist=[];
+const host={name:'KinglyVault',
+ listProjects:async()=>[{path:P,name:'bakery'}],
+ tree:async()=>({name:'bakery',path:P,isDirectory:true,type:'directory',children:Object.keys(files).map(f=>({name:f.split('/').pop(),path:f,isDirectory:false,type:'file'}))}),
+ read:async(p)=>({content:files[p]}), write:async(p,c)=>{files[p]=c},
+ previewStart:async()=>'data:text/html,<h1 style="color:gold;font-family:sans-serif">Bakery preview</h1>',
+ checkpoints:async()=>[{id:'snap-abc123',label:'Before: add hero',createdAt:Date.now()}],
+ createCheckpoint:async()=>{}, checkpointDiff:async()=>'+<h1>Bakery</h1>', revertCheckpoint:async()=>{},
+ agentSend:async(p,m)=>{hist.push({role:'user',text:m,ts:Date.now()},{role:'system',text:'Edit: index.html',ts:Date.now()},{role:'assistant',text:'Done. Added a hero.',ts:Date.now()});subs.forEach(f=>f({type:'chat',projectPath:P}))},
+ agentHistory:async()=>hist, subscribe:(f)=>{subs.add(f);return()=>subs.delete(f)}, addProject:()=>console.log('ADD')};
+const el=document.getElementById('w'); el.project=P; el.host=host;
+window.__host=host;
+</script></body></html>

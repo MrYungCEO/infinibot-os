@@ -1383,6 +1383,14 @@
   animation: wfg-drawer-in var(--wf-dur-slow) var(--wf-ease) both;
 }
 
+/* Flow builder drawer: wide canvas (falls back to full width on phones). */
+.wfg-drawer--flow {
+  width: min(1480px, calc(100% - 20px));
+}
+.wfg-drawer--flow ib-flow-builder {
+  margin-top: 4px;
+}
+
 .wfg-drawer__glow {
   position: absolute;
   inset: 0 0 auto 0;

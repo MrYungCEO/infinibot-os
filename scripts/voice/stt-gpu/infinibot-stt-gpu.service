@@ -1,0 +1,18 @@
+[Unit]
+Description=InfiniBot GPU speech-to-text (faster-whisper large-v3-turbo, Speaches-compatible API on 127.0.0.1:8003)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.infinibot/services/stt-gpu
+Environment=STT_PORT=8003
+Environment=STT_HOST=127.0.0.1
+Environment=STT_LANGUAGE=en
+Environment=STT_MODEL_DIR=%h/models/stt-gpu
+ExecStart=/usr/bin/python3 %h/.infinibot/services/stt-gpu/server.py
+Restart=always
+RestartSec=3
+Nice=-2
+
+[Install]
+WantedBy=default.target

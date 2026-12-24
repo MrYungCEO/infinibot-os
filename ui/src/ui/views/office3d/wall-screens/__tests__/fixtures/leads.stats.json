@@ -1,0 +1,59 @@
+{
+ "stats": [
+  {
+   "source": "sample source 1",
+   "requestsToday": 0,
+   "requestsThisMinute": 0,
+   "lastRequestAt": 0,
+   "errorsToday": 0,
+   "leadsScrapedToday": 0
+  },
+  {
+   "source": "sample source 2",
+   "requestsToday": 0,
+   "requestsThisMinute": 0,
+   "lastRequestAt": 0,
+   "errorsToday": 0,
+   "leadsScrapedToday": 0
+  },
+  {
+   "source": "sample source 3",
+   "requestsToday": 0,
+   "requestsThisMinute": 0,
+   "lastRequestAt": 0,
+   "errorsToday": 0,
+   "leadsScrapedToday": 0
+  },
+  {
+   "source": "sample source 4",
+   "requestsToday": 0,
+   "requestsThisMinute": 0,
+   "lastRequestAt": 0,
+   "errorsToday": 0,
+   "leadsScrapedToday": 0
+  }
+ ],
+ "total": 1050,
+ "temperature": {
+  "cold": 7,
+  "warm": 0,
+  "hot": 0
+ },
+ "lifecycle": {
+  "uncategorized": 7
+ },
+ "activity": {
+  "last7d": 0,
+  "last24h": 0
+ },
+ "funnel": {
+  "qualified": 0,
+  "contacted": 0,
+  "replied": 0,
+  "won": 0,
+  "lost": 0
+ },
+ "businessId": "sample businessId 1",
+ "leadStatusClientCount": 7,
+ "includeLeadStatusClients": true
+}

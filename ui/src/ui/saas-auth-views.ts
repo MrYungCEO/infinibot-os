@@ -15,11 +15,10 @@
  */
 import { html, nothing, render, svg, type TemplateResult } from "lit";
 import type { GatewayBrowserClient } from "./gateway";
-import { appAssetUrl } from "./app-base";
 import { isCloudBuild } from "./cloud/cloud-env";
 import { getSaasIdentity, saasEverConnected, saasSignOut, type GateNotice } from "./saas-clerk";
 import { renderTerminalGround, terminalAmbientStyles } from "./saas-terminal-ambient";
-import { BRAND_DEFAULT_LOGO } from "./views/branding-modal";
+import { renderInfiniFace } from "./chat/brand-avatar";
 
 // ── Icons ───────────────────────────────────────────────────────────────────
 
@@ -42,7 +41,12 @@ function hero(title: string, sub: string, tone: Tone): TemplateResult {
     <div class="sau-mark sau-mark--${tone}">
       <span class="sau-mark__ring"></span>
       ${tone === "busy" ? html`<span class="sau-mark__sweep"></span>` : nothing}
-      <img src=${appAssetUrl(BRAND_DEFAULT_LOGO)} alt="" />
+      ${renderInfiniFace("sau-mark__face", {
+        size: 64,
+        live: true,
+        label: "Infini",
+        state: tone === "busy" ? "thinking" : tone === "error" ? "error" : "idle",
+      })}
     </div>
     <div class="sau-brand">InfiniBot</div>
     <h1 class="sau-title">${title}</h1>
@@ -86,7 +90,8 @@ const foot = () =>
     <span>Private per-member workspace</span><i class="sau-foot__dot" aria-hidden="true"></i>
     <span title="InfiniBot is licensed under the Functional Source License 1.1, ALv2 Future License. Third-party names and logos are trademarks of their respective owners and do not imply endorsement.">© 2026 Kingly Intelligence Systems, LLC</span><i class="sau-foot__dot" aria-hidden="true"></i>
     <span>Source-available under FSL-1.1-ALv2</span><i class="sau-foot__dot" aria-hidden="true"></i>
-    <span>Third-party marks belong to their owners</span>
+    <span>Third-party marks belong to their owners</span><i class="sau-foot__dot" aria-hidden="true"></i>
+    <span class="sau-foot__legal" data-testid="saas-auth-legal-links"><a href="/terms" target="_blank" rel="noopener">Terms</a> · <a href="/privacy" target="_blank" rel="noopener">Privacy</a> · <a href="/acceptable-use" target="_blank" rel="noopener">Acceptable use</a> · <a href="/legal" target="_blank" rel="noopener">Legal</a></span>
   </footer>`;
 
 // ── Pre-app auth screens ────────────────────────────────────────────────────
@@ -100,6 +105,15 @@ export type AuthScreenOpts =
       checkout?: { name: string; price: number } | null;
       fallback: boolean;
       onHostedSignIn: () => void;
+      /**
+       * The Cloud signs in through the shared KinglyVault account (Clerk satellite: sign-in
+       * runs on KinglyVault's page, then returns here). docs/saas/CLERK_KV_SHARED.md
+       */
+      sharedAccount?: boolean;
+      /** Opened inside Instagram / Facebook / TikTok's browser: Google sign-in is blocked there. */
+      inApp?: { app: string; os: string } | null;
+      /** Reopens this exact URL (plan kept) in Safari / Chrome; null = only "Copy link". */
+      openInBrowserHref?: string | null;
     }
   | { kind: "verified" }
   | { kind: "signing-out" }
@@ -108,6 +122,28 @@ export type AuthScreenOpts =
 export function renderAuthScreen(root: HTMLElement, opts: AuthScreenOpts) {
   document.body.dataset.authRoute = "1";
   render(authScreenTemplate(opts), root);
+}
+
+function inAppCard(opts: Extract<AuthScreenOpts, { kind: "sign-in" }>): TemplateResult {
+  const app = opts.inApp?.app ?? "this app";
+  const browser = opts.inApp?.os === "android" ? "Chrome" : opts.inApp?.os === "ios" ? "Safari" : "your browser";
+  const copy = (e: Event) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    void navigator.clipboard?.writeText(window.location.href).then(
+      () => (btn.textContent = "Link copied"),
+      () => (btn.textContent = "Copy failed"),
+    );
+  };
+  return html`<div class="sau-inapp" role="note" data-testid="saas-auth-inapp">
+    <b>You're in ${app}'s browser</b>
+    <span>Google sign-in doesn't work here. Use your email below, or open this page in ${browser}. Your plan stays selected.</span>
+    <div class="sau-inapp__row">
+      ${opts.openInBrowserHref
+        ? html`<a class="sau-btn sau-btn--ghost" data-testid="saas-auth-open-browser" href=${opts.openInBrowserHref}>Open in ${browser}</a>`
+        : nothing}
+      <button class="sau-btn sau-btn--ghost" data-testid="saas-auth-copy-link" @click=${copy}>Copy link</button>
+    </div>
+  </div>`;
 }
 
 function authScreenTemplate(opts: AuthScreenOpts): TemplateResult {
@@ -134,7 +170,7 @@ function authScreenTemplate(opts: AuthScreenOpts): TemplateResult {
             ${corners()} ${consoleBar("secure://identity", "Awaiting identity", "idle")}
             ${opts.checkout
               ? html`<div class="sau-notice" role="status" data-testid="saas-auth-checkout">
-                  <span class="sau-led"></span><span>Plan selected: <b>${opts.checkout.name}</b>, $${opts.checkout.price}/month. Checkout opens after you sign in. New here? Choose <b>Sign up</b> below.</span>
+                  <span class="sau-led"></span><span>Plan selected: <b>${opts.checkout.name}</b>, $${opts.checkout.price}/month. Checkout opens right after your account is ready.</span>
                 </div>`
               : nothing}
             ${opts.notice
@@ -143,11 +179,17 @@ function authScreenTemplate(opts: AuthScreenOpts): TemplateResult {
                 </div>`
               : nothing}
             <div class="sau-clerk" ?hidden=${opts.fallback}><div data-clerk-signin></div></div>
+            <p class="sau-legal-note" data-testid="saas-auth-legal-note">New accounts review and accept the <a href="/terms" target="_blank" rel="noopener">Terms of Service</a>, <a href="/acceptable-use" target="_blank" rel="noopener">Acceptable Use Policy</a> and <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a> before the workspace opens.</p>
+            ${opts.fallback && opts.inApp ? inAppCard(opts) : nothing}
             ${opts.fallback
               ? html`<div class="sau-fallback" data-testid="saas-auth-fallback">
-                  <p>Continue on the secure sign-in page. You'll come straight back here once you're verified.</p>
+                  ${opts.inApp
+                    ? html`<p data-testid="saas-auth-inapp-email">${opts.checkout ? html`Create your account with your <b>email</b> (not Google), then checkout opens.` : html`Sign in with your <b>email</b> (not Google).`} One login works for your courses and InfiniBot Cloud.</p>`
+                    : opts.sharedAccount
+                    ? html`<p data-testid="saas-auth-shared">Use your InfiniBot account: one login works for your courses and InfiniBot Cloud. New here? You can create it on the next page. You'll come straight back to your workspace.</p>`
+                    : html`<p>Continue on the secure sign-in page. You'll come straight back here once you're verified.</p>`}
                   <button class="sau-btn sau-btn--primary" data-testid="saas-hosted-sign-in" @click=${opts.onHostedSignIn}>
-                    ${iconKey()}Continue to secure sign-in
+                    ${iconKey()}${opts.inApp ? "Continue with email" : opts.checkout ? "Create account & continue to checkout" : opts.sharedAccount ? "Continue with your InfiniBot account" : "Continue to secure sign-in"}
                   </button>
                 </div>`
               : nothing}
@@ -452,6 +494,7 @@ function authStyles(): TemplateResult {
       box-shadow: var(--sob-glow-soft), inset 0 1px 0 rgba(255,255,255,0.08);
       margin-bottom: 6px;
     }
+    .sau-mark__face { position: relative; z-index: 1; }
     .sau-mark img { width: 38px; height: 38px; object-fit: contain; filter: drop-shadow(0 0 10px color-mix(in srgb, var(--sob-gold) 40%, transparent)); }
     .sau-mark__ring { position: absolute; inset: -1px; border-radius: 50%; border: 1px solid var(--sob-line-2); }
     .sau-mark--idle .sau-mark__ring { animation: sau-breathe 3.2s ease-in-out infinite; }
@@ -532,6 +575,15 @@ function authStyles(): TemplateResult {
     .sau-notice--warn { background: color-mix(in srgb, var(--sob-amber) 10%, transparent); color: var(--sob-fg); }
     .sau-clerk { padding: 8px 18px 14px; min-height: 120px; }
     .sau-clerk[hidden] { display: none; }
+    .sau-inapp {
+      display: flex; flex-direction: column; gap: 6px; margin: 14px 20px 0; padding: 12px 14px; border-radius: 10px;
+      font-size: 13.5px; line-height: 1.45; color: var(--sob-fg-2);
+      background: color-mix(in srgb, var(--sob-amber, var(--sob-gold)) 9%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sob-gold) 30%, transparent);
+    }
+    .sau-inapp b { color: var(--sob-fg); font-weight: 600; }
+    .sau-inapp__row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+    .sau-inapp__row .sau-btn { height: 44px; text-decoration: none; }
     .sau-fallback { padding: 22px 22px 24px; display: flex; flex-direction: column; gap: 16px; }
     .sau-fallback p { margin: 0; color: var(--sob-fg-2); font-size: 14px; }
 
@@ -579,11 +631,16 @@ function authStyles(): TemplateResult {
       animation: sob-fade-in 0.8s 0.4s var(--sob-ease) both;
     }
     .sau-foot__dot { width: 3px; height: 3px; border-radius: 50%; background: var(--sob-fg-4); }
+    .sau-foot__legal a { color: var(--sob-gold, #f4bd3b); text-decoration: none; }
+    .sau-foot__legal a:hover { text-decoration: underline; }
+    .sau-legal-note { margin: 10px 4px 2px; font-size: 12px; line-height: 1.5; color: var(--sob-fg-3, rgba(245,242,234,.6)); text-align: center; }
+    .sau-legal-note a { color: var(--sob-gold, #f4bd3b); }
 
     @media (max-width: 560px) {
       .sau-stage { justify-content: flex-start; gap: 20px; padding: 36px 14px 28px; }
       .sau-mark { width: 64px; height: 64px; }
-      .sau-mark img { width: 32px; height: 32px; }
+      .sau-mark__face { position: relative; z-index: 1; }
+    .sau-mark img { width: 32px; height: 32px; }
       .sau-title { font-size: 27px; }
       .sau-sub { font-size: 14.5px; }
       .sau-clerk { padding: 6px 8px 10px; }

@@ -1,82 +1,59 @@
 /**
- * Low-power mode — reduce GPU/CPU load on weak devices (older machines, ~8 GB
- * RAM, integrated graphics) that lag under the animated WebGL/canvas backgrounds
- * and heavy CSS effects.
+ * Low-power mode — reduce GPU/CPU load on weak devices and while a local LLM
+ * needs the GPU's memory.
  *
- * Auto-detection is best-effort: `navigator.deviceMemory` is coarse and caps at
- * 8 (so an 8 GB box and a 32 GB box both report 8), which is why we also weigh
- * CPU cores and `prefers-reduced-motion`, AND expose a manual override for the
- * exactly-8 GB case. When active:
+ * Since the GPU-mode setting (perf/gpu-mode.ts: auto | full | low | none) this
+ * is a thin compatibility layer: "low power" means the resolved GPU mode is
+ * `low` or `none`. auto still turns it on for weak devices (≤ 4 cores/GB or
+ * prefers-reduced-motion) and now also while a local model is resident on the
+ * GPU. When active:
  *   - app-branding forces the static `gradient` background (no WebGL effect)
  *   - the terminal matrix background skips its WebGL loop
- *   - low-power.css drops backdrop-filter / animations / transitions globally
+ *   - low-power.css / gpu-mode.css drop backdrop-filter / animations / layers
  */
 
-const KEY = "infinibot:perfMode"; // "auto" (default) | "on" | "off"
-let cached: boolean | null = null;
+import {
+  applyGpuModeToDocument,
+  getGpuModeState,
+  initGpuMode,
+  isReducedGpu,
+  setGpuModePref,
+} from "./perf/gpu-mode";
 
-function detectAuto(): boolean {
-  try {
-    const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
-    const cores = navigator.hardwareConcurrency || 0;
-    let reduced = false;
-    try {
-      reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    } catch {
-      /* matchMedia unavailable */
-    }
-    return (
-      reduced ||
-      (typeof mem === "number" && mem > 0 && mem <= 4) ||
-      (cores > 0 && cores <= 4)
-    );
-  } catch {
-    return false;
-  }
-}
-
+/** Legacy tri-state view of the GPU-mode preference. */
 export function getPerfMode(): "auto" | "on" | "off" {
-  try {
-    const v = localStorage.getItem(KEY);
-    if (v === "on" || v === "off") return v;
-  } catch {
-    /* localStorage blocked */
-  }
-  return "auto";
+  const p = getGpuModeState().pref;
+  return p === "auto" ? "auto" : p === "full" ? "off" : "on";
 }
 
-/** True when the app should run in reduced-effects mode. Cached after first read. */
+/** True when the app should run in reduced-effects mode (GPU mode low/none). */
 export function isLowPower(): boolean {
-  if (cached !== null) return cached;
-  const mode = getPerfMode();
-  cached = mode === "on" ? true : mode === "off" ? false : detectAuto();
-  return cached;
+  return isReducedGpu();
 }
 
-/** Set the user's preference. `auto` clears the override and re-detects. */
+/** Legacy setter: on → low, off → full, auto → auto. */
 export function setPerfMode(mode: "auto" | "on" | "off"): void {
-  try {
-    if (mode === "auto") localStorage.removeItem(KEY);
-    else localStorage.setItem(KEY, mode);
-  } catch {
-    /* localStorage blocked */
-  }
-  cached = null;
-  applyLowPowerClass();
+  setGpuModePref(mode === "on" ? "low" : mode === "off" ? "full" : "auto");
 }
 
-/** Reflect the current state onto <html> so low-power.css can take effect. */
+/** Reflect the current state onto <html> (class + data-gpu-mode) and install the GPU governors. */
 export function applyLowPowerClass(): void {
-  try {
-    document.documentElement.classList.toggle("low-power", isLowPower());
-  } catch {
-    /* no document */
-  }
+  initGpuMode();
+  applyGpuModeToDocument();
 }
 
-// Expose a manual switch for support/power users until a Settings control ships.
+// Manual switch for support/power users (kept for old docs/scripts).
 try {
   (window as unknown as { infinibotPerfMode?: typeof setPerfMode }).infinibotPerfMode = setPerfMode;
 } catch {
   /* no window */
+}
+
+// Resolve + apply the GPU mode and install the WebGL/rAF/media governors as
+// soon as this module is first imported (main.ts imports it before any module
+// that creates a WebGL context).
+try {
+  initGpuMode();
+} catch {
+  /* no DOM (tests / SSR) */
 }

@@ -5,6 +5,7 @@
  * Matches the visual language of federation-control-center.ts.
  */
 
+import "../components/fed-storage-browser";
 import { html, nothing, type TemplateResult } from "lit";
 import type { GatewayBrowserClient } from "../gateway";
 import type {
@@ -847,6 +848,9 @@ export function renderFederationFileTransfer(
           </button>
         </div>
       </header>
+
+      <!-- Browse, open and edit any device's shared folders and git repos -->
+      <ib-fed-storage-browser style="display:block;margin:0 0 18px"></ib-fed-storage-browser>
 
       <!-- Stat strip -->
       ${renderStats({ state, onlineCount, activeTransfers })}

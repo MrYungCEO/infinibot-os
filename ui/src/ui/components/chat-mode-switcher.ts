@@ -16,8 +16,16 @@
  * Emits:
  *   route-change  { route: ChatRoute }
  *   agent-change  { agentId: string }
+ *   cli-sessions-query  { query: CliSessionsQuery, more?: boolean }  (host loads cli.resume.list)
+ *   mcp-reset     (host restarts this chat's InfiniBot tools: chat.cli.mcpReset)
+ *   cli-session-pick    { session: CliSessionRow }  (host binds the chat to it)
+ *
+ * The "CLI sessions" section lists every session each CLI's own /resume
+ * would offer (all CLIs, grouped), with search, a project filter, an
+ * open-now badge and relative times. Picking one continues it here.
  */
 
+import { cachedCliModels, cliModelEntry } from "../chat/cli-models";
 import { LitElement, adoptStyles, css, html, nothing, render as litRender, type PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 
@@ -29,7 +37,20 @@ import {
   type CliBackendId,
   type CliBackendInfo,
 } from "../chat/chat-route";
+import { CLI_MCP_LABEL, type CliMcpStatus } from "../chat/cli-mcp";
 import { cliLogo } from "../chat/cli-logos";
+import {
+  EMPTY_SESSIONS_LIST,
+  EMPTY_SESSIONS_QUERY,
+  filterSessions,
+  groupSessionsByBackend,
+  openBadge,
+  sessionSubtitle,
+  type CliLink,
+  type CliSessionRow,
+  type CliSessionsList,
+  type CliSessionsQuery,
+} from "../chat/cli-sessions";
 import { icons } from "../icons";
 
 export type SwitcherAgent = { id: string; name: string };
@@ -52,6 +73,21 @@ export class ChatModeSwitcher extends LitElement {
   @property({ type: Boolean }) disabled = false;
   /** Agent picking is locked (e.g. an existing agent thread). */
   @property({ type: Boolean }) agentLocked = false;
+  /** CLI sessions from the gateway (cli.resume.list); null = gateway has no index. */
+  @property({ attribute: false }) sessions: CliSessionsList | null = null;
+  @property({ type: Boolean }) sessionsLoading = false;
+  /** The CLI session this chat is bound to (highlighted in the list). */
+  @property({ attribute: false }) boundSession: CliLink | null = null;
+  /** Health of this chat's InfiniBot tools (CLI mode); null = the gateway doesn't report it. */
+  @property({ attribute: false }) mcp: CliMcpStatus | null = null;
+  /** A reset is running. */
+  @property({ type: Boolean }) mcpBusy = false;
+  /** Only the InfiniBot-tools dot and its panel (Simple view, which has no switcher). */
+  @property({ type: Boolean }) mcpOnly = false;
+
+  @state() private sq: CliSessionsQuery = EMPTY_SESSIONS_QUERY;
+  @state() private sessionsOpen = true;
+  private sqTimer: ReturnType<typeof setTimeout> | null = null;
 
   @state() private open = false;
   @state() private customFolder = "";
@@ -256,6 +292,225 @@ export class ChatModeSwitcher extends LitElement {
     }
   }
 
+  // ── CLI sessions ──
+
+  private setSessionsQuery(patch: Partial<CliSessionsQuery>, immediate = false) {
+    this.sq = { ...this.sq, ...patch };
+    if (this.sqTimer) clearTimeout(this.sqTimer);
+    const fire = () => {
+      this.sqTimer = null;
+      this.dispatchEvent(new CustomEvent("cli-sessions-query", { detail: { query: this.sq }, bubbles: true, composed: true }));
+    };
+    if (immediate) fire();
+    else this.sqTimer = setTimeout(fire, 220);
+  }
+
+  private moreSessions() {
+    this.dispatchEvent(new CustomEvent("cli-sessions-query", { detail: { query: this.sq, more: true }, bubbles: true, composed: true }));
+  }
+
+  @state() private renamingSession: string | null = null;
+
+  private startSessionRename(s: CliSessionRow) {
+    this.renamingSession = `${s.backend}:${s.id}`;
+    void this.updateComplete.then(() => {
+      const el = this.renderRoot.querySelector<HTMLInputElement>("[data-session-rename]");
+      el?.focus();
+      el?.select();
+    });
+  }
+
+  /** Emits `cli-session-rename` { session, title } — the host persists it (cli.resume.rename). */
+  private commitSessionRename(s: CliSessionRow, value: string) {
+    if (this.renamingSession !== `${s.backend}:${s.id}`) return;
+    this.renamingSession = null;
+    const title = value.trim();
+    if (title === s.title) return;
+    this.dispatchEvent(new CustomEvent("cli-session-rename", { detail: { session: s, title }, bubbles: true, composed: true }));
+  }
+
+  private pickSession(s: CliSessionRow) {
+    this.dispatchEvent(new CustomEvent("cli-session-pick", { detail: { session: s }, bubbles: true, composed: true }));
+    this.close();
+  }
+
+  private renderSessions() {
+    const list = this.sessions ?? EMPTY_SESSIONS_LIST;
+    // Filter locally too so typing narrows instantly while the gateway answers.
+    const rows = filterSessions(list.sessions, this.sq);
+    const groups = groupSessionsByBackend(rows);
+    const totalAll = list.backends.reduce((n, b) => n + b.total, 0);
+    const openAll = list.backends.reduce((n, b) => n + b.open, 0);
+    const now = Date.now();
+    const bound = this.boundSession;
+    const tab = (id: CliBackendId | null, label: unknown, total: number, open: number) => html`<button
+      class="ms-stab ${this.sq.backend === id ? "ms-stab--on" : ""}"
+      data-sessions-tab=${id ?? "all"}
+      title=${`${total} session${total === 1 ? "" : "s"}${open ? ` · ${open} open now` : ""}`}
+      @click=${() => this.setSessionsQuery({ backend: id, cwd: "" }, true)}
+    >
+      ${label}<span class="ms-stab-n">${total}</span>${open ? html`<i class="ms-live-dot" aria-label="${open} open"></i>` : nothing}
+    </button>`;
+    return html`<div class="ms-sessions" data-cli-sessions>
+      <button class="ms-sec-h ms-sec-h--btn" aria-expanded=${this.sessionsOpen ? "true" : "false"} @click=${() => (this.sessionsOpen = !this.sessionsOpen)}>
+        CLI sessions
+        <span class="ms-sec-note">${totalAll ? `${totalAll} on this machine${openAll ? ` · ${openAll} open` : ""}` : "every CLI's /resume list"}</span>
+        <span class="ms-caret ${this.sessionsOpen ? "ms-caret--up" : ""}">${icons.chevronDown}</span>
+      </button>
+      ${this.sessionsOpen
+        ? html`
+            <div class="ms-stabs" role="tablist">
+              ${tab(null, "All", totalAll, openAll)}
+              ${list.backends
+                .filter((b) => b.total > 0)
+                .map((b) => tab(b.backend, html`<span class="ms-stab-ico">${cliLogo(b.backend, 12)}</span>${CLI_LABELS[b.backend]}`, b.total, b.open))}
+            </div>
+            <div class="ms-stools">
+              <input
+                class="ms-input ms-ssearch"
+                type="search"
+                placeholder="Search sessions, prompts, folders…"
+                data-sessions-search
+                .value=${this.sq.query}
+                @input=${(e: Event) => this.setSessionsQuery({ query: (e.target as HTMLInputElement).value })}
+              />
+              <select
+                class="ms-select ms-sproject"
+                data-sessions-project
+                title="Project folder"
+                .value=${this.sq.cwd}
+                @change=${(e: Event) => this.setSessionsQuery({ cwd: (e.target as HTMLSelectElement).value }, true)}
+              >
+                <option value="" ?selected=${!this.sq.cwd}>All projects</option>
+                ${list.projects.map(
+                  (p) => html`<option value=${p.cwd} ?selected=${p.cwd === this.sq.cwd}>${folderName(p.cwd)} (${p.count}) — ${p.cwd}</option>`,
+                )}
+              </select>
+              <label class="ms-sopen" title="Only sessions open right now">
+                <input
+                  type="checkbox"
+                  data-sessions-open
+                  .checked=${this.sq.openOnly}
+                  @change=${(e: Event) => this.setSessionsQuery({ openOnly: (e.target as HTMLInputElement).checked }, true)}
+                />Open now
+              </label>
+            </div>
+            <div class="ms-slist" role="listbox" aria-label="CLI sessions">
+              ${groups.map(
+                (g) => html`<div class="ms-sgroup" data-sessions-group=${g.backend}>
+                  ${this.sq.backend ? nothing : html`<div class="ms-sgroup-h">${cliLogo(g.backend, 12)} ${g.label}</div>`}
+                  ${g.sessions.map((s) => {
+                    const badge = openBadge(s);
+                    const on = bound?.backend === s.backend && bound.id === s.id;
+                    if (this.renamingSession === `${s.backend}:${s.id}`) {
+                      return html`<div class="ms-sess ms-sess--renaming">
+                        <span class="ms-opt-ico ms-opt-ico--brand">${cliLogo(s.backend, 14)}</span>
+                        <input
+                          class="ms-input ms-srename"
+                          aria-label="Session name"
+                          data-session-rename
+                          .value=${s.title}
+                          @click=${(e: Event) => e.stopPropagation()}
+                          @keydown=${(e: KeyboardEvent) => {
+                            e.stopPropagation();
+                            if (e.key === "Enter") this.commitSessionRename(s, (e.target as HTMLInputElement).value);
+                            if (e.key === "Escape") this.renamingSession = null;
+                          }}
+                          @blur=${(e: Event) => this.commitSessionRename(s, (e.target as HTMLInputElement).value)}
+                        />
+                      </div>`;
+                    }
+                    return html`<button
+                      class="ms-sess ${on ? "ms-sess--on" : ""}"
+                      role="option"
+                      aria-selected=${on ? "true" : "false"}
+                      data-session=${`${s.backend}:${s.id}`}
+                      title=${`${s.title}
+${s.cwd ?? ""}
+${s.resumeCommand}`}
+                      @click=${() => this.pickSession(s)}
+                    >
+                      <span class="ms-opt-ico ms-opt-ico--brand">${cliLogo(s.backend, 14)}</span>
+                      <span class="ms-opt-main">
+                        <span class="ms-sess-title" title="Double-click to rename" @dblclick=${(e: Event) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          this.startSessionRename(s);
+                        }}>${s.title}</span>
+                        <span class="ms-opt-sub">${sessionSubtitle(s, now)}</span>
+                      </span>
+                      ${badge ? html`<span class="ms-badge ms-badge--${badge.tone}"><i></i>${badge.text}</span>` : nothing}
+                      ${on ? html`<span class="ms-check">${icons.check}</span>` : nothing}
+                    </button>`;
+                  })}
+                </div>`,
+              )}
+              ${!rows.length
+                ? html`<div class="ms-empty">${this.sessionsLoading ? "Reading CLI sessions…" : this.sq.query || this.sq.cwd || this.sq.openOnly ? "No sessions match." : "No CLI sessions on this machine yet."}</div>`
+                : nothing}
+              ${list.nextOffset != null && rows.length
+                ? html`<button class="ms-mini ms-smore" data-sessions-more ?disabled=${this.sessionsLoading} @click=${() => this.moreSessions()}>
+                    ${this.sessionsLoading ? "Loading…" : `Show more (${list.total - list.sessions.length} left)`}
+                  </button>`
+                : nothing}
+            </div>
+          `
+        : nothing}
+    </div>`;
+  }
+
+  // ── InfiniBot tools (MCP) ──
+
+  private mcpState(): CliMcpStatus["state"] {
+    return this.mcpBusy ? "reconnecting" : (this.mcp?.state ?? "unknown");
+  }
+
+  /** The dot beside the pill. Works during a reply too, when the pill itself is locked. */
+  private renderMcpDot() {
+    if (this.route.mode !== "cli" || !this.mcp) return nothing;
+    const state = this.mcpState();
+    const label = `InfiniBot tools: ${CLI_MCP_LABEL[state]}`;
+    return html`<button
+      class="ms-mcp ms-mcp--${state}"
+      title=${`${label}. Click to check or reset.`}
+      aria-label=${label}
+      aria-haspopup="dialog"
+      aria-expanded=${this.open ? "true" : "false"}
+      data-mcp-dot=${state}
+      @click=${() => {
+        this.fitPanel();
+        this.open = !this.open;
+      }}
+    >
+      <i class="ms-mcp-dot"></i>${this.compact ? nothing : html`<span>Tools</span>`}
+    </button>`;
+  }
+
+  private renderMcpRow() {
+    if (this.route.mode !== "cli" || !this.mcp) return nothing;
+    const state = this.mcpState();
+    const tools = state === "connected" && this.mcp.tools ? ` · ${this.mcp.tools} tools` : "";
+    return html`<div class="ms-mcprow" data-mcp-row=${state}>
+      <span class="ms-opt-main">
+        <span class="ms-opt-name">InfiniBot tools</span>
+        <span class="ms-opt-sub" role="status"><i class="ms-mcp-dot ms-mcp-dot--${state}"></i>${this.mcpBusy ? "Resetting…" : `${CLI_MCP_LABEL[state]}${tools}`}</span>
+        ${state === "down" ? html`<span class="ms-mcp-why">${this.mcp.detail}</span>` : nothing}
+      </span>
+      <button
+        class="ms-mini ms-mcp-reset"
+        data-mcp-reset
+        title="Restart this chat's InfiniBot tools. The conversation stays as it is."
+        aria-disabled=${this.mcpBusy ? "true" : "false"}
+        @click=${() => {
+          // aria-disabled, not disabled: a disabled button drops the focus, and Escape with it.
+          if (!this.mcpBusy) this.dispatchEvent(new CustomEvent("mcp-reset", { bubbles: true, composed: true }));
+        }}
+      >
+        ${icons.refresh}<span>Reset MCP</span>
+      </button>
+    </div>`;
+  }
+
   // ── render ──
 
   private renderTrigger() {
@@ -314,14 +569,15 @@ export class ChatModeSwitcher extends LitElement {
     return html`
       ${this.compact ? html`<div class="ms-backdrop" @click=${() => this.close()}></div>` : nothing}
       <div
-        class="ms-panel ${this.compact ? "ms-panel--sheet" : ""} ${this.dropDown && !this.compact ? "ms-panel--down" : ""}"
+        class="ms-panel ${this.compact ? "ms-panel--sheet" : ""} ${this.disabled || this.mcpOnly ? "ms-panel--mcp" : ""} ${this.dropDown && !this.compact ? "ms-panel--down" : ""}"
         role="dialog"
         aria-label="Choose who this chat talks to"
         data-mode-switcher-panel
         @keydown=${(e: KeyboardEvent) => this.onPanelKey(e)}
       >
         ${this.compact ? html`<div class="ms-grab" aria-hidden="true"></div>` : nothing}
-        <div class="ms-cols">
+        ${this.renderMcpRow()}
+        ${this.disabled || this.mcpOnly ? nothing : html`<div class="ms-cols">
         <div class="ms-col">
         <div class="ms-sec-h">Coding CLI <span class="ms-sec-note">runs on this machine</span></div>
         <div class="ms-list">
@@ -377,18 +633,21 @@ export class ChatModeSwitcher extends LitElement {
         </div>
         </div>
         </div>
+        ${this.sessions ? this.renderSessions() : nothing}
         <div class="ms-foot">
           <span><kbd>Ctrl</kbd>/<kbd>⌘</kbd> <kbd>K</kbd> switch</span>
-          <span><code>/cli codex</code> · <code>/agent</code></span>
-        </div>
+          <span><code>/cli codex</code> · <code>/agent</code> · <code>/mcp reset</code></span>
+        </div>`}
       </div>
     `;
   }
 
   private renderCliSettings(r: Extract<ChatRoute, { mode: "cli" }>) {
-    const choices = CLI_MODEL_CHOICES[r.backend];
+    // Gateway catalogue (chat.cli.models, loaded by the picker / on open), else built-in.
+    const entry = cliModelEntry(r.backend, cachedCliModels());
+    const choices = entry.models.length ? entry.models.map((m) => m.id) : CLI_MODEL_CHOICES[r.backend];
     const listId = `ms-models-${r.backend}`;
-    const def = this.backends.find((b) => b.id === r.backend)?.defaultModel;
+    const def = entry.defaultModel ? entry.defaultLabel : this.backends.find((b) => b.id === r.backend)?.defaultModel;
     const known = new Set(this.folders.map((f) => f.path));
     const current = r.cwd ?? "";
     return html`<div class="ms-cli">
@@ -447,7 +706,7 @@ export class ChatModeSwitcher extends LitElement {
           class="ms-input"
           list=${listId}
           data-cli-model
-          placeholder=${def ? `CLI default (${def})` : "CLI default"}
+          placeholder=${def ? `Default (${def})` : `Default (${entry.defaultLabel})`}
           .value=${r.model ?? ""}
           @change=${(e: Event) => this.setModel((e.target as HTMLInputElement).value)}
         />
@@ -457,7 +716,7 @@ export class ChatModeSwitcher extends LitElement {
   }
 
   render() {
-    return html`${this.renderTrigger()}${this.open && !this.compact ? this.renderPanel() : nothing}`;
+    return html`${this.renderMcpDot()}${this.mcpOnly ? nothing : this.renderTrigger()}${this.open && !this.compact ? this.renderPanel() : nothing}`;
   }
 
   static styles = css`
@@ -555,6 +814,49 @@ export class ChatModeSwitcher extends LitElement {
     .ms-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 10px; }
     .ms-panel:not(.ms-panel--sheet) { width: 600px; max-width: calc(100vw - 32px); }
     .ms-panel--sheet .ms-cols { display: block; }
+    .ms-panel.ms-panel--mcp:not(.ms-panel--sheet) { width: 380px; }
+    .ms-mcp {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      margin-right: 6px;
+      padding: 0 10px;
+      border: 1px solid var(--ms-border);
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--text, #fff) 4%, transparent);
+      color: var(--ms-muted);
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+    }
+    :host([compact]) .ms-mcp { width: 34px; height: 34px; padding: 0; justify-content: center; }
+    .ms-mcp:hover { color: var(--text, #fff); background: color-mix(in srgb, var(--text, #fff) 7%, transparent); }
+    .ms-mcp:focus-visible, .ms-mcp-reset:focus-visible { outline: 2px solid var(--ms-accent); outline-offset: 2px; }
+    .ms-mcp--down { color: #fca5a5; border-color: rgba(248, 113, 113, 0.5); }
+    .ms-mcp-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: #6b7280; }
+    .ms-mcp--connected .ms-mcp-dot, .ms-mcp-dot--connected { background: #34d399; box-shadow: 0 0 6px rgba(52, 211, 153, 0.6); }
+    .ms-mcp--reconnecting .ms-mcp-dot, .ms-mcp-dot--reconnecting { background: #fbbf24; animation: ms-pulse 1.2s ease-in-out infinite; }
+    .ms-mcp--down .ms-mcp-dot, .ms-mcp-dot--down { background: #f87171; }
+    .ms-mcprow {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--ms-border);
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--text, #fff) 3%, transparent);
+    }
+    .ms-mcp-why { margin-top: 4px; font-size: 11.5px; line-height: 1.4; color: #fca5a5; overflow-wrap: anywhere; }
+    .ms-mcp-reset { display: inline-flex; align-items: center; gap: 7px; flex: none; min-height: 34px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+    .ms-mcp-reset svg { width: 14px; height: 14px; }
+    .ms-mcp-reset[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+    .ms-mcp-reset[aria-disabled="true"] svg { animation: ms-spin 0.9s linear infinite; }
+    @keyframes ms-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      .ms-mcp-dot, .ms-mcp-reset svg { animation: none !important; }
+    }
+    :host([compact]) .ms-mcp-reset, .ms-panel--sheet .ms-mcp-reset { min-height: 44px; }
     .ms-col { min-width: 0; }
     .ms-col > .ms-cli:first-child { margin-top: 8px; }
     .ms-more { padding-left: 10px; color: var(--ms-muted); }
@@ -695,6 +997,64 @@ export class ChatModeSwitcher extends LitElement {
       border: 1px solid var(--ms-border);
     }
     .ms-foot code { font-size: 10.5px; }
+
+    /* ── CLI sessions ── */
+    .ms-sessions { margin-top: 6px; border-top: 1px solid var(--ms-border); padding-top: 4px; }
+    .ms-sec-h--btn { width: 100%; border: 0; background: transparent; cursor: pointer; text-align: left; font-family: inherit; padding-left: 0; padding-right: 0; }
+    .ms-sec-h--btn .ms-caret { margin-left: auto; }
+    .ms-caret--up svg { transform: rotate(180deg); }
+    .ms-stabs { display: flex; gap: 4px; flex-wrap: wrap; padding: 2px 2px 6px; }
+    .ms-stab {
+      display: inline-flex; align-items: center; gap: 5px;
+      height: 26px; padding: 0 9px; border-radius: 999px;
+      border: 1px solid var(--ms-border); background: transparent;
+      color: var(--ms-muted); font-size: 11.5px; font-weight: 550; cursor: pointer;
+    }
+    .ms-stab:hover { color: var(--text, #fff); }
+    .ms-stab--on {
+      color: var(--text, #fff);
+      background: color-mix(in srgb, var(--ms-accent) 16%, transparent);
+      border-color: color-mix(in srgb, var(--ms-accent) 45%, transparent);
+    }
+    .ms-stab-ico { display: inline-flex; }
+    .ms-stab-ico svg { width: 12px; height: 12px; }
+    .ms-stab-n { font: 600 10.5px/1 var(--font-mono, ui-monospace, monospace); opacity: 0.7; }
+    .ms-live-dot { width: 6px; height: 6px; border-radius: 50%; background: #34d399; box-shadow: 0 0 6px rgba(52, 211, 153, 0.7); }
+    .ms-stools { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 0 2px 6px; }
+    .ms-panel--sheet .ms-stools { grid-template-columns: 1fr 1fr; }
+    .ms-panel--sheet .ms-ssearch { grid-column: 1 / -1; }
+    .ms-sopen { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--ms-muted); white-space: nowrap; cursor: pointer; }
+    .ms-sopen input { accent-color: var(--ms-accent); margin: 0; }
+    .ms-slist { max-height: min(300px, 40vh); min-height: min(170px, 28vh); overflow-y: auto; scrollbar-width: thin; padding: 0 2px 4px; }
+    .ms-sgroup-h {
+      position: sticky; top: 0; z-index: 1;
+      display: flex; align-items: center; gap: 6px;
+      padding: 6px 6px 4px; font-size: 10.5px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase;
+      color: var(--ms-muted); background: var(--ms-surface);
+    }
+    .ms-sgroup-h svg { width: 12px; height: 12px; }
+    .ms-sess {
+      display: flex; align-items: center; gap: 10px; width: 100%;
+      padding: 7px 8px; border: 0; border-radius: 10px; background: transparent;
+      text-align: left; cursor: pointer; color: inherit;
+    }
+    .ms-sess:hover, .ms-sess:focus-visible { background: color-mix(in srgb, var(--text, #fff) 6%, transparent); outline: none; }
+    .ms-sess--on { background: color-mix(in srgb, var(--ms-accent) 12%, transparent); }
+    .ms-srename { flex: 1; min-width: 0; height: 30px; font-size: 12.5px; }
+    .ms-sess--renaming { cursor: default; }
+    .ms-sess-title { display: block; font-size: 12.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ms-sess .ms-opt-main { min-width: 0; flex: 1; }
+    .ms-sess .ms-opt-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ms-badge {
+      flex: none; display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+      color: #34d399; background: rgba(52, 211, 153, 0.12); border: 1px solid rgba(52, 211, 153, 0.35);
+    }
+    .ms-badge i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .ms-badge--busy { color: var(--ms-accent); background: color-mix(in srgb, var(--ms-accent) 12%, transparent); border-color: color-mix(in srgb, var(--ms-accent) 40%, transparent); }
+    .ms-badge--busy i { animation: ms-pulse 1.2s ease-in-out infinite; }
+    @keyframes ms-pulse { 50% { opacity: 0.3; } }
+    .ms-smore { display: block; width: 100%; margin-top: 4px; min-height: 30px; font-size: 12px; font-weight: 550; }
   `;
 }
 

@@ -1,5 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+// The registry's post-run review pipeline (verification judge, auto-reviewer,
+// run-reviews capture) runs in the background after a fake run ends and can
+// log after this file's environment is torn down. It isn't under test here.
+vi.mock("./auto-reviewer/index.js", () => ({ autoReview: async () => undefined }));
+vi.mock("./run-reviews/index.js", () => ({ captureRunReview: async () => undefined }));
+process.env.INFINIBOT_VERIFIED_COMPLETION = "0";
+// These cases pin the INLINE launch (the mocked `agent` call answers its own
+// run id). The fast-accept path has its own suite: sessions-spawn-fast-accept.test.ts.
+process.env.INFINIBOT_SPAWN_FAST_ACCEPT = "0";
+
 const callGatewayMock = vi.fn();
 vi.mock("../gateway/call.js", () => ({
   callGateway: (opts: unknown) => callGatewayMock(opts),

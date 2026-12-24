@@ -1,13 +1,37 @@
 import { stripReasoningTagsFromText } from "../../../src/shared/text/reasoning-tags.js";
+import { getUiLocale } from "./i18n/runtime.js";
+import { intlTag } from "./i18n/locales.js";
 
 export function formatMs(ms?: number | null): string {
   if (!ms && ms !== 0) return "n/a";
   return new Date(ms).toLocaleString();
 }
 
+/** "5 min ago" in the UI language (English keeps the compact "5m ago"). */
+function localizedAgo(diffMs: number): string | null {
+  const loc = getUiLocale();
+  if (loc === "en" || typeof Intl === "undefined" || !Intl.RelativeTimeFormat) return null;
+  try {
+    const rtf = new Intl.RelativeTimeFormat(intlTag(loc), { numeric: "auto", style: "short" });
+    const sec = Math.round(diffMs / 1000);
+    if (sec < 60) return rtf.format(-sec, "second");
+    const min = Math.round(sec / 60);
+    if (min < 60) return rtf.format(-min, "minute");
+    const hr = Math.round(min / 60);
+    if (hr < 48) return rtf.format(-hr, "hour");
+    return rtf.format(-Math.round(hr / 24), "day");
+  } catch {
+    return null;
+  }
+}
+
 export function formatAgo(ms?: number | null): string {
   if (!ms && ms !== 0) return "n/a";
   const diff = Date.now() - ms;
+  if (diff >= 0) {
+    const local = localizedAgo(diff);
+    if (local) return local;
+  }
   if (diff < 0) return "just now";
   const sec = Math.round(diff / 1000);
   if (sec < 60) return `${sec}s ago`;

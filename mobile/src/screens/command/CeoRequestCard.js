@@ -17,7 +17,7 @@
  */
 
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text } from 'react-native';
 
 import { Card, Chip, PriorityChip, SPACE, useUIKit } from '../../ui-kit';
 import {
@@ -29,6 +29,7 @@ import {
   parseOptions,
   triggerLabels,
 } from './command-shared';
+import { themedStyles } from '../../theme/themed-styles';
 
 function Field({ label, value, derived = false, children }) {
   const { colors, type } = useUIKit();
@@ -134,7 +135,7 @@ export function CeoRequestCard({ decision }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   card: { marginBottom: SPACE.md },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, alignItems: 'center' },
   fields: { marginTop: SPACE.md, gap: SPACE.md },
@@ -142,6 +143,6 @@ const styles = StyleSheet.create({
   options: { gap: SPACE.xs },
   derived: { fontStyle: 'italic' },
   footRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, marginTop: SPACE.md },
-});
+}));
 
 export default CeoRequestCard;

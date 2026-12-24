@@ -210,7 +210,90 @@ export async function listChannels(opts: DiscordApiOptions): Promise<DiscordChan
     type: c.type,
     parentId: c.parent_id || undefined,
     position: c.position,
+    // Raw overwrites (type 0 = role, 1 = member) so callers can work out
+    // the bot's effective permissions per channel (community setup checks).
+    overwrites: Array.isArray(c.permission_overwrites)
+      ? c.permission_overwrites.map((o: any) => ({
+          id: String(o.id),
+          type: Number(o.type) || 0,
+          allow: String(o.allow ?? "0"),
+          deny: String(o.deny ?? "0"),
+        }))
+      : [],
   }));
+}
+
+/** POST /guilds/{id}/channels — create a text channel (or category with type 4). */
+export async function createChannel(
+  opts: DiscordApiOptions,
+  input: {
+    name: string;
+    type?: 0 | 4 | 5;
+    parentId?: string | null;
+    topic?: string;
+    /** Raw overwrites: { id, type: 0 role | 1 member, allow, deny } (permission strings). */
+    overwrites?: Array<{ id: string; type: 0 | 1; allow?: string; deny?: string }>;
+    reason?: string;
+  },
+): Promise<{ id: string; name: string; type: number; parentId: string | null }> {
+  const body: Record<string, unknown> = { name: input.name.slice(0, 100), type: input.type ?? 0 };
+  if (input.parentId) body.parent_id = input.parentId;
+  if (input.topic) body.topic = input.topic.slice(0, 1024);
+  if (input.overwrites?.length) {
+    body.permission_overwrites = input.overwrites.map((o) => ({
+      id: o.id,
+      type: o.type,
+      allow: o.allow ?? "0",
+      deny: o.deny ?? "0",
+    }));
+  }
+  const ch = await discordFetch<any>(`/guilds/${opts.guildId}/channels`, opts, {
+    method: "POST",
+    body: JSON.stringify(body),
+    ...(input.reason
+      ? { headers: { "X-Audit-Log-Reason": encodeURIComponent(input.reason.slice(0, 400)) } }
+      : {}),
+  });
+  log.info("Created channel", { channelId: ch.id });
+  return {
+    id: String(ch.id),
+    name: String(ch.name ?? input.name),
+    type: Number(ch.type ?? 0),
+    parentId: ch.parent_id ?? null,
+  };
+}
+
+/** POST /guilds/{id}/roles — create a role (no permissions unless given). */
+export async function createRole(
+  opts: DiscordApiOptions,
+  input: {
+    name: string;
+    color?: number;
+    mentionable?: boolean;
+    hoist?: boolean;
+    permissions?: string;
+    reason?: string;
+  },
+): Promise<{ id: string; name: string; position: number }> {
+  const role = await discordFetch<any>(`/guilds/${opts.guildId}/roles`, opts, {
+    method: "POST",
+    body: JSON.stringify({
+      name: input.name.slice(0, 100),
+      permissions: input.permissions ?? "0",
+      color: input.color ?? 0,
+      hoist: input.hoist === true,
+      mentionable: input.mentionable === true,
+    }),
+    ...(input.reason
+      ? { headers: { "X-Audit-Log-Reason": encodeURIComponent(input.reason.slice(0, 400)) } }
+      : {}),
+  });
+  log.info("Created role", { roleId: role.id });
+  return {
+    id: String(role.id),
+    name: String(role.name ?? input.name),
+    position: Number(role.position ?? 0),
+  };
 }
 
 export async function sendMessage(
@@ -229,7 +312,11 @@ export async function sendMessage(
     /** Raw Discord message components (action rows of buttons / selects). */
     components?: unknown[];
     /** Mention parsing; defaults to Discord's behaviour when omitted. */
-    allowedMentions?: { parse?: Array<"users" | "roles" | "everyone">; users?: string[] };
+    allowedMentions?: {
+      parse?: Array<"users" | "roles" | "everyone">;
+      users?: string[];
+      roles?: string[];
+    };
   },
 ): Promise<{ id: string; channelId: string }> {
   const body: any = {};
@@ -301,6 +388,7 @@ export async function createPrivateThread(
   opts: DiscordApiOptions,
   channelId: string,
   name: string,
+  options?: { autoArchiveMinutes?: 60 | 1440 | 4320 | 10080 },
 ): Promise<{ id: string; name: string }> {
   const thread = await discordFetch<any>(`/channels/${channelId}/threads`, opts, {
     method: "POST",
@@ -308,7 +396,7 @@ export async function createPrivateThread(
       name: name.slice(0, 100),
       type: 12, // GUILD_PRIVATE_THREAD
       invitable: false,
-      auto_archive_duration: 10080,
+      auto_archive_duration: options?.autoArchiveMinutes ?? 10080,
     }),
   });
   log.info("Created private thread", { channelId, threadId: thread.id });
@@ -321,6 +409,21 @@ export async function addThreadMember(
   userId: string,
 ): Promise<void> {
   await discordFetch(`/channels/${threadId}/thread-members/${userId}`, opts, { method: "PUT" });
+}
+
+/** Archive (and optionally lock) a thread. Archived private threads stay readable to staff. */
+export async function archiveThread(
+  opts: DiscordApiOptions,
+  threadId: string,
+  options?: { locked?: boolean; reason?: string },
+): Promise<void> {
+  await discordFetch(`/channels/${threadId}`, opts, {
+    method: "PATCH",
+    body: JSON.stringify({ archived: true, locked: options?.locked === true }),
+    ...(options?.reason
+      ? { headers: { "X-Audit-Log-Reason": encodeURIComponent(options.reason.slice(0, 400)) } }
+      : {}),
+  });
 }
 
 // ============================================================

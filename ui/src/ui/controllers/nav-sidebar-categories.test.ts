@@ -116,3 +116,13 @@ describe("nav sidebar category persistence", () => {
     );
   });
 });
+
+describe("new pages in a saved layout", () => {
+  beforeEach(() => {
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(VERSION_KEY);
+  });
+
+  const agentsOf = (s: ReturnType<typeof loadNavSidebarState>) =>
+    s.categories.find((c) => c.id === "default-agents")!.tabs as string[];
+});

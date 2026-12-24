@@ -7,7 +7,8 @@
  * the host does the RPC and passes `busy` / `error` back.
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal } from '../../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -20,6 +21,8 @@ import { ModelSheet } from '../ModelSheet';
 import { ChevronDownIcon, ChipIcon } from '../../infini/icons';
 import { tap } from '../../utils/haptics';
 import { SecureToggle } from '../../secure/SecureControls';
+import { themedStyles } from '../../theme/themed-styles';
+import { ModalGlass } from '../../ui-kit/Glass';
 
 export function GroupSheet({ visible, onClose, agents, initial, heading = 'New group chat', submitLabel = 'Create group', busy, error, onSubmit, sendReq, repo, allowSecure = false, defaultSecure = false }) {
   const t = useChatTokens();
@@ -72,7 +75,8 @@ export function GroupSheet({ visible, onClose, agents, initial, heading = 'New g
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close" />
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.kav} pointerEvents="box-none">
-        <View testID="group-sheet" style={[styles.sheet, { backgroundColor: t.side, borderColor: t.border, paddingBottom: Math.max(insets.bottom, 12) }]} accessibilityViewIsModal>
+        <View testID="group-sheet" style={[styles.sheet, { borderColor: 'transparent', paddingBottom: Math.max(insets.bottom, 12) }]} accessibilityViewIsModal>
+          <ModalGlass sheet radius={20} />
           <View style={[styles.grip, { backgroundColor: t.borderNeutral }]} />
           <View style={styles.head}>
             <View style={[styles.headIco, { backgroundColor: t.accentSoft, borderColor: t.borderStrong }]}>
@@ -113,7 +117,7 @@ export function GroupSheet({ visible, onClose, agents, initial, heading = 'New g
               <View style={styles.chosen}>
                 {members.map((id, i) => (
                   <View key={id} style={[styles.pill, { borderColor: t.borderStrong, backgroundColor: t.accentSoft }]}>
-                    <Text style={{ color: t.accent, fontFamily: t.font.bold, fontSize: 11 }}>{i + 1}</Text>
+                    <Text style={{ color: t.accent, fontFamily: t.font.bold, fontSize: 12 }}>{i + 1}</Text>
                     <Text numberOfLines={1} style={{ color: t.textStrong, fontSize: 13, fontFamily: t.font.medium, maxWidth: 120 }}>{rosterName(agents, id)}</Text>
                     <Pressable onPress={() => toggle(id)} hitSlop={10} accessibilityRole="button" accessibilityLabel={`Remove ${rosterName(agents, id)}`}>
                       <Ionicons name="close" size={14} color={t.muted} />
@@ -154,7 +158,7 @@ export function GroupSheet({ visible, onClose, agents, initial, heading = 'New g
                     <GroupAvatar id={a.id} name={name} url={a.identity?.avatarUrl} size={30} />
                     <View style={styles.flex}>
                       <Text numberOfLines={1} style={{ color: t.textStrong, fontSize: 14, fontFamily: t.font.medium }}>{name}</Text>
-                      <Text numberOfLines={1} style={{ color: t.muted, fontSize: 11, fontFamily: t.font.mono }}>@{a.id}</Text>
+                      <Text numberOfLines={1} style={{ color: t.muted, fontSize: 12, fontFamily: t.font.mono }}>@{a.id}</Text>
                     </View>
                     <View style={[styles.check, { borderColor: on ? t.accent : t.borderNeutral, backgroundColor: on ? t.accent : 'transparent' }]}>
                       {on ? <Ionicons name="checkmark" size={14} color={t.accentForeground} /> : null}
@@ -278,12 +282,12 @@ export function GroupSheet({ visible, onClose, agents, initial, heading = 'New g
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   modelBtn: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, minHeight: 52 },
   flex: { flex: 1, minWidth: 0 },
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.6)' },
   kav: { flex: 1, justifyContent: 'flex-end' },
-  sheet: { maxHeight: '90%', borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: 1, borderBottomWidth: 0, paddingTop: 8 },
+  sheet: { width: '100%', maxWidth: 640, alignSelf: 'center', maxHeight: '90%', borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: 1, borderBottomWidth: 0, paddingTop: 8 },
   grip: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, marginBottom: 6 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, minHeight: 44 },
   headIco: { width: 30, height: 30, borderRadius: 9, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
@@ -310,4 +314,4 @@ const styles = StyleSheet.create({
   foot: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth },
   btn: { flex: 1, minHeight: 46, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8 },
   btnPrimary: { borderWidth: 0 },
-});
+}));

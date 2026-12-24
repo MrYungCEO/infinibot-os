@@ -1,16 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import {
-  View,
-  Text,
-  ScrollView,
-  TouchableOpacity,
-  TextInput,
-  StyleSheet,
-  Animated,
-  RefreshControl,
-  ActivityIndicator,
-} from 'react-native';
-import { BlurView } from 'expo-blur';
+import { View, Text, ScrollView, TouchableOpacity, TextInput, Animated, RefreshControl, ActivityIndicator } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS, SPACING } from '../constants/theme';
@@ -24,6 +13,8 @@ import {
   preferredNotificationTitle,
   preferredNotificationBody,
 } from '../constants/severity-tokens';
+import { themedStyles } from '../theme/themed-styles';
+import { BarGlass } from '../ui-kit/Glass';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -211,13 +202,13 @@ function SkeletonRow({ index = 0 }) {
     <Animated.View style={[styles.rowWrapper, { opacity }]}>
       <GlassSurface tint="neutral" depth={1} radius={14} style={styles.rowContainer}>
         <View style={[styles.rowSevEdge, { backgroundColor: COLORS.primaryLight }]} />
-        <View style={[styles.rowIconCol, { backgroundColor: 'rgba(255,255,255,0.06)' }]}>
-          <View style={{ width: 16, height: 16, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.1)' }} />
+        <View style={[styles.rowIconCol, { backgroundColor: COLORS.glassThin }]}>
+          <View style={{ width: 16, height: 16, borderRadius: 4, backgroundColor: COLORS.glassThin }} />
         </View>
         <View style={[styles.rowContent, { gap: 6 }]}>
           <View style={{ height: 11, borderRadius: 5, backgroundColor: 'rgba(255,255,255,0.12)', width: '65%' }} />
-          <View style={{ height: 9, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.07)', width: '85%' }} />
-          <View style={{ height: 9, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.05)', width: '45%', marginTop: 2 }} />
+          <View style={{ height: 9, borderRadius: 4, backgroundColor: COLORS.glassThin, width: '85%' }} />
+          <View style={{ height: 9, borderRadius: 4, backgroundColor: COLORS.glassThin, width: '45%', marginTop: 2 }} />
         </View>
       </GlassSurface>
     </Animated.View>
@@ -229,9 +220,9 @@ function SkeletonRow({ index = 0 }) {
 function StatsStrip({ stats }) {
   const cards = [
     { label: 'Today', value: stats.today, icon: 'today', color: COLORS.primary },
-    { label: 'Unread', value: stats.unread, icon: 'mail-unread', color: '#3B82F6' },
-    { label: 'Critical', value: stats.critical, icon: 'alert-circle', color: '#dc2626' },
-    { label: 'This week', value: stats.week, icon: 'calendar', color: '#a855f7' },
+    { label: 'Unread', value: stats.unread, icon: 'mail-unread', color: COLORS.info },
+    { label: 'Critical', value: stats.critical, icon: 'alert-circle', color: COLORS.error },
+    { label: 'This week', value: stats.week, icon: 'calendar', color: COLORS.accent },
   ];
   return (
     <View style={styles.statsStrip}>
@@ -265,15 +256,15 @@ function ChipRow({ items, selected, onToggle, badgeCounts, showIcons }) {
             activeOpacity={0.75}
           >
             {showIcons && item.icon && (
-              <Ionicons name={item.icon} size={11} color={active ? '#000' : COLORS.textMuted} style={{ marginRight: 4 }} />
+              <Ionicons name={item.icon} size={11} color={active ? COLORS.onPrimary : COLORS.textMuted} style={{ marginRight: 4 }} />
             )}
             {item.dot && (
-              <View style={[styles.severityDot, { backgroundColor: active ? '#000' : (SEVERITY_COLORS[item.value] || '#888') }]} />
+              <View style={[styles.severityDot, { backgroundColor: active ? COLORS.onPrimary : (SEVERITY_COLORS[item.value] || '#888') }]} />
             )}
             <Text style={[styles.chipText, active && styles.chipTextActive]}>{item.label}</Text>
             {count != null && count > 0 && (
               <View style={[styles.chipBadge, active && styles.chipBadgeActive]}>
-                <Text style={[styles.chipBadgeText, active && { color: '#000' }]}>{count > 99 ? '99+' : count}</Text>
+                <Text style={[styles.chipBadgeText, active && { color: COLORS.onPrimary }]}>{count > 99 ? '99+' : count}</Text>
               </View>
             )}
           </TouchableOpacity>
@@ -705,17 +696,7 @@ export function NotificationsCenterScreen({ navigation, route, gateway, notifica
 
       {/* Premium glass header — large title + unread badge + filter chip strip */}
       <View style={styles.headerBlur} pointerEvents="box-none">
-        <BlurView intensity={28} tint="dark" style={StyleSheet.absoluteFill} />
-        <LinearGradient
-          colors={[
-            withAlpha(themeColors.primary, 0.20),
-            withAlpha(themeColors.primary, 0.05),
-            'rgba(0,0,0,0.45)',
-          ]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 0, y: 1 }}
-          style={StyleSheet.absoluteFill}
-        />
+        <BarGlass />
         <View style={styles.header}>
           <TouchableOpacity style={styles.backBtn} onPress={() => navigation?.goBack?.()}>
             <Ionicons name="chevron-back" size={18} color={COLORS.primary} />
@@ -766,7 +747,7 @@ export function NotificationsCenterScreen({ navigation, route, gateway, notifica
                   activeOpacity={0.8}
                 >
                   <Ionicons name={q.icon} size={12} color={active ? accent : COLORS.textMuted} />
-                  <Text style={[styles.quickChipText, active && { color: accent, fontWeight: '700' }]}>
+                  <Text style={[styles.quickChipText, active && { color: COLORS.text, fontWeight: '700' }]}>
                     {q.label}
                   </Text>
                 </TouchableOpacity>
@@ -830,7 +811,7 @@ export function NotificationsCenterScreen({ navigation, route, gateway, notifica
               <Ionicons name="close-circle" size={15} color={COLORS.textMuted} />
             </TouchableOpacity>
           ) : (
-            <Ionicons name="mic-outline" size={15} color="rgba(255,255,255,0.2)" />
+            <Ionicons name="mic-outline" size={15} color={COLORS.textTertiary} />
           )}
         </View>
 
@@ -889,7 +870,7 @@ export default NotificationsCenterScreen;
 
 // ── Styles ─────────────────────────────────────────────────────────────────────
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: { flex: 1, backgroundColor: 'transparent' },
   scroll: { flex: 1 },
   scrollContent: { paddingTop: 180, paddingBottom: 110 },
@@ -903,7 +884,7 @@ const styles = StyleSheet.create({
     zIndex: 100,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(12,12,18,0.97)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.primaryMuted,
     borderRadius: 14,
@@ -914,7 +895,6 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.25,
     shadowRadius: 14,
-    elevation: 12,
   },
   liveToastEdge: { width: 4, alignSelf: 'stretch' },
   liveToastTitle: { ...FONTS.small, color: COLORS.text, fontWeight: '700', fontSize: 12 },
@@ -931,8 +911,8 @@ const styles = StyleSheet.create({
   },
   header: {
     paddingHorizontal: SPACING.lg,
-    paddingTop: SPACING.lg,
-    paddingBottom: SPACING.md,
+    paddingTop: SPACING.sm,
+    paddingBottom: SPACING.sm,
   },
   headerBottomLine: {
     position: 'absolute',
@@ -958,20 +938,20 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.10)',
-    backgroundColor: 'rgba(255,255,255,0.04)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
   },
   quickChipText: {
     ...FONTS.tiny,
     color: COLORS.textMuted,
     fontSize: 11,
   },
-  backBtn: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
-  backText: { ...FONTS.small, color: COLORS.primary, marginLeft: 4, fontSize: 13 },
+  backBtn: { flexDirection: 'row', alignItems: 'center', marginBottom: 2 },
+  backText: { ...FONTS.small, color: COLORS.text, marginLeft: 4, fontSize: 13 },
   headerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 },
-  heading: { ...FONTS.heading, color: COLORS.text, fontSize: 24, fontWeight: '800', letterSpacing: -0.3 },
+  heading: { ...FONTS.heading, color: COLORS.text, fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
   unreadBadge: {
-    backgroundColor: '#3B82F6',
+    backgroundColor: COLORS.info,
     borderRadius: 10,
     paddingHorizontal: 7,
     paddingVertical: 2,
@@ -988,7 +968,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.primaryMuted,
   },
-  headerBtnText: { ...FONTS.tiny, color: COLORS.primary, fontWeight: '600', fontSize: 12 },
+  headerBtnText: { ...FONTS.tiny, color: COLORS.primaryOnTint, fontWeight: '600', fontSize: 12 },
   headerIconBtn: {
     width: 34,
     height: 34,
@@ -1043,20 +1023,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 20,
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.09)',
+    borderColor: COLORS.border,
   },
   chipActive: {
     backgroundColor: COLORS.primary,
     borderColor: COLORS.primary,
   },
   chipCriticalPulse: {
-    borderColor: '#dc2626',
+    borderColor: COLORS.error,
     backgroundColor: 'rgba(220,38,38,0.08)',
   },
   chipText: { ...FONTS.tiny, color: COLORS.textMuted, fontSize: 12 },
-  chipTextActive: { color: '#000', fontWeight: '700' },
+  chipTextActive: { color: COLORS.onPrimary, fontWeight: '700' },
   severityDot: {
     width: 7,
     height: 7,
@@ -1070,7 +1050,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 5,
     paddingVertical: 1,
   },
-  chipBadgeActive: { backgroundColor: 'rgba(0,0,0,0.18)' },
+  chipBadgeActive: { backgroundColor: COLORS.glassThin },
   chipBadgeText: { ...FONTS.tiny, color: COLORS.textMuted, fontSize: 10 },
 
   // Search
@@ -1079,10 +1059,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginHorizontal: SPACING.lg,
     marginBottom: SPACING.sm,
-    backgroundColor: 'rgba(255,255,255,0.04)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.07)',
+    borderColor: COLORS.border,
     paddingHorizontal: 12,
     paddingVertical: 9,
   },
@@ -1105,7 +1085,7 @@ const styles = StyleSheet.create({
   },
   sectionHeaderText: {
     ...FONTS.tiny,
-    color: COLORS.glowStrong,
+    color: COLORS.primary,
     textTransform: 'uppercase',
     letterSpacing: 0.9,
     fontSize: 10,
@@ -1160,24 +1140,24 @@ const styles = StyleSheet.create({
   rowBody: { ...FONTS.tiny, color: COLORS.textMuted, marginTop: 3, fontSize: 11, lineHeight: 15 },
   rowMeta: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 5 },
   sourceChip: {
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 6,
     paddingHorizontal: 6,
     paddingVertical: 2,
   },
   sourceChipText: { ...FONTS.tiny, color: COLORS.textMuted, fontSize: 10 },
-  categoryLabel: { ...FONTS.tiny, color: COLORS.primaryStrong, fontSize: 10 },
+  categoryLabel: { ...FONTS.tiny, color: COLORS.primary, fontSize: 10 },
   unreadDot: {
     width: 7,
     height: 7,
     borderRadius: 4,
-    backgroundColor: '#3B82F6',
+    backgroundColor: COLORS.info,
   },
 
   // Action bar
   actionBar: {
     flexDirection: 'row',
-    backgroundColor: 'rgba(8,8,14,0.97)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderTopWidth: 0,
     borderColor: COLORS.primaryDim,
@@ -1193,7 +1173,7 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingVertical: 9,
     borderRightWidth: 1,
-    borderRightColor: 'rgba(255,255,255,0.06)',
+    borderRightColor: COLORS.border,
   },
   actionBtnDanger: { borderRightWidth: 0 },
   actionBtnText: { ...FONTS.tiny, color: COLORS.primary, fontSize: 11 },
@@ -1236,4 +1216,4 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   loadMoreText: { ...FONTS.small, color: COLORS.primary, fontSize: 13 },
-});
+}));

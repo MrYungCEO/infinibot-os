@@ -57,8 +57,30 @@ export function probeHalfFloat(gl) {
   }
 }
 
+/**
+ * Make `context instanceof WebGLRenderingContext` answer as a browser does.
+ *
+ * Since expo-gl 56.0.5 WebGL2RenderingContext extends WebGLRenderingContext,
+ * so a phone's WebGL2 context also passes for a WebGL1 one. three.js uses that
+ * very test to turn WebGL1 away ("WebGL 1 is not supported since r163"), and
+ * the office, the 3D mesh and the knowledge graph all failed to open. In
+ * browsers the two classes are unrelated, which is why only phones saw it.
+ */
+function separateWebGLClasses() {
+  const GL1 = globalThis.WebGLRenderingContext;
+  const GL2 = globalThis.WebGL2RenderingContext;
+  if (typeof GL1 !== 'function' || typeof GL2 !== 'function') return;
+  if (!Object.prototype.isPrototypeOf.call(GL1.prototype, GL2.prototype)) return; // a browser, or a fixed expo-gl
+  if (Object.prototype.hasOwnProperty.call(GL1, Symbol.hasInstance)) return;
+  const inherits = (Class, value) => Object.prototype.isPrototypeOf.call(Class.prototype, value);
+  // GL2 inherits GL1's statics, so it needs its own answer too.
+  Object.defineProperty(GL2, Symbol.hasInstance, { configurable: true, value: (value) => inherits(GL2, value) });
+  Object.defineProperty(GL1, Symbol.hasInstance, { configurable: true, value: (value) => inherits(GL1, value) && !inherits(GL2, value) });
+}
+
 /** Fill the WebGL bits expo-gl's native context doesn't provide (idempotent). */
 export function shimNativeContext(gl, size) {
+  separateWebGLClasses();
   if (gl.__kgShimmed) return gl;
   gl.__kgShimmed = true;
   const pixelStorei = gl.pixelStorei?.bind(gl);

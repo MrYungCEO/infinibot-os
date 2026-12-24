@@ -528,7 +528,7 @@ function makeStyles(colors) {
   const border = colors.border || colors.primary + '33';
   const softBg = colors.cardBg || colors.surface;
   return StyleSheet.create({
-    container: { flex: 1, backgroundColor: colors.background },
+    container: { flex: 1 },
     scroll: { padding: 16, paddingBottom: 64 },
     header: { marginBottom: 12 },
     headerTitle: { color: colors.primary, fontFamily: FONT_FAMILY.bold, fontSize: 18, letterSpacing: 2 },
@@ -541,7 +541,7 @@ function makeStyles(colors) {
     deltaText: { fontSize: 13, fontWeight: '800' },
     deltaSub: { color: colors.textMuted, fontSize: 11 },
     totalCard: { padding: 18, borderRadius: 16, borderWidth: 1, marginBottom: 16 },
-    totalLabel: { color: colors.primary, fontSize: 11, letterSpacing: 1.5, fontFamily: FONT_FAMILY.bold },
+    totalLabel: { color: colors.primaryOnTint || colors.primary, fontSize: 11, letterSpacing: 1.5, fontFamily: FONT_FAMILY.bold },
     totalValue: { color: colors.text, fontSize: 34, fontFamily: FONT_FAMILY.bold, marginTop: 6 },
     totalBreakdown: { color: colors.textMuted, fontSize: 12, marginTop: 4 },
     chipsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 },
@@ -556,7 +556,7 @@ function makeStyles(colors) {
     sectionBare: { marginBottom: 14 },
     section: { backgroundColor: softBg, borderColor: border, borderWidth: 1, borderRadius: 14, padding: 14, marginBottom: 14 },
     sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-    sectionHint: { color: colors.textMuted, fontSize: 10, opacity: 0.7 },
+    sectionHint: { color: colors.textMuted, fontSize: 10 },
     sectionTitle: { color: colors.primary, fontSize: 11, letterSpacing: 1.5, fontFamily: FONT_FAMILY.bold, marginBottom: 10 },
     row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: border, gap: 10 },
     rowTitle: { color: colors.text, fontSize: 13 },

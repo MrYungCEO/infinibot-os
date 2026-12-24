@@ -7,11 +7,12 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { View, Text, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Card, Chip, Button, Tabs, Field, useUIKit, SPACE, RADIUS, HIT, a11yPress } from '../../../ui-kit';
 import * as M from './daily-model';
 import { Panel, Note, PanelEmpty, OptionSheet, SelectField } from './parts';
+import { themedStyles } from '../../../theme/themed-styles';
 
 function Checkbox({ checked, disabled, onPress, label }) {
   const { colors } = useUIKit();
@@ -381,7 +382,7 @@ export function DeliveryBoard({ state, actions }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   card: { padding: SPACE.md, gap: SPACE.xs },
   head: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   titleTap: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 44 },
@@ -390,4 +391,4 @@ const styles = StyleSheet.create({
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, alignItems: 'center' },
   colHint: { borderLeftWidth: 2, paddingLeft: SPACE.sm, gap: 2, borderRadius: RADIUS.sm },
   colEmpty: { textAlign: 'center', paddingVertical: SPACE.lg, letterSpacing: 1.2 },
-});
+}));

@@ -82,6 +82,22 @@ import { join, extname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { cutSilences } from "../../media/silence-cutter.js";
+import {
+  LAYER_BANDS,
+  LAYER_BAND_NAMES,
+  LAYER_BANDS_VERSION,
+  bandOf,
+  bringToFrontZ,
+  clampToBand,
+  deriveZ,
+  fixesToPatches,
+  isBanded,
+  lintLayers,
+  planMigration,
+  sendBehind,
+  type LayerBand,
+  type LayerIssue,
+} from "../../compositions/layers.js";
 import { dispatchToUI } from "../../gateway/server-methods/ui-control.js";
 
 type CompositionRenderModule = typeof import("../../compositions/render.js");
@@ -311,6 +327,77 @@ function summarizeComp(c: CompositionWithChildren): Record<string, unknown> {
   };
 }
 
+// ── Layer lint helpers ───────────────────────────────────────────
+
+/** Apply lint fixes to the store. Returns what changed. */
+function applyLayerFixes(
+  st: CompositionsStore,
+  issues: LayerIssue[],
+): Array<{
+  clipId: string;
+  z?: number;
+  props?: Record<string, unknown>;
+  unset?: string[];
+  durationSec?: number;
+}> {
+  const applied: Array<{
+    clipId: string;
+    z?: number;
+    props?: Record<string, unknown>;
+    unset?: string[];
+    durationSec?: number;
+  }> = [];
+  for (const [clipId, patch] of fixesToPatches(issues)) {
+    const cur = st.getClip(clipId);
+    if (!cur) continue;
+    const upd: Partial<Pick<Clip, "z" | "props" | "durationSec">> = {};
+    if (patch.z !== undefined) upd.z = patch.z;
+    if (patch.durationSec !== undefined) upd.durationSec = Math.max(0.05, patch.durationSec);
+    if (patch.props || patch.unset) {
+      const merged = {
+        ...(cur.props as unknown as Record<string, unknown>),
+        ...(patch.props ?? {}),
+      };
+      for (const k of patch.unset ?? []) delete merged[k];
+      upd.props = merged as unknown as ClipProps;
+    }
+    st.updateClip(clipId, upd);
+    applied.push({ clipId, ...patch });
+  }
+  return applied;
+}
+
+/**
+ * Pre-render layer lint. Banded compositions get the safe fixes applied
+ * (so a render never ships text under an opaque layer or captions under
+ * B-roll); legacy compositions are only reported (their look must not
+ * change without `layers.migrate`).
+ */
+function preRenderLayerLint(st: CompositionsStore, compositionId: string) {
+  const comp = st.getWithChildren(compositionId);
+  if (!comp) return null;
+  const issues = lintLayers(comp);
+  if (!issues.length) return { issues: 0 };
+  if (!isBanded(comp)) {
+    return {
+      issues: issues.length,
+      applied: [],
+      legacy: true,
+      report: issues.map((i) => ({ code: i.code, severity: i.severity, message: i.message })),
+      hint: "legacy composition: run layers.migrate (dry run) to adopt layer bands; nothing was changed",
+    };
+  }
+  const fixable = issues.filter((i) => i.fix?.length);
+  const applied = applyLayerFixes(st, fixable);
+  return {
+    issues: issues.length,
+    applied,
+    tasks: issues
+      .filter((i) => !i.fix?.length)
+      .map((i) => ({ code: i.code, clipIds: i.clipIds, task: i.task ?? i.message })),
+  };
+}
+
 // ── Tool schema ──────────────────────────────────────────────────
 
 const VideoEditorSchema = Type.Object({
@@ -390,6 +477,12 @@ const VideoEditorSchema = Type.Object({
     "variables.delete",
     // Segment export — render only a time window of the composition.
     "render.segment",
+    // Layer bands (background 0-9 / main 10-19 / overlay 20-39 / title 40-49 / captions 50+)
+    "layer.bring_to_front",
+    "layer.send_behind",
+    "layer.set_layer",
+    "layer.lint",
+    "layers.migrate",
   ]),
 
   // Common
@@ -448,6 +541,17 @@ const VideoEditorSchema = Type.Object({
   // composition. Used to seed a fresh comp's title text or appended to
   // an existing comp as an overlay caption.
   hyperframes_brief: Type.Optional(Type.String()),
+
+  // Layers
+  layer_band: Type.Optional(stringEnum(["background", "main", "overlay", "title", "captions"])),
+  /** layer.lint: apply the deterministic fixes (default false = report only). */
+  fix: Type.Optional(Type.Boolean()),
+  /** layers.migrate: report only (default true). Apply with dry_run=false. */
+  dry_run: Type.Optional(Type.Boolean()),
+  /** layers.migrate: required to apply a migration whose report says the look changes. */
+  confirm_look_change: Type.Optional(Type.Boolean()),
+  /** render.start / render.segment: skip the pre-render layer lint (default runs it). */
+  skip_lint: Type.Optional(Type.Boolean()),
 
   // Render
   job_id: Type.Optional(Type.String()),
@@ -628,6 +732,11 @@ export function createVideoEditorTool(_options?: { agentId?: string }): AnyAgent
       `"variables.delete" (variable_id — removes declaration + value). ` +
       `Clip props reference variables via {{varId}} in string fields or ` +
       `{\\$var: 'varId'} for numeric/boolean props.\n\n` +
+      `Layers: every visual clip lives in a LAYER BAND — background/B-roll 0-9, main video 10-19, overlays/graphics 20-39, titles/lower-thirds 40-49, captions 50+. ` +
+      `Omit z on clip.add (it is derived from track kind + position; an explicit z is clamped into the band). Use "layer.bring_to_front" (clip_id), ` +
+      `"layer.send_behind" (clip_id + to_clip_id), "layer.set_layer" (clip_id + layer_band) instead of raw z numbers. ` +
+      `"layer.lint" (composition, fix=true to apply) flags text under opaque layers, captions not on top, off-canvas clips, equal-z overlaps, base-track gaps and audio clips with visual props; it runs automatically before render.start. ` +
+      `"layers.migrate" (dry_run default true) reports how an older composition would adopt bands before changing anything.\n\n` +
       `Render: "render.start" → returns job_id; "render.status" / "render.list" / ` +
       `"render.cancel".\n\n` +
       `Friendly value shorthand: colors accept names ("gold", "accent", "cyan"), ` +
@@ -858,6 +967,18 @@ export function createVideoEditorTool(_options?: { agentId?: string }): AnyAgent
             const patch: Partial<Pick<Clip, "label" | "z" | "props">> = { props: merged };
             if (params.label !== undefined) patch.label = params.label as string;
             if (params.z !== undefined) patch.z = Number(params.z) || 0;
+            {
+              // banded compositions: an explicit z is clamped into the clip's layer band
+              const comp = store().getWithChildren(cur.compositionId);
+              if (comp && isBanded(comp) && patch.z !== undefined) {
+                const band = bandOf(
+                  { ...cur, props: merged },
+                  comp.tracks.find((t) => t.id === cur.trackId),
+                  comp.tracks,
+                );
+                if (band) patch.z = clampToBand(patch.z, band);
+              }
+            }
             const updated = store().updateClip(id, patch);
             pushUI("clip.scrub_to", { id });
             return jsonResult({ clip: updated });
@@ -1175,10 +1296,131 @@ export function createVideoEditorTool(_options?: { agentId?: string }): AnyAgent
 
           // ── Render ───────────────────────────────────────────────
 
+          // ── Layers ────────────────────────────────────────────
+
+          case "layer.bring_to_front": {
+            const id = readStringParam(params, "clip_id", { required: true });
+            const cur = store().getClip(id);
+            if (!cur) return jsonResult({ error: `Clip ${id} not found` });
+            const comp = store().getWithChildren(cur.compositionId)!;
+            const z = bringToFrontZ(comp, id);
+            const updated = store().updateClip(id, { z });
+            return jsonResult({
+              clip: updated,
+              z,
+              band: bandOf(
+                cur,
+                comp.tracks.find((t) => t.id === cur.trackId),
+                comp.tracks,
+              ),
+            });
+          }
+
+          case "layer.send_behind": {
+            const id = readStringParam(params, "clip_id", { required: true });
+            const target = readStringParam(params, "to_clip_id", { required: true });
+            const cur = store().getClip(id);
+            if (!cur) return jsonResult({ error: `Clip ${id} not found` });
+            const comp = store().getWithChildren(cur.compositionId)!;
+            const { z, band } = sendBehind(comp, id, target);
+            const curBand = bandOf(
+              cur,
+              comp.tracks.find((t) => t.id === cur.trackId),
+              comp.tracks,
+            );
+            const patch: Partial<Pick<Clip, "z" | "props">> = { z };
+            if (band && isBanded(comp) && band !== curBand) {
+              patch.props = {
+                ...(cur.props as unknown as Record<string, unknown>),
+                layerBand: band,
+              } as unknown as ClipProps;
+            }
+            const updated = store().updateClip(id, patch);
+            return jsonResult({ clip: updated, z, band });
+          }
+
+          case "layer.set_layer": {
+            const id = readStringParam(params, "clip_id", { required: true });
+            const band = readStringParam(params, "layer_band", { required: true }) as LayerBand;
+            if (!LAYER_BAND_NAMES.includes(band))
+              return jsonResult({
+                error: `layer_band must be one of ${LAYER_BAND_NAMES.join(", ")}`,
+              });
+            const cur = store().getClip(id);
+            if (!cur) return jsonResult({ error: `Clip ${id} not found` });
+            if (cur.kind === "audio")
+              return jsonResult({ error: "audio clips have no visual layer" });
+            const comp = store().getWithChildren(cur.compositionId)!;
+            const props = {
+              ...(cur.props as unknown as Record<string, unknown>),
+              layerBand: band,
+            } as unknown as ClipProps;
+            const z =
+              params.z !== undefined
+                ? clampToBand(Number(params.z), band)
+                : (deriveZ({ ...cur, props }, comp) ?? LAYER_BANDS[band].min);
+            const updated = store().updateClip(id, { z, props });
+            return jsonResult({ clip: updated, z, band, range: LAYER_BANDS[band] });
+          }
+
+          case "layer.lint": {
+            const handle = readStringParam(params, "composition", { required: true });
+            const comp = resolveComposition(handle);
+            if (!comp) return jsonResult({ error: `Composition ${handle} not found` });
+            const issues = lintLayers(comp);
+            const banded = isBanded(comp);
+            let applied: ReturnType<typeof applyLayerFixes> = [];
+            if (params.fix === true) {
+              if (!banded)
+                return jsonResult({
+                  error:
+                    "legacy composition (no layer bands): run layers.migrate with dry_run first; lint fixes are not applied to legacy compositions",
+                  issues,
+                });
+              applied = applyLayerFixes(
+                store(),
+                issues.filter((i) => i.fix?.length),
+              );
+            }
+            return jsonResult({
+              banded,
+              bands: LAYER_BANDS,
+              issues,
+              applied,
+              tasks: issues
+                .filter((i) => !i.fix?.length)
+                .map((i) => ({ code: i.code, clipIds: i.clipIds, task: i.task ?? i.message })),
+              remaining:
+                params.fix === true
+                  ? lintLayers(store().getWithChildren(comp.id)!).length
+                  : issues.length,
+            });
+          }
+
+          case "layers.migrate": {
+            const handle = readStringParam(params, "composition", { required: true });
+            const comp = resolveComposition(handle);
+            if (!comp) return jsonResult({ error: `Composition ${handle} not found` });
+            const report = planMigration(comp);
+            const dry = params.dry_run !== false;
+            if (dry || report.alreadyBanded) return jsonResult({ dryRun: true, report });
+            if (report.changesLook && params.confirm_look_change !== true) {
+              return jsonResult({
+                error:
+                  "this migration changes the stacking of overlapping clips (see report.orderFlips); re-run with confirm_look_change=true after reviewing",
+                report,
+              });
+            }
+            for (const ch of report.changes) store().updateClip(ch.clipId, { z: ch.toZ });
+            store().update(comp.id, { meta: { ...comp.meta, layerBands: LAYER_BANDS_VERSION } });
+            return jsonResult({ migrated: true, report });
+          }
+
           case "render.start": {
             const handle = readStringParam(params, "composition", { required: true });
             const comp = resolveComposition(handle);
             if (!comp) return jsonResult({ error: `Composition ${handle} not found` });
+            const layerLint = params.skip_lint ? null : preRenderLayerLint(store(), comp.id);
             const { startRender } = await loadCompositionRenderModule();
             const job = await startRender({
               compositionId: comp.id,
@@ -1186,6 +1428,7 @@ export function createVideoEditorTool(_options?: { agentId?: string }): AnyAgent
               format: (readStringParam(params, "format") as "mp4" | "webm" | undefined) ?? "mp4",
             });
             return jsonResult({
+              ...(layerLint ? { layerLint } : {}),
               job: {
                 id: job.id,
                 status: job.status,

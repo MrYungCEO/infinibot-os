@@ -10,9 +10,11 @@
  *   App.js  MoreScreen      -> SCREEN_SECTIONS + navigateToScreen()
  *   components/Launchpad.js -> SCREEN_SECTIONS + navigateToScreen()
  *
- * Adding a screen is therefore still a single edit (add an item to the section
- * it belongs to, per design-system/MASTER.md sec 11 step 4) and it shows up in
- * the More index AND the Launchpad automatically.
+ * The catalogue is deliberately short: 13 core pages (CORE_PAGES) plus one
+ * "Full InfiniBot" entry that opens the real web app in the in-app browser.
+ * navigateToScreen() enforces it: an entry whose native screen is not a core
+ * page (an old deep link, a graph node, a chat link) opens its web page in the
+ * browser instead (navigation/web-routes.js).
  *
  * Entry shape — exactly one routing key per item:
  *   { key, title, icon, desc, highlight?,
@@ -27,6 +29,8 @@
  * `navigation.getParent()` from inside a tab) so one implementation serves the
  * More screen, the Launchpad, and anything added later.
  */
+import { coreOrWeb } from './web-routes';
+import { isFinanceEntry, storePolicy } from '../lib/store-policy';
 
 /**
  * `screen:` value -> root-stack modal route name.
@@ -60,6 +64,7 @@ export const SCREEN_ROUTES = {
   ContentIntelScreen:        'ContentIntelModal',
   CMOChatScreen:             'CMOChatModal',
   TrendsScreen:              'TrendsModal',
+  GrowthScreen:              'GrowthModal',
   WorkflowsScreen:           'WorkflowsModal',
   PluginsScreen:             'PluginsModal',
   ApprovalsScreen:           'ApprovalsModal',
@@ -70,6 +75,8 @@ export const SCREEN_ROUTES = {
   CommsScreen:               'CommsModal',
   DocumentsScreen:           'DocumentsModal',
   VaultScreen:               'VaultModal',
+  FilesScreen:               'FilesModal',
+  SecureFilesScreen:         'SecureFilesModal',
   GoalsPhasesScreen:         'GoalsModal',
   WorkspaceScreen:           'WorkspaceModal',
   AgencyDailyScreen:         'AgencyDailyModal',
@@ -77,6 +84,8 @@ export const SCREEN_ROUTES = {
   AgencyTopologyScreen:      'AgencyTopologyModal',
   ProductCatalogScreen:      'ProductCatalogModal',
   WhiteboardScreen:          'WhiteboardModal',
+  ScheduleScreen:            'ScheduleModal',
+  KnowledgeGraphScreen:      'KnowledgeGraphModal',
 };
 
 /**
@@ -91,39 +100,18 @@ export const BUSINESS_STACK_SCREENS = {
 };
 
 /**
- * The bottom-tab destinations. Surfaced in the Launchpad (so it is a complete
- * page switcher) but NOT in the More index, which deliberately lists only what
- * the dock does not already reach - hence `launchpadOnly`.
- */
-const MAIN_TABS_SECTION = {
-  title: 'Main',
-  launchpadOnly: true,
-  items: [
-    { key: 'tabchat',      title: 'Chat',      icon: 'chatbubble-ellipses-outline', tab: 'Chat',      desc: 'Talk to your agent' },
-    { key: 'tabboard',     title: 'Board',     icon: 'albums-outline',              tab: 'Board',     desc: 'Projects and kanban board' },
-    { key: 'tabdashboard', title: 'Dashboard', icon: 'speedometer-outline',         tab: 'Dashboard', desc: 'Home dashboard' },
-    { key: 'tabbusiness',  title: 'Business',  icon: 'briefcase-outline',           tab: 'Business',  desc: 'Business control layer home' },
-    { key: 'tabknowledge', title: 'Knowledge', icon: 'library-outline',             tab: 'Knowledge', desc: 'Notes, research & workflows' },
-    { key: 'tabmore',      title: 'More',      icon: 'ellipsis-horizontal',         tab: 'More',      desc: 'The full index of every screen' },
-  ],
-};
-
-/**
  * The one voice surface: the InfiniBot call page (screens/InfiniCallScreen) —
  * the friendly face, local voice through the gateway (Whisper → the selected
  * gateway agent or CLI session → Kokoro), quick voice capture. Every voice
  * entry point opens it: the More/Launchpad "InfiniBot" item, the dock's center
  * button, the terminal/chat/glasses voice buttons, infinibot://voice|call.
- * The Robovoice console is the cloud option (Voice engine › Cloud on that page,
- * or infinibot://robovoice).
  */
 export const VOICE_ENTRY = {
   key: 'voice',
-  title: 'InfiniBot',
+  title: 'Voice',
   icon: 'mic-outline',
   screen: 'InfiniCallScreen',
-  desc: 'Talk to InfiniBot — local voice calls (Robovoice as the cloud option), quick capture of notes, ideas, tasks',
-  highlight: true,
+  desc: 'Talk to InfiniBot — voice calls and quick capture',
 };
 
 /** Open the InfiniBot call page from any navigator (nested navigators bubble up). */
@@ -132,120 +120,57 @@ export function openVoice(nav) {
 }
 
 /**
- * Sections mirror the web sidebar's consolidated groups (ui/src/ui/navigation.ts
- * TAB_GROUPS): Home · Chat & Voice · Work · Agents · Settings, with plugin-owned
- * pages in between. Entries tagged `plugin: '<id>'` are the offline fallback for
- * that plugin's pages: once plugins.list is known they are dropped and the
- * plugin's own section (from its manifest) takes their place, so a disabled
- * plugin's pages disappear (plugins/plugin-nav.js mergeCatalogue).
- *
- * One entry per destination — no page is listed twice.
+ * The core pages — the ONLY pages in the tab bar, the More page and the
+ * Launchpad. Each one is a native, phone-first screen. Everything else in
+ * InfiniBot is reached through FULL_WEB_ENTRY, the in-app browser on the real
+ * web app (navigation/web-routes.js lists those pages).
  */
+export const CORE_PAGES = [
+  { key: 'chat',        title: 'Chat',        icon: 'chatbubble-ellipses-outline', tab: 'Chat',  desc: 'Talk to your agents' },
+  { key: 'agents',      title: 'Agents',      icon: 'people-circle-outline', tab: 'Agents', desc: 'Your agents, mesh map, 3D office, activity, workflows, reviews and issues' },
+  VOICE_ENTRY,
+  { key: 'tasks',       title: 'Tasks',       icon: 'checkbox-outline',      tab: 'Board', desc: 'Projects and the kanban board' },
+  { key: 'memory',      title: 'Memory',      icon: 'albums-outline',        screen: 'MemoryScreen', desc: 'Agent memory files and the knowledge graph' },
+  { key: 'business',    title: 'Business',    icon: 'briefcase-outline',     tab: 'Business', desc: 'Revenue, clients, projects and workforce' },
+  { key: 'builder',     title: 'App Builder', icon: 'code-slash-outline',    screen: 'WorkspaceScreen', desc: 'Build apps with an agent: chat, preview, files, diffs' },
+  { key: 'files',       title: 'Files',       icon: 'folder-open-outline',   screen: 'FilesScreen', desc: 'Browse, preview, upload and share files' },
+  { key: 'inbox',       title: 'Inbox',       icon: 'mail-outline',          screen: 'InboxScreen', desc: 'Unified email inbox with suggested replies' },
+  { key: 'schedule',    title: 'Schedule',    icon: 'calendar-outline',      screen: 'ScheduleScreen', desc: 'Calendar and every recurring job' },
+  { key: 'terminals',   title: 'Terminals',   icon: 'terminal-outline',      screen: 'TerminalsScreen', desc: 'Live shells: Claude, Codex, OpenCode, bash' },
+  { key: 'content',     title: 'Content',     icon: 'film-outline',          screen: 'ContentPagesScreen', desc: 'Pages, scripts, generation and publishing' },
+  // The iOS store build leaves out the trading pages (lib/store-policy.js).
+].filter((p) => !(storePolicy().hideTrading && isFinanceEntry(p)));
+
+/** The one way into every other page: the real web app in the in-app browser. */
+export const FULL_WEB_ENTRY = {
+  key: 'fullweb',
+  title: 'Full InfiniBot',
+  icon: 'globe-outline',
+  webPath: '/dashboard',
+  desc: 'Every other page — dashboard, documents, research, settings, plugins — in the built-in browser',
+  highlight: true,
+};
+
 export const SCREEN_SECTIONS = [
-  MAIN_TABS_SECTION,
-  {
-    title: 'Home',
-    items: [
-      { key: 'notifications', title: 'Notifications', icon: 'notifications-outline', screen: 'NotificationsCenterScreen', desc: 'Recent alerts from agents, approvals and schedules', highlight: true },
-      { key: 'approvals', title: 'Approvals', icon: 'hand-left-outline', screen: 'ApprovalsScreen', desc: 'Pending agent approvals — approve or deny from your phone', highlight: true },
-      { key: 'learn', title: 'Learn', icon: 'school-outline', screen: 'LearnScreen', desc: 'Guided walkthroughs for every feature — progress syncs with the web' },
-    ],
-  },
-  {
-    title: 'Chat & Voice',
-    items: [
-      // The InfiniBot call page (local voice; Robovoice is its cloud option).
-      VOICE_ENTRY,
-      { key: 'grid', title: 'Grid', icon: 'apps-outline', screen: 'GridScreen', desc: 'Multi-panel canvas — chat, kanban, ops, terminals side by side', highlight: true },
-      { key: 'inbox', title: 'Inbox', icon: 'mail-outline', screen: 'InboxScreen', desc: 'Unified email inbox with AI-triaged replies' },
-      { key: 'comms', title: 'Channels', icon: 'chatbubbles-outline', screen: 'CommsScreen', desc: 'Telegram, WhatsApp, Slack and email connections' },
-      { key: 'glasses', title: 'Glasses', icon: 'glasses-outline', screen: 'GlassesScreen', desc: 'Point the camera, ask a question' },
-      { key: 'video', title: 'Video', icon: 'videocam-outline', screen: 'VideoScreen', desc: 'Camera stream to your agent' },
-    ],
-  },
-  {
-    title: 'Work',
-    items: [
-      { key: 'documents', title: 'Documents', icon: 'document-text-outline', screen: 'DocumentsScreen', desc: 'Pages, typed library, ideas, imports and uploads', highlight: true },
-      { key: 'notes', title: 'Notes', icon: 'create-outline', tab: 'Knowledge', params: { screen: 'Notes' }, desc: 'Quick notes and handwriting' },
-      { key: 'ideas', title: 'Ideas', icon: 'bulb-outline', tab: 'Knowledge', params: { screen: 'Ideas' }, desc: 'Captured ideas — explore, park, promote to a task, project or doc' },
-      { key: 'research', title: 'Research', icon: 'search-outline', tab: 'Knowledge', params: { screen: 'Research' }, desc: 'Research documents and deep dives' },
-      { key: 'cron', title: 'Schedule', icon: 'time-outline', screen: 'CronScreen', desc: 'Scheduled jobs and reminders' },
-      { key: 'reports', title: 'Reports', icon: 'reader-outline', screen: 'ReportsScreen', desc: 'Generate, preview and resend PDF reports' },
-      { key: 'vault', title: 'Vault', icon: 'lock-closed-outline', screen: 'VaultScreen', desc: 'Community vault — members, tiers, courses' },
-    ],
-  },
-  {
-    title: 'Agents',
-    items: [
-      { key: 'agents', title: 'Agents', icon: 'people-circle-outline', screen: 'AgentsScreen', desc: 'Your agent roster', highlight: true },
-      { key: 'activity', title: 'Activity', icon: 'pulse-outline', screen: 'ActivityScreen', desc: 'Live agent sessions and sub-agent runs' },
-      { key: 'mesh', title: 'Agent Mesh', icon: 'git-network-outline', screen: 'NeuralMeshScreen', desc: 'The live map of agents and nodes', highlight: true },
-      { key: 'oversight', title: 'Reviews', icon: 'shield-checkmark-outline', screen: 'OversightScreen', desc: 'Review every agent run — verdicts, files, follow-ups', highlight: true },
-      { key: 'opsagents', title: 'Ops Agents', icon: 'eye-outline', screen: 'OpsAgentsScreen', desc: 'Daily CEO briefing, exception report, project health' },
-      { key: 'autonomy', title: 'Autonomy', icon: 'rocket-outline', screen: 'AutonomyScreen', desc: 'Autonomous task execution' },
-      // Goals, Phases and Scheduled are tabs of the web Autonomy page; natively
-      // they are one screen with the same three tabs.
-      { key: 'goals', title: 'Goals & Phases', icon: 'flag-outline', screen: 'GoalsPhasesScreen', desc: 'Verified goal runs, the gated phase queue and scheduled tasks' },
-      { key: 'workflows', title: 'Workflows', icon: 'git-merge-outline', screen: 'WorkflowsScreen', desc: 'Saved multi-step workflows' },
-      { key: 'memory', title: 'Memory', icon: 'albums-outline', screen: 'MemoryScreen', desc: 'Long-term agent memory' },
-      { key: 'kgraph', title: 'Knowledge Graph', icon: 'share-social-outline', tab: 'Knowledge', params: { screen: 'KnowledgeGraph' }, desc: 'Entity graph across projects, notes, research and agents', highlight: true },
-      { key: 'terminals', title: 'Terminals', icon: 'terminal-outline', screen: 'TerminalsScreen', desc: 'Live shells — Claude, OpenCode, Codex, bash', highlight: true },
-      { key: 'workspace', title: 'Workspace', icon: 'code-slash-outline', screen: 'WorkspaceScreen', desc: 'Per-project files, diffs and coder chat' },
-      { key: 'feddir', title: 'Federation', icon: 'folder-open-outline', screen: 'FederationDirectoryScreen', desc: 'Browse files on federated nodes' },
-      { key: 'hardware', title: 'Hardware', icon: 'hardware-chip-outline', screen: 'HardwareScreen', desc: 'GPU and node snapshot' },
-      { key: 'meshxp', title: 'Mesh Progression', icon: 'trophy-outline', screen: 'MeshGamificationScreen', desc: 'XP, quests and leaderboard' },
-    ],
-  },
-  {
-    // Business & Agency plugin pages (fallback until plugins.list is known).
-    title: 'Business & Agency',
-    items: [
-      { key: 'execcc', plugin: 'business-agency', title: 'Executive Command', icon: 'ribbon-outline', screen: 'ExecutiveCommandCenterScreen', desc: 'What needs you — today, this week, business health', highlight: true },
-      { key: 'opscc', plugin: 'business-agency', title: 'Operations Command', icon: 'speedometer-outline', screen: 'OperationsCommandCenterScreen', desc: 'Needs attention, portfolio, workload, system quality' },
-      { key: 'agencydaily', plugin: 'business-agency', title: 'Agency Today', icon: 'today-outline', screen: 'AgencyDailyScreen', desc: "Today's work queue, reviews and approvals" },
-      { key: 'agencyops', plugin: 'business-agency', title: 'Agencies', icon: 'briefcase-outline', screen: 'AgencyOperationsScreen', desc: 'Pipeline, delivery, AI workforce, finance' },
-      { key: 'agencytopo', plugin: 'business-agency', title: 'Agency Topology', icon: 'git-branch-outline', screen: 'AgencyTopologyScreen', desc: 'Org and delivery map — clients, projects, reporting lines' },
-      { key: 'kisopps', plugin: 'business-agency', title: 'Opportunities', icon: 'trending-up-outline', businessScreen: 'Opportunities', desc: 'Pipeline stages, value in play and next actions' },
-      { key: 'kisdecisions', plugin: 'business-agency', title: 'Decisions', icon: 'git-compare-outline', businessScreen: 'Decisions', desc: 'CEO decision queue' },
-      { key: 'kisrisks', plugin: 'business-agency', title: 'Risks', icon: 'warning-outline', businessScreen: 'Risks', desc: 'Risk register scored probability × impact' },
-      { key: 'kiscommitments', plugin: 'business-agency', title: 'Commitments', icon: 'cash-outline', businessScreen: 'Commitments', desc: 'Money in and out, overdue and deposits' },
-      { key: 'kispeople', plugin: 'business-agency', title: 'People', icon: 'people-outline', businessScreen: 'People', desc: 'Roster and workload' },
-      { key: 'campaigns', plugin: 'business-agency', title: 'Campaigns', icon: 'megaphone-outline', screen: 'CampaignsScreen', desc: 'Outreach campaigns' },
-    ],
-  },
-  {
-    title: 'Content',
-    items: [
-      { key: 'content', plugin: 'content-studio', title: 'Content Studio', icon: 'film-outline', screen: 'ContentPagesScreen', desc: 'Pages, scripts, generation and publishing', highlight: true },
-      { key: 'contentintel', plugin: 'content-studio', title: 'Content Intelligence', icon: 'analytics-outline', screen: 'ContentIntelScreen', desc: 'Reel scores, tiers and a playable library' },
-      { key: 'cmo', title: 'CMO', icon: 'bulb-outline', screen: 'CMOChatScreen', desc: 'Growth strategy grounded in your reel data' },
-      { key: 'trends', title: 'Trends & Research', icon: 'flame-outline', screen: 'TrendsScreen', desc: 'Social signal, news and trending formats' },
-    ],
-  },
-  {
-    // Other first-party plugin pages (fallback until plugins.list is known).
-    title: 'Plugins',
-    items: [
-      { key: 'products', plugin: 'products', title: 'Products', icon: 'pricetags-outline', screen: 'ProductCatalogScreen', desc: 'Catalog, inventory, pricing and variants' },
-      { key: 'kisproducts', plugin: 'products', title: 'Product Portfolio', icon: 'cube-outline', businessScreen: 'ProductRegistry', desc: 'Portfolio and commercial validation ladder' },
-      { key: 'discipline', plugin: 'discipline', title: 'Discipline', icon: 'medal-outline', screen: 'DisciplineScreen', desc: 'Daily rituals and counters' },
-      { key: 'whiteboard', plugin: 'whiteboard', title: 'Whiteboard', icon: 'brush-outline', screen: 'WhiteboardScreen', desc: 'Diagrams and visual thinking' },
-    ],
-  },
-  {
-    title: 'Settings',
-    items: [
-      { key: 'settings', title: 'Settings', icon: 'settings-outline', screen: 'SettingsScreen', desc: 'App and gateway settings' },
-      { key: 'connections', title: 'Connections', icon: 'swap-horizontal-outline', screen: 'ConnectionsScreen', desc: 'InfiniBot Cloud or self-hosted gateways — switch or add' },
-      { key: 'plugins', title: 'Plugins', icon: 'extension-puzzle-outline', screen: 'PluginsScreen', desc: 'Browse, turn on or off and inspect plugins', highlight: true },
-      { key: 'credits', title: 'Credits & Usage', icon: 'wallet-outline', screen: 'CreditsScreen', desc: 'Token and dollar spend across providers' },
-    ],
-  },
+  { title: 'Pages', items: CORE_PAGES },
+  { title: 'Everything else', items: [FULL_WEB_ENTRY] },
 ];
 
-/** Sections the More index shows (everything the dock does not already reach). */
-export const MORE_SECTIONS = SCREEN_SECTIONS.filter((s) => !s.launchpadOnly);
+/** The More page shows the same catalogue as the Launchpad. */
+export const MORE_SECTIONS = SCREEN_SECTIONS;
+
+/**
+ * Controls of the APP itself (which gateway, push alerts, language). They are
+ * not InfiniBot pages and have no web equivalent, so they stay native and sit
+ * in a small strip under the pages. `appUtility` keeps navigateToScreen() from
+ * sending them to the browser.
+ */
+export const APP_UTILITIES = [
+  { key: 'connections', title: 'Connections', icon: 'swap-horizontal-outline', screen: 'ConnectionsScreen', appUtility: true, desc: 'InfiniBot Cloud or your own gateway' },
+  { key: 'notifications', title: 'Alerts', icon: 'notifications-outline', screen: 'NotificationsCenterScreen', appUtility: true, desc: 'Recent alerts on this phone' },
+  { key: 'approvals', title: 'Approvals', icon: 'hand-left-outline', screen: 'ApprovalsScreen', appUtility: true, desc: 'Approve or deny agent requests' },
+  { key: 'appsettings', title: 'App settings', icon: 'settings-outline', screen: 'SettingsScreen', appUtility: true, desc: 'Notifications, language and this app' },
+];
 
 /** Every entry, flattened, each tagged with the section it came from. */
 export function flattenScreens(sections = SCREEN_SECTIONS) {
@@ -344,8 +269,12 @@ const TO_EXISTING = { pop: true };
  * @param ctx      { gateway, notifications, switchSession? }
  * @returns true when a navigation was performed.
  */
-export function navigateToScreen(rootNav, entry, ctx = {}) {
-  if (!entry) return false;
+export function navigateToScreen(rootNav, rawEntry, ctx = {}) {
+  if (!rawEntry) return false;
+  // Pages that are not core open in the in-app browser.
+  const entry = coreOrWeb(rawEntry);
+  // Links and alerts can still name a page this store build leaves out.
+  if (storePolicy().hideTrading && isFinanceEntry(entry)) return false;
   const { gateway, notifications } = ctx;
 
   const extra = entry.params && typeof entry.params === 'object' ? entry.params : {};
@@ -356,20 +285,16 @@ export function navigateToScreen(rootNav, entry, ctx = {}) {
     // `initial: false` keeps the tab's home screen underneath a nested
     // screen, so Back always has somewhere to go.
     const params = entry.params?.screen ? { initial: false, ...entry.params } : entry.params;
-    rootNav?.navigate('MainTabs', { screen: entry.tab, params }, TO_EXISTING);
+    // `_ts` lets the Agents hub see the same link twice (its tabs are state).
+    const sent = entry.tab === 'Agents' && params ? { ...params, _ts: params._ts || Date.now() } : params;
+    rootNav?.navigate('MainTabs', { screen: entry.tab, params: sent }, TO_EXISTING);
     return true;
   }
 
-  // Web parity surfaces (and plugin pages without a native screen) route
-  // through the one generic WebView host. Plugin pages render chromeless.
+  // Everything that is not a core page: the full web app in the in-app browser.
   if (entry.webPath) {
-    rootNav?.navigate('WebSurfaceModal', {
-      path: entry.webPath,
-      title: entry.title,
-      embed: Boolean(entry.embed || entry.pluginId),
-      pluginId: entry.pluginId,
-      accent: entry.accent,
-    });
+    // `_ts` re-navigates a browser that is already open on the same path.
+    rootNav?.navigate('WebSurfaceModal', { path: entry.webPath, title: entry.title, _ts: Date.now() }, TO_EXISTING);
     return true;
   }
 
@@ -388,7 +313,7 @@ export function navigateToScreen(rootNav, entry, ctx = {}) {
   if (!route) {
     // A native screen this build does not have: fall back to its web page.
     if (entry.webFallback) {
-      rootNav?.navigate('WebSurfaceModal', { path: entry.webFallback, title: entry.title, embed: true });
+      rootNav?.navigate('WebSurfaceModal', { path: entry.webFallback, title: entry.title });
       return true;
     }
     return false;

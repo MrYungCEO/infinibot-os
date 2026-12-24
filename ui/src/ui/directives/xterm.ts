@@ -20,6 +20,21 @@ export interface XtermDirectiveOptions {
     isActive: boolean;
 }
 
+/**
+ * Scrollbar size requested by the host's CSS (`--term-scrollbar-size`, px), or
+ * null for xterm's default. xterm 6 sizes its vertical scrollbar AND the
+ * FitAddon width reserve from `overviewRuler.width`.
+ */
+export function readScrollbarSize(element: Element): number | null {
+    try {
+        const raw = getComputedStyle(element).getPropertyValue('--term-scrollbar-size');
+        const n = Number.parseFloat(raw);
+        return Number.isFinite(n) && n > 0 ? n : null;
+    } catch {
+        return null;
+    }
+}
+
 // ── Lazy xterm loader ────────────────────────────────────────────────
 // Shared singleton — first mount kicks off the download; subsequent mounts
 // wait on the same promise. The classes are only resolved once.
@@ -124,9 +139,14 @@ class XtermDirective extends Directive {
                     this.container.style.height = '100%';
                     element.appendChild(this.container);
 
-                    // Create terminal
+                    // Create terminal. Glass panes (views/terminals-glass.styles.ts)
+                    // publish --term-scrollbar-size: a thinner overlay scrollbar
+                    // whose smaller FitAddon reserve pays for the pane gutter, so
+                    // cols stay identical to the flush layout.
+                    const scrollbarSize = readScrollbarSize(element);
                     this.terminal = new libs.Terminal({
                         ...TERMINAL_OPTIONS,
+                        ...(scrollbarSize ? { overviewRuler: { width: scrollbarSize } } : {}),
                         allowProposedApi: true,
                     });
 
@@ -173,6 +193,7 @@ class XtermDirective extends Directive {
                         fit: () => {
                             if (fitAddonInstance && terminalInstance) {
                                 try {
+                                    this.syncScrollbarSize();
                                     fitAddonInstance.fit();
                                     return true;
                                 } catch {
@@ -204,6 +225,19 @@ class XtermDirective extends Directive {
     }
 
     /**
+     * Keep the scrollbar size (and FitAddon's width reserve) in step with the
+     * host's `--term-scrollbar-size` — a pane can move between the glass
+     * canvas and the phone stack without being re-created.
+     */
+    private syncScrollbarSize() {
+        if (!this.terminal || !this.container) return;
+        const want = readScrollbarSize(this.container) ?? 0;
+        const have = this.terminal.options.overviewRuler?.width ?? 0;
+        if (want === have) return;
+        this.terminal.options.overviewRuler = want ? { width: want } : {};
+    }
+
+    /**
      * Try to fit, then call handleTerminalReady once cols/rows look usable.
      * Idempotent — if ready already fired, only updates the PTY size.
      */
@@ -216,6 +250,7 @@ class XtermDirective extends Directive {
         const rect = this.container.getBoundingClientRect();
         if (rect.width < 20 || rect.height < 20) return;
 
+        this.syncScrollbarSize();
         try {
             this.fitAddon.fit();
         } catch (e) {

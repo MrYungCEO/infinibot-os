@@ -3,6 +3,7 @@
  * Select agent type, target node, and task description
  */
 
+import { deviceLabel } from "../../federation-this-device.js";
 import { html, nothing } from 'lit';
 import type { GatewayBrowserClient } from '../../gateway';
 import type { AppViewState } from '../../app-view-state';
@@ -253,7 +254,7 @@ export function renderSpawnDialog(
                   ?selected=${resolveSpawnTarget(state) === node.id}
                   style="color: ${nodeStatusColor({ online: node.status === 'online', isLocal: node.id === 'local' })}"
                 >
-                  ${nodeStatusGlyph({ online: node.status === 'online', isLocal: node.id === 'local' })} ${node.name} (${node.role})
+                  ${nodeStatusGlyph({ online: node.status === 'online', isLocal: node.id === 'local' })} ${deviceLabel(node.id, node.name)} (${node.role})
                 </option>
               `)}
             </select>

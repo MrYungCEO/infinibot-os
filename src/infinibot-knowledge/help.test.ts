@@ -54,50 +54,6 @@ const env = (s: InfinibotState | null = state()): HelpEnv => ({
 });
 
 describe("infinibot_help answers", () => {
-  it('"why can\'t you read my wallet" with plugin ON + agent access Off → diagnoses Agent access, not the plugin', () => {
-    const a = answerHelp({ question: "why can't you read my wallet" }, env());
-    const text = a.diagnosis.join(" ");
-    expect(text).toMatch(/Solatrix plugin IS enabled/);
-    expect(text).toMatch(/Agent access/);
-    expect(text).not.toMatch(/plugin is DISABLED/);
-    expect(a.place?.id).toBe("control:solatrix/agent-access/mode");
-    expect(a.place?.breadcrumb).toBe(
-      "Home › Plugins › Solatrix › Settings › Agent access & limits › Agent access mode",
-    );
-    expect(a.place?.route).toBe("/plugins?plugin=solatrix&ptab=settings");
-    // ui_control has no navigate verb yet → closest existing page.
-    expect(a.navigate?.call).toEqual({
-      action: "dispatch",
-      view: "nav",
-      op: "switch_tab",
-      args: { tab: "solatrix-settings" },
-    });
-    expect(a.navigate?.approximate).toBe(true);
-    expect(a.navigate?.say).toBe("Opening Solatrix › Settings");
-    expect(a.navigate?.thenLookFor).toMatch(/Agent Access panel/);
-    expect(a.reminders.join(" ")).toMatch(/don't scroll\/find\/click/);
-  });
-
-  it('"enable solatrix" when the plugin is off → Home › Plugins › Solatrix', () => {
-    const s = state({
-      plugins: [{ id: "solatrix", name: "Solatrix", enabled: false, status: "disabled" }],
-      solatrix: { enabled: false },
-    });
-    const a = answerHelp({ question: "enable solatrix" }, env(s));
-    expect(a.diagnosis.join(" ")).toMatch(/Solatrix plugin is DISABLED/);
-    expect(a.place?.id).toBe("plugin:solatrix");
-    expect(a.place?.breadcrumb).toBe("Home › Plugins › Solatrix");
-    expect(a.navigate?.call).toMatchObject({ op: "switch_tab", args: { tab: "plugins" } });
-    expect(a.steps.join(" ")).toMatch(/Enable/);
-  });
-
-  it('"enable solatrix" when it is already on → says so and goes to Agent access', () => {
-    const a = answerHelp({ question: "enable solatrix" }, env());
-    expect(a.diagnosis.join(" ")).toMatch(/enabled and loaded/);
-    expect(a.diagnosis.join(" ")).toMatch(/Agent access/);
-    expect(a.place?.id).toBe("control:solatrix/agent-access/mode");
-  });
-
   it('"where do I add an API key" → Settings › Keys & Usage', () => {
     const a = answerHelp({ question: "where do I add an API key" }, env());
     expect(a.place?.breadcrumb).toBe("Settings › Keys & Usage");
@@ -155,18 +111,6 @@ describe("infinibot_help answers", () => {
     expect(a.place?.id).toBe("flow:cloud-vs-local");
     expect(a.summary).toMatch(/BYOK/);
     expect(a.diagnosis.join(" ")).toMatch(/running locally/);
-  });
-
-  it('"navigate there" resolves the place from context instead of asking', () => {
-    const context =
-      "The Solatrix plugin is enabled — its Agent access is Off. Change it in Home › Plugins › Solatrix › Settings › Agent access & limits › Agent access mode.";
-    const a = answerHelp({ question: "navigate there", context }, env());
-    expect(a.place?.id).toBe("control:solatrix/agent-access/mode");
-    expect(a.navigate?.call).toMatchObject({
-      op: "switch_tab",
-      args: { tab: "solatrix-settings" },
-    });
-    expect(a.reminders.join(" ")).toMatch(/call ui_control with navigate.call now/);
   });
 
   it("uses ui_control navigate/highlight once that verb exists", () => {

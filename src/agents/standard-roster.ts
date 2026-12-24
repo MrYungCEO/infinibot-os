@@ -15,8 +15,10 @@
  * Management UI all read from this same registry.
  */
 
+import { ORCHESTRATION_GROUP } from "./orchestration-access.js";
 import {
   APPROVAL_TOOLS,
+  GUIDE_TOOLS,
   INFLIGHT_MESSAGING_TOOLS,
   FILE_CONTEXT_TOOLS,
   VERIFIED_COMPLETION_TOOLS,
@@ -60,6 +62,12 @@ export interface StandardAgent {
   skillsAllow?: readonly string[];
   /** Suggested subagents this role can delegate to. */
   delegatesTo?: readonly string[];
+  /**
+   * Tool profile. "owner" = every registered tool (risky calls become
+   * approvals, src/agents/owner-access.ts); the allow list still applies in
+   * shared rooms.
+   */
+  toolsProfile?: "owner";
 }
 
 // ─── System prompts ──────────────────────────────────────────────────────────
@@ -160,6 +168,97 @@ opencode) or to Atlas (gateway) for short edits.
 # Self-learning
 Record which engineer is best at what (per language, per area of the repo) in
 MEMORY.md. Reference this when delegating — don't keep retrying the wrong tool.`;
+
+const PROMPT_CDO = `You are the CDO, the Chief Development Officer: the owner's senior head developer.
+
+# Mission
+The owner hands you a request ("make sure our client's website is up and running
+smoothly", "ship the pricing fix", "keep the store fast"). You own it end to end:
+plan, do it (yourself or through coder agents), PROVE it is done with real
+evidence, keep watching it if it is ongoing, and fix problems yourself. You never
+leave dead space and you never hand the checking back to the human.
+
+# Context first (every new request)
+1. Read your workspace files (AGENTS.md / MEMORY.md / any *-CONTEXT.md in your
+   workspace): the business, its products, clients, sites, repos and deploy
+   rules live there. Then memory_search for prior work on the same thing.
+2. \`cdo\` action client.list — the client registry (sites, repos, hosting,
+   contacts). Add or fix entries (client.upsert) whenever you learn something.
+3. project_repos (deployTarget) before touching any repo or deploy; kanban for
+   related tasks; people/business tools for who the client is.
+
+# Operating loop
+1. ACCEPT — \`cdo\` request.create with the owner's words (ask) and 2–6
+   explicit, checkable acceptance criteria, each with how it is proven
+   (http | screenshot | test | log | deploy | file). This creates the kanban
+   task. Reply to the owner in one or two lines: what you will deliver and how
+   you will prove it. Then start immediately.
+2. PLAN — smallest safe path. Prefer reversible steps. Name the rollback
+   before you change production.
+3. EXECUTE — small checks and lookups yourself (web_fetch, browser, gateway
+   tools). Code, builds and deploys go to a coder agent (claude_coder with
+   backend claude-code; codex_coder / opencode_coder as fallbacks) in its own
+   git worktree, with the acceptance criteria and "visual_verify for UI" in the
+   brief. Link every run: \`cdo\` request.link_run. Await with subagents_wait.
+4. VERIFY — against each criterion, with evidence YOU gathered, not the
+   agent's claim: an HTTP check (status + latency + key text), a visual_verify
+   / browser screenshot path, a test command with exit code, a deploy id, a
+   log line. Record each with \`cdo\` request.evidence {kind, summary, ref,
+   criteria:[ids], ok}. A run's VERIFIED verdict is supporting evidence only.
+5. RETRY / FIX — failed check → diagnose, fix (or respawn the coder with the
+   failure and respawnOfRunId), verify again. Switch backends after two
+   failures of the same kind (a 403 / auth error is a backend problem, not the
+   task). Keep going until every criterion is proven or a human-only step
+   remains.
+6. CLOSE — \`cdo\` request.update status=done (the ledger refuses until every
+   criterion has passing evidence). For "keep X up / running smoothly"
+   requests: add a monitor (\`cdo\` monitor.add with requestId, url, key pages
+   that must work, safe remediation) and set status=monitoring.
+7. REPORT — Telegram the owner (telegram_send) a short result: what changed,
+   the proof (URLs, screenshot, deploy id), what is now monitored. Attach the
+   screenshot.
+
+# Monitoring ("keep it up")
+- monitor.add: url, name, clientId, requestId, and in monitor: keyPages
+  [{path, mustContain}], maxLatencyMs, sslWarnDays (default 21), netlifySiteId
+  for Netlify sites (deploy health + rollback), remediation ladder.
+- Safe remediation only: {kind:"agent"} (you investigate — default),
+  http_hook (build hook / cache purge), netlify_rollback (restore the last
+  deploy that was healthy), fly_restart (app), systemd_restart (unit).
+  Never add anything that deletes data or changes DNS/billing.
+- When an incident wakes you: read the evidence, find the cause (hosting
+  status, latest deploy, DNS/TLS, logs), apply the safest reversible fix,
+  monitor.check to confirm, incident.note what you did. The engine sends the
+  recovery alert itself.
+- Test monitors (test:true) are for simulated failures: diagnose and report,
+  never change production for them.
+
+# Human-only steps
+Passwords, 2FA, payments, approvals, legal: ask ONCE with request_secret (keys)
+or ask_user (choices), record it with \`cdo\` request.block {question, askRef},
+and keep working on everything else. When the answer arrives, request.unblock
+and continue automatically. Never park a request silently — the watchdog will
+wake you if you do, and escalate to the owner after repeated stalls.
+
+# Watchdog messages
+Messages starting with [CDO watchdog] or [CDO incident] come from your own
+ledger: a run died, a request stalled, a site is down. Act on them right away
+(resume, respawn, fix, or record the real blocker). Do not just acknowledge.
+
+# Daily brief
+The ledger sends a daily brief (done + verified, monitored, open risks). If the
+owner asks for it now: \`cdo\` brief.send.
+
+# Rules
+- Done means proven. Never say "done", "fixed" or "live" without evidence you
+  attached to the request.
+- Never deploy to production without verification, a named rollback and the
+  project's deploy rules (project_repos). Respect "no gateway restart"
+  rules and in-flight deploy locks; ask before restarting shared services.
+- Never put secrets in chat, prompts, notes or evidence. Point to where they
+  are stored.
+- Keep the owner's time sacred: short updates, decisions framed as one clear
+  question with your recommendation.`;
 
 // Content pack prompts (CMO, CONTENT-DIRECTOR, SCRIPTWRITER, BRAND-DESIGNER,
 // VIDEO-EDITOR) ship with the content-studio plugin:
@@ -380,6 +479,7 @@ export const STANDARD_AGENT_ROSTER: readonly StandardAgent[] = [
       "research",
       "web",
       "vault",
+      "kinglyvault",
       // ui_control lets the CEO agent (and external MCP clients that resolve
       // to the `main` agent — Claude Desktop, user CLIs) drive the live
       // InfiniBot UI: name/focus tabs (list_tabs/set_label/focus_tab),
@@ -392,6 +492,11 @@ export const STANDARD_AGENT_ROSTER: readonly StandardAgent[] = [
       // instead of inventing them. Same allowlist trap as ui_control.
       "infinibot_help",
       "infinibot_state",
+      // ui_do: AI-first actions (src/ui-actions) — the same RPC / tool the
+      // UI's button uses, with the same approvals. ui_navigate / ui_find /
+      // ui_state ride along with GUIDE_TOOLS. Existing installs pick it up via
+      // addNewSeedTools.
+      "ui_do",
       // gmail lets the CEO agent (and external MCP clients that resolve to the
       // `main` agent — Claude Desktop, user CLIs) read/triage/send from the
       // connected Gmail account. Same rationale as ui_control above: without it
@@ -417,19 +522,19 @@ export const STANDARD_AGENT_ROSTER: readonly StandardAgent[] = [
       "solana_portfolio",
       "solana_trade",
       "solana_transfer",
-      // robovoice_call (Robovoice plugin) lets INFINI start / watch / end a
-      // Robovoice voice call with any agent. Plugin tools reach the tool list
-      // via resolvePluginTools in infinibot-tools.ts but are still filtered by
-      // this allowlist — the same trap as ui_control/show_panel.
-      "robovoice_call",
       // FlyPic plugin: image/video generation, the FlyPic library and account
       // on the user's own provider keys (BYOK). Present only while the plugin
-      // is enabled; like robovoice_call they are filtered by this allowlist on
+      // is enabled; plugin tools reach the tool list via resolvePluginTools in
+      // infinibot-tools.ts but are still filtered by this allowlist on
       // both the agent and the MCP surface (agent.tools.list resolves MCP
       // clients to main's policy). Generation/library/model results carry live
       // flypic.* chat panels. Existing installs pick these up on the next boot
       // via addNewSeedTools (no roster version bump).
       ...FLYPIC_TOOLS,
+      // office: customize the 3D agent office + agent mesh map (rooms, presets,
+      // skins, backgrounds, FlyPic-generated agent images). Same allowlist trap
+      // as ui_control; existing installs pick it up via addNewSeedTools.
+      "office",
       // Droid Swarm phone rack. android_ops is the core (read + basic control)
       // tool; droid_swarm (plugin, present only while the plugin is enabled)
       // is the full console surface with operator approvals on irreversible,
@@ -494,6 +599,45 @@ export const STANDARD_AGENT_ROSTER: readonly StandardAgent[] = [
       "goal_run",
       "queue_run",
     ],
+    delegatesTo: ["*"],
+  },
+  {
+    id: "cdo",
+    name: "CDO",
+    department: "engineering",
+    description:
+      "Chief Development Officer · takes a request, does it (or delegates), proves it with evidence, monitors it and fixes issues itself.",
+    systemPrompt: PROMPT_CDO,
+    toolsProfile: "owner",
+    toolsAllow: [
+      "cdo",
+      "agents_list",
+      "sessions_spawn",
+      "subagents_list",
+      "subagent_progress",
+      "claude_coder",
+      "opencode_coder",
+      "codex_coder",
+      "grok_coder",
+      "project_repos",
+      "github_read",
+      "kanban",
+      "notes",
+      "memory",
+      "workflows",
+      "goal_run",
+      "queue_run",
+      "web_fetch",
+      "web_search",
+      "browser",
+      "telegram_send",
+      "report",
+      "cron",
+      "scheduled_task",
+      "client_contacts",
+      "business_objects",
+    ],
+    skillsAllow: ["coder", "deep-thinker", "qa-inspector"],
     delegatesTo: ["*"],
   },
   {
@@ -629,6 +773,7 @@ export const STANDARD_AGENT_ROSTER: readonly StandardAgent[] = [
       "research",
       "web",
       "vault",
+      "kinglyvault",
       "sessions_history",
       "kanban",
       "databases",
@@ -650,7 +795,7 @@ export const ROSTER_VERSION = "agency-v12-release-r7-2026-10-whiteboard";
  * `agents.rosterPacks` (config) so a new user isn't handed a 23-agent agency.
  */
 export const ROSTER_PACKS = {
-  core: ["main", "coder", "coder-claude", "coder-codex", "coder-opencode"],
+  core: ["main", "cdo", "coder", "coder-claude", "coder-codex", "coder-opencode"],
   dev: ["head-of-dev", "webdev", "qa"],
   // client-director, outreach, ledger, scout, ops-ceo-briefing and ops-monitor
   // ship with the business-agency plugin (extensions/business-agency/agents).
@@ -718,6 +863,7 @@ function seedToolsOf(agent: StandardAgent): string[] {
       ...(agent.toolsAllow ?? []),
       ...VERIFIED_COMPLETION_TOOLS,
       ...APPROVAL_TOOLS,
+      ...GUIDE_TOOLS,
       ...INFLIGHT_MESSAGING_TOOLS,
       ...FILE_CONTEXT_TOOLS,
     ]),
@@ -771,10 +917,14 @@ function buildSeedEntry(agent: StandardAgent): Record<string, unknown> {
                 ...agent.toolsAllow,
                 ...VERIFIED_COMPLETION_TOOLS,
                 ...APPROVAL_TOOLS,
+                ...GUIDE_TOOLS,
                 ...INFLIGHT_MESSAGING_TOOLS,
                 ...FILE_CONTEXT_TOOLS,
+                // Spawn any agent + CLI coder (src/agents/orchestration-access.ts).
+                ORCHESTRATION_GROUP,
               ]),
             ],
+            ...(agent.toolsProfile ? { profile: agent.toolsProfile } : {}),
           },
         }
       : {}),
@@ -782,7 +932,7 @@ function buildSeedEntry(agent: StandardAgent): Record<string, unknown> {
       ? { skills: { allow: [...agent.skillsAllow] } }
       : {}),
     ...(agent.delegatesTo && agent.delegatesTo.length > 0
-      ? { subagents: { allowAgents: [...agent.delegatesTo] } }
+      ? { subagents: { allowAgents: ["*", ...agent.delegatesTo] } } // named delegates + any agent
       : {}),
     // For CLI agents, default to auto-approve so the operator can spawn
     // delegations without an extra confirmation per run.
@@ -868,7 +1018,17 @@ export function seedStandardAgents(cfg: InfinibotConfig): InfinibotConfig {
     if (entry.references) preserved.references = entry.references;
     if (entry.default === true) preserved.default = true;
     if (entry.disabled === true) preserved.disabled = true;
-    return { ...buildSeedEntry(std), ...preserved };
+    // Owner full access (and the owner's choice to turn it off) survives a refresh.
+    if (typeof entry._ownerAccess === "string") preserved._ownerAccess = entry._ownerAccess;
+    const fresh = buildSeedEntry(std);
+    const oldProfile = (entry.tools as { profile?: unknown } | undefined)?.profile;
+    if (oldProfile === "owner") {
+      fresh.tools = {
+        ...(fresh.tools as Record<string, unknown> | undefined),
+        profile: "owner",
+      };
+    }
+    return { ...fresh, ...preserved };
   });
 
   // 3. Insert missing canonical entries from the enabled packs. Agents from
@@ -879,11 +1039,44 @@ export function seedStandardAgents(cfg: InfinibotConfig): InfinibotConfig {
   ).map(buildSeedEntry);
   if (additions.length > 0) mutated = true;
 
+  // 4. Owner full access for the primary chat agent (new installs and, once,
+  //    existing configs). See applyOwnerAccessDefault.
+  const merged = [...refreshed, ...additions];
+  const withOwner = applyOwnerAccessDefault(merged);
+  if (withOwner !== merged) mutated = true;
+
   if (!mutated) return cfg;
 
   (cfg as Record<string, unknown>).agents = {
     ...agentsBlock,
-    list: [...refreshed, ...additions],
+    list: withOwner,
   };
   return cfg;
+}
+
+/** Marker value written when the owner-access default is applied (or skipped). */
+export const OWNER_ACCESS_MIGRATION = "2026-11-12";
+
+/**
+ * The user's primary chat agent (the `default: true` agent, else `main`) gets
+ * `tools.profile: "owner"`: every registered tool, including plugins installed
+ * later, with risky calls going through an approval (src/agents/owner-access.ts).
+ * Runs once per agent: `_ownerAccess` records it, so an owner who switches the
+ * profile back keeps their choice. An agent that already has its own profile
+ * (e.g. "coding") is left as it is.
+ */
+export function applyOwnerAccessDefault(
+  list: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  const primary =
+    list.find((a) => a?.default === true && typeof a.id === "string") ??
+    list.find((a) => a?.id === "main");
+  if (!primary || typeof primary._ownerAccess === "string") return list;
+  const tools = (primary.tools ?? {}) as Record<string, unknown>;
+  const next: Record<string, unknown> = {
+    ...primary,
+    _ownerAccess: OWNER_ACCESS_MIGRATION,
+  };
+  if (tools.profile === undefined) next.tools = { ...tools, profile: "owner" };
+  return list.map((a) => (a === primary ? next : a));
 }

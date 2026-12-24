@@ -201,6 +201,18 @@ export class CliOutputCleaner {
     return out;
   }
 
+  /** Tool calls seen this turn with their argument ("Read: src/a.ts"), oldest first. */
+  activityDetails(): string[] {
+    const out: string[] = [];
+    for (const line of this.plain().split("\n")) {
+      const m = /^(?:[●⏺•]\s*)?([A-Z][A-Za-z0-9_]*)\((.*)\)\s*$/.exec(line.trim());
+      if (!m) continue;
+      const d = `${m[1]}: ${m[2].trim().slice(0, 160)}`;
+      if (out[out.length - 1] !== d) out.push(d);
+    }
+    return out;
+  }
+
   /** Clean reply lines of the turn, in order, deduplicated. */
   lines(): string[] {
     const text = this.plain();

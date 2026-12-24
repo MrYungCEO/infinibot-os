@@ -1,8 +1,8 @@
 import React, { useState, useCallback } from 'react';
 import {
-  View, Text, ScrollView, StyleSheet, TouchableOpacity, TextInput,
-  Switch, Alert, ActivityIndicator,
+  View, Text, ScrollView, TouchableOpacity, TextInput, Alert, ActivityIndicator,
 } from 'react-native';
+import { Switch } from '../../ui-kit/Switch';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { COLORS, FONTS, SPACING } from '../../constants/theme';
@@ -11,6 +11,7 @@ import {
   CATEGORY_COLORS, CATEGORY_LABELS, DISCIPLINE_CATEGORIES,
   minsToHHMM, humanDuration, blockStatus, nowMinutes, todayIso,
 } from '../../hooks/useDiscipline';
+import { themedStyles } from '../../theme/themed-styles';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -237,7 +238,7 @@ export function DisciplineBlockDetailScreen({ navigation, route }) {
           disabled={busy}
         >
           {busy
-            ? <ActivityIndicator size="small" color="#000" />
+            ? <ActivityIndicator size="small" color={COLORS.onPrimary} />
             : <Text style={styles.saveBtnText}>Save</Text>
           }
         </TouchableOpacity>
@@ -414,13 +415,14 @@ export function DisciplineBlockDetailScreen({ navigation, route }) {
 
 export default DisciplineBlockDetailScreen;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: { flex: 1, backgroundColor: 'transparent' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: SPACING.lg,
-    paddingVertical: SPACING.sm,
+    paddingVertical: 0,
+    minHeight: 44,
     gap: SPACING.sm,
   },
   backBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
@@ -434,7 +436,7 @@ const styles = StyleSheet.create({
     minWidth: 56,
     alignItems: 'center',
   },
-  saveBtnText: { ...FONTS.small, color: '#000', fontWeight: '700' },
+  saveBtnText: { ...FONTS.small, color: COLORS.onPrimary, fontWeight: '700' },
   scrollContent: { padding: SPACING.lg, gap: SPACING.md },
   card: { padding: SPACING.lg, gap: SPACING.sm },
   cardLabel: {
@@ -449,8 +451,8 @@ const styles = StyleSheet.create({
     color: COLORS.text,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
     padding: SPACING.md,
   },
   timeRow: { flexDirection: 'row', alignItems: 'flex-end', gap: SPACING.sm },
@@ -492,8 +494,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
   },
   dayChipSelected: {
     backgroundColor: COLORS.primary + '20',
@@ -505,7 +507,7 @@ const styles = StyleSheet.create({
   flagRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: SPACING.xs },
   flagLabel: { ...FONTS.small, color: COLORS.text, fontWeight: '500' },
   flagSub: { ...FONTS.tiny, color: COLORS.textMuted, marginTop: 1 },
-  divider: { height: 1, backgroundColor: 'rgba(255,255,255,0.05)', marginVertical: 4 },
+  divider: { height: 1, backgroundColor: COLORS.glassThin, marginVertical: 4 },
   routineEditor: { gap: SPACING.xs },
   routineItem: {
     flexDirection: 'row',
@@ -513,7 +515,7 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
     paddingVertical: SPACING.xs,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.04)',
+    borderBottomColor: COLORS.border,
   },
   routineItemLabel: { ...FONTS.small, color: COLORS.text, flex: 1 },
   addRoutineRow: {
@@ -528,8 +530,8 @@ const styles = StyleSheet.create({
     color: COLORS.text,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.sm,
   },
@@ -565,4 +567,4 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.md,
   },
   deleteBtnText: { ...FONTS.small, color: '#EF4444', fontWeight: '600' },
-});
+}));

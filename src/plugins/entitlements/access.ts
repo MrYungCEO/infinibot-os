@@ -23,6 +23,7 @@ import { isFleetTenantMachine } from "../../saas/fleet-plugins.js";
 import { entitlementFor, type EntitlementLookup } from "./store.js";
 
 export type PluginAccessPolicy = {
+  /** priceCents 0 = part of Pro with no one-time price. */
   purchase?: { priceCents: number; currency: "USD"; interval: "once" };
 };
 
@@ -98,6 +99,8 @@ export type PluginAccessDecision = {
   until?: string | null;
   /** Offline grace: the cached token expired and could not be refreshed. */
   graceEndsAt?: string | null;
+  /** Locked first-party Pro plugin: the plan that unlocks it. */
+  requiredPlan?: "pro";
 };
 
 export function priceLabel(cents: number): string {
@@ -121,13 +124,14 @@ export function pluginAccessDecision(
   const env = opts.env ?? process.env;
   const policy = effectiveAccessPolicy(id, opts.manifestAccess);
   const requires = { purchase: Boolean(policy.purchase) };
-  const price = policy.purchase
-    ? {
-        priceCents: policy.purchase.priceCents,
-        currency: "USD" as const,
-        label: priceLabel(policy.purchase.priceCents),
-      }
-    : null;
+  const price =
+    policy.purchase && policy.purchase.priceCents > 0
+      ? {
+          priceCents: policy.purchase.priceCents,
+          currency: "USD" as const,
+          label: priceLabel(policy.purchase.priceCents),
+        }
+      : null;
   if (!requires.purchase || cloudPlanGoverns(env)) {
     return { status: "free", loadable: true, requires, price };
   }
@@ -153,7 +157,7 @@ export function pluginAccessDecision(
       source: ent.source,
       until: ent.until,
       graceEndsAt: ent.graceEndsAt,
-      reason: "Offline: using your saved KinglyVault purchase until InfiniBot can re-check it.",
+      reason: "Offline: using your saved plan until InfiniBot can re-check it.",
     };
   }
   if (ent.state === "expired") {
@@ -164,7 +168,7 @@ export function pluginAccessDecision(
       price,
       reason:
         ent.why ??
-        "Your KinglyVault entitlement could not be re-checked for too long. Reconnect KinglyVault to keep using it.",
+        "Your plan could not be re-checked for too long. Sign in to InfiniBot again to keep using it.",
     };
   }
   return {
@@ -172,7 +176,11 @@ export function pluginAccessDecision(
     loadable: false,
     requires,
     price,
-    reason: `Paid plugin${price ? ` (${price.label})` : ""}. Buy it on KinglyVault or restore a purchase to turn it on.`,
+    // One ladder: first-party Pro plugins are included with Pro (no one-time sale).
+    reason: firstPartyAccessPolicy(id).purchase
+      ? "Included with Pro. Upgrade to Pro (or sign in with your Pro account) to turn it on."
+      : `Paid plugin${price ? ` (${price.label})` : ""}. Buy it or restore a purchase to turn it on.`,
+    ...(firstPartyAccessPolicy(id).purchase ? { requiredPlan: "pro" as const } : {}),
   };
 }
 

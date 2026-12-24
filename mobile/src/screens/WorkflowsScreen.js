@@ -44,11 +44,14 @@ import { SwipeReveal } from '../components/SwipeReveal';
 import { Ionicons } from '@expo/vector-icons';
 import Markdown from 'react-native-markdown-display';
 import { LinearGradient } from 'expo-linear-gradient';
-import { BlurView } from 'expo-blur';
 import { useTheme } from '../theme/ThemeProvider';
 import { SPACING, TYPOGRAPHY, FONT_FAMILY } from '../constants/theme';
-import { withAlpha, innerTopHighlight } from '../theme/color-utils';
+import { withAlpha } from '../theme/color-utils';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFederation } from '../hooks/useFederation';
+import { useDockSpace } from '../lib/layout/use-layout';
+import { BarGlass } from '../ui-kit/Glass';
+import { ModalPage } from '../components/ScreenBackdrop';
 
 const RECENT_RUNS_LIMIT = 12;
 const DAEMON_POLL_MS = 4000;
@@ -385,7 +388,10 @@ function WorkflowListItem({
   );
 }
 
-export function WorkflowsScreen({ gateway, navigation, route }) {
+/** `embedded`: inside the Agents hub, which has its own header and back button. */
+export function WorkflowsScreen({ gateway, navigation, route, embedded = false }) {
+  const insets = useSafeAreaInsets();
+  const dock = useDockSpace();
   const { colors } = useTheme();
   const { status } = gateway || {};
   const isConnected = status === 'connected';
@@ -1013,35 +1019,9 @@ export function WorkflowsScreen({ gateway, navigation, route }) {
     <Animated.View style={[styles.container, { opacity: fadeAnim }]}>
       {/* Header slab */}
       <View style={styles.headerSlab}>
-        <BlurView
-          intensity={Platform.OS === 'android' ? 45 : 50}
-          tint="dark"
-          style={StyleSheet.absoluteFill}
-        />
-        <LinearGradient
-          colors={[
-            withAlpha(colors.primary, 0.22),
-            withAlpha(colors.primary, 0.06),
-            'rgba(0,0,0,0.4)',
-          ]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 0 }}
-          style={StyleSheet.absoluteFill}
-        />
-        <LinearGradient
-          colors={innerTopHighlight}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 0, y: 0.6 }}
-          style={StyleSheet.absoluteFill}
-        />
-        <View
-          style={[
-            StyleSheet.absoluteFill,
-            styles.headerSlabBorder,
-            { borderColor: withAlpha(colors.primary, 0.18) },
-          ]}
-        />
+        <BarGlass />
 
+        {embedded ? null : (
         <View style={styles.headerTopRow}>
           <TouchableOpacity
             style={styles.headerBack}
@@ -1057,6 +1037,7 @@ export function WorkflowsScreen({ gateway, navigation, route }) {
             </Text>
           </View>
         </View>
+        )}
 
         <View style={styles.searchRow}>
           <View style={styles.searchInputWrapper}>
@@ -1199,7 +1180,7 @@ export function WorkflowsScreen({ gateway, navigation, route }) {
           contentContainerStyle={{
             paddingHorizontal: SPACING.md,
             paddingTop: SPACING.md,
-            paddingBottom: 40,
+            paddingBottom: embedded ? dock.bottom + insets.bottom : 40,
             flexGrow: 1,
             gap: SPACING.sm,
           }}
@@ -1208,6 +1189,7 @@ export function WorkflowsScreen({ gateway, navigation, route }) {
 
       {/* ── Workflow detail / editor modal ─────────────────────── */}
       <Modal visible={editorVisible} animationType="slide" onRequestClose={closeEditor}>
+<ModalPage>
         <KeyboardAvoidingView
           style={styles.editorContainer}
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
@@ -1675,7 +1657,8 @@ export function WorkflowsScreen({ gateway, navigation, route }) {
             </ScrollView>
           )}
         </KeyboardAvoidingView>
-      </Modal>
+      </ModalPage>
+</Modal>
 
       {/* ── Run dialog ────────────────────────────────────────── */}
       <Modal
@@ -2016,7 +1999,7 @@ function renderPreflightSummary(issues, colors, styles) {
 
 function makeStyles(colors) {
   return StyleSheet.create({
-    container: { flex: 1, backgroundColor: 'transparent' },
+    container: { flex: 1, backgroundColor: colors.background },
     center: {
       flex: 1,
       justifyContent: 'center',
@@ -2031,25 +2014,26 @@ function makeStyles(colors) {
     headerTopRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      paddingHorizontal: SPACING.md,
-      paddingTop: Platform.OS === 'ios' ? SPACING.lg : SPACING.md,
+      paddingHorizontal: SPACING.sm,
+      paddingTop: 0,
+      minHeight: 44,
       gap: SPACING.sm,
     },
     headerBack: {
       width: 36,
       height: 36,
       borderRadius: 18,
-      backgroundColor: withAlpha(colors.primary, 0.12),
+      backgroundColor: 'transparent',
       alignItems: 'center',
       justifyContent: 'center',
     },
     headerTitle: {
       ...TYPOGRAPHY.heading,
       color: colors.text,
-      fontSize: 22,
+      fontSize: 16,
       letterSpacing: -0.3,
     },
-    headerSubtitle: { ...TYPOGRAPHY.caption, color: colors.textMuted, marginTop: 2 },
+    headerSubtitle: { ...TYPOGRAPHY.caption, color: colors.textMuted, marginTop: 0 },
 
     searchRow: {
       flexDirection: 'row',
@@ -2064,7 +2048,7 @@ function makeStyles(colors) {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
-      backgroundColor: withAlpha(colors.surfaceTint || '#000', 0.32),
+      backgroundColor: colors.glassThin,
       borderRadius: 14,
       paddingHorizontal: SPACING.md,
       paddingVertical: 8,
@@ -2105,7 +2089,7 @@ function makeStyles(colors) {
       borderRadius: 16,
       borderWidth: 1,
       borderColor: withAlpha(colors.primary, 0.18),
-      backgroundColor: withAlpha(colors.surfaceTint || '#000', 0.25),
+      backgroundColor: colors.glassThin,
     },
     filterChipText: { ...TYPOGRAPHY.caption, fontWeight: '700' },
 
@@ -2169,7 +2153,7 @@ function makeStyles(colors) {
     // List cards
     workflowCard: {
       borderRadius: 16,
-      backgroundColor: withAlpha(colors.surfaceTint || colors.surface, 0.28),
+      backgroundColor: colors.glassPanel,
       borderWidth: 1,
       borderColor: withAlpha(colors.primary, 0.18),
       overflow: 'hidden',
@@ -2249,7 +2233,7 @@ function makeStyles(colors) {
     emptyCtaText: { ...TYPOGRAPHY.small, fontWeight: '700' },
 
     // Editor modal
-    editorContainer: { flex: 1, backgroundColor: colors.background },
+    editorContainer: { flex: 1 },
     editorHeader: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -2258,7 +2242,7 @@ function makeStyles(colors) {
       paddingVertical: SPACING.md,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: withAlpha(colors.primary, 0.18),
-      backgroundColor: colors.surface,
+      backgroundColor: colors.glassThin,
     },
     editorCancel: { ...TYPOGRAPHY.body, color: colors.textMuted },
     editorTitle: {
@@ -2320,7 +2304,7 @@ function makeStyles(colors) {
       borderRadius: 10,
       borderWidth: 1,
       borderColor: 'transparent',
-      backgroundColor: withAlpha(colors.surfaceTint || '#000', 0.25),
+      backgroundColor: colors.glassPanel,
     },
     tabText: { ...TYPOGRAPHY.caption, fontWeight: '700' },
 
@@ -2345,7 +2329,7 @@ function makeStyles(colors) {
     fieldInput: {
       ...TYPOGRAPHY.body,
       color: colors.text,
-      backgroundColor: withAlpha(colors.surfaceTint || '#000', 0.32),
+      backgroundColor: colors.glassThin,
       borderRadius: 10,
       paddingHorizontal: SPACING.md,
       paddingVertical: 10,
@@ -2360,7 +2344,7 @@ function makeStyles(colors) {
       borderRadius: 12,
       borderWidth: 1,
       borderColor: withAlpha(colors.primary, 0.2),
-      backgroundColor: withAlpha(colors.surfaceTint || '#000', 0.24),
+      backgroundColor: colors.glassThin,
       gap: 6,
     },
     readonlyTitle: {
@@ -2408,14 +2392,14 @@ function makeStyles(colors) {
       borderRadius: 12,
       borderWidth: 1,
       borderColor: withAlpha(colors.primary, 0.18),
-      backgroundColor: withAlpha(colors.surfaceTint || '#000', 0.24),
+      backgroundColor: colors.glassPanel,
       overflow: 'hidden',
     },
     scheduleCard: {
       borderRadius: 12,
       borderWidth: 1,
       borderColor: withAlpha(colors.accent, 0.22),
-      backgroundColor: withAlpha(colors.surfaceTint || '#000', 0.24),
+      backgroundColor: colors.glassPanel,
       overflow: 'hidden',
     },
     runCardBorder: {
@@ -2473,7 +2457,7 @@ function makeStyles(colors) {
       justifyContent: 'flex-end',
     },
     runDialogCard: {
-      backgroundColor: colors.surface,
+      backgroundColor: colors.glassThin,
       borderTopLeftRadius: 22,
       borderTopRightRadius: 22,
       maxHeight: '88%',
@@ -2557,7 +2541,7 @@ function makeStyles(colors) {
       borderRadius: 10,
       borderWidth: 1,
       borderColor: withAlpha(colors.primary, 0.18),
-      backgroundColor: withAlpha(colors.surfaceTint || '#000', 0.2),
+      backgroundColor: colors.glassPanel,
     },
     boolToggleText: { ...TYPOGRAPHY.body, fontWeight: '600' },
 
@@ -2568,7 +2552,7 @@ function makeStyles(colors) {
       borderRadius: 14,
       borderWidth: 1,
       borderColor: withAlpha(colors.primary, 0.18),
-      backgroundColor: withAlpha(colors.surfaceTint || '#000', 0.2),
+      backgroundColor: colors.glassThin,
     },
     selectChipText: { ...TYPOGRAPHY.small, fontWeight: '600' },
 
@@ -2624,14 +2608,14 @@ function makeMarkdownStyles(colors) {
     bullet_list: { marginBottom: 6 },
     ordered_list: { marginBottom: 6 },
     code_inline: {
-      backgroundColor: withAlpha(colors.surfaceTint || '#000', 0.35),
+      backgroundColor: colors.glassPanel,
       color: colors.primary,
       fontFamily: FONT_FAMILY.mono || 'monospace',
       paddingHorizontal: 4,
       borderRadius: 4,
     },
     fence: {
-      backgroundColor: withAlpha(colors.surfaceTint || '#000', 0.42),
+      backgroundColor: colors.glassPanel,
       color: colors.text,
       fontFamily: FONT_FAMILY.mono || 'monospace',
       padding: SPACING.md,
@@ -2640,7 +2624,7 @@ function makeMarkdownStyles(colors) {
       borderColor: withAlpha(colors.primary, 0.2),
     },
     code_block: {
-      backgroundColor: withAlpha(colors.surfaceTint || '#000', 0.42),
+      backgroundColor: colors.glassPanel,
       color: colors.text,
       fontFamily: FONT_FAMILY.mono || 'monospace',
       padding: SPACING.md,

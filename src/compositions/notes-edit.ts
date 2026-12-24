@@ -53,6 +53,7 @@ import { buildCutlist, DEFAULT_FILLERS } from "./notes-cutter.js";
 import { jobsToProject, writeProjectJson } from "./notes-edit-storyboard.js";
 
 import type { CaptionWord } from "./types.js";
+import { speachesSttModel } from "../media/speaches-stt-model.js";
 
 // ── Workspace ────────────────────────────────────────────────────────
 
@@ -121,7 +122,7 @@ export interface Manifest {
 
 const DEFAULT_PARAMS: Manifest["params"] = {
   speachesUrl: process.env.SPEACHES_URL ?? "http://localhost:8002",
-  whisperModel: process.env.SPEACHES_MODEL ?? "deepdml/faster-whisper-large-v3-turbo-ct2",
+  whisperModel: process.env.SPEACHES_MODEL ?? speachesSttModel(),
   language: "en",
   proxyHeight: 480,
   proxyCrf: 30,

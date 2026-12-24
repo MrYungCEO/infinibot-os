@@ -16,6 +16,7 @@ import { overviewHubHandlers, OVERVIEW_METHOD_SCOPES } from "./overview.js";
 import { REVENUE_METHOD_SCOPES, revenueHubHandlers } from "./revenue.js";
 import { TRACKING_METHOD_SCOPES, trackingHubHandlers } from "./tracking.js";
 import { AUTOPILOT_METHOD_SCOPES, autopilotHubHandlers } from "./autopilot.js";
+import { SCHEDULING_METHOD_SCOPES, schedulingHubHandlers } from "./scheduling.js";
 
 // Email / revenue RPCs fire the same pipeline hooks as the schedulers.
 void wireBusinessHub();
@@ -33,6 +34,7 @@ export const businessHubHandlers: GatewayRequestHandlers = {
   ...trackingHubHandlers,
   ...revenueHubHandlers,
   ...overviewHubHandlers,
+  ...schedulingHubHandlers,
 };
 
 export const BUSINESS_HUB_METHOD_SCOPES: Record<string, "read" | "write" | "admin"> = {
@@ -43,6 +45,7 @@ export const BUSINESS_HUB_METHOD_SCOPES: Record<string, "read" | "write" | "admi
   ...TRACKING_METHOD_SCOPES,
   ...REVENUE_METHOD_SCOPES,
   ...OVERVIEW_METHOD_SCOPES,
+  ...SCHEDULING_METHOD_SCOPES,
 };
 
 /**

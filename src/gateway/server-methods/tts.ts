@@ -16,6 +16,11 @@ import {
   setTtsVoiceSettings,
   textToSpeech,
 } from "../../tts/tts.js";
+import {
+  chatterboxBreakerOpen,
+  chatterboxLastFailure,
+  probeChatterbox,
+} from "../../tts/chatterbox.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
 import { formatForLog } from "../ws-log.js";
 import { proxyMethodsToMaster } from "../../federation/satellite-context.js";
@@ -44,6 +49,10 @@ const _rawTtsHandlers: GatewayRequestHandlers = {
         edgeEnabled: isTtsProviderConfigured(config, "edge"),
         kokoroEnabled: isTtsProviderConfigured(config, "kokoro"),
         kokoroBaseUrl: config.kokoro.baseUrl,
+        chatterboxBaseUrl: config.chatterbox?.baseUrl ?? null,
+        // Breaker open = a recent chatterbox failure; replies use Kokoro meanwhile.
+        chatterboxDegraded: chatterboxBreakerOpen(),
+        chatterboxLastFailure: chatterboxLastFailure() ?? null,
       });
     } catch (err) {
       respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatForLog(err)));
@@ -109,14 +118,15 @@ const _rawTtsHandlers: GatewayRequestHandlers = {
       provider !== "openai" &&
       provider !== "elevenlabs" &&
       provider !== "edge" &&
-      provider !== "kokoro"
+      provider !== "kokoro" &&
+      provider !== "chatterbox"
     ) {
       respond(
         false,
         undefined,
         errorShape(
           ErrorCodes.INVALID_REQUEST,
-          "Invalid provider. Use openai, elevenlabs, edge, or kokoro.",
+          "Invalid provider. Use openai, elevenlabs, edge, kokoro, or chatterbox.",
         ),
       );
       return;
@@ -169,6 +179,8 @@ const _rawTtsHandlers: GatewayRequestHandlers = {
         // server offline — configured stays false
       }
 
+      const chatterbox = await probeChatterbox(config.chatterbox.baseUrl);
+
       respond(true, {
         providers: [
           {
@@ -197,6 +209,17 @@ const _rawTtsHandlers: GatewayRequestHandlers = {
             baseUrl: config.kokoro.baseUrl,
             voices: kokoroVoices,
             models: ["kokoro"],
+          },
+          {
+            id: "chatterbox",
+            name: "Chatterbox (local, high quality)",
+            configured: chatterbox.ok,
+            baseUrl: config.chatterbox.baseUrl,
+            voices: chatterbox.voices ?? ["default"],
+            models: [chatterbox.model ? `chatterbox-${chatterbox.model}` : "chatterbox"],
+            fallback: "kokoro",
+            ...(chatterbox.vram ? { vram: chatterbox.vram } : {}),
+            ...(chatterbox.error ? { error: chatterbox.error } : {}),
           },
         ],
         active: getTtsProvider(config, prefsPath),
@@ -230,6 +253,7 @@ const _rawTtsHandlers: GatewayRequestHandlers = {
         edgeVoice?: string;
         kokoroVoice?: string;
         kokoroSpeed?: number;
+        chatterboxVoice?: string;
       } = {};
 
       if (typeof params.openaiVoice === "string") {
@@ -254,6 +278,19 @@ const _rawTtsHandlers: GatewayRequestHandlers = {
         settings.kokoroSpeed = params.kokoroSpeed;
       }
 
+      if (typeof params.chatterboxVoice === "string") {
+        const v = params.chatterboxVoice.trim();
+        if (v && !/^[\w.-]{1,64}$/.test(v)) {
+          respond(
+            false,
+            undefined,
+            errorShape(ErrorCodes.INVALID_REQUEST, "invalid chatterboxVoice"),
+          );
+          return;
+        }
+        settings.chatterboxVoice = v;
+      }
+
       setTtsVoiceSettings(prefsPath, settings);
 
       // Return updated settings
@@ -275,15 +312,12 @@ const _rawTtsHandlers: GatewayRequestHandlers = {
 // already point at master via `resolveVoiceUrls()` (commit ce8da33), so the
 // audio bytes themselves are always synthesized/transcribed by master's
 // containers regardless of where the call originated.
-export const ttsHandlers: GatewayRequestHandlers = proxyMethodsToMaster(
-  _rawTtsHandlers,
-  [
-    "tts.status",
-    "tts.enable",
-    "tts.disable",
-    "tts.providers",
-    "tts.setProvider",
-    "tts.voiceSettings",
-    "tts.setVoiceSettings",
-  ],
-);
+export const ttsHandlers: GatewayRequestHandlers = proxyMethodsToMaster(_rawTtsHandlers, [
+  "tts.status",
+  "tts.enable",
+  "tts.disable",
+  "tts.providers",
+  "tts.setProvider",
+  "tts.voiceSettings",
+  "tts.setVoiceSettings",
+]);

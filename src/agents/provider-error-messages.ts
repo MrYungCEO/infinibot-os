@@ -12,6 +12,7 @@
  * Pure module: no node imports, so the control UI can use it too.
  */
 
+import { isLocalProviderId } from "./local-provider-id.js";
 import {
   isAuthErrorMessage,
   isBillingErrorMessage,
@@ -85,8 +86,28 @@ const PROVIDER_FINGERPRINTS: Array<[RegExp, string]> = [
   [/groq/i, "groq"],
 ];
 
+/**
+ * Where a member adds or fixes a model API key: Setup › AI brain. The path is
+ * the same everywhere — on InfiniBot Cloud the app lives under /app and the
+ * legacy `/setup?…` link 301s to `/app/setup?…` — so this stays env-free (the
+ * Control UI imports this module too).
+ */
+export const API_KEY_SETUP_LABEL = "Setup › AI brain";
+export const API_KEY_SETUP_PATH = "/setup?step=model";
+
+/** One actionable sentence telling the member where to put the key. */
+export function apiKeySetupHint(keyName = "API key"): string {
+  return `Add it in ${API_KEY_SETUP_LABEL} (${API_KEY_SETUP_PATH}): paste your ${keyName}, press Check key, then Test & save. Or pick a model you already have a key for.`;
+}
+
+const NO_KEY_PROVIDER_RE = /no api key found for provider ["'`]?([\w.-]+)/i;
+
 function resolveProvider(ctx: HumanizeContext | undefined, raw: string) {
-  const id = ctx?.provider?.trim() || PROVIDER_FINGERPRINTS.find(([re]) => re.test(raw))?.[1] || "";
+  const id =
+    ctx?.provider?.trim() ||
+    raw.match(NO_KEY_PROVIDER_RE)?.[1] ||
+    PROVIDER_FINGERPRINTS.find(([re]) => re.test(raw))?.[1] ||
+    "";
   const hit = id ? PROVIDER_LABELS.find(([re]) => re.test(id)) : undefined;
   const name = hit?.[1] ?? (id ? id : "the AI provider");
   return {
@@ -306,11 +327,31 @@ export function humanizeProviderError(err: unknown, ctx?: HumanizeContext): Huma
   }
 
   if (isContextOverflowError(raw) || has("context_length_exceeded", "request_too_large")) {
+    const name = modelRef ? `the ${modelRef} model` : "that model";
+    // Local brain whose fixed prompt alone doesn't fit (ollama-native-stream).
+    const local = raw.match(
+      /\(local window\): prompt needs about (\d+) tokens \(fixed part (\d+)[^)]*\) but num_ctx is (\d+)/i,
+    );
+    if (local) {
+      const [, , fixed, window] = local;
+      const n = (v: string | undefined) => Number(v ?? 0).toLocaleString("en-US");
+      return {
+        kind: "context_overflow",
+        title: "Local context window too small",
+        message: `${name[0]?.toUpperCase()}${name.slice(1)} has a ${n(window)}-token context window, but InfiniBot's fixed prompt (instructions, tools and your latest message) needs about ${n(fixed)} tokens.`,
+        resolution:
+          "Raise Context length in the model's local settings (gear icon next to the model in the model picker, or the GPU runtimes panel). Turning on Ollama KV-cache compression (OLLAMA_KV_CACHE_TYPE=q8_0) fits twice the context on the same GPU. A shorter message also helps.",
+        severity: "warning",
+      };
+    }
+    const isLocal = isLocalProviderId(ctx?.provider);
     return {
       kind: "context_overflow",
       title: "Conversation too long",
-      message: `This conversation is too long for ${modelRef ? `the ${modelRef} model` : "that model"}.`,
-      resolution: "Start a new chat (/new) or switch to a model with a larger context window.",
+      message: `This conversation is too long for ${name}, even after compacting it.`,
+      resolution: isLocal
+        ? "Raise Context length in the model's local settings (gear icon next to the model in the model picker), switch to a model with a larger context window, or start a new chat (/new)."
+        : "Switch to a model with a larger context window, or start a new chat (/new).",
       severity: "warning",
     };
   }
@@ -384,12 +425,14 @@ export function humanizeProviderError(err: unknown, ctx?: HumanizeContext): Huma
     NO_CREDENTIALS_RE.test(raw) ||
     isAuthErrorMessage(raw)
   ) {
+    const missing = NO_CREDENTIALS_RE.test(raw);
     return {
       kind: "auth",
-      title: "API key problem",
-      message: `Your ${p.owner} API key is missing or invalid.`,
-      resolution:
-        "Add or fix it under Connect your AI (BYOK) — on a self-hosted install, Setup › Quickstart — or switch to a model you have a key for.",
+      title: missing ? "API key not set" : "API key problem",
+      message: missing
+        ? `This assistant can't find your ${p.keyName}.`
+        : `Your ${p.owner} API key was rejected (wrong, revoked or expired).`,
+      resolution: apiKeySetupHint(p.keyName),
       severity: "error",
     };
   }

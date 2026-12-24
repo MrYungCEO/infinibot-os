@@ -31,10 +31,10 @@ function rawCatalog() {
         quiz: [], badge: { id: 'lead', label: 'Team lead' },
       },
       {
-        id: 'robovoice', title: 'Robovoice', summary: 'Voice', overview: '', category: 'Voice', level: 'intermediate',
-        pluginId: 'robovoice', estMinutes: 14,
+        id: 'solatrix', title: 'Solatrix', summary: 'Voice', overview: '', category: 'Voice', level: 'intermediate',
+        pluginId: 'solatrix', estMinutes: 14,
         walkthroughs: [wt('calls', [step('c1')]), wt('bonus', [step('b1')], { requires: { kind: 'surface', surface: 'x' } })],
-        quiz: [], badge: { id: 'rv', label: 'Robovoice mastery' },
+        quiz: [], badge: { id: 'rv', label: 'Solatrix mastery' },
       },
       {
         id: 'hidden', title: 'Hidden plugin', summary: '', overview: '', category: 'X', level: 'beginner', pluginId: 'off',
@@ -42,8 +42,8 @@ function rawCatalog() {
         walkthroughs: [wt('w', [step('s')])], quiz: [], badge: { id: 'h', label: 'H' },
       },
     ],
-    plugins: [{ id: 'robovoice', name: 'Robovoice', monogram: 'RV', trackIds: ['robovoice'] }],
-    missions: [{ walkthrough: 'getting-started/tour', starter: true }, { walkthrough: 'agents/roster', starter: true }, { walkthrough: 'robovoice/calls' }],
+    plugins: [{ id: 'solatrix', name: 'Solatrix', monogram: 'SX', trackIds: ['solatrix'] }],
+    missions: [{ walkthrough: 'getting-started/tour', starter: true }, { walkthrough: 'agents/roster', starter: true }, { walkthrough: 'solatrix/calls' }],
     progress: {
       userId: '_owner',
       walkthroughs: { 'getting-started/tour': { status: 'completed', stepId: null, completedSteps: ['a', 'b', 'c'], updatedAt: 1, completedAt: 1 } },
@@ -78,10 +78,10 @@ describe('catalog', () => {
   const tracks = availableTracks(cat);
 
   test('requires guards: disabled plugin tracks hidden; surface walkthrough listed', () => {
-    expect(tracks.map((t) => t.id)).toEqual(['getting-started', 'agents', 'robovoice']);
-    expect(tracks.find((t) => t.id === 'robovoice').walkthroughs).toHaveLength(2);
+    expect(tracks.map((t) => t.id)).toEqual(['getting-started', 'agents', 'solatrix']);
+    expect(tracks.find((t) => t.id === 'solatrix').walkthroughs).toHaveLength(2);
     const env = listEnvFor(cat);
-    expect(isListable({ kind: 'not', condition: { kind: 'pluginEnabled', plugin: 'robovoice' } }, env)).toBe(false);
+    expect(isListable({ kind: 'not', condition: { kind: 'pluginEnabled', plugin: 'solatrix' } }, env)).toBe(false);
     expect(isListable({ kind: 'any', conditions: [{ kind: 'pluginEnabled', plugin: 'off' }, { kind: 'route', path: '/' }] }, env)).toBe(true);
   });
 
@@ -102,11 +102,11 @@ describe('catalog', () => {
   test('badges, ladder and recommendations', () => {
     const progress = {
       ...cat.progress,
-      walkthroughs: { ...cat.progress.walkthroughs, 'getting-started/find': { status: 'completed' }, 'robovoice/calls': { status: 'completed' } },
+      walkthroughs: { ...cat.progress.walkthroughs, 'getting-started/find': { status: 'completed' }, 'solatrix/calls': { status: 'completed' } },
       quizzes: { 'getting-started': { score: 1, total: 1, passed: true } },
     };
     const badges = computeBadges(tracks, progress);
-    expect(badges.map((b) => b.trackId)).toEqual(['getting-started', 'robovoice']);
+    expect(badges.map((b) => b.trackId)).toEqual(['getting-started', 'solatrix']);
     expect(badges[1].mastery).toBe(true);
     const ladder = computeCertLadder(tracks, progress);
     expect(ladder[0]).toMatchObject({ tier: 'apprentice', required: ['getting-started'], eligible: true, percent: 100 });
@@ -119,7 +119,7 @@ describe('catalog', () => {
   test('catalog view: filters, search, plugin groups, reco, empty text', () => {
     const v = buildCatalogView(tracks, cat, {});
     expect(v.core.map((t) => t.id)).toEqual(['getting-started', 'agents']);
-    expect(v.pluginGroups).toEqual([expect.objectContaining({ pluginId: 'robovoice', name: 'Robovoice' })]);
+    expect(v.pluginGroups).toEqual([expect.objectContaining({ pluginId: 'solatrix', name: 'Solatrix' })]);
     expect(v.reco.length).toBeGreaterThan(0);
     expect(v.searching).toBe(false);
     const p = buildCatalogView(tracks, cat, { filter: 'plugins' });
@@ -128,8 +128,8 @@ describe('catalog', () => {
     expect(buildCatalogView(tracks, cat, { filter: 'progress' }).visible.map((t) => t.id)).toEqual(['getting-started']);
     expect(buildCatalogView(tracks, cat, { filter: 'done' }).emptyText).toMatch(/another filter/);
     expect(buildCatalogView(tracks, cat, { query: 'zzz' }).emptyText).toMatch(/No tracks match "zzz"/);
-    expect(buildCatalogView(tracks, cat, { query: 'robovoice calls' }).visible.map((t) => t.id)).toEqual(['robovoice']);
-    expect(matchesQuery(tracks[2], 'robovoice', cat.plugins[0])).toBe(true);
+    expect(buildCatalogView(tracks, cat, { query: 'solatrix calls' }).visible.map((t) => t.id)).toEqual(['solatrix']);
+    expect(matchesQuery(tracks[2], 'solatrix', cat.plugins[0])).toBe(true);
   });
 
   test('hero stats + missions', () => {
@@ -145,7 +145,7 @@ describe('catalog', () => {
   test('misc helpers', () => {
     expect(trackMinutes(tracks[0])).toBe(4);
     expect(trackMinutes(tracks[2])).toBe(14);
-    expect(monogramText(cat.plugins[0], 'robovoice')).toBe('RV');
+    expect(monogramText(cat.plugins[0], 'solatrix')).toBe('SX');
     expect(monogramText({ name: 'Business & Agency' }, 'x')).toBe('BA');
     expect(trackCta({ completed: false, percent: 0 })).toBe('Start track');
     expect(trackCta({ completed: false, percent: 20 })).toBe('Continue');
@@ -218,7 +218,7 @@ describe('certification', () => {
     expect(v.rungs.map((r) => r.title)).toEqual(['Apprentice', 'Practitioner', 'Master']);
     expect(v.rungs[2].items.at(-1)).toMatchObject({ id: '_mastery', trackId: null });
     expect(v.rungs.every((r) => r.canView === false)).toBe(true);
-    expect(v.mastery.map((m) => [m.track.id, m.earned])).toEqual([['robovoice', false]]);
+    expect(v.mastery.map((m) => [m.track.id, m.earned])).toEqual([['solatrix', false]]);
   });
 
   test('prepareCertSvg scales + simplifies fonts', () => {

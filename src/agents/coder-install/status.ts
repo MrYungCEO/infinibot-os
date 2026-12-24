@@ -32,6 +32,13 @@ import {
   type HostTools,
 } from "./installer.js";
 import { coderKeyEnv, coderKeyNames } from "./keys.js";
+import {
+  coderHealth,
+  isOlder,
+  parseVersion,
+  updateRoute,
+  type CoderHealth,
+} from "./maintenance.js";
 import { codersBinDir, codersRoot, coderInstallPolicy } from "./paths.js";
 
 export type CoderAuthState = "signed-in" | "api-key" | "env" | "signed-out" | "unknown" | "n/a";
@@ -47,6 +54,11 @@ export interface CoderStatus {
   managedVersion?: string;
   latestVersion?: string;
   updateAvailable?: boolean;
+  /** ok | outdated | broken | not-installed (see maintenance.ts coderHealth). */
+  health?: CoderHealth;
+  healthReason?: string;
+  /** How "Update" works for this install: managed reinstall, the CLI's own updater, or a managed copy in front. */
+  updateRoute?: "managed" | "self" | "managed-install" | "none";
   auth: CoderAuthState;
   /** Env var names with a stored key (never values). */
   keys: string[];
@@ -175,18 +187,35 @@ export async function coderStatus(
   }
 
   const npm = entry.install.find((m) => m.kind === "npm");
-  if (opts.checkUpdates && manifest && npm && npm.kind === "npm") {
-    const hit = latestCache.get(npm.package);
-    let latest = hit && Date.now() - hit.at < LATEST_TTL ? hit.version : undefined;
-    if (latest === undefined) {
+  // Compare every install (managed OR system) against the latest release, so
+  // an old CLI on PATH gets the badge too, not just InfiniBot's own copy.
+  const installedVersion = parseVersion(manifest?.version ?? status.version);
+  // Polls without checkUpdates still reuse a cached answer, so the badge and
+  // "vX → vY" don't vanish while a job runs.
+  const cachedLatest = npm && npm.kind === "npm" ? latestCache.get(npm.package) : undefined;
+  if (
+    (opts.checkUpdates || cachedLatest) &&
+    binPath &&
+    installedVersion &&
+    npm &&
+    npm.kind === "npm"
+  ) {
+    const hit = cachedLatest;
+    let latest =
+      hit && (Date.now() - hit.at < LATEST_TTL || !opts.checkUpdates) ? hit.version : undefined;
+    if (latest === undefined && opts.checkUpdates) {
       latest = await latestNpmVersion(npm.package, host);
       latestCache.set(npm.package, { at: Date.now(), version: latest });
     }
     if (latest) {
       status.latestVersion = latest;
-      status.updateAvailable = latest !== manifest.version;
+      status.updateAvailable = isOlder(installedVersion, latest);
     }
   }
+  const h = coderHealth(status);
+  status.health = h.health;
+  if (h.reason) status.healthReason = h.reason;
+  status.updateRoute = updateRoute(entry, status).route;
   return status;
 }
 

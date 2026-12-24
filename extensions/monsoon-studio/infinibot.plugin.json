@@ -51,6 +51,57 @@
     }
   },
   "contributes": {
+    "ui": {
+      "actions": [
+        {
+          "id": "monsoon-studio.project.create",
+          "title": "Create a Product Studio project (ebook, guide, report)",
+          "keywords": [
+            "new ebook",
+            "create guide",
+            "product studio project",
+            "write a report"
+          ],
+          "tool": "studio_create_project",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "page:product-studio",
+          "risk": "safe"
+        },
+        {
+          "id": "monsoon-studio.theme.apply",
+          "title": "Apply a theme to a Product Studio project",
+          "keywords": [
+            "studio theme",
+            "ebook theme"
+          ],
+          "tool": "studio_apply_theme",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "page:product-studio",
+          "risk": "safe"
+        },
+        {
+          "id": "monsoon-studio.render",
+          "title": "Render / export a Product Studio project",
+          "keywords": [
+            "export pdf",
+            "render ebook"
+          ],
+          "tool": "studio_render",
+          "params": {
+            "type": "object",
+            "any": true
+          },
+          "target": "page:product-studio",
+          "risk": "safe"
+        }
+      ]
+    },
     "nav": [
       {
         "tab": "monsoon-studio",

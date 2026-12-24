@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { secretConfigKeys } from "../gateway/server-methods/plugins.js";
 import { buildContributionCatalog } from "./contributions.js";
 import { listingAssetPaths, parseListing } from "./listing.js";
 import { parseManifestV2 } from "./manifest-v2.js";
@@ -14,18 +13,7 @@ const read = (id: string) =>
   >;
 
 describe("first-party v2 manifests in this release", () => {
-  for (const id of [
-    "infinicode",
-    "robovoice",
-    "omniclinic",
-    "flypic",
-    "infinitrade",
-    "solatrix",
-    "content-studio",
-    "business-agency",
-    "droid-swarm",
-    "monsoon-studio",
-  ]) {
+  for (const id of ["content-studio", "business-agency", "monsoon-studio"]) {
     it(`${id} parses with appearance + license`, () => {
       const res = parseManifestV2(id, read(id));
       expect(res.ok, res.ok ? "" : res.error).toBe(true);
@@ -37,19 +25,11 @@ describe("first-party v2 manifests in this release", () => {
 
   it("every first-party plugin with pages declares a themed mesh-map room", () => {
     const expected: Record<string, string> = {
-      infinicode: "fleet",
-      robovoice: "voice-studio",
-      omniclinic: "clinic",
-      flypic: "media-studio",
-      infinitrade: "trading-floor",
-      solatrix: "terminal-vault",
       discipline: "dojo",
       "content-studio": "content-lab",
-      products: "showroom",
       "canvas-library": "holo-gallery",
       "business-agency": "boardroom",
       "mcp-excalidraw": "drawing-studio",
-      "droid-swarm": "fleet",
       "monsoon-studio": "content-lab",
       "part-scan": "generic",
     };
@@ -80,38 +60,6 @@ describe("first-party v2 manifests in this release", () => {
     expect(res.fields.rpcNamespace).toBe("partscan");
     expect(res.fields.permissions.fs).toContain("<stateDir>/plugin-data/part-scan");
   });
-
-  it("omniclinic keeps landing, agents, PHI and declares its Data-tab importers", () => {
-    const raw = read("omniclinic");
-    const res = parseManifestV2("omniclinic", raw);
-    if (!res.ok) throw new Error(res.error);
-    expect(res.fields.contributes.landing).toBe("omniclinic");
-    expect(res.fields.contributes.agents).toEqual(["agents/roster.json"]);
-    expect(res.fields.permissions.phi).toBe(true);
-    const { importers, items } = buildContributionCatalog(raw);
-    expect(importers.map((i) => [i.id, i.method, i.input])).toEqual([
-      ["csv", "omniclinic.csv.import", "file"],
-      ["legacy", "omniclinic.import.run", "none"],
-    ]);
-    expect(items.find((i) => i.key === "rpc:omniclinic.research.run")?.requires).toContain(
-      "network",
-    );
-  });
-
-  it("robovoice keeps its voice provider and exposes secrets write-only in Settings", () => {
-    const raw = read("robovoice");
-    const res = parseManifestV2("robovoice", raw);
-    if (!res.ok) throw new Error(res.error);
-    expect(res.fields.contributes.voiceProviders).toEqual(["robovoice"]);
-    expect(res.fields.contributes.http).toContain("/plugins/robovoice/connection-details");
-    const schema = raw.configSchema as Record<string, unknown>;
-    expect(
-      secretConfigKeys({
-        configJsonSchema: schema,
-        configUiHints: raw.uiHints as Record<string, { sensitive?: boolean }>,
-      }).sort(),
-    ).toEqual(["deviceKey", "edgeToken"]);
-  });
 });
 
 describe("bundled store listings", () => {
@@ -136,17 +84,7 @@ describe("bundled store listings", () => {
   });
 
   it("first-party apps ship a cover, an icon and 2–3 screenshots", () => {
-    for (const id of [
-      "infinicode",
-      "robovoice",
-      "omniclinic",
-      "flypic",
-      "infinitrade",
-      "solatrix",
-      "content-studio",
-      "business-agency",
-      "droid-swarm",
-    ]) {
+    for (const id of ["content-studio", "business-agency"]) {
       const { listing } = parseListing(read(id).listing);
       expect(listing?.category).toBe("apps");
       expect(listing?.cover).toBeTruthy();

@@ -36,12 +36,12 @@ interface NavSidebarState {
   tabSectionOverrides?: Record<string, string>;
 }
 
-function legacyStatePath(): string {
+export function legacyStatePath(): string {
   const stateDir = process.env.INFINIBOT_STATE_DIR || "state";
   return resolve(stateDir, STATE_FILE);
 }
 
-function userScope(client: GatewayClient | null): string | null {
+export function userScope(client: GatewayClient | null): string | null {
   const identity = [client?.saasTenantId, client?.authUser ?? client?.saasEmail]
     .filter((value): value is string => Boolean(value?.trim()))
     .join(":")
@@ -51,7 +51,7 @@ function userScope(client: GatewayClient | null): string | null {
   return createHash("sha256").update(identity).digest("hex").slice(0, 20);
 }
 
-function getStatePath(client: GatewayClient | null): string {
+export function getStatePath(client: GatewayClient | null): string {
   const scope = userScope(client);
   if (!scope) return legacyStatePath();
   const stateDir = process.env.INFINIBOT_STATE_DIR || "state";

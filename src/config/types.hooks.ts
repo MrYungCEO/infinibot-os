@@ -121,4 +121,9 @@ export type HooksConfig = {
   gmail?: HooksGmailConfig;
   /** Internal agent event hooks */
   internal?: InternalHooksConfig;
+  /** User-workflow triggers (see docs/workflows-triggers.md). */
+  workflowTriggers?: {
+    /** Hostnames a Poll API trigger may reach even when they resolve to private/link-local ranges ("*" = any). */
+    allowPrivatePollHosts?: string[];
+  };
 };

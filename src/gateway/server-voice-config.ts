@@ -4,9 +4,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { resolveVoiceUrls } from "./server-voice-urls.js";
+import { speachesSttModel } from "../media/speaches-stt-model.js";
 
-const TTS_VOICE_DEFAULT = process.env.TTS_VOICE || "bm_george";
-const WHISPER_MODEL = process.env.WHISPER_MODEL || "deepdml/faster-whisper-large-v3-turbo-ct2";
+const TTS_VOICE_DEFAULT = process.env.TTS_VOICE || "af_heart";
+const WHISPER_MODEL = process.env.WHISPER_MODEL || speachesSttModel();
 
 const SETTINGS_FILE = path.join(process.cwd(), "voice-settings.json");
 
@@ -41,6 +42,7 @@ function prettifyKokoroVoice(id: string): string {
 
 // Cached Kokoro voice list. Refetched when stale. Falls back to a small hardcoded list if Kokoro is unreachable.
 const KOKORO_VOICES_FALLBACK = [
+  { id: "af_heart", name: "Heart (American Female) — best", provider: "kokoro" },
   { id: "am_puck", name: "Puck (American Male)", provider: "kokoro" },
   { id: "af_bella", name: "Bella (American Female)", provider: "kokoro" },
   { id: "af_sarah", name: "Sarah (American Female)", provider: "kokoro" },

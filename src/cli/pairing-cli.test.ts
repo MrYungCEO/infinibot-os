@@ -34,6 +34,9 @@ vi.mock("../channels/plugins/index.js", () => ({
   normalizeChannelId,
 }));
 
+const ensurePluginRegistryLoaded = vi.fn();
+vi.mock("./plugin-registry.js", () => ({ ensurePluginRegistryLoaded }));
+
 vi.mock("../config/config.js", () => ({
   loadConfig: vi.fn().mockReturnValue({}),
 }));
@@ -163,5 +166,53 @@ describe("pairing cli", () => {
       code: "ABCDEFGH",
     });
     expect(log).toHaveBeenCalledWith(expect.stringContaining("Approved"));
+  });
+
+  it("approves Discord when only the extension provides it (registry loads after registration)", async () => {
+    // Regression: the channel list was snapshotted at registration, before the
+    // plugin registry loaded, so `pairing approve discord <code>` failed with
+    // "Channel discord does not support pairing" on every Cloud tenant.
+    const { registerPairingCli } = await import("./pairing-cli.js");
+    listPairingChannels.mockReset();
+    listPairingChannels.mockReturnValueOnce([]); // registration: nothing loaded yet
+    listPairingChannels.mockReturnValue(["discord"]); // action: extension loaded
+    ensurePluginRegistryLoaded.mockClear();
+    approveChannelPairingCode.mockResolvedValueOnce({ id: "110000000000000003" });
+
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const program = new Command();
+    program.name("test");
+    registerPairingCli(program);
+    await program.parseAsync(["pairing", "approve", "discord", "ABCD2345"], { from: "user" });
+
+    expect(ensurePluginRegistryLoaded).toHaveBeenCalled();
+    expect(approveChannelPairingCode).toHaveBeenCalledWith({
+      channel: "discord",
+      code: "ABCD2345",
+    });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Approved"));
+    listPairingChannels.mockReset();
+    listPairingChannels.mockReturnValue(["telegram", "discord", "imessage"]);
+  });
+
+  it("still approves when the registry can't load (pairing store is plain files)", async () => {
+    const { registerPairingCli } = await import("./pairing-cli.js");
+    listPairingChannels.mockReset();
+    listPairingChannels.mockReturnValue([]);
+    ensurePluginRegistryLoaded.mockImplementationOnce(() => {
+      throw new Error("plugin load failed");
+    });
+    approveChannelPairingCode.mockResolvedValueOnce({ id: "110000000000000003" });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const program = new Command();
+    program.name("test");
+    registerPairingCli(program);
+    await program.parseAsync(["pairing", "approve", "discord", "ABCD2345"], { from: "user" });
+    expect(approveChannelPairingCode).toHaveBeenCalledWith({
+      channel: "discord",
+      code: "ABCD2345",
+    });
+    listPairingChannels.mockReset();
+    listPairingChannels.mockReturnValue(["telegram", "discord", "imessage"]);
   });
 });

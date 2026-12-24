@@ -12,12 +12,14 @@ import { date, LIFECYCLE_LABEL, num, pct, relTime } from "../format";
 import { icons } from "../icons";
 import type { Contact } from "../types";
 import { emptyState, errorCard, formValues, modal } from "./ui";
+import { EMAIL_LAYOUTS, isPrivateUrl, normalizeLayout, previewLayoutHtml, type EmailLayoutId } from "../../../../../../src/business-hub/email/layout.js";
 
 type Step = { id?: string; position?: number; delayMinutes: number; templateId: string; templateName?: string | null };
 type Campaign = { id: string; campaignId: string; utmCampaign: string | null; segmentId: string | null; name: string; status: string; fromName: string | null; fromEmail: string | null; replyTo: string | null; sender: { kind: string | null; senderId: string | null; accountId: string | null }; perMinute: number; perDay: number; stopOnReply: boolean; trackOpens: boolean; trackClicks: boolean; requireOptIn: boolean; startedAt: number | null; completedAt: number | null; createdAt: number; steps: Step[] };
 type Metrics = { sent: number; failed: number; delivered: number; opens: number; uniqueOpens: number; clicks: number; uniqueClicks: number; replies: number; bounces: number; unsubscribes: number; complaints: number; openRate: number; clickRate: number; replyRate: number; bounceRate: number; unsubscribeRate: number };
 type CampaignMetrics = { campaign: { id: string; name: string; status: string }; enrolled: number; enrollments: Record<string, number>; skipReasons: Record<string, number>; totals: Metrics; steps: Array<{ stepId: string; position: number; templateName: string | null } & Metrics> };
-type Template = { id: string; name: string; subject: string; html: string; text: string; updatedAt: number };
+type Template = { id: string; name: string; subject: string; html: string; text: string; format?: "html" | "text"; layout?: EmailLayoutId; updatedAt: number };
+type TplDraft = { name: string; subject: string; body: string; format: "html" | "text"; layout: EmailLayoutId; width: 600 | 390 };
 type SegmentFilter = { lifecycle?: string | string[]; tag?: string; tagsAny?: string[]; excludeTags?: string[]; minScore?: number; optedIn?: boolean; hasEmail?: boolean; emailStatus?: string; search?: string };
 type Segment = { id: string; name: string; filter: SegmentFilter; updatedAt: number };
 type Sender = { id: string; kind: string; label: string; fromName?: string | null; fromEmail?: string | null; host?: string | null; accountId?: string | null; apiKey: string | null; pass: string | null; webhookUrl: string | null; region?: string | null };
@@ -188,9 +190,20 @@ function startModal(h: BusinessHubApp, c: Campaign, settings: Settings | null): 
 
 // ── templates ────────────────────────────────────────────────────────────
 function templateModal(h: BusinessHubApp, t: Template | null): TemplateResult {
-  const draft = (h.ui.tplDraft as { name: string; subject: string; body: string } | null) ?? { name: t?.name ?? "", subject: t?.subject ?? "", body: t?.text || t?.html || "Hi {{first_name|there}},\n\n\n\nBest,\n{{sender_name}}" };
+  const fmt: "html" | "text" = t?.html.trim() ? "html" : "text";
+  const draft = (h.ui.tplDraft as TplDraft | null) ?? {
+    name: t?.name ?? "",
+    subject: t?.subject ?? "",
+    body: (fmt === "html" ? t?.html : t?.text) || "# Your headline\n\nHi {{first_name|there}},\n\n\n\nOpen InfiniBot → https://infinibotos.com\n\n— InfiniBot",
+    format: fmt,
+    layout: normalizeLayout(t?.layout ?? (t ? "none" : "kv-premium")),
+    width: 600,
+  };
   h.ui.tplDraft = draft;
-  const prev = h.load<{ subject: string; html: string; text: string; warnings: string[] }>(`camp:tplprev:${draft.subject}|${draft.body.length}|${draft.body.slice(-40)}`, "hub.email.templates.preview", { subject: draft.subject, text: draft.body }, { maxAgeMs: 60_000 });
+  const src = { subject: draft.subject, html: draft.format === "html" ? draft.body : "", text: draft.format === "text" ? draft.body : "" };
+  const prev = h.load<{ subject: string; html: string; text: string; warnings: string[] }>(`camp:tplprev:${draft.layout}|${draft.format}|${draft.subject}|${draft.body.length}|${draft.body.slice(-40)}`, "hub.email.templates.preview", { ...src, layout: draft.layout }, { maxAgeMs: 60_000 });
+  // Rendered client-side with the SAME layout module the gateway sends with.
+  const previewDoc = previewLayoutHtml(draft.layout, src);
   const insert = (v: string) => {
     const ta = h.renderRoot.querySelector<HTMLTextAreaElement>("#tplBody");
     const tag = `{{${v}}}`;
@@ -200,31 +213,41 @@ function templateModal(h: BusinessHubApp, t: Template | null): TemplateResult {
     } else draft.body += tag;
     h.refresh();
   };
+  const layoutHint = EMAIL_LAYOUTS.find((l) => l.id === draft.layout)?.hint ?? "";
   return modal(
     h,
     t ? `Edit ${t.name}` : "New template",
-    html`<div class="grid cols-2e">
+    html`<div class="grid cols-2e" data-tpl-layout-editor>
       <div class="stack">
         <label class="field">Name<input class="input" .value=${draft.name} placeholder="Intro — local business" @input=${(e: Event) => (draft.name = (e.target as HTMLInputElement).value)} /></label>
         <label class="field">Subject<input class="input" .value=${draft.subject} placeholder="Quick question about {{company|your business}}" @change=${(e: Event) => { draft.subject = (e.target as HTMLInputElement).value; h.refresh(); }} /></label>
-        <label class="field">Message<textarea class="input" id="tplBody" style="min-height:240px" .value=${draft.body} @change=${(e: Event) => { draft.body = (e.target as HTMLTextAreaElement).value; h.refresh(); }}></textarea></label>
+        <div class="field">Layout
+          <div class="chips" role="radiogroup" aria-label="Email layout" data-email-layout-picker>${EMAIL_LAYOUTS.map((l) => html`<button type="button" class="chip" role="radio" aria-checked=${draft.layout === l.id} aria-pressed=${draft.layout === l.id} @click=${() => { draft.layout = l.id; h.refresh(); }}>${l.id === "kv-premium" ? html`<span style="color:#d4af37">◆</span> ` : nothing}${l.label}</button>`)}</div>
+          <div class="faint small">${layoutHint}</div>
+        </div>
+        <div class="field">Write as
+          <div class="chips">${(["text", "html"] as const).map((f) => html`<button type="button" class="chip" aria-pressed=${draft.format === f} @click=${() => { draft.format = f; h.refresh(); }}>${f === "text" ? "Plain text" : "HTML"}</button>`)}</div>
+        </div>
+        <label class="field">Message<textarea class="input" id="tplBody" style="min-height:240px;font-family:${draft.format === "html" ? "ui-monospace,monospace" : "inherit"}" .value=${draft.body} @change=${(e: Event) => { draft.body = (e.target as HTMLTextAreaElement).value; h.refresh(); }}></textarea></label>
         <div class="chips">${VARS.map((v) => html`<button type="button" class="chip" @click=${() => insert(v)}>{{${v}}}</button>`)}</div>
-        <div class="faint small">Use <span class="mono">{{first_name|there}}</span> for a fallback. An unsubscribe link and your postal address are added automatically.</div>
+        <div class="faint small">Use <span class="mono">{{first_name|there}}</span> for a fallback.${draft.layout === "kv-premium" && draft.format === "text" ? html` Start with <span class="mono"># Headline</span>; a line like <span class="mono">Join now → https://…</span> becomes a gold button.` : nothing} An unsubscribe link and your postal address are added automatically, and every email also carries a plain-text version.</div>
       </div>
       <div class="stack">
-        <h3>Preview</h3>
-        <div class="glass card" style="padding:14px;min-height:260px">
-          ${prev.data
-            ? html`<div class="faint small">Subject</div><b>${prev.data.subject}</b><div class="divider"></div><div style="white-space:pre-wrap;font-size:13px">${prev.data.text}</div>
-                ${prev.data.warnings.length ? html`<div class="divider"></div>${prev.data.warnings.map((w) => html`<div class="warn small">● ${w}</div>`)}` : nothing}`
-            : html`<div class="sk" style="height:180px"></div>`}
+        <div class="row" style="justify-content:space-between;align-items:center"><h3 style="margin:0">Preview</h3>
+          <div class="chips" data-email-preview-width>${([600, 390] as const).map((w) => html`<button type="button" class="chip" aria-pressed=${draft.width === w} @click=${() => { draft.width = w; h.refresh(); }}>${w === 600 ? "Desktop 600" : "Mobile 390"}</button>`)}</div></div>
+        <div class="faint small">Subject: <b>${prev.data?.subject ?? draft.subject}</b></div>
+        <div style="overflow:auto;border-radius:12px;border:1px solid rgba(212,175,55,.25);background:#07070a" data-email-html-preview>
+          <iframe title="Email preview" sandbox="" .srcdoc=${previewDoc} style="width:${draft.width}px;min-width:${draft.width}px;max-width:none;height:620px;border:0;display:block;margin:0 auto;background:#07070a"></iframe>
         </div>
+        <div class="faint small">Exactly what recipients get, at ${draft.width}px. Scroll inside the preview to see the footer.</div>
+        ${prev.data?.warnings.length ? html`${prev.data.warnings.map((w) => html`<div class="warn small">● ${w}</div>`)}` : nothing}
       </div>
     </div>`,
     html`<button class="btn" @click=${() => { h.ui.tplDraft = null; close(h); }}>Cancel</button>
       <button class="btn primary" @click=${async () => {
         if (!draft.name.trim() || !draft.subject.trim()) return h.showToast("Give the template a name and a subject.", true);
-        const r = await h.act("hub.email.templates.save", { id: t?.id, name: draft.name, subject: draft.subject, text: draft.body }, "Template saved", "camp");
+        const body = draft.format === "html" ? { html: draft.body } : { text: draft.body, html: "" };
+        const r = await h.act("hub.email.templates.save", { id: t?.id, name: draft.name, subject: draft.subject, layout: draft.layout, ...body }, "Template saved", "camp");
         if (r) {
           h.ui.tplDraft = null;
           close(h);
@@ -280,7 +303,8 @@ function settingsCard(h: BusinessHubApp, s: Settings | null): TemplateResult {
       const v = formValues(e.target as HTMLFormElement);
       await h.act("hub.email.settings.save", { publicBaseUrl: v.publicBaseUrl || null, physicalAddress: v.physicalAddress || null, companyName: v.companyName || null, globalPerMinute: Number(v.globalPerMinute), globalPerDay: Number(v.globalPerDay) }, "Settings saved", "camp");
     }}>
-      <label class="field">Public URL of this InfiniBot <span class="faint">(where unsubscribe + tracking links point)</span><input class="input" name="publicBaseUrl" .value=${s?.publicBaseUrl ?? ""} placeholder="https://bot.yourdomain.com" /></label>
+      <label class="field">Public tracking URL <span class="faint">(where unsubscribe + click/open tracking links point — must be public https)</span><input class="input" name="publicBaseUrl" .value=${s?.publicBaseUrl ?? ""} placeholder="https://bot.yourdomain.com" /></label>
+      ${s?.publicBaseUrl && isPrivateUrl(s.publicBaseUrl) ? html`<div class="warn small">● ${s.publicBaseUrl} is private (Tailscale / LAN / localhost) — recipients can't open it, so it is ignored: email goes out with direct links + UTMs, no tracking, and a mailto unsubscribe. Clear it or use a public URL.</div>` : !s?.publicBaseUrl ? html`<div class="faint small">Empty: links go direct with UTMs, no open/click tracking.</div>` : nothing}
       <div class="field-row"><label class="field">Company name<input class="input" name="companyName" .value=${s?.companyName ?? ""} /></label><label class="field">Postal address <span class="faint">(required by law in marketing email)</span><input class="input" name="physicalAddress" .value=${s?.physicalAddress ?? ""} /></label></div>
       <div class="field-row"><label class="field">Global max / minute<input class="input" name="globalPerMinute" type="number" .value=${String(s?.globalPerMinute ?? 60)} /></label><label class="field">Global max / day<input class="input" name="globalPerDay" type="number" .value=${String(s?.globalPerDay ?? 2000)} /></label></div>
       <div class="row" style="justify-content:flex-end"><button class="btn primary" type="submit">Save</button></div>
@@ -386,7 +410,7 @@ export function renderCampaigns(h: BusinessHubApp): TemplateResult {
   if (tab === "templates") {
     body = templates.length
       ? html`<div class="grid cols-3">${templates.map((t) => html`<section class="glass card" style="cursor:pointer" @click=${() => { h.ui.tplDraft = null; h.ui.modal = { kind: "template", template: t }; h.refresh(); }}>
-          <h2>${t.name}</h2><div class="faint small" style="margin:4px 0 10px">${t.subject}</div>
+          <h2>${t.name}</h2><div class="faint small" style="margin:4px 0 10px">${t.subject}${t.layout === "kv-premium" ? html` <span class="chip gold" style="margin-left:6px">◆ Premium</span>` : nothing}</div>
           <div class="muted small" style="white-space:pre-wrap;max-height:90px;overflow:hidden">${(t.text || t.html.replace(/<[^>]+>/g, " ")).slice(0, 220)}</div>
           <div class="faint small" style="margin-top:10px">edited ${relTime(t.updatedAt)}</div></section>`)}</div>`
       : emptyState({ icon: "mail", title: "Write your first email", text: "Templates use variables like {{first_name|there}} so every message feels personal. An unsubscribe link is added for you.", actions: [{ label: "New template", primary: true, run: () => { h.ui.modal = { kind: "template", template: null }; h.refresh(); } }] });

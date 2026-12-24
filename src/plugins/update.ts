@@ -7,6 +7,7 @@ import { discoverInfiniBotPlugins } from "./discovery.js";
 import { installPluginFromNpmSpec, resolvePluginInstallDir } from "./install.js";
 import { recordPluginInstall } from "./installs.js";
 import { loadPluginManifest } from "./manifest.js";
+import { describeBackupAbort, ensureBackupBeforeUpdate } from "../infra/update-backup.js";
 
 export type PluginUpdateLogger = {
   info?: (message: string) => void;
@@ -132,6 +133,8 @@ export async function updateNpmInstalledPlugins(params: {
   pluginIds?: string[];
   skipIds?: Set<string>;
   dryRun?: boolean;
+  /** Tests: replace the backup gate (must throw to refuse). */
+  backup?: () => Promise<unknown>;
 }): Promise<PluginUpdateSummary> {
   const logger = params.logger ?? {};
   const installs = params.config.plugins?.installs ?? {};
@@ -227,6 +230,22 @@ export async function updateNpmInstalledPlugins(params: {
           message: `Would update ${pluginId}: ${currentLabel} -> ${nextVersion}.`,
         });
       }
+      continue;
+    }
+
+    // Verified ~/.infinibot backup before replacing the plugin (one reused for the batch).
+    try {
+      await (
+        params.backup ??
+        (() =>
+          ensureBackupBeforeUpdate({
+            reason: "plugin-update",
+            targetVersion: pluginId,
+            reuseWithinMs: 30 * 60_000,
+          }))
+      )();
+    } catch (err) {
+      outcomes.push({ pluginId, status: "error", message: describeBackupAbort(err) });
       continue;
     }
 

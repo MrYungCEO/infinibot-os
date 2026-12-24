@@ -8,6 +8,29 @@ import { extractText } from "../chat/message-extract";
 import type { GatewayBrowserClient } from "../gateway";
 import { generateUUID } from "../uuid";
 import type { ChatAttachment } from "../ui-types";
+import {
+  HISTORY_FIRST_PAGE,
+  HISTORY_OLDER_PAGE,
+  type HistoryCacheEntry,
+  getHistoryCache,
+  historyIndexOf,
+  gatewayTakesCompact,
+  isUnknownParamError,
+  keepRowsForFreshPage,
+  markHistoryStale,
+  oldestHistoryIndex,
+  prependOlderPage,
+  putHistoryCache,
+  tagHistoryRows,
+} from "../chat/history-cache";
+import {
+  getLiveTurn,
+  persistedToolCallIds,
+  seedLiveTurn,
+  type LiveTurn,
+  type TurnSnapshot,
+} from "../chat/live-turns";
+import { seedToolStream, type ToolStreamHost } from "../app-tool-stream";
 
 export type ChatState = {
   client: GatewayBrowserClient | null;
@@ -57,7 +80,7 @@ function getMessageId(msg: unknown): string {
  * Stamp a stable client-side id on a message that lacks one, so the reconcile
  * merge can track it by identity. Returns the (possibly mutated) message.
  */
-function stampClientMsgId<T>(msg: T): T {
+export function stampClientMsgId<T>(msg: T): T {
   if (!msg || typeof msg !== "object") return msg;
   const m = msg as Record<string, unknown>;
   if (m.id == null && m.clientMsgId == null && m.messageId == null) {
@@ -202,6 +225,7 @@ export function switchChatSession(state: ChatState, nextSessionKey: string): voi
     return;
   }
   clearChatWatchdog(state);
+  rememberView(state);
   state.sessionKey = nextSessionKey;
   state.chatMessages = [];
   state.chatStream = null;
@@ -210,6 +234,10 @@ export function switchChatSession(state: ChatState, nextSessionKey: string): voi
   state.lastError = null;
   (state as any).chatToolMessages = [];
   (state as any).chatLoadedSessionKey = null;
+  // A turn still running in the chat we are opening comes back at once from
+  // the per-session live store (it kept accumulating while the chat was hidden).
+  const host = state as unknown as Partial<ToolStreamHost>;
+  restoreLiveTurn(state, host.toolStreamById ? (host as ToolStreamHost) : null);
   // chatLoading flips true synchronously inside loadChatHistory before it
   // awaits, so the very next render already shows the loading skeleton
   // instead of an empty thread.
@@ -226,6 +254,14 @@ export function switchChatSession(state: ChatState, nextSessionKey: string): voi
 // preempt an in-flight load.
 const inflightChatHistory = new Map<string, Promise<void>>();
 
+/**
+ * A history read is a file read on the gateway — it answers in well under a
+ * second. Bound it far below the client's 60 s default so a stuck gateway
+ * surfaces an error (and frees the per-session dedupe slot, letting the next
+ * switch/reload retry) instead of a skeleton that never resolves.
+ */
+export const CHAT_HISTORY_TIMEOUT_MS = 20_000;
+
 export interface LoadChatHistoryOptions {
   /**
    * Bypass the "already-loaded for this session" guard. Use this for the
@@ -235,6 +271,246 @@ export interface LoadChatHistoryOptions {
    * a freshly-loaded transcript with a 0-message response.
    */
   force?: boolean;
+  /** Tool-stream host of the surface (when it isn't the ChatState itself). */
+  toolHost?: ToolStreamHost | null;
+}
+
+// ── paged history + switch cache ─────────────────────────────────────────
+
+/** Gateways before the compact param reject it; remember per page load. */
+let historyCompactSupported: boolean | null = null;
+
+type FetchedPage = {
+  messages: unknown[];
+  startIndex: number;
+  total: number;
+  hasMore: boolean;
+  sessionId?: string;
+  thinkingLevel?: string | null;
+  /** Old gateway without cursors: this is the whole transcript. */
+  legacy?: boolean;
+};
+
+type RawHistoryRes = {
+  messages?: unknown[];
+  thinkingLevel?: string | null;
+  startIndex?: number;
+  total?: number;
+  hasMore?: boolean;
+  sessionId?: string;
+};
+
+async function requestHistory(
+  client: GatewayBrowserClient,
+  params: Record<string, unknown>,
+): Promise<RawHistoryRes> {
+  const opts = { timeoutMs: CHAT_HISTORY_TIMEOUT_MS };
+  // Known method list: send compact only where it is understood, so an older
+  // gateway never sees (and logs) a rejected call.
+  const known = gatewayTakesCompact(client);
+  if (known !== null) historyCompactSupported = known;
+  if (historyCompactSupported !== false) {
+    try {
+      const res = (await client.request("chat.history", { ...params, compact: true }, opts)) as RawHistoryRes;
+      historyCompactSupported = true;
+      return res;
+    } catch (err) {
+      if (!isUnknownParamError(err, "compact")) throw err;
+      historyCompactSupported = false;
+    }
+  }
+  try {
+    return (await client.request("chat.history", params, opts)) as RawHistoryRes;
+  } catch (err) {
+    // Gateways built before the schema max was raised reject limit > 1000.
+    if (!/must be <= 1000/.test(String(err))) throw err;
+    return (await client.request("chat.history", { ...params, limit: 1000 }, opts)) as RawHistoryRes;
+  }
+}
+
+function toPage(res: RawHistoryRes, fallbackStart = 0): FetchedPage {
+  const raw = Array.isArray(res?.messages) ? res.messages : [];
+  const legacy = typeof res?.startIndex !== "number";
+  const startIndex = legacy ? fallbackStart : (res.startIndex as number);
+  const messages = tagHistoryRows(raw.map(normalizeMessageForRender), startIndex);
+  return {
+    messages,
+    startIndex,
+    total: typeof res?.total === "number" ? res.total : startIndex + messages.length,
+    hasMore: legacy ? false : typeof res.hasMore === "boolean" ? res.hasMore : startIndex > 0,
+    sessionId: typeof res?.sessionId === "string" ? res.sessionId : undefined,
+    thinkingLevel: res?.thinkingLevel ?? null,
+    legacy,
+  };
+}
+
+/** The newest page of a session (whole transcript on a pre-cursor gateway). */
+export async function fetchNewestHistoryPage(
+  client: GatewayBrowserClient,
+  sessionKey: string,
+  limit = HISTORY_FIRST_PAGE,
+): Promise<FetchedPage> {
+  const res = await requestHistory(client, { sessionKey, limit });
+  if (typeof res?.startIndex !== "number" && (res?.messages?.length ?? 0) >= limit) {
+    // No cursor support: fetch everything once rather than stop at a page.
+    return toPage(await requestHistory(client, { sessionKey, limit: 10_000 }));
+  }
+  return toPage(res);
+}
+
+type Paging = { key: string; start: number; end: number; hasMore: boolean; sessionId?: string };
+
+function getPaging(state: ChatState): Paging | undefined {
+  return (state as any).chatHistoryPaging as Paging | undefined;
+}
+
+function setPaging(state: ChatState, p: Omit<Paging, "key">): void {
+  (state as any).chatHistoryPaging = { key: state.sessionKey, ...p };
+}
+
+/** Scroll-back state for the view: is there an older page to load? */
+export function chatHistoryHasMore(state: ChatState): boolean {
+  const p = getPaging(state);
+  return Boolean(p && p.key === state.sessionKey && p.hasMore);
+}
+
+export function chatHistoryLoadingOlder(state: ChatState): boolean {
+  return Boolean((state as any).chatHistoryLoadingOlder);
+}
+
+function rememberView(state: ChatState): void {
+  const p = getPaging(state);
+  if (!p || p.key !== state.sessionKey) return;
+  putHistoryCache(state.sessionKey, {
+    sessionId: p.sessionId,
+    // Cache transcript rows only; local in-flight rows belong to the live view.
+    messages: (state.chatMessages ?? []).filter((m) => historyIndexOf(m) !== undefined),
+    start: p.start,
+    end: p.end,
+    hasMore: p.hasMore,
+    thinkingLevel: state.chatThinkingLevel,
+    at: Date.now(),
+  });
+}
+
+function rememberFetched(sessionKey: string, page: FetchedPage, prev?: HistoryCacheEntry): void {
+  const base = prev
+    ? keepRowsForFreshPage(prev.messages, page, { end: prev.end, sessionId: prev.sessionId })
+    : [];
+  const messages = [...base.filter((m) => historyIndexOf(m) !== undefined), ...page.messages];
+  const start = oldestHistoryIndex(messages, page.startIndex);
+  putHistoryCache(sessionKey, {
+    sessionId: page.sessionId,
+    messages,
+    start,
+    end: page.total,
+    hasMore: page.legacy ? false : start > 0,
+    thinkingLevel: page.thinkingLevel ?? null,
+    at: Date.now(),
+  });
+}
+
+/** Prefetched first pages younger than this are not fetched again on hover. */
+const PREFETCH_FRESH_MS = 15_000;
+const prefetching = new Set<string>();
+
+/**
+ * Warm the switch cache for a session the user is about to open (hover /
+ * focus in a sessions list). Cheap: one first page, deduped, skipped when a
+ * fresh copy is cached.
+ */
+export async function prefetchChatHistory(client: GatewayBrowserClient | null, sessionKey: string): Promise<void> {
+  if (!client || !sessionKey || prefetching.has(sessionKey)) return;
+  const hit = getHistoryCache(sessionKey);
+  if (hit && !hit.stale && Date.now() - hit.at < PREFETCH_FRESH_MS) return;
+  prefetching.add(sessionKey);
+  try {
+    rememberFetched(sessionKey, await fetchNewestHistoryPage(client, sessionKey), hit);
+  } catch {
+    /* best-effort */
+  } finally {
+    prefetching.delete(sessionKey);
+  }
+}
+
+/**
+ * Scroll-back: prepend the page just older than what is shown. Resolves to
+ * the number of messages added (0 when there is nothing older / it raced).
+ */
+export async function loadOlderChatHistory(state: ChatState, limit = HISTORY_OLDER_PAGE): Promise<number> {
+  const p = getPaging(state);
+  const sessionKey = state.sessionKey;
+  if (!state.client || !p || p.key !== sessionKey || !p.hasMore || (state as any).chatHistoryLoadingOlder) return 0;
+  (state as any).chatHistoryLoadingOlder = true;
+  (state as any).requestUpdate?.();
+  try {
+    const res = toPage(await requestHistory(state.client, { sessionKey, limit, beforeIndex: p.start }), p.start);
+    if (state.sessionKey !== sessionKey) return 0;
+    if (res.legacy) {
+      setPaging(state, { ...p, hasMore: false });
+      return 0;
+    }
+    const before = state.chatMessages?.length ?? 0;
+    state.chatMessages = prependOlderPage(state.chatMessages ?? [], res.messages);
+    const start = oldestHistoryIndex(state.chatMessages, res.startIndex);
+    setPaging(state, { ...p, start, hasMore: start > 0 && res.messages.length > 0 });
+    rememberView(state);
+    return state.chatMessages.length - before;
+  } catch (err) {
+    console.warn("[Chat] loadOlderChatHistory failed", err);
+    return 0;
+  } finally {
+    (state as any).chatHistoryLoadingOlder = false;
+    (state as any).requestUpdate?.();
+  }
+}
+
+/**
+ * A compacted tool result was cut for speed; fetch the one full message and
+ * swap it in place. Resolves true when the full text is now shown.
+ */
+export async function expandTruncatedMessage(state: ChatState, index: number): Promise<boolean> {
+  const sessionKey = state.sessionKey;
+  if (!state.client) return false;
+  let full: unknown;
+  if (gatewayTakesCompact(state.client)) {
+    const one = (await state.client.request(
+      "chat.history.message",
+      { sessionKey, index },
+      { timeoutMs: CHAT_HISTORY_TIMEOUT_MS },
+    )) as { message?: unknown } | undefined;
+    full = one?.message ?? undefined;
+  } else {
+    const res = (await state.client.request(
+      "chat.history",
+      { sessionKey, beforeIndex: index + 1, limit: 1 },
+      { timeoutMs: CHAT_HISTORY_TIMEOUT_MS },
+    )) as RawHistoryRes;
+    if (res?.startIndex !== index) return false;
+    full = res.messages?.[0];
+  }
+  if (state.sessionKey !== sessionKey) return false;
+  if (!full) return false;
+  const [row] = tagHistoryRows([normalizeMessageForRender(full)], index);
+  let swapped = false;
+  state.chatMessages = (state.chatMessages ?? []).map((m) => {
+    if (historyIndexOf(m) !== index) return m;
+    swapped = true;
+    return row;
+  });
+  if (swapped) rememberView(state);
+  (state as any).requestUpdate?.();
+  return swapped;
+}
+
+/** A chat event for a session that isn't open: its cached view is stale. */
+export function noteChatEventForCache(state: ChatState, sessionKey: string | undefined): void {
+  if (sessionKey && sessionKey !== state.sessionKey) markHistoryStale(sessionKey);
+}
+
+/** Snapshot the open chat before switching away (instant re-open). */
+export function rememberChatView(state: ChatState): void {
+  rememberView(state);
 }
 
 export async function loadChatHistory(
@@ -263,42 +539,31 @@ export async function loadChatHistory(
     console.log(`[Chat] loadChatHistory: deduping in-flight load for "${sessionKey}"`);
     return existing;
   }
+  // Session-switch cache: paint the last view of this chat at once (it is
+  // revalidated right below), so re-opening a recent chat is instant.
+  const cached = getHistoryCache(sessionKey);
+  if (cached && (state.chatMessages?.length ?? 0) === 0) {
+    state.chatMessages = cached.messages;
+    state.chatThinkingLevel = cached.thinkingLevel;
+    setPaging(state, { start: cached.start, end: cached.end, hasMore: cached.hasMore, sessionId: cached.sessionId });
+    (state as any).requestUpdate?.();
+  }
   const task = (async () => {
     state.chatLoading = true;
     state.lastError = null;
     console.log(`[Chat] loadChatHistory: Loading for session "${sessionKey}"...`);
     try {
-      type HistoryRes = { messages?: unknown[]; thinkingLevel?: string | null };
-      let res: HistoryRes;
-      try {
-        res = (await state.client!.request("chat.history", {
-          // Ask for the whole conversation. The server's byte cap is what
-          // actually bounds the response; a count of 200 here was silently
-          // cutting long sessions off before they ever reached the client.
-          sessionKey,
-          limit: 10_000,
-        })) as HistoryRes;
-      } catch (err) {
-        // Gateways built before the schema max was raised reject limit > 1000
-        // at validation — retry at their ceiling rather than showing nothing.
-        if (!/must be <= 1000/.test(String(err))) throw err;
-        res = (await state.client!.request("chat.history", {
-          sessionKey,
-          limit: 1000,
-        })) as HistoryRes;
-      }
+      const res = await fetchNewestHistoryPage(state.client!, sessionKey);
       // If the user changed sessions while we were in flight, drop the response
       // — a fresher loadChatHistory call is already on its way for the new key.
       if (state.sessionKey !== sessionKey) {
         console.log(`[Chat] loadChatHistory: session changed during load (${sessionKey} → ${state.sessionKey}), discarding`);
+        // Still worth keeping for the next open.
+        rememberFetched(sessionKey, res, getHistoryCache(sessionKey));
         return;
       }
-      const rawMessages = Array.isArray(res.messages) ? res.messages : [];
-      console.log(`[Chat] loadChatHistory: Received ${rawMessages.length} messages for "${sessionKey}"`);
-
-      // Normalize messages at load time (like masonry-grid approach)
-      // This extracts text content upfront for reliable rendering
-      const normalizedMessages = rawMessages.map(normalizeMessageForRender);
+      const normalizedMessages = res.messages;
+      console.log(`[Chat] loadChatHistory: Received ${normalizedMessages.length}/${res.total} messages for "${sessionKey}"`);
 
       // MERGE (never replace) the store snapshot into local state. A plain
       // reassignment here — the old behaviour — deleted any local message the
@@ -306,8 +571,20 @@ export async function loadChatHistory(
       // just-completed reply), which is exactly the "agent isn't responding /
       // messages disappear" gap. mergeChatMessages preserves those local rows
       // while letting the store resolve streaming placeholders by id.
+      // Rows from older pages (scroll-back / the switch cache) are kept by
+      // absolute index; rows the fresh page covers are replaced by it.
+      const paging = getPaging(state);
       const existing = state.chatMessages ?? [];
-      const merged = mergeChatMessages(normalizedMessages, existing);
+      const base = keepRowsForFreshPage(existing, res, {
+        end: paging?.key === sessionKey ? paging.end : undefined,
+        sessionId: paging?.key === sessionKey ? paging.sessionId : undefined,
+      });
+      // Older transcript rows are known by index: keep them as-is (a content
+      // match against the fresh page would wrongly drop a repeated "ok").
+      const older = base.filter((m) => historyIndexOf(m) !== undefined);
+      const local = base.filter((m) => historyIndexOf(m) === undefined);
+      const fresh = mergeChatMessages(normalizedMessages, local);
+      const merged = older.length ? [...older, ...fresh] : fresh;
       // Skip the reassignment when the merge result is identical to what we
       // already have. Reassigning a fresh array is itself a Lit re-render
       // trigger, which during the chatLoading=true window causes the skeleton
@@ -316,12 +593,19 @@ export async function loadChatHistory(
         state.chatMessages = merged;
       }
       state.chatThinkingLevel = res.thinkingLevel ?? null;
+      const start = oldestHistoryIndex(state.chatMessages, res.startIndex);
+      setPaging(state, { start, end: res.total, hasMore: res.legacy ? false : start > 0, sessionId: res.sessionId });
       // Stamp which session's data is now in chatMessages so the view can
       // distinguish "session has been loaded and is genuinely empty" from
       // "session is mid-switch and the new data hasn't landed yet".
       (state as any).chatLoadedSessionKey = sessionKey;
-
-      console.log(`[Chat] loadChatHistory: Normalized ${normalizedMessages.length} messages, first has _extractedText: ${Boolean((normalizedMessages[0] as any)?._extractedText)}`);
+      rememberView(state);
+      // Reload / second tab / mobile: the gateway knows the running turn.
+      const host = state as unknown as Partial<ToolStreamHost>;
+      void syncLiveTurnFromGateway(
+        state,
+        opts?.toolHost ?? (host.toolStreamById ? (host as ToolStreamHost) : null),
+      );
     } catch (err) {
       console.error('[Chat] loadChatHistory error:', err);
       state.lastError = String(err);
@@ -343,42 +627,9 @@ function dataUrlToBase64(dataUrl: string): { content: string; mimeType: string }
   return { mimeType: match[1], content: match[2] };
 }
 
-export type SendChatOptions = {
-  attachments?: ChatAttachment[];
-  /** Passive mode: add to context without triggering agent response (for video frames) */
-  passive?: boolean;
-  /**
-   * Send through another chat-shaped RPC instead of `chat.send` (the composer's
-   * CLI mode uses `chat.cli.send`). It gets the same sessionKey / message /
-   * idempotencyKey plus `params`, and must answer with `chat` events like chat.send.
-   */
-  rpc?: { method: string; params?: Record<string, unknown> };
-  /** Extra fields on the optimistic user message (e.g. the CLI-mode `cli` badge). */
-  userMeta?: Record<string, unknown>;
-};
-
-export async function sendChatMessage(
-  state: ChatState,
-  message: string,
-  attachmentsOrOpts?: ChatAttachment[] | SendChatOptions,
-): Promise<boolean> {
-  // Handle both old signature (attachments array) and new signature (options object)
-  const opts: SendChatOptions = Array.isArray(attachmentsOrOpts)
-    ? { attachments: attachmentsOrOpts }
-    : (attachmentsOrOpts ?? {});
-  const attachments = opts.attachments;
-  const passive = opts.passive ?? false;
-  if (!state.client || !state.connected) return false;
-  const msg = message.trim();
-  const hasAttachments = attachments && attachments.length > 0;
-  if (!msg && !hasAttachments) return false;
-
-  const now = Date.now();
-  const runId = generateUUID();
-
-  // Convert attachments to API format
-  const apiAttachments = hasAttachments
-    ? attachments
+/** chat.send attachment payload for composer attachments (shared with the queue). */
+export function toApiAttachments(attachments: ChatAttachment[]) {
+  return attachments
         .map((att) => {
           const parsed = dataUrlToBase64(att.dataUrl);
           if (!parsed && !att.ocrId) return null;
@@ -400,8 +651,50 @@ export async function sendChatMessage(
             ...(att.filePath ? { filePath: att.filePath } : {}),
           };
         })
-        .filter((a): a is NonNullable<typeof a> => a !== null)
-    : undefined;
+        .filter((a): a is NonNullable<typeof a> => a !== null);
+}
+
+export type SendChatOptions = {
+  attachments?: ChatAttachment[];
+  /** Passive mode: add to context without triggering agent response (for video frames) */
+  passive?: boolean;
+  /**
+   * Send through another chat-shaped RPC instead of `chat.send` (the composer's
+   * CLI mode uses `chat.cli.send`). It gets the same sessionKey / message /
+   * idempotencyKey plus `params`, and must answer with `chat` events like chat.send.
+   */
+  rpc?: { method: string; params?: Record<string, unknown> };
+  /** Extra fields on the optimistic user message (e.g. the CLI-mode `cli` badge). */
+  userMeta?: Record<string, unknown>;
+  /**
+   * What actually goes over the wire when it differs from what the bubble shows
+   * (an embedded workspace chat's `[Workspace context]` envelope, chat/workspace-chat.ts).
+   */
+  wireMessage?: string;
+};
+
+export async function sendChatMessage(
+  state: ChatState,
+  message: string,
+  attachmentsOrOpts?: ChatAttachment[] | SendChatOptions,
+): Promise<boolean> {
+  // Handle both old signature (attachments array) and new signature (options object)
+  const opts: SendChatOptions = Array.isArray(attachmentsOrOpts)
+    ? { attachments: attachmentsOrOpts }
+    : (attachmentsOrOpts ?? {});
+  const attachments = opts.attachments;
+  const passive = opts.passive ?? false;
+  if (!state.client || !state.connected) return false;
+  const msg = message.trim();
+  const hasAttachments = attachments && attachments.length > 0;
+  if (!msg && !hasAttachments) return false;
+  const wire = opts.wireMessage?.trim() || msg;
+
+  const now = Date.now();
+  const runId = generateUUID();
+
+  // Convert attachments to API format
+  const apiAttachments = hasAttachments ? toApiAttachments(attachments) : undefined;
 
   // Passive mode: just send to server, don't show in UI or expect response
   // Server will broadcast the message back via chat event
@@ -479,13 +772,16 @@ export async function sendChatMessage(
       await state.client.request(opts.rpc.method, {
         ...opts.rpc.params,
         sessionKey: state.sessionKey,
-        message: msg,
+        message: wire,
         idempotencyKey: runId,
+        // CLI mode (chat.cli.send) gets attachments too: the gateway saves them
+        // as files the CLI reads with its own tools.
+        ...(apiAttachments?.length ? { attachments: apiAttachments } : {}),
       });
     } else {
       await state.client.request("chat.send", {
         sessionKey: state.sessionKey,
-        message: msg,
+        message: wire,
         deliver: false,
         idempotencyKey: runId,
         attachments: apiAttachments,
@@ -613,7 +909,7 @@ function clearChatWatchdog(state: ChatState) {
   }
 }
 
-function armChatWatchdog(state: ChatState) {
+export function armChatWatchdog(state: ChatState) {
   clearChatWatchdog(state);
   const runId = state.chatRunId;
   const sessionKey = state.sessionKey;
@@ -640,8 +936,18 @@ function armChatWatchdog(state: ChatState) {
           (state as { requestUpdate?: () => void }).requestUpdate!();
         }
       } else {
-        // Still genuinely running (slow tool call / long think) — keep watching.
-        armChatWatchdog(state);
+        // The run is gone (fallback churn, restart mid-run), not thinking.
+        // Stop pretending: clear the spinner and say so, so a stalled run
+        // never keeps a dead turn spinning forever.
+        commitAssistantReply(state, state.chatStream || "");
+        state.chatStream = null;
+        state.chatRunId = null;
+        state.chatStreamStartedAt = null;
+        state.lastError =
+          "The agent stopped responding before finishing — the turn may have been interrupted (a restart or model fallback). If you still need this, send your message again.";
+        if (typeof (state as { requestUpdate?: () => void }).requestUpdate === "function") {
+          (state as { requestUpdate?: () => void }).requestUpdate!();
+        }
       }
     }, CHAT_STREAM_WATCHDOG_MS);
 }
@@ -665,6 +971,13 @@ export function handleChatEvent(
   }
 
   if (payload.state === "delta") {
+    // A turn already running when this chat was opened (another tab, a
+    // reload, a voice call, the store missed its start): follow it, so its
+    // tool rows attach and Stop works.
+    if (!state.chatRunId && payload.runId) {
+      state.chatRunId = payload.runId;
+      state.chatStreamStartedAt = state.chatStreamStartedAt ?? Date.now();
+    }
     const next = extractText(payload.message);
     if (typeof next === "string") {
       const current = state.chatStream ?? "";
@@ -717,4 +1030,82 @@ export function handleChatNotice(state: ChatState, payload: unknown): boolean {
   if (notice.sessionKey && notice.sessionKey !== state.sessionKey) return false;
   commitAssistantReply(state, formatModelFallbackNotice(notice));
   return true;
+}
+
+// ── in-flight turn across switches / reloads ─────────────────────────────
+
+/** Does the gateway serve chat.turn.snapshot? null = method list unknown. */
+export function gatewayHasTurnSnapshot(client: unknown): boolean | null {
+  const methods = (client as { serverMethods?: ReadonlySet<string> | null } | null)?.serverMethods;
+  if (!methods || typeof methods.has !== "function") return null;
+  return methods.has("chat.turn.snapshot");
+}
+
+/**
+ * Put a running turn from the live store on screen: chatRunId (so new tool
+ * events and the thinking indicator attach), the partial text, and the tool
+ * rows — minus tools the transcript already holds. Returns true when a turn
+ * was restored.
+ */
+export function applyLiveTurn(
+  state: ChatState,
+  toolHost: ToolStreamHost | null,
+  turn: LiveTurn | undefined,
+): boolean {
+  if (!turn || turn.runId.startsWith("pending:")) {
+    if (turn && !state.chatRunId) {
+      // Accepted but nothing streamed yet: still show the turn as running.
+      state.chatStreamStartedAt = turn.startedAt;
+    }
+    return false;
+  }
+  if (state.chatRunId && state.chatRunId !== turn.runId) return false;
+  state.chatRunId = turn.runId;
+  if (!state.chatStream || turn.text.length > state.chatStream.length) state.chatStream = turn.text;
+  state.chatStreamStartedAt = state.chatStreamStartedAt ?? turn.startedAt;
+  (state as any).chatThinkingStartedAt = (state as any).chatThinkingStartedAt ?? turn.startedAt;
+  if (toolHost) {
+    const done = persistedToolCallIds(state.chatMessages ?? []);
+    seedToolStream(
+      toolHost,
+      turn.runId,
+      state.sessionKey,
+      turn.tools.filter((t) => !done.has(t.toolCallId)),
+    );
+  }
+  armChatWatchdog(state);
+  (state as any).requestUpdate?.();
+  return true;
+}
+
+export function restoreLiveTurn(state: ChatState, toolHost: ToolStreamHost | null): boolean {
+  return applyLiveTurn(state, toolHost, getLiveTurn(state.sessionKey));
+}
+
+/**
+ * Ask the gateway for the running turn of the open chat (chat.turn.snapshot)
+ * and show it. Best-effort; older gateways without the method are skipped.
+ */
+export async function syncLiveTurnFromGateway(
+  state: ChatState,
+  toolHost: ToolStreamHost | null,
+): Promise<boolean> {
+  const client = state.client;
+  const sessionKey = state.sessionKey;
+  if (!client || !sessionKey) return false;
+  if (gatewayHasTurnSnapshot(client) === false) return restoreLiveTurn(state, toolHost);
+  try {
+    const res = (await client.request(
+      "chat.turn.snapshot",
+      { sessionKey },
+      { timeoutMs: 5_000 },
+    )) as { turn?: TurnSnapshot | null; running?: boolean; startedAt?: number } | undefined;
+    if (state.sessionKey !== sessionKey) return false;
+    const turn = res?.turn ? seedLiveTurn(sessionKey, res.turn) : res?.running
+      ? seedLiveTurn(sessionKey, { runId: `pending:${sessionKey}`, startedAt: res.startedAt ?? Date.now() })
+      : getLiveTurn(sessionKey);
+    return applyLiveTurn(state, toolHost, turn);
+  } catch {
+    return restoreLiveTurn(state, toolHost);
+  }
 }

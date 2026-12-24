@@ -385,8 +385,9 @@ export function cleanupStaleProgress(maxAgeMs: number = 30 * 60 * 1000) {
   }
 }
 
-// Periodic cleanup
-setInterval(() => cleanupStaleProgress(), 10 * 60 * 1000);
+// Periodic cleanup. unref: this runs at import time, and a ref'd interval kept
+// one-shot CLIs (`infinibot agent --json`) alive after they printed the result.
+setInterval(() => cleanupStaleProgress(), 10 * 60 * 1000).unref();
 
 // ════════════════════════════════════════════════════════════════════════════
 // Mid-run check-in gates (checkpoints)

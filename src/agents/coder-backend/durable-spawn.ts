@@ -51,6 +51,11 @@ import type { ChildProcess } from "node:child_process";
 import { resolveStateDir } from "../../config/paths.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  recordWorktreesAtEnd,
+  recordWorktreesAtSpawn,
+} from "../../infra/disk/worktree-lifecycle.js";
+import {
+  hasLiveSessionCached,
   hasLiveSessionSync,
   isTmuxAvailable,
   tmuxSessionName,
@@ -131,6 +136,17 @@ export function isDurableSpawnEnabled(): boolean {
 export function isDurableRunAlive(runId: string): boolean {
   if (process.platform === "win32") return false;
   return hasLiveSessionSync(durableTerminalId(runId));
+}
+
+/**
+ * Poller variant: "alive" may come from a shared sub-second `list-sessions`
+ * snapshot (one spawn for all runs instead of one per run per second); a
+ * "dead" answer is always re-verified with the exact probe.
+ */
+function isDurableRunAliveForPoll(runId: string): boolean {
+  if (process.platform === "win32") return false;
+  const id = durableTerminalId(runId);
+  return hasLiveSessionCached(id) || hasLiveSessionSync(id);
 }
 
 /**
@@ -357,7 +373,7 @@ export class DurableChildShim extends EventEmitter {
     const now = Date.now();
     if (now - this.lastLivenessCheck < LIVENESS_INTERVAL_MS) return;
     this.lastLivenessCheck = now;
-    if (isDurableRunAlive(this.runId)) {
+    if (isDurableRunAliveForPoll(this.runId)) {
       this.deadPolls = 0;
       return;
     }
@@ -390,6 +406,8 @@ export class DurableChildShim extends EventEmitter {
     }
     this.emit("exit", code, null);
     this.emit("close", code, null);
+    // Any terminal state: record the worktrees this run created (async, never throws).
+    void recordWorktreesAtEnd(this.runId).catch(() => {});
   }
 
   /** Kill the tmux session (explicit stop / timeout). */
@@ -509,6 +527,9 @@ export function spawnDurableTmux(params: {
       2,
     ),
   );
+  // Worktree lifecycle: remember which worktrees existed at start, so the run's
+  // own new worktree can be recorded when it ends (disk janitor cleanup).
+  recordWorktreesAtSpawn(dir, cwd);
 
   const session = durableTmuxSession(runId);
   // A backend fallback retries with the SAME runId, so a session from the

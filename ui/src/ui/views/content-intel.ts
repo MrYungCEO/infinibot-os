@@ -12,8 +12,9 @@
  * restarted with those RPCs registered yet, it falls back to the baked static
  * snapshot at `/content-intel-snapshot.json` so the page works immediately.
  * Both sources share the same flat snake_case reel shape (incl. `thumbnail_url`,
- * a `/content-intel-thumbs/<shortcode>.jpg` static asset), so there is a single
- * render path.
+ * the gateway cover route `/plugins/content-studio/thumb?shortcode=…` backed by
+ * the local thumb cache), so there is a single render path. Covers always sit
+ * on a poster fallback (see `reelCover`) so a missing image never shows broken.
  *
  * Mounted as the `content-intel` tab (route `/content-intel`). Theme tokens
  * (`--g-primary` gold, `--text`) follow the InfiniBot OS black/gold design
@@ -26,6 +27,9 @@ import { gatewayCall, getGatewayClient } from "../gateway-client.js";
 import type { GatewayEventFrame } from "../gateway.js";
 import "../components/cmo-chat.js";
 import { communicationGlassShadowStyles, commIcon } from "./communication-glass.js";
+import "./content-connect-flow.js";
+import type { ConnectRequestFn, IgStatus } from "./content-connect-flow.js";
+import { CONNECT_PLATFORMS, igHealth, igHealthBanner, type IgFlowStep } from "./content-connect-model.js";
 
 /** Per-reel live scoring phase, driven by `content.intel.progress` frames. */
 type ScorePhase = "queued" | "scoring" | "scored" | "failed";
@@ -158,6 +162,57 @@ interface AiInsightsPayload {
   improvements: AiInsightImprovement[];
 }
 
+/**
+ * Reel cover: a poster (gold gradient + play glyph + caption initial) that is
+ * always drawn, with the cached cover image layered on top. If the image is
+ * missing or fails (404 from the thumb route, offline) the poster shows
+ * instead of a broken-image box.
+ */
+function reelCover(
+  r: { shortcode: string; thumbnail_url?: string | null },
+  caption: string | null | undefined,
+  lazy = true,
+): TemplateResult {
+  const initial = posterInitial(caption, r.shortcode);
+  const angle = posterAngle(r.shortcode);
+  return html`<div class="reel-poster" style=${`--pa:${angle}deg`} aria-hidden="true">
+      <span class="reel-poster-initial">${initial}</span>
+      <svg class="reel-poster-play" viewBox="0 0 24 24" width="22" height="22"><path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor"/></svg>
+    </div>
+    ${r.thumbnail_url
+      ? html`<img
+          class="reel-img"
+          src=${r.thumbnail_url}
+          alt=""
+          loading=${lazy ? "lazy" : "eager"}
+          decoding="async"
+          @load=${(e: Event) => (e.target as HTMLElement).classList.add("is-loaded")}
+          @error=${(e: Event) => (e.target as HTMLElement).classList.add("is-broken")}
+        />`
+      : nothing}`;
+}
+
+function igMark(size = 16): TemplateResult {
+  return html`<svg class="comm-icon" width=${size} height=${size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4.2"/><circle cx="17.4" cy="6.6" r="1.1" fill="currentColor" stroke="none"/></svg>`;
+}
+
+/** First letter of the caption (skipping #tags, @mentions, emoji), else the shortcode's. */
+export function posterInitial(caption: string | null | undefined, shortcode: string): string {
+  const words = (caption ?? "").split(/\s+/).filter((w) => w && !/^[#@]/.test(w));
+  for (const w of words) {
+    const m = /\p{L}|\p{N}/u.exec(w);
+    if (m) return m[0].toUpperCase();
+  }
+  return (shortcode.replace(/[^A-Za-z0-9]/g, "")[0] ?? "R").toUpperCase();
+}
+
+/** Stable per-reel gradient angle so posters don't all look identical. */
+function posterAngle(shortcode: string): number {
+  let h = 0;
+  for (let i = 0; i < shortcode.length; i++) h = (h * 31 + shortcode.charCodeAt(i)) | 0;
+  return 110 + (Math.abs(h) % 140);
+}
+
 @customElement("content-intel-view")
 export class ContentIntelView extends LitElement {
   @state() private loading = true;
@@ -229,11 +284,15 @@ export class ContentIntelView extends LitElement {
   // ── Sub-page tabs ────────────────────────────────────────────────────────
   @state() private subPage: "overview" | "scripts" | "insights" | "trends" = "overview";
 
-  // ── Account add modal ──────────────────────────────────────────────────────
+  // ── Accounts & connections modal ─────────────────────────────────────────
   @state() private showAccountModal = false;
-  @state() private newAccountHandle = "";
-  @state() private accountAdding = false;
-  @state() private accountError: string | null = null;
+
+  // ── Instagram connection (guided flow: <ig-connect-flow>) ───────────────
+  @state() private igStatus: IgStatus | null = null;
+  @state() private connectOpen = false;
+  @state() private connectStart: "auto" | IgFlowStep = "auto";
+  private connectRequest: ConnectRequestFn = <T,>(method: string, params?: unknown) =>
+    gatewayCall<T>(method, params ?? {});
 
   private unsub: (() => void) | null = null;
   private justScoredTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -249,6 +308,7 @@ export class ContentIntelView extends LitElement {
     void this.probeScoring();
     void this.loadSttConfig();
     void this.loadAccounts();
+    void this.loadIgStatus();
     this.subscribeProgress();
     window.addEventListener("infinibot:content-intel-open-reel", this.onOpenReelEvent);
   }
@@ -792,37 +852,55 @@ export class ContentIntelView extends LitElement {
   }
 
   private renderAccountModal(): TemplateResult {
+    const ig = this.igStatus;
+    const h = igHealth(ig);
     return html`<div class="modal-scrim" @click=${(e: Event) => { if (e.target === e.currentTarget) this.showAccountModal = false; }}>
-      <div class="modal-box">
+      <div class="modal-box modal-box--wide">
         <div class="modal-head">
-          <h2>Manage Accounts</h2>
+          <h2>Accounts &amp; connections</h2>
           <button class="modal-close" aria-label="Close accounts" @click=${() => (this.showAccountModal = false)}>${commIcon("close", 16)}</button>
         </div>
         <div class="modal-body">
-          <p class="modal-desc">Instagram accounts are populated automatically when you import CSV data. Use the handle to filter future imports.</p>
+          <div class="conn-list">
+            ${CONNECT_PLATFORMS.map((p) => {
+              let status: TemplateResult;
+              let action: TemplateResult | typeof nothing = nothing;
+              if (p.id === "instagram") {
+                status = h === "disconnected"
+                  ? html`<span class="conn-badge">Not connected</span>`
+                  : html`<span class="conn-badge conn-badge--${h}">@${ig?.accountName ?? "instagram"} · ${h === "expired" ? "expired" : h === "expiring" ? "expiring" : "connected"}</span>`;
+                action = html`<button class="action-btn ${h === "disconnected" || h === "expired" ? "action-btn--gold" : ""}"
+                  @click=${() => this.openConnect(h === "disconnected" ? "requirements" : h === "expired" ? "paste" : "connected")}>
+                  ${h === "disconnected" ? "Connect" : h === "expired" ? "Reconnect" : "Manage"}</button>`;
+              } else if (p.id === "instagram-csv") {
+                status = html`<span class="conn-badge conn-badge--import">Import</span>`;
+                action = html`<button class="action-btn" @click=${() => { this.showAccountModal = false; this.showImportModal = true; }}>Import CSV</button>`;
+              } else if (p.id === "youtube") {
+                status = html`<span class="conn-badge ${this.ytChannels.length ? "conn-badge--ok" : ""}">${this.ytChannels.length ? `${this.ytChannels.length} channel${this.ytChannels.length === 1 ? "" : "s"}` : "By handle"}</span>`;
+                action = html`<button class="action-btn" @click=${() => { this.showAccountModal = false; this.showYouTube = true; void this.loadYouTube(); }}>Add channel</button>`;
+              } else if (p.id === "manychat") {
+                status = html`<span class="conn-badge">Content › Pages</span>`;
+              } else {
+                status = html`<span class="conn-badge conn-badge--soon">Coming soon</span>`;
+              }
+              return html`<div class="conn-row ${p.support === "soon" ? "is-soon" : ""}">
+                <div class="conn-main">
+                  <div class="conn-name">${p.name} ${status}</div>
+                  <div class="conn-how">${p.how}</div>
+                </div>
+                ${action}
+              </div>`;
+            })}
+          </div>
+          <div class="modal-label">Accounts with reels here</div>
           ${this.accounts.length > 0
             ? html`<div class="account-list">
                 ${this.accounts.map((a) => html`<div class="account-row">
-                  <span class="account-name">@${a.account}</span>
+                  <span class="account-name">@${a.account || "unknown"}</span>
                   <span class="account-stats">${a.count} reels · ${a.scored} scored · ${a.transcribed} transcribed</span>
                 </div>`)}
               </div>`
-            : html`<div class="empty">No accounts yet. Import a CSV to populate.</div>`}
-          <div class="account-add">
-            <input
-              type="text"
-              class="modal-input"
-              placeholder="Instagram handle (e.g. yourbrand)"
-              .value=${this.newAccountHandle}
-              @input=${(e: Event) => (this.newAccountHandle = (e.target as HTMLInputElement).value)}
-            />
-            <button
-              class="action-btn"
-              ?disabled=${this.accountAdding || !this.newAccountHandle.trim()}
-              @click=${() => this.addAccount()}
-            >${this.accountAdding ? "Adding…" : "Add Account"}</button>
-          </div>
-          ${this.accountError ? html`<div class="import-result import-result--error">${this.accountError}</div>` : nothing}
+            : html`<div class="empty empty--sm">No reels yet — connect Instagram or import a CSV.</div>`}
         </div>
         <div class="modal-foot">
           <button class="action-btn" @click=${() => (this.showAccountModal = false)}>Done</button>
@@ -831,19 +909,57 @@ export class ContentIntelView extends LitElement {
     </div>`;
   }
 
-  private async addAccount(): Promise<void> {
-    const handle = this.newAccountHandle.trim().replace(/^@/, "");
-    if (!handle || this.accountAdding) return;
-    this.accountAdding = true;
-    this.accountError = null;
+  private async loadIgStatus(): Promise<void> {
     try {
-      await this.loadAccounts();
-      this.newAccountHandle = "";
-    } catch (e) {
-      this.accountError = e instanceof Error ? e.message : String(e);
-    } finally {
-      this.accountAdding = false;
+      this.igStatus = await gatewayCall<IgStatus>("instagram.setup.status", {});
+    } catch {
+      this.igStatus = { connected: false };
     }
+  }
+
+  private openConnect(start: "auto" | IgFlowStep = "auto"): void {
+    this.showAccountModal = false;
+    this.connectStart = start;
+    this.connectOpen = true;
+  }
+
+  private renderConnectFlow(): TemplateResult {
+    return html`<ig-connect-flow
+      .request=${this.connectRequest}
+      .status=${this.igStatus}
+      .start=${this.connectStart}
+      @ig-close=${() => (this.connectOpen = false)}
+      @ig-connected=${(e: CustomEvent<{ status: IgStatus }>) => (this.igStatus = e.detail.status)}
+      @ig-disconnected=${() => (this.igStatus = { connected: false })}
+    ></ig-connect-flow>`;
+  }
+
+  /** Header chip: connect CTA, or @handle with live / expiring / expired state. */
+  private renderIgChip(): TemplateResult {
+    const s = this.igStatus;
+    if (!s) return html``;
+    const h = igHealth(s);
+    if (h === "disconnected") {
+      return html`<button class="action-btn action-btn--gold" @click=${() => this.openConnect("requirements")}>
+        ${igMark(15)} Connect Instagram
+      </button>`;
+    }
+    return html`<button class="ig-chip ig-chip--${h}" title="Manage Instagram connection" @click=${() => this.openConnect("connected")}>
+        <span class="ig-chip-dot"></span>${igMark(14)} @${s.accountName ?? "instagram"}
+        ${h === "expired" ? html`<span class="ig-chip-tag">expired</span>` : h === "expiring" ? html`<span class="ig-chip-tag">expiring</span>` : nothing}
+      </button>
+`;
+  }
+
+  private renderIgBanner(): TemplateResult | typeof nothing {
+    const text = igHealthBanner(this.igStatus);
+    if (!text) return nothing;
+    const expired = igHealth(this.igStatus) === "expired";
+    return html`<div class="ig-banner ${expired ? "ig-banner--bad" : ""}" role="status">
+      <span class="ig-banner-icon">${commIcon("bolt", 15)}</span>
+      <span class="ig-banner-text">${text}</span>
+      <button class="action-btn action-btn--gold" @click=${() => this.openConnect("paste")}>Reconnect</button>
+    </div>`;
   }
 
   // ── Derived ────────────────────────────────────────────────────────────
@@ -923,6 +1039,7 @@ export class ContentIntelView extends LitElement {
                   )}
                 </select>`
               : nothing}
+            ${this.renderIgChip()}
             <button class="action-btn" @click=${() => (this.showAccountModal = true)}>${commIcon("user", 15)} Accounts</button>
             <button class="action-btn" @click=${() => (this.showImportModal = true)}>${commIcon("inbox", 15)} Import CSV</button>
             <button
@@ -941,6 +1058,7 @@ export class ContentIntelView extends LitElement {
               >${tab === "overview" ? "Overview" : tab === "scripts" ? "Scripts" : tab === "insights" ? "AI Insights" : "Trends"}</button>`,
             )}
           </nav>
+          ${this.renderIgBanner()}
           ${totals ? this.renderKpis(totals) : nothing}
           ${this.renderScoreBar()}
           ${this.renderTranscribeBar()}
@@ -998,6 +1116,7 @@ export class ContentIntelView extends LitElement {
       ${detailReel ? this.renderDetailModal(detailReel) : nothing}
       ${this.showImportModal ? this.renderImportModal() : nothing}
       ${this.showAccountModal ? this.renderAccountModal() : nothing}
+      ${this.connectOpen ? this.renderConnectFlow() : nothing}
     `;
   }
 
@@ -1133,17 +1252,41 @@ export class ContentIntelView extends LitElement {
 
   // ── Onboarding empty state ──────────────────────────────────────────
   private renderOnboarding(): TemplateResult {
+    const h = igHealth(this.igStatus);
+    const connected = h !== "disconnected";
     return html`<div class="wrap">
       <div class="onboarding" data-learn-id="content-intel-onboarding">
         <div class="onboarding-icon">${commIcon("chart", 28)}</div>
-        <h1>Welcome to Content Intelligence</h1>
-        <p>Import your Instagram CSV export from Meta Business Suite to start analyzing your reels.</p>
-        <p class="onboarding-sub">Once imported, you can transcribe, score, and get AI-powered insights.</p>
-        <button class="action-btn onboarding-btn" data-learn-id="content-intel-import" @click=${() => (this.showImportModal = true)}>
-          ${commIcon("inbox", 16)} Import your first CSV
-        </button>
+        <h1>No reels yet</h1>
+        <p>Bring your reels in and InfiniBot transcribes them, scores every hook and tells you what to post next.</p>
+        ${this.renderIgBanner()}
+        <div class="onb-options">
+          <div class="onb-card onb-card--rec">
+            <span class="onb-tag">Recommended</span>
+            <div class="onb-card-icon">${igMark(22)}</div>
+            <h3>${connected ? `@${this.igStatus?.accountName ?? "instagram"} is connected` : "Connect Instagram"}</h3>
+            <p>${connected
+              ? "Your account is linked. Import a CSV to bring your reels in."
+              : "Business or Creator account via Meta's Graph API — about 5 minutes to set up."}</p>
+            <button class="action-btn action-btn--gold onboarding-btn" data-learn-id="content-intel-connect"
+              @click=${() => this.openConnect(h === "expired" ? "paste" : connected ? "connected" : "requirements")}>
+              ${igMark(16)} ${h === "expired" ? "Reconnect Instagram" : connected ? "Manage connection" : "Connect Instagram"}
+            </button>
+          </div>
+          <div class="onb-card">
+            <div class="onb-card-icon">${commIcon("inbox", 22)}</div>
+            <h3>Import a CSV</h3>
+            <p>Any account, no token: Meta Business Suite → Insights → Content → Export, then point InfiniBot at the file.</p>
+            <button class="action-btn onboarding-btn" data-learn-id="content-intel-import" @click=${() => (this.showImportModal = true)}>
+              ${commIcon("inbox", 16)} Import CSV
+            </button>
+          </div>
+        </div>
+        <p class="onboarding-sub">YouTube channels can be added by @handle from the YouTube panel. TikTok analytics are coming soon.</p>
       </div>
-    </div>`;
+    </div>
+    ${this.showImportModal ? this.renderImportModal() : nothing}
+    ${this.connectOpen ? this.renderConnectFlow() : nothing}`;
   }
 
   // ── Import modal ────────────────────────────────────────────────────
@@ -1656,9 +1799,7 @@ export class ContentIntelView extends LitElement {
                 @error=${() => (this.playing = null)}></video>
               <button class="card-video-close" aria-label="Close video" @click=${() => (this.playing = null)}>${commIcon("close", 14)}</button>`
             : html`
-                ${w.thumbnail_url
-                  ? html`<img src=${w.thumbnail_url} alt="" loading="lazy" @error=${(e: Event) => ((e.target as HTMLElement).style.display = "none")} />`
-                  : html`<div class="thumb-fallback">▰</div>`}
+                ${reelCover(w, "")}
                 <button class="card-play" title="Play reel" @click=${() => (this.playing = w.shortcode)}><span class="play-tri">${commIcon("play", 18)}</span></button>
                 ${w.tier ? html`<div class="tier-badge tier--${tierClass(w.tier)}"><span class="tier-letter">${w.tier}</span></div>` : nothing}
                 ${w.overall != null ? html`<div class="score-pill">${w.overall.toFixed(1)}</div>` : nothing}
@@ -1756,9 +1897,7 @@ export class ContentIntelView extends LitElement {
                 }}
               >${commIcon("close", 14)}</button>`
             : html`
-                ${r.thumbnail_url
-                  ? html`<img src=${r.thumbnail_url} alt="" loading="lazy" @error=${(e: Event) => ((e.target as HTMLElement).style.display = "none")} />`
-                  : html`<div class="thumb-fallback">▰</div>`}
+                ${reelCover(r, r.description)}
                 <div class="thumb-shade"></div>
                 ${r.video_url
                   ? html`<button
@@ -1844,9 +1983,7 @@ export class ContentIntelView extends LitElement {
                     @error=${() => (this.playing = null)}
                   ></video>`
                 : html`
-                    ${r.thumbnail_url
-                      ? html`<img src=${r.thumbnail_url} alt="" @error=${(e: Event) => ((e.target as HTMLElement).style.display = "none")} />`
-                      : html`<div class="thumb-fallback">▰</div>`}
+                    ${reelCover(r, r.description, false)}
                     ${r.video_url
                       ? html`<button
                           class="play-overlay"
@@ -2077,6 +2214,21 @@ export class ContentIntelView extends LitElement {
     .card-thumb { position: relative; aspect-ratio: 4 / 5; width: 100%; overflow: hidden; background: #0c0b08; }
     .card-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.3s ease; }
     .card:hover .card-thumb img { transform: scale(1.05); }
+    /* Poster under every cover — visible until the image loads, and whenever it fails. */
+    .reel-poster { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; overflow: hidden;
+      background:
+        radial-gradient(120% 80% at 50% 0%, rgba(241,211,138,0.22), transparent 60%),
+        linear-gradient(var(--pa, 160deg), #2a2114 0%, #15110b 55%, #3a2c14 100%); }
+    .reel-poster::after { content: ""; position: absolute; inset: 0; border: 1px solid rgba(217,180,95,0.12); border-radius: inherit; pointer-events: none; }
+    .reel-poster-initial { font-size: clamp(44px, 9vw, 76px); font-weight: 800; letter-spacing: -0.04em; line-height: 1;
+      color: transparent; background: linear-gradient(180deg, rgba(241,211,138,0.55), rgba(202,164,90,0.16)); -webkit-background-clip: text; background-clip: text; }
+    .reel-poster-play { position: absolute; left: 50%; bottom: 18%; transform: translateX(-50%); width: 34px; height: 34px; padding: 8px 7px 8px 9px;
+      border-radius: 50%; color: rgba(241,211,138,0.8); background: rgba(0,0,0,0.35); border: 1px solid rgba(217,180,95,0.28); }
+    .reel-img { position: absolute; inset: 0; opacity: 0; transition: opacity 0.25s ease, transform 0.3s ease; }
+    .reel-img.is-loaded { opacity: 1; }
+    .reel-img.is-broken { display: none !important; }
+    .modal-thumb .reel-poster-initial, .ai-winner-thumb .reel-poster-initial { font-size: 40px; }
+    .ai-winner-thumb .reel-poster-play { width: 26px; height: 26px; padding: 6px 5px 6px 7px; }
     .thumb-fallback { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 36px; color: rgba(202,164,90,0.25); }
     .thumb-shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,0.35) 0%, transparent 28%, transparent 55%, rgba(0,0,0,0.78) 100%); pointer-events: none; }
 
@@ -2968,6 +3120,90 @@ export class ContentIntelView extends LitElement {
       .ai-winner, .yt-channel, .yt-video, .account-row, .perf-row {
         background: var(--glass-solid) !important;
       }
+    }
+
+    /* ── Connections (guided Instagram flow lives in <ig-connect-flow>) ── */
+    .action-btn--gold {
+      display: inline-flex; align-items: center; gap: 6px;
+      border-color: transparent !important; color: #1a1408 !important; font-weight: 650;
+      background: linear-gradient(180deg, var(--comms-gold-hi, #f1d38a), var(--comms-gold, #d9b45f)) !important;
+      box-shadow: 0 8px 20px -10px rgba(217,180,95,0.8);
+    }
+    .action-btn--gold:hover { filter: brightness(1.06); }
+    .spinner--sm { width: 11px; height: 11px; border-width: 2px; }
+    .ig-chip {
+      display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 999px; cursor: pointer;
+      font-size: 12px; font-weight: 600; color: var(--comms-fg, #f4f1ea);
+      border: 1px solid rgba(120,200,140,0.35); background: rgba(120,200,140,0.08);
+    }
+    .ig-chip-dot { width: 7px; height: 7px; border-radius: 50%; background: #8fe0a6; box-shadow: 0 0 8px #8fe0a6; }
+    .ig-chip--expiring { border-color: rgba(217,180,95,0.5); background: rgba(217,180,95,0.1); }
+    .ig-chip--expiring .ig-chip-dot { background: #f1d38a; box-shadow: 0 0 8px #f1d38a; }
+    .ig-chip--expired { border-color: rgba(240,110,90,0.5); background: rgba(240,110,90,0.1); }
+    .ig-chip--expired .ig-chip-dot { background: #ff8a76; box-shadow: 0 0 8px #ff8a76; }
+    .ig-chip-tag { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.8; }
+    .ig-banner {
+      display: flex; align-items: center; gap: 10px; margin: 12px 0 4px; padding: 10px 12px; border-radius: 12px; text-align: left;
+      border: 1px solid rgba(217,180,95,0.45); background: rgba(217,180,95,0.09); font-size: 13px; line-height: 1.45;
+    }
+    .ig-banner--bad { border-color: rgba(240,110,90,0.45); background: rgba(240,110,90,0.08); }
+    .ig-banner-icon { color: var(--comms-gold-hi, #f1d38a); display: inline-flex; }
+    .ig-banner--bad .ig-banner-icon { color: #ff9a88; }
+    .ig-banner-text { flex: 1; min-width: 0; opacity: 0.92; }
+    .modal-box--wide { width: min(640px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; }
+    .modal-box--wide .modal-body { overflow-y: auto; }
+    .conn-list { display: flex; flex-direction: column; gap: 8px; }
+    .conn-row {
+      display: flex; gap: 12px; align-items: center; padding: 11px 13px; border-radius: 12px;
+      border: 1px solid rgba(217,180,95,0.14); background: rgba(255,255,255,0.025);
+    }
+    .conn-row.is-soon { opacity: 0.6; }
+    .conn-main { flex: 1; min-width: 0; }
+    .conn-name { font-size: 13.5px; font-weight: 650; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .conn-how { font-size: 12px; opacity: 0.62; line-height: 1.45; margin-top: 3px; }
+    .conn-badge { font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.14); opacity: 0.85; }
+    .conn-badge--ok { color: #8fe0a6; border-color: rgba(120,200,140,0.4); }
+    .conn-badge--expiring { color: #f1d38a; border-color: rgba(217,180,95,0.5); }
+    .conn-badge--expired { color: #ff9a88; border-color: rgba(240,110,90,0.5); }
+    .conn-badge--import { color: var(--comms-gold-hi, #f1d38a); border-color: rgba(217,180,95,0.35); }
+    .conn-badge--soon { opacity: 0.7; }
+    .empty--sm { padding: 14px 10px; font-size: 12.5px; }
+    .onboarding { max-width: 760px; }
+    .onboarding h1 { letter-spacing: -0.01em; }
+    .onb-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 26px 0 18px; text-align: left; }
+    .onb-card {
+      position: relative; display: flex; flex-direction: column; gap: 8px; padding: 20px; border-radius: 16px;
+      border: 1px solid rgba(217,180,95,0.16); background: var(--comms-card, rgba(34,31,25,0.64));
+    }
+    .onb-card--rec {
+      border-color: rgba(217,180,95,0.45);
+      background: radial-gradient(420px 180px at 0% 0%, rgba(217,180,95,0.16), transparent 70%), var(--comms-card, rgba(34,31,25,0.64));
+      box-shadow: 0 20px 50px -30px rgba(217,180,95,0.6);
+    }
+    .onb-tag {
+      position: absolute; top: 14px; right: 14px; font-size: 10px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
+      color: #1a1408; padding: 3px 8px; border-radius: 999px; background: linear-gradient(180deg, #f1d38a, #d9b45f);
+    }
+    .onb-card-icon {
+      width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; color: var(--comms-gold-hi, #f1d38a);
+      border: 1px solid rgba(217,180,95,0.34); background: rgba(217,180,95,0.08);
+    }
+    .onb-card h3 { margin: 4px 0 0; font-size: 16px; }
+    .onb-card p { margin: 0; font-size: 13px; opacity: 0.7; line-height: 1.55; flex: 1; }
+    .onb-card .onboarding-btn { margin-top: 10px; align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; }
+    .onb-note { font-size: 12px; opacity: 0.75; }
+    .onb-card:not(.onb-card--rec) .onboarding-btn {
+      background: rgba(255,255,255,0.04) !important; color: var(--comms-fg, #f4f1ea) !important;
+      border: 1px solid rgba(217,180,95,0.34) !important; box-shadow: none !important;
+    }
+    @media (max-width: 640px) {
+      .onboarding { padding: 36px 14px; }
+      .onb-options { grid-template-columns: minmax(0, 1fr); }
+      .onb-card .onboarding-btn { align-self: stretch; justify-content: center; }
+      .conn-row { flex-wrap: wrap; }
+      .conn-row .action-btn { width: 100%; }
+      .ig-banner { flex-wrap: wrap; }
+      .ig-banner .action-btn { width: 100%; }
     }
   `;
 }

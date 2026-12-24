@@ -26,6 +26,7 @@ import {
 import { withAlpha } from '../../../theme/color-utils';
 import { money, relationsSummary, shapePath, statusLabel } from './topology-model';
 import { toneOf } from './TopologyMap';
+import { themedStyles } from '../../../theme/themed-styles';
 
 // ── Legend ─────────────────────────────────────────────────────────────────
 
@@ -359,7 +360,7 @@ export function FailureBanner({ failures, expanded, onToggle }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   legendGroup: { marginBottom: SPACE.sm },
   legendItems: { flexDirection: 'row', flexWrap: 'wrap', columnGap: SPACE.md, rowGap: 4, marginTop: 4 },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 20 },
@@ -378,4 +379,4 @@ const styles = StyleSheet.create({
   treeLine: { borderLeftWidth: 1, paddingLeft: SPACE.xs },
   banner: { borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.md, minHeight: 44 },
   bannerHead: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
-});
+}));

@@ -30,6 +30,8 @@ export interface InviteMintOptions {
   expires?: string;
   satelliteId?: string;
   masterUrl?: string;
+  /** Display name the joining device adopts (federation.nodeName). */
+  satelliteName?: string;
   /** Override permissions; default = DEFAULT_PERMISSIONS.full */
   permissions?: SatellitePermissions;
 }
@@ -112,6 +114,7 @@ export function mintInvite(opts: InviteMintOptions = {}): InviteMintResult {
     iss: hostname(),
     label,
     satelliteIdHint: satelliteId,
+    ...(opts.satelliteName ? { satelliteName: opts.satelliteName } : {}),
     satelliteToken: token,
     expiresAt: now + ttlHours * 60 * 60 * 1000,
   };

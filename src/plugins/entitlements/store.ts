@@ -29,12 +29,15 @@ import { resolveSharedDir } from "../../config/paths.js";
 import { KINGLYVAULT_PLAN_LICENSE_PUBLIC_KEY, KINGLYVAULT_PUBLIC_KEY } from "./kinglyvault-key.js";
 import { ownerGrantEntitlement, ownerGrantStamp, ownerGrantSummary } from "./owner-grant.js";
 import { coerceString } from "../../shared/text/coerce.js";
+import { accountAllowsPlugin } from "../../license/account-entitlements.js";
 
 export const ENTITLEMENT_AUDIENCE = "infinibot-plugins";
 /** Audience of a KinglyVault PLAN licence (license-jwt), not a plugin token. */
 export const PLAN_LICENSE_AUDIENCE = "infinibot";
 /** Plans whose licence includes every paid first-party plugin. */
-const ALL_PLUGIN_PLANS = new Set(["ceo", "vip", "gold", "owner"]);
+// One ladder (src/saas/plans/ladder.ts): KV ceo → Pro, vip → Agency; pro / agency
+// are the ladder names a KV licence may carry after the KV bridge ships.
+const ALL_PLUGIN_PLANS = new Set(["ceo", "vip", "gold", "owner", "pro", "agency"]);
 export const GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 export const REFRESH_EVERY_MS = 12 * 60 * 60 * 1000;
 export const DEFAULT_KINGLYVAULT_URL = "https://kinglyvault.com";
@@ -53,6 +56,8 @@ export type EntitlementClaims = {
   jti?: string;
   link?: string;
   ent: EntitlementItem[];
+  /** Plan licences only: the KinglyVault plan claim (free / starter / ceo / vip / pro / agency). */
+  plan?: string;
 };
 
 export type VerifyOutcome =
@@ -137,6 +142,8 @@ export function verifyEntitlementToken(
         exp: c.exp,
         jti: typeof c.jti === "string" ? c.jti : undefined,
         ent: ALL_PLUGIN_PLANS.has(plan) ? [{ p: "*", src: `plan:${plan}`, until: null }] : [],
+        // The licence's own plan (starter = courses only) for the effective plan.
+        plan: plan || undefined,
       },
     };
   }
@@ -261,9 +268,46 @@ export type EntitlementLookup = (
 export const entitlementFor: EntitlementLookup = (id, now = Date.now(), opts = {}) => {
   const owner = ownerGrantEntitlement(id, now, opts.wildcard !== false);
   if (owner) return owner;
+  // The signed-in InfiniBot account (Cloud-signed, cached offline): Pro / Agency
+  // unlock every first-party Pro plugin, a one-time purchase its own plugin.
+  if (opts.wildcard !== false) {
+    const acct = accountAllowsPlugin(id, now);
+    if (acct) {
+      return acct.state === "grace" && acct.graceEndsAt
+        ? {
+            state: "grace",
+            source: acct.source,
+            until: null,
+            graceEndsAt: new Date(acct.graceEndsAt).toISOString(),
+          }
+        : { state: "valid", source: acct.source, until: null };
+    }
+  }
   const ts = tokenState(readEntitlementFile().token, now);
-  return entitlementFromState(ts, id, now, opts.wildcard !== false);
+  const linked = entitlementFromState(ts, id, now, opts.wildcard !== false);
+  if (linked.state === "valid" || linked.state === "grace") return linked;
+  // The desktop app's KinglyVault plan licence (INFINIBOT_LICENSE_JWT, handed to
+  // the gateway by the Electron shell). Same signature check as an imported
+  // plan licence, so an unsigned or edited token unlocks nothing.
+  if (opts.wildcard !== false) {
+    const lic = entitlementFromState(desktopLicenceState(now), id, now, true);
+    if (lic.state === "valid" || lic.state === "grace") return lic;
+  }
+  return linked;
 };
+
+/**
+ * The KinglyVault plan licence the desktop shell passes to this gateway
+ * (`INFINIBOT_LICENSE_JWT`), verified with the plan-licence key. CEO / VIP /
+ * Pro / Agency licences carry the plan-wide "*" entitlement.
+ */
+export function desktopLicenceState(
+  now = Date.now(),
+  env: NodeJS.ProcessEnv = process.env,
+): TokenState {
+  const token = env.INFINIBOT_LICENSE_JWT?.trim();
+  return tokenState(token || null, now);
+}
 
 export function entitlementFromState(
   ts: TokenState,

@@ -703,15 +703,15 @@ export async function structureCapture(
  */
 export async function defaultCaptureComplete(agentId = "main"): Promise<CaptureComplete | null> {
   try {
-    const [{ resolveFastVoiceModel }, { completeSimple }] = await Promise.all([
+    const [{ resolveFastVoiceModel }, { completeSimpleLocalAware }] = await Promise.all([
       import("../gateway/voice/voice-fast-turn.js"),
-      import("@mariozechner/pi-ai"),
+      import("../local-runtimes/local-complete.js"),
     ]);
     const handle = await resolveFastVoiceModel({ agentId } as Parameters<
       typeof resolveFastVoiceModel
     >[0]);
     return async (system, user, signal) => {
-      const res = await completeSimple(
+      const res = await completeSimpleLocalAware(
         handle.model,
         {
           systemPrompt: system,

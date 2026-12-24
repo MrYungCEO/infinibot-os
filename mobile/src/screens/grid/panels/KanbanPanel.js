@@ -22,6 +22,7 @@ import { withAlpha } from '../../../theme/color-utils';
 import { navigateToScreen } from '../../../navigation/screen-registry';
 import { PROJECT_FILTERS, TASK_COLUMNS, groupTasks, projectRows, relTime, statusPatch, taskRows } from '../grid-data';
 import { PanelEmpty, PanelError, PanelLoading, PanelOpen, useRpc, withTimeout } from '../panel-kit';
+import { themedStyles } from '../../../theme/themed-styles';
 
 // One projects list shared by every kanban-ish panel on the grid (124 KB on a
 // big board) — refetched at most every 30 s unless a panel forces it.
@@ -242,7 +243,7 @@ function ProjectBoard({ projectId, project, gateway, refreshSignal, asList, onBa
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   flex: { flex: 1 },
   hint: { paddingHorizontal: SPACE.md, paddingTop: SPACE.sm },
@@ -257,4 +258,4 @@ const styles = StyleSheet.create({
   section: { paddingHorizontal: SPACE.md, paddingTop: SPACE.md, paddingBottom: SPACE.xs },
   addRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, padding: SPACE.sm, borderTopWidth: StyleSheet.hairlineWidth },
   addInput: { flex: 1, minHeight: 40, borderWidth: 1, borderRadius: RADIUS.md, paddingHorizontal: SPACE.md },
-});
+}));

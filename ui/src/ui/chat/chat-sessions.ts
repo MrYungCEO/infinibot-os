@@ -15,9 +15,12 @@
  * DOM-free apart from the optional window event, so it runs under node vitest.
  */
 
+import type { HistoryPanel } from "../chat-panels/panel-ref";
+import { gatewayTakesCompact } from "./history-cache";
 import type { GatewaySessionRow, SessionsListResult } from "../types";
 import { GROUP_CHAT_PREFIX } from "../../../../src/shared/group-chat/keys.js";
 import { stripEnvelope } from "./message-extract";
+import { heuristicTitle, isRawIdTitle, TITLE_MAX_CHARS, TITLE_MAX_WORDS } from "../../../../src/shared/session-title.js";
 import { isSecureSessionKey, SECURE_SESSION_PREFIX } from "../secure-mode/session-key";
 import { isSecureModeActive } from "../secure-mode/store";
 
@@ -85,15 +88,33 @@ export function newChatSessionKey(agentId: string, now = Date.now(), rand = Math
 /** Drop transport envelopes and gateway-appended `[message_id: …]` tags. */
 export function cleanUserText(text: string): string {
   return stripEnvelope(text)
+    // KinglyVault AI Chat context envelope (titles may arrive whitespace-collapsed).
+    .replace(/^\[(?:KinglyVault|Workspace) context\][\s\S]*?\[Message\]\s*/, "")
     .replace(/\s*\[message_id:[^\]]*\]?\s*$/i, "")
-    .trim();
+    .trim()
+    // A title cut from the envelope alone (older auto-titles): unusable, the next candidate wins.
+    .replace(/^\[(?:KinglyVault|Workspace) context\][\s\S]*$/, "");
 }
 
 export function sessionTitle(row: GatewaySessionRow): string {
-  if (row.label) return row.label;
+  if (row.label?.trim() && !isRawIdTitle(row.label)) return row.label.trim();
   if (/^agent:[^:]+:groupchat-/.test(row.key)) return "Group chat";
-  const t = cleanUserText(row.derivedTitle || row.displayName || "");
-  return t || "New chat";
+  for (const raw of [row.derivedTitle, row.displayName]) {
+    const t = cleanUserText(raw || "");
+    if (!t || isRawIdTitle(t)) continue;
+    // Older gateways send the whole first message (cut at 60): keep 3-6 words.
+    const words = t.split(/\s+/).length;
+    if (words <= TITLE_MAX_WORDS && t.length <= TITLE_MAX_CHARS) return t;
+    return heuristicTitle(t) || t;
+  }
+  // No title yet (nothing sent, or only an id): the last message, else "New chat".
+  return heuristicTitle(row.lastMessagePreview) || "New chat";
+}
+
+/** Relative time as secondary text: "now", "12m ago", "3h ago", "Yesterday", "Mon", "Sep 3". */
+export function relTimeAgo(ts: number | null | undefined, now = Date.now()): string {
+  const t = relTime(ts, now);
+  return /^\d+[mh]$/.test(t) ? `${t} ago` : t;
 }
 
 /** One-line last-message preview (empty when the gateway sent none). */
@@ -146,6 +167,8 @@ export type SessionsPageQuery = {
   limit?: number;
   /** Read each row's last message for the preview line (one small read per row). */
   includeLastMessage?: boolean;
+  /** Narrower key prefixes than the chat defaults (an embedded workspace chat's own threads). */
+  sessionPrefixes?: string[];
 };
 
 export type SessionsPage = {
@@ -186,7 +209,7 @@ export async function fetchChatSessionsPage(client: RequestClient, q: SessionsPa
   if (!legacyListClients.has(client)) {
     try {
       const res = await client.request<SessionsListResult>("sessions.list", {
-        sessionPrefixes: chatSessionPrefixes(),
+        sessionPrefixes: q.sessionPrefixes?.length ? q.sessionPrefixes : chatSessionPrefixes(),
         ...(agentId ? { agentId } : {}),
         ...(search ? { search } : {}),
         offset,
@@ -236,6 +259,8 @@ export type HistoryPage = {
   startIndex: number;
   hasMore: boolean;
   thinkingLevel?: string | null;
+  /** Cards from tools a CLI brain called over MCP (chat.history `panels`). */
+  panels?: HistoryPanel[];
 };
 
 /**
@@ -254,12 +279,21 @@ export async function fetchHistoryPage(
     startIndex?: number;
     hasMore?: boolean;
     thinkingLevel?: string | null;
+    panels?: HistoryPanel[];
   };
   const params: Record<string, unknown> = { sessionKey, limit };
   if (typeof opts.beforeIndex === "number") params.beforeIndex = opts.beforeIndex;
   let res: Res;
   try {
-    res = await client.request<Res>("chat.history", params);
+    // compact: tool results come as previews; older gateways reject the param
+    // (skipped outright when the advertised method list says so).
+    res = await (gatewayTakesCompact(client) === false
+      ? client.request<Res>("chat.history", params)
+      : client.request<Res>("chat.history", { ...params, compact: true }))
+      .catch((err: unknown) => {
+        if (!/unexpected property 'compact'/.test(String(err))) throw err;
+        return client.request<Res>("chat.history", params);
+      });
   } catch (err) {
     if (!isUnsupportedParamError(err)) throw err;
     res = await legacyFullHistory(client, sessionKey);
@@ -273,6 +307,7 @@ export async function fetchHistoryPage(
   }
   return {
     messages: Array.isArray(res.messages) ? res.messages : [],
+    ...(Array.isArray(res.panels) && res.panels.length ? { panels: res.panels } : {}),
     startIndex: res.startIndex,
     hasMore: typeof res.hasMore === "boolean" ? res.hasMore : res.startIndex > 0,
     thinkingLevel: res.thinkingLevel,

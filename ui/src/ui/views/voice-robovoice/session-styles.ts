@@ -1,6 +1,6 @@
 /**
  * Voice session styles — the ORIGINAL Voice terminal stylesheet (voice-chat.ts
- * static styles at 37d5b15a), carried over verbatim so the Robovoice-backed
+ * static styles at 37d5b15a), carried over verbatim so the
  * session view looks exactly like the page it replaces. Do not restyle here.
  */
 import { css } from "lit";

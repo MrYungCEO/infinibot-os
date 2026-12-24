@@ -1,0 +1,2 @@
+// Open-source build stub: the real module is part of the hosted product (see LICENSING.md).
+export function knownEntitlements(): any { return null; }

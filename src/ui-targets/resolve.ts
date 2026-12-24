@@ -369,12 +369,23 @@ export function resolveTarget(
   if (rivals.length > 0 && top.confidence < 0.95) {
     return { ok: false, reason: "ambiguous", candidates: [top, ...rivals].slice(0, 6) };
   }
+  // "copier strategy tab": the page and its own Strategy tab tie — zoom in to
+  // the tab/section the words name (a direct child of the top hit, same score).
+  const zoom = matches
+    .slice(1)
+    .find(
+      (m) =>
+        top.confidence - m.confidence < 0.015 &&
+        (m.target.kind === "section" || m.target.kind === "modal") &&
+        m.target.parent === top.target.id,
+    );
+  const pick = zoom ?? top;
   return {
     ok: true,
-    target: top.target,
-    confidence: top.confidence,
+    target: pick.target,
+    confidence: pick.confidence,
     via: "query",
-    alternatives: matches.slice(1, 4),
+    alternatives: matches.filter((m) => m !== pick).slice(0, 3),
   };
 }
 

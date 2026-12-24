@@ -7,8 +7,8 @@
  *   2. the scroll container + refresh control + keyboard avoidance
  *   3. bottom padding that clears the floating dock on tabbed screens
  *
- * The app renders an AnimatedBackground behind the navigator, so Screen is
- * transparent by default. Pass `opaque` when a screen must not show it.
+ * The navigator paints the page behind every screen (components/ScreenBackdrop),
+ * so Screen is transparent and never paints its own background.
  *
  * Props
  *   scroll        boolean   wrap children in a ScrollView (default true).
@@ -23,7 +23,6 @@
  *   keyboardAvoiding boolean  wrap in KeyboardAvoidingView (default false)
  *   header        node      rendered above the scroll area, outside the pad
  *   footer        node      rendered below the scroll area, outside the pad
- *   opaque        boolean   paint colors.background instead of transparent
  *   contentStyle  style     applied to the ScrollView contentContainer
  */
 
@@ -39,8 +38,9 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useUIKit, SPACE } from './tokens';
+import { useDockSpace } from '../lib/layout/use-layout';
 
-// Height the FloatingDock occupies. Kept here so screens never guess.
+// Height the FloatingDock occupies at the bottom in portrait.
 export const DOCK_SPACE = 96;
 
 export function Screen({
@@ -54,7 +54,6 @@ export function Screen({
   keyboardAvoiding = false,
   header,
   footer,
-  opaque = false,
   style,
   contentStyle,
   testID,
@@ -62,6 +61,7 @@ export function Screen({
 }) {
   const { colors } = useUIKit();
   const insets = useSafeAreaInsets();
+  const dock = useDockSpace();
 
   const inset = {
     paddingTop: edges.includes('top') ? insets.top : 0,
@@ -72,14 +72,13 @@ export function Screen({
 
   const rootStyle = [
     styles.root,
-    opaque && { backgroundColor: colors.background },
     inset,
     style,
   ];
 
   const padStyle = [
     padded && { paddingHorizontal: SPACE.lg },
-    { paddingBottom: dockSpace ? DOCK_SPACE : SPACE.lg },
+    { paddingBottom: dockSpace ? Math.min(DOCK_SPACE, dock.bottom) : SPACE.lg },
     contentStyle,
   ];
 

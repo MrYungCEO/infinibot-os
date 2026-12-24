@@ -163,7 +163,7 @@ async function addDirToZip(
   return count;
 }
 
-async function readInfinibotVersion(): Promise<string | null> {
+export async function readInfinibotVersion(): Promise<string | null> {
   try {
     const here = path.dirname(new URL(import.meta.url).pathname);
     for (let depth = 0; depth < 8; depth += 1) {

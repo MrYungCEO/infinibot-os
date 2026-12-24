@@ -15,7 +15,7 @@
  */
 
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text } from 'react-native';
 
 import {
   Card,
@@ -25,6 +25,7 @@ import {
   SPACE,
   useUIKit,
 } from '../../ui-kit';
+import { themedStyles } from '../../theme/themed-styles';
 
 // ═══════════════════════════════════════════════════════════════════
 
@@ -150,7 +151,7 @@ export function Provenance({ text }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   panel: { marginBottom: SPACE.md },
   panelHead: {
     flexDirection: 'row',
@@ -162,4 +163,4 @@ const styles = StyleSheet.create({
   block: { marginTop: SPACE.md },
   blockHead: { flexDirection: 'row', alignItems: 'center', marginBottom: SPACE.xs },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.md },
-});
+}));

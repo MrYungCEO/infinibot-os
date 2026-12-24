@@ -107,6 +107,11 @@ export function isInUnderscoreDir(filePath: string, rootDir: string): boolean {
     .some((segment) => segment.startsWith("_"));
 }
 
+const SKILL_ENTRIES_TTL_MS = process.env.VITEST
+  ? 0
+  : Number(process.env.INFINIBOT_SKILL_CACHE_MS ?? 15_000);
+const skillEntriesCache = new Map<string, { at: number; entries: SkillEntry[] }>();
+
 function loadSkillEntries(
   workspaceDir: string,
   opts?: {
@@ -142,6 +147,18 @@ function loadSkillEntries(
     config: opts?.config,
   });
   const mergedExtraDirs = [...extraDirs, ...pluginSkillDirs];
+
+  // 2026-12-13 gateway load: each chat channel start rebuilt skill commands for
+  // every agent (48 agents x 674 skills = ~32k sync SKILL.md reads per call),
+  // stalling startup for minutes. Reuse a load for a short TTL.
+  const cacheKey = JSON.stringify([
+    workspaceDir,
+    managedSkillsDir,
+    bundledSkillsDir ?? "",
+    mergedExtraDirs,
+  ]);
+  const cached = skillEntriesCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < SKILL_ENTRIES_TTL_MS) return cached.entries;
 
   const bundledSkills = bundledSkillsDir
     ? loadSkills({
@@ -187,7 +204,19 @@ function loadSkillEntries(
       invocation: resolveSkillInvocationPolicy(frontmatter),
     };
   });
+  if (SKILL_ENTRIES_TTL_MS > 0) {
+    skillEntriesCache.set(cacheKey, { at: Date.now(), entries: skillEntries });
+    if (skillEntriesCache.size > 200) {
+      const oldest = skillEntriesCache.keys().next().value;
+      if (oldest !== undefined) skillEntriesCache.delete(oldest);
+    }
+  }
   return skillEntries;
+}
+
+/** Drop cached skill loads (after installing/editing a skill, and in tests). */
+export function clearSkillEntriesCache(): void {
+  skillEntriesCache.clear();
 }
 
 export function buildWorkspaceSkillSnapshot(
@@ -368,7 +397,7 @@ export function buildWorkspaceSkillCommandSpecs(
     const unique = resolveUniqueSkillCommandName(base, used);
     if (unique !== base) {
       debugSkillCommandOnce(
-        `dedupe:${rawName}:${unique}`,
+        `dedupe:${rawName}`,
         `De-duplicated skill command name for "${rawName}" to "/${unique}".`,
         { rawName, deduped: `/${unique}` },
       );

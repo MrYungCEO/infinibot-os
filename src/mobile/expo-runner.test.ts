@@ -20,7 +20,12 @@ vi.mock("../infra/tailscale.js", () => ({
   getTailnetHostname: vi.fn().mockResolvedValue(null),
 }));
 
-import { resolveDefaultProjectDir } from "./expo-runner.js";
+import {
+  buildExpoSpawnEnv,
+  explainExpoFailure,
+  killExpoTree,
+  resolveDefaultProjectDir,
+} from "./expo-runner.js";
 
 function writeExpoProject(dir: string): string {
   mkdirSync(dir, { recursive: true });
@@ -103,5 +108,99 @@ describe("resolveDefaultProjectDir", () => {
     mkdirSync(home, { recursive: true });
     const result = resolveDefaultProjectDir();
     expect(result).toBe(join(home, "infinibot"));
+  });
+});
+
+describe("buildExpoSpawnEnv", () => {
+  const nvmNode = "/home/u/.nvm/versions/node/v22.23.1/bin/node";
+
+  it("puts the gateway's own Node ahead of a system Node on PATH", () => {
+    const env = buildExpoSpawnEnv({
+      baseEnv: { PATH: "/usr/bin:/home/u/.nvm/versions/node/v22.23.1/bin:/bin" },
+      execPath: nvmNode,
+      offline: false,
+      mode: "tailscale",
+      packagerHost: "100.64.0.1",
+    });
+    expect(env.PATH).toBe("/home/u/.nvm/versions/node/v22.23.1/bin:/usr/bin:/bin");
+  });
+
+  it("pins the manifest host to the tailnet in tailscale mode and stays online", () => {
+    const env = buildExpoSpawnEnv({
+      baseEnv: { PATH: "/usr/bin", EXPO_OFFLINE: "1", CI: "1" },
+      execPath: nvmNode,
+      offline: false,
+      mode: "tailscale",
+      packagerHost: "100.64.0.1",
+    });
+    expect(env.REACT_NATIVE_PACKAGER_HOSTNAME).toBe("100.64.0.1");
+    expect(env.EXPO_OFFLINE).toBeUndefined();
+    expect(env.CI).toBeUndefined();
+    expect(env.npm_config_yes).toBe("true");
+  });
+
+  it("leaves the packager host alone outside tailscale mode and honours offline", () => {
+    const env = buildExpoSpawnEnv({
+      baseEnv: { PATH: "/usr/bin" },
+      execPath: nvmNode,
+      offline: true,
+      mode: "lan",
+      packagerHost: "100.64.0.1",
+    });
+    expect(env.REACT_NATIVE_PACKAGER_HOSTNAME).toBeUndefined();
+    expect(env.EXPO_OFFLINE).toBe("1");
+  });
+});
+
+describe("explainExpoFailure", () => {
+  it("explains the inotify watcher limit crash", () => {
+    const msg = explainExpoFailure(
+      "Error: ENOSPC: System limit for number of file watchers reached, watch '/x/node_modules/preact'",
+    );
+    expect(msg).toMatch(/file watchers/);
+    expect(msg).toMatch(/max_user_watches/);
+  });
+
+  it("explains an unsupported Node version", () => {
+    expect(
+      explainExpoFailure(
+        "Node.js (v20.19.6) is outdated and unsupported. Please update to a newer Node.js LTS version (required: >=22.13.0)",
+      ),
+    ).toBe("Expo was started on Node v20.19.6; it needs Node >=22.13.0.");
+  });
+
+  it("ignores ordinary log lines", () => {
+    expect(explainExpoFailure("Starting Metro Bundler")).toBeNull();
+  });
+});
+
+describe.skipIf(process.platform === "win32")("killExpoTree", () => {
+  it("kills grandchildren of the shell wrapper, not just the wrapper", async () => {
+    const { spawn } = await import("node:child_process");
+    // sh → sleep stands in for sh → npx → expo/Metro.
+    const child = spawn("sleep 30 & echo $!; wait", {
+      shell: true,
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const grandchild = await new Promise<number>((res) =>
+      child.stdout!.once("data", (b: Buffer) => res(Number(b.toString().trim()))),
+    );
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    expect(alive(grandchild)).toBe(true);
+    expect(killExpoTree(child.pid, "SIGTERM")).toBe(true);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(alive(grandchild)).toBe(false);
+  });
+
+  it("returns false for a missing pid", () => {
+    expect(killExpoTree(undefined, "SIGTERM")).toBe(false);
   });
 });

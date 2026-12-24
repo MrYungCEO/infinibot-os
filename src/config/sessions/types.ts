@@ -45,6 +45,19 @@ export type CliChatState = {
   models?: Partial<Record<"claude-code" | "codex" | "opencode" | "gemini" | "grok", string>>;
   /** CLI session id per backend, resumed on the next turn. */
   sessions?: Partial<Record<"claude-code" | "codex" | "opencode" | "gemini" | "grok", string>>;
+  /**
+   * The thread is bound to an existing CLI session picked from the CLI
+   * sessions list (cli.resume.bind): chat.history shows that session's own
+   * transcript (read from the CLI's store, so it stays in sync with the
+   * terminal), and the next message resumes it in its original folder.
+   */
+  link?: {
+    backend: "claude-code" | "codex" | "opencode" | "gemini" | "grok";
+    id: string;
+    cwd?: string;
+    title?: string;
+    boundAt: number;
+  };
   updatedAt: number;
 };
 
@@ -126,6 +139,14 @@ export type SessionEntry = {
    */
   coderBackend?: "claude-code" | "opencode" | "codex" | "gemini" | "grok";
   label?: string;
+  /**
+   * Auto-generated title (3-6 words) from the first user message: a fast-model
+   * summary for fresh sessions, else the heuristic (shared/session-title.ts).
+   * Written lazily when the session is listed; `label` (a rename) wins.
+   */
+  autoTitle?: string;
+  /** sessionId `autoTitle` was made for (a reset session gets a new title). */
+  autoTitleSessionId?: string;
   /** Pinned to the top of chat sidebars (webchat view). */
   pinned?: boolean;
   displayName?: string;

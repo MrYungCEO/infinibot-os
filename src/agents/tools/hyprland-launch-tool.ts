@@ -16,6 +16,7 @@ import { spawn } from "node:child_process";
 import { Type } from "@sinclair/typebox";
 
 import { launchWithPlacement } from "../../desktop/backends/hyprland/dispatch.js";
+import { resolveHyprSessionEnv } from "../../desktop/backends/hyprland/instance.js";
 import { listClients } from "../../desktop/backends/hyprland/ipc.js";
 import { getSharedWorld, normalizeAddress } from "../../desktop/backends/hyprland/state.js";
 import { APP_POSITIONS, type AppPosition } from "../../desktop/apps-store.js";
@@ -61,10 +62,12 @@ const HyprlandLaunchSchema = Type.Object({
 });
 
 async function launchDesktopEntry(entry: string, args?: string): Promise<number | undefined> {
+  const env = await resolveHyprSessionEnv();
   return new Promise((resolve, reject) => {
     const argv = ["gtk-launch", entry];
     if (args) argv.push(...splitArgs(args));
     const child = spawn(argv[0], argv.slice(1), {
+      env,
       detached: true,
       stdio: "ignore",
     });

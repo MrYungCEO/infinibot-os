@@ -409,11 +409,21 @@ export type PluginRuntime = {
      * for plugin-owned Telegram messages (docs/mobile/DEEP-LINKS.md).
      */
     linkPair?: import("./security-host.js").HostLinkPair;
+    /** Sends a whole video file to the owner's own Telegram chat. */
+    ownerTelegram?: import("./security-host.js").HostOwnerTelegram;
     /**
      * One-shot completion on the owner's configured default model (the same
      * runLLM core uses for email/insight analysis). Plugins never see API keys.
      */
     runLLM: RunLLM;
+    /**
+     * In-flight sub-agent / coder runs on this gateway (label + task only), so
+     * plugins can avoid colliding with live work (e.g. a cron render already
+     * using the same renderer). Read-only.
+     */
+    listActiveRuns?: () => Promise<
+      Array<{ runId: string; label: string; task: string; startedAt?: number }>
+    >;
     /**
      * One LLM turn for an external voice pipeline (the voice provider does
      * STT/TTS and calls back for the reply): runs on a gateway agent or a CLI

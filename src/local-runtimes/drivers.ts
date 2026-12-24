@@ -12,7 +12,20 @@ export type RuntimeDeps = {
 
 export type GpuInfo = { name: string; totalMb: number; usedMb: number; freeMb: number };
 
-export type OllamaLoaded = { name: string; sizeVramMb: number; expiresAt?: string };
+export type OllamaLoaded = {
+  name: string;
+  sizeVramMb: number;
+  sizeMb?: number;
+  contextLength?: number;
+  expiresAt?: string;
+};
+
+export type SystemdScope = "user" | "system";
+
+/** `--no-ask-password` so a missing permission fails at once instead of prompting. */
+function scopeArg(scope: SystemdScope): string {
+  return scope === "user" ? "--user" : "--no-ask-password";
+}
 
 function userBusEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
@@ -121,11 +134,20 @@ export async function ollamaLoaded(
     const res = await deps.fetch(`${base}/api/ps`, { signal: AbortSignal.timeout(4000) });
     if (!res.ok) return null;
     const body = (await res.json()) as {
-      models?: Array<{ name?: string; model?: string; size_vram?: number; expires_at?: string }>;
+      models?: Array<{
+        name?: string;
+        model?: string;
+        size?: number;
+        size_vram?: number;
+        context_length?: number;
+        expires_at?: string;
+      }>;
     };
     return (body.models ?? []).map((m) => ({
       name: String(m.name ?? m.model ?? ""),
       sizeVramMb: Math.round((m.size_vram ?? 0) / (1024 * 1024)),
+      sizeMb: Math.round((m.size ?? 0) / (1024 * 1024)),
+      contextLength: m.context_length,
       expiresAt: m.expires_at,
     }));
   } catch {
@@ -162,14 +184,117 @@ export function ollamaLoad(
   deps: RuntimeDeps,
   base: string,
   model: string,
-  opts: { keepAlive?: string; timeoutMs: number },
+  opts: { keepAlive?: string; timeoutMs: number; options?: Record<string, unknown> },
 ): Promise<void> {
   return ollamaGenerate(
     deps,
     base,
-    { model, ...(opts.keepAlive ? { keep_alive: opts.keepAlive } : {}) },
+    {
+      model,
+      ...(opts.keepAlive ? { keep_alive: opts.keepAlive } : {}),
+      // Same load profile as chat: a preload at other values would just reload.
+      ...(opts.options && Object.keys(opts.options).length ? { options: opts.options } : {}),
+    },
     opts.timeoutMs,
   );
+}
+
+/** Scoped service control, for Ollama (often a system unit). */
+export async function serviceActiveState(
+  deps: RuntimeDeps,
+  unit: string,
+  scope: SystemdScope,
+): Promise<string> {
+  const r = await deps.exec("systemctl", [scopeArg(scope), "is-active", unit], {
+    timeoutMs: 10_000,
+  });
+  return r.stdout.trim().split("\n")[0] || "unknown";
+}
+
+export function serviceAction(
+  deps: RuntimeDeps,
+  action: "start" | "stop",
+  unit: string,
+  scope: SystemdScope,
+): Promise<ExecResult> {
+  return deps.exec("systemctl", [scopeArg(scope), action, unit], { timeoutMs: 150_000 });
+}
+
+/** May this process stop a service without a password? Read-only: stops nothing. */
+export async function canControlService(
+  deps: RuntimeDeps,
+  unit: string,
+  scope: SystemdScope,
+): Promise<boolean> {
+  if (scope === "user") return true;
+  const r = await deps.exec(
+    "pkcheck",
+    [
+      "--action-id",
+      "org.freedesktop.systemd1.manage-units",
+      "--process",
+      String(process.pid),
+      "--detail",
+      "unit",
+      unit,
+      "--detail",
+      "verb",
+      "stop",
+    ],
+    { timeoutMs: 10_000 },
+  );
+  return r.code === 0;
+}
+
+/** PIDs in a unit's cgroup (the server and every worker or runner it spawned). */
+export async function unitPids(
+  deps: RuntimeDeps,
+  unit: string,
+  scope: SystemdScope,
+): Promise<number[]> {
+  const cg = await deps.exec(
+    "systemctl",
+    [scopeArg(scope), "show", "-p", "ControlGroup", "--value", unit],
+    { timeoutMs: 10_000 },
+  );
+  const path = cg.stdout.trim();
+  if (cg.code !== 0 || !path) return [];
+  const procs = await deps.exec("cat", [`/sys/fs/cgroup${path}/cgroup.procs`], {
+    timeoutMs: 5_000,
+  });
+  if (procs.code !== 0) return [];
+  return procs.stdout
+    .split("\n")
+    .map((l) => Number.parseInt(l, 10))
+    .filter((n) => Number.isFinite(n));
+}
+
+/** pid → MiB of every GPU compute process; null when nvidia-smi can't say. */
+export async function gpuProcesses(deps: RuntimeDeps): Promise<Map<number, number> | null> {
+  const r = await deps.exec(
+    "nvidia-smi",
+    ["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+    { timeoutMs: 10_000 },
+  );
+  if (r.code !== 0) return null;
+  const out = new Map<number, number>();
+  for (const line of r.stdout.trim().split("\n")) {
+    const [pid, mem] = line.split(",").map((x) => Number.parseInt(x.trim(), 10));
+    if (Number.isFinite(pid)) out.set(pid as number, Number.isFinite(mem) ? (mem as number) : 0);
+  }
+  return out;
+}
+
+/** Ids the server says it is serving; null when the health body isn't a model list. */
+export async function servedModels(deps: RuntimeDeps, url: string): Promise<string[] | null> {
+  try {
+    const res = await deps.fetch(url, { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { data?: Array<{ id?: string }> };
+    return Array.isArray(body.data) ? body.data.map((m) => String(m.id ?? "")) : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function gpuInfo(deps: RuntimeDeps, index = 0): Promise<GpuInfo | null> {

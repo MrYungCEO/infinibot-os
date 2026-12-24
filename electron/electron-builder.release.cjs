@@ -21,6 +21,8 @@ const stage = process.env.IB_DESKTOP_STAGE;
 if (!stage || !fs.existsSync(path.join(stage, "dist", "entry.js"))) {
   throw new Error("IB_DESKTOP_STAGE must point at a staged bundle (scripts/desktop/stage-bundle.mjs)");
 }
+// A first install could crash at random inside electron-builder's own NSIS code.
+require("./scripts/patch-nsis-template.cjs").patchInstalledTemplate();
 const releaseRepo = process.env.IB_DESKTOP_RELEASE_REPO || "infinibot-desktop-releases";
 
 module.exports = {
@@ -70,5 +72,10 @@ module.exports = {
   },
   // Auto-update feed = the PUBLIC releases repo (the source repo is private,
   // so electron-updater could never read its releases).
-  publish: [{ provider: "github", owner: "MrYungCEO", repo: releaseRepo, releaseType: "release" }],
+  // Self-updates read https://infinibotos.com/update/<latest*.yml | asset> (Netlify
+  // function -> newest GitHub release asset via the API). The github provider hit
+  // github.com/.../releases/latest/download 504s on 2026-11-08 and every update
+  // failed. Assets are still uploaded to the releases repo by
+  // scripts/desktop/publish-github-release.sh (electron-builder runs --publish never).
+  publish: [{ provider: "generic", url: "https://infinibotos.com/update", channel: "latest" }],
 };

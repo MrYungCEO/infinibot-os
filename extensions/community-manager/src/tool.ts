@@ -8,7 +8,7 @@
 import { Type } from "@sinclair/typebox";
 import { jsonResult, readNumberParam, readStringParam, stringEnum, type AnyAgentTool } from "infinibot/plugin-sdk";
 
-import { LEAD_STAGES, type LeadStage, type ModActionKind } from "./contract.js";
+import { LEAD_STAGES, type CommunitySummary, type LeadStage, type ModActionKind } from "./contract.js";
 import type { CommunityEngine } from "./engine.js";
 
 const Schema = Type.Object({
@@ -21,7 +21,11 @@ const Schema = Type.Object({
     "schedule_post",
     "dm_members",
     "activity",
+    "guide_member",
+    "guide_sessions",
+    "communities",
   ]),
+  community: Type.Optional(Type.String({ description: "Community id (see action communities); default: the active one" })),
   leadId: Type.Optional(Type.String()),
   stage: Type.Optional(Type.String({ description: `Lead stage: ${LEAD_STAGES.join(", ")}` })),
   kind: Type.Optional(Type.String({ description: "moderate: warn | timeout | kick | ban" })),
@@ -34,15 +38,22 @@ const Schema = Type.Object({
   channelId: Type.Optional(Type.String()),
   at: Type.Optional(Type.String({ description: "ISO time for schedule_post (default: now)" })),
   userIds: Type.Optional(Type.Array(Type.String(), { description: "dm_members recipients (opt-in members only)" })),
+  signal: Type.Optional(Type.String({ description: "guide_member: manual | qualified (a purchase or another qualified signal)" })),
 });
 
-export function createCommunityTool(engine: () => CommunityEngine): AnyAgentTool {
+export function createCommunityTool(
+  engineFor: (communityId?: string) => CommunityEngine,
+  communities: () => CommunitySummary[] = () => [],
+): AnyAgentTool {
   return {
     label: "Community",
     name: "community",
-    description: `Run the Discord community (Young CEO Society) through the Community Manager plugin.
+    description: `Run this install's Discord community through the Community Manager plugin.
+
+Every action takes an optional community id (one install can run several Discord servers).
 
 Actions:
+- communities: every community (id, server, template, mode) — use the id as \`community\`
 - status: mode (shadow/live/paused), server, today's KPIs
 - leads: open leads by tier/score (hot ≥ 60) with primary + secondary offer, CTA and assignee (every lead always has an offer)
 - update_lead: leadId + stage (${LEAD_STAGES.join(" / ")})
@@ -51,15 +62,25 @@ Actions:
 - schedule_post: title, content, optional channelId/at. Posts that ping @everyone/@here wait for approval.
 - dm_members: userIds + content. More than 25 recipients waits for approval. Only DM members who opted in.
 - activity: the recent decision log
+- guide_member: userId (+ username, signal manual|qualified, reason) — open a private 1:1 guide thread for one member. Every guard still applies (guide mode off/test, staff, opt-out, an existing human thread, caps); the result says why when it did not open.
+- guide_sessions: open 1:1 guide threads with route, hand-off state and summary
 
-Rules: never give financial advice or promise returns (the bot refuses to send banned claims); trading channels get the risk disclaimer automatically.`,
+Rules: follow the community's own rules and persona; the bot refuses to send banned claims, and disclaimer channels get the disclaimer automatically. Some actions can be switched off per community (Customize › Permissions): the result then says so.`,
     parameters: Schema,
     execute: async (_id, args) => {
       const p = args as Record<string, unknown>;
       const action = readStringParam(p, "action", { required: true });
-      const e = engine();
+      if (action === "communities") return jsonResult({ communities: communities() });
+      let e: CommunityEngine;
+      try {
+        e = engineFor(readStringParam(p, "community") ?? undefined);
+      } catch (err) {
+        return jsonResult({ error: String(err instanceof Error ? err.message : err) });
+      }
       const store = e.store;
       const s = store.getSettings();
+      const allowed = s.permissions?.agent ?? { moderate: true, post: true, dm: true };
+      const denied = (what: string) => jsonResult({ error: `This community doesn't let the agent ${what} (Customize › Permissions).` });
       try {
         switch (action) {
           case "status":
@@ -81,6 +102,7 @@ Rules: never give financial advice or promise returns (the bot refuses to send b
           case "mod_queue":
             return jsonResult({ pending: store.listModActions({ status: "pending_approval" }), recent: store.listModActions({ limit: 20 }) });
           case "moderate": {
+            if (!allowed.moderate) return denied("moderate");
             const kind = readStringParam(p, "kind") as ModActionKind | undefined;
             const userId = readStringParam(p, "userId");
             const reason = readStringParam(p, "reason") ?? "";
@@ -109,6 +131,7 @@ Rules: never give financial advice or promise returns (the bot refuses to send b
             });
           }
           case "schedule_post": {
+            if (!allowed.post) return denied("schedule posts");
             const content = readStringParam(p, "content") ?? "";
             const title = readStringParam(p, "title") ?? content.slice(0, 40);
             if (!content.trim()) return jsonResult({ error: "content required" });
@@ -126,6 +149,7 @@ Rules: never give financial advice or promise returns (the bot refuses to send b
             return jsonResult({ campaign: c, note: c.pingsEveryone ? "Pings @everyone — it will wait for approval." : "Scheduled." });
           }
           case "dm_members": {
+            if (!allowed.dm) return denied("DM members");
             const ids = Array.isArray(p.userIds) ? (p.userIds as unknown[]).map(String).filter((x) => /^\d{3,25}$/.test(x)) : [];
             const content = readStringParam(p, "content") ?? "";
             if (!ids.length || !content.trim()) return jsonResult({ error: "userIds and content required" });
@@ -134,6 +158,25 @@ Rules: never give financial advice or promise returns (the bot refuses to send b
           }
           case "activity":
             return jsonResult({ items: store.listActivity({ limit: 50 }) });
+          case "guide_member": {
+            const userId = readStringParam(p, "userId");
+            if (!userId || !/^\d{3,25}$/.test(userId)) return jsonResult({ error: "userId (Discord id) required" });
+            const signal = readStringParam(p, "signal") ?? "manual";
+            const out = await e.guide.consider(
+              s,
+              { id: userId, username: readStringParam(p, "username") ?? userId },
+              signal === "manual" ? "manual" : "qualified-signal",
+              readStringParam(p, "reason") ?? (signal === "manual" ? "opened by the community agent" : signal),
+            );
+            return jsonResult({
+              opened: !!out.opened,
+              reason: out.reason,
+              threadId: out.opened?.threadId ?? null,
+              note: out.opened ? "Thread opened." : "NOT opened — see reason. Do not tell anyone a thread exists.",
+            });
+          }
+          case "guide_sessions":
+            return jsonResult({ sessions: store.listGuideSessions({ open: true, limit: 50 }) });
           default:
             return jsonResult({ error: `unknown action ${action}` });
         }

@@ -8,7 +8,7 @@
  * with labelled controls + secondary actions.
  *
  * This dock does NOT own any voice logic — every button emits a CustomEvent that
- * <voice-session-view> maps onto the Robovoice call (connect / disconnect /
+ * <voice-session-view> maps onto the voice call (connect / disconnect /
  * toggle-mute / agent-change / toggle-blob / toggle-settings / HUD toggle /
  * exit). No duplicated state.
  *
@@ -27,7 +27,7 @@ export class VoiceControlsDock extends LitElement {
   @property({ type: Boolean }) isMuted = false;
   @property({ type: Boolean }) isUserSpeaking = false;
   @property({ type: Boolean }) isAgentSpeaking = false;
-  /** Robovoice voice agents that can take a call. */
+  /** Agents that can take a call. */
   @property({ attribute: false }) agents: Array<{ id: string; name: string }> = [];
   /** Agent the next call goes to. */
   @property({ type: String }) agentId: string | null = null;
@@ -76,11 +76,11 @@ export class VoiceControlsDock extends LitElement {
       >
         <!-- ── Collapsed icon-only row (always present) ── -->
         <div class="row primary">
-          <!-- Call: start / end the Robovoice call -->
+          <!-- Call: start / end the voice call -->
           <button
             class="dbtn ${this.connected ? 'rec' : ''} ${this.isConnecting ? 'busy' : ''}"
             ?disabled=${!this.connected && !this.isConnecting && !!this.connectBlocked}
-            title=${this.connected || this.isConnecting ? 'End call' : (this.connectBlocked || 'Start a Robovoice call')}
+            title=${this.connected || this.isConnecting ? 'End call' : (this.connectBlocked || 'Start a voice call')}
             aria-label=${this.connected ? 'End call' : 'Start call'}
             @click=${() => this._emit(this.connected || this.isConnecting ? 'disconnect' : 'connect')}
           >${this.isConnecting ? spinnerIcon() : this.connected ? stopIcon() : micIcon()}</button>

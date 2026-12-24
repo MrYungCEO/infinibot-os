@@ -20,6 +20,9 @@ import { resolveTelegramDraftStreamingChunking } from "./draft-chunking.js";
 import { createTelegramDraftStream } from "./draft-stream.js";
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+
+const outboundLog = createSubsystemLogger("gateway/channels/telegram");
 
 async function resolveStickerVisionSupport(cfg, agentId) {
   try {
@@ -213,7 +216,7 @@ export const dispatchTelegramMessage = async ({
           draftStream?.stop();
         }
 
-        deliveredCount += await deliverReplies({
+        const sentNow = await deliverReplies({
           replies: [payload],
           chatId: String(chatId),
           token: opts.token,
@@ -230,8 +233,15 @@ export const dispatchTelegramMessage = async ({
           // visible fallback rather than silently vanishing.
           emptyReplyFallback: info.kind === "final" ? EMPTY_TELEGRAM_REPLY_FALLBACK : undefined,
         });
+        deliveredCount += sentNow;
+        outboundLog.info(
+          `telegram outbound chat=${chatId} kind=${info.kind} sent=${sentNow} session=${ctxPayload.SessionKey ?? route.sessionKey ?? "?"}`,
+        );
       },
       onError: (err, info) => {
+        outboundLog.error(
+          `telegram outbound FAILED chat=${chatId} kind=${info.kind}: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`,
+        );
         runtime.error?.(danger(`telegram ${info.kind} reply failed: ${String(err)}`));
       },
       onReplyStart: createTypingCallbacks({
@@ -271,7 +281,7 @@ export const dispatchTelegramMessage = async ({
     );
   } else if (!queuedFinal && deliveredCount === 0) {
     // No final was queued (empty/tool-only or intentionally-silent turn).
-    logVerbose(`telegram: agent turn completed with no delivered message for ${chatId}`);
+    outboundLog.info(`telegram outbound chat=${chatId} kind=none (turn produced no reply)`);
   }
   if (!queuedFinal) {
     if (isGroup && historyKey) {

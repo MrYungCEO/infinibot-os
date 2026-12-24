@@ -7,7 +7,7 @@
  *               back (voice-cli-turn.ts).
  *
  * The switch is decided GATEWAY-SIDE (runVoiceLlmTurn), so every voice
- * provider that calls the gateway's voice-LLM seam — Robovoice included —
+ * provider that calls the gateway's voice-LLM seam —
  * follows it without any change on the provider side. Only calls whose caller
  * the provider authenticated as the owner are ever routed to a CLI session:
  * a public caller must never type into the owner's terminals.

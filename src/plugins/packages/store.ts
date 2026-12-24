@@ -66,6 +66,10 @@ export type PluginUpdateInfo = {
   currentVersion?: string;
   latestVersion?: string;
   updateAvailable: boolean;
+  /** The last attempt to install it failed to start and was rolled back (why). */
+  lastFailure?: string;
+  /** Same version as installed, but the registry's build differs (sha256): a re-download. */
+  rebuild?: boolean;
   /** Why the newer version can't be installed here (host too old, payment…). */
   blocked?: string;
   minHostVersion?: string;

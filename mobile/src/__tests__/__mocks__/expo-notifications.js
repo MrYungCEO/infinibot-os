@@ -6,4 +6,8 @@ module.exports = {
   addNotificationReceivedListener: jest.fn(() => ({ remove: jest.fn() })),
   addNotificationResponseReceivedListener: jest.fn(() => ({ remove: jest.fn() })),
   setNotificationHandler: jest.fn(),
+  setNotificationCategoryAsync: jest.fn(async () => {}),
+  getPresentedNotificationsAsync: jest.fn(async () => []),
+  dismissNotificationAsync: jest.fn(async () => {}),
+  getLastNotificationResponseAsync: jest.fn(async () => null),
 };

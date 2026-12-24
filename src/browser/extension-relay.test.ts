@@ -191,6 +191,37 @@ describe("chrome extension relay server", () => {
     ext.close();
   });
 
+  it("one-click auto-pair: only an armed window, only from the extension, only once", async () => {
+    const port = await getFreePort();
+    cdpUrl = `http://127.0.0.1:${port}`;
+    const governance = new BrowserExtensionGovernance(
+      `${process.env.TMPDIR || "/tmp"}/infinibot-relay-autopair-${process.pid}-${port}.json`,
+    );
+    await ensureChromeExtensionRelayServer({ cdpUrl, governance });
+    const claim = (origin?: string) =>
+      fetch(`${cdpUrl}/extension/auto-pair`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(origin ? { origin } : {}) },
+        body: JSON.stringify({ extensionId: "abcdefghijklmnop" }),
+      });
+
+    expect((await claim("chrome-extension://abcdefghijklmnop")).status).toBe(409); // not armed
+    governance.armAutoPair("My Chrome");
+    expect((await claim()).status).toBe(403); // no extension origin (any local process)
+    const ok = await claim("chrome-extension://abcdefghijklmnop");
+    expect(ok.status).toBe(200);
+    const paired = (await ok.json()) as { token: string; profile: { name: string } };
+    expect(paired.profile.name).toBe("My Chrome");
+    expect((await claim("chrome-extension://abcdefghijklmnop")).status).toBe(409); // single use
+
+    const ext = new WebSocket(
+      `ws://127.0.0.1:${port}/extension?token=${encodeURIComponent(paired.token)}`,
+      { headers: { origin: "chrome-extension://abcdefghijklmnop" } },
+    );
+    await waitForOpen(ext);
+    ext.close();
+  });
+
   it("advertises CDP WS only when extension is connected", async () => {
     const port = await getFreePort();
     cdpUrl = `http://127.0.0.1:${port}`;

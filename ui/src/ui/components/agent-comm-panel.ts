@@ -890,6 +890,7 @@ export class AgentCommPanel extends LitElement {
 
         <div class="composer">
           <textarea
+            data-ib-composer="agent-comm"
             placeholder="Message ${this.agentName || "agent"}…"
             .value=${this.draft}
             @input=${(e: Event) => (this.draft = (e.target as HTMLTextAreaElement).value)}

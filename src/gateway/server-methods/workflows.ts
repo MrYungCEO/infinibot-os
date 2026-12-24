@@ -39,6 +39,8 @@ import {
   WORKFLOW_UPLOAD_MAX_BYTES,
 } from "../../workflows/import.js";
 import type { GatewayRequestHandlers } from "./types.js";
+import { runTriggerOp, TriggerApiError, type TriggerOp } from "../../workflows/triggers/api.js";
+import { getWorkflowTriggerManager } from "../../workflows/triggers/runtime.js";
 
 const getStateDir = () => process.env.INFINIBOT_STATE_DIR ?? "state";
 const getStore = () => new WorkflowStore(getStateDir());
@@ -109,7 +111,18 @@ export const workflowHandlers: GatewayRequestHandlers = {
         });
         return;
       }
-      const wf = getStore().create(p);
+      // Triggers are validated + secret-managed only via workflows.triggers.*.
+      // Flow graphs are validated + saved only via flows.save.
+      const {
+        triggers: _ignoredTriggers,
+        graph: _g,
+        flowVersion: _fv,
+        kvFlowId: _kf,
+        kvHooks: _kh,
+        ...createParams
+      } = p;
+      if (createParams.kind === "flow") createParams.kind = undefined;
+      const wf = getStore().create(createParams);
       respond(true, wf);
     } catch (e) {
       respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
@@ -204,7 +217,18 @@ export const workflowHandlers: GatewayRequestHandlers = {
         respond(false, undefined, { code: "INVALID_REQUEST", message: "id is required" });
         return;
       }
-      const wf = getStore().update(p);
+      const {
+        triggers: _ignoredTriggers,
+        graph: _g,
+        flowVersion: _fv,
+        kvFlowId: _kf,
+        kvHooks: _kh,
+        ...updateParams
+      } = p;
+      if (updateParams.kind === "flow" || getStore().get(p.id)?.kind === "flow") {
+        updateParams.kind = undefined;
+      }
+      const wf = getStore().update(updateParams);
       if (!wf) {
         respond(false, undefined, { code: "NOT_FOUND", message: `Workflow "${p.id}" not found` });
         return;
@@ -222,7 +246,13 @@ export const workflowHandlers: GatewayRequestHandlers = {
         respond(false, undefined, { code: "INVALID_REQUEST", message: "id is required" });
         return;
       }
+      const triggers = getStore().get(id)?.triggers ?? [];
       const deleted = getStore().delete(id);
+      if (deleted && triggers.length) {
+        await getWorkflowTriggerManager()
+          .forgetWorkflow(triggers)
+          .catch(() => undefined);
+      }
       if (!deleted) {
         respond(false, undefined, { code: "NOT_FOUND", message: `Workflow "${id}" not found` });
         return;
@@ -439,4 +469,43 @@ export const workflowHandlers: GatewayRequestHandlers = {
       respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
     }
   },
+
+  // ── Triggers (n8n-style: webhook / schedule / poll / app_event / manual) ──
+  ...Object.fromEntries(
+    (
+      [
+        ["workflows.triggers.catalog", "catalog"],
+        ["workflows.triggers.list", "list"],
+        ["workflows.triggers.upsert", "upsert"],
+        ["workflows.triggers.delete", "delete"],
+        ["workflows.triggers.run", "run"],
+        ["workflows.triggers.capture.start", "capture.start"],
+        ["workflows.triggers.capture.get", "capture.get"],
+        ["workflows.triggers.capture.stop", "capture.stop"],
+        ["workflows.triggers.poll.test", "poll.test"],
+        ["workflows.triggers.filter.test", "filter.test"],
+        ["workflows.triggers.secret.reveal", "secret.reveal"],
+        ["workflows.triggers.secret.rotate", "secret.rotate"],
+      ] as Array<[string, TriggerOp]>
+    ).map(([method, op]) => [
+      method,
+      (async ({ params, respond }) => {
+        try {
+          const result = await runTriggerOp(
+            getWorkflowTriggerManager(),
+            getStateDir(),
+            op,
+            (params ?? {}) as Record<string, unknown>,
+          );
+          respond(true, result);
+        } catch (e) {
+          if (e instanceof TriggerApiError) {
+            respond(false, undefined, { code: e.code, message: e.message });
+            return;
+          }
+          respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
+        }
+      }) as GatewayRequestHandlers[string],
+    ]),
+  ),
 };

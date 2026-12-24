@@ -10,6 +10,7 @@ import {
 import { runWithModelFallback } from "./model-fallback.js";
 import { FailoverError } from "./failover-error.js";
 import {
+  isLocalModelRef,
   DEFAULT_CLI_ROUTING_ORDER,
   resolveCliRoutingDecision,
   setCliRoutingBinResolver,
@@ -73,16 +74,16 @@ describe("routing decision", () => {
     const cfg = apiCfg({ cliRoutingEnabled: true });
     expect(resolveDefaultModelForAgent({ cfg, agentId: "main" })).toEqual({
       provider: "claude-cli",
-      model: "sonnet",
+      model: "claude-opus-5-6",
     });
     expect(resolveConfiguredModelRef({ cfg, defaultProvider: "x", defaultModel: "y" })).toEqual({
       provider: "claude-cli",
-      model: "sonnet",
+      model: "claude-opus-5-6",
     });
     // gemini/grok/opencode are not installed → skipped.
     expect(resolveAgentModelFallbacksOverride(cfg, "main")).toEqual(["codex-cli/default"]);
     // Per-agent API models are routed too.
-    expect(resolveAgentModelPrimary(cfg, "writer")).toBe("claude-cli/sonnet");
+    expect(resolveAgentModelPrimary(cfg, "writer")).toBe("claude-cli/claude-opus-5-6");
   });
 
   it("follows the configured order and per-provider models", () => {
@@ -91,20 +92,20 @@ describe("routing decision", () => {
       cliRouting: { providers: ["codex-cli", "claude-cli"], models: { "codex-cli": "gpt-5.5" } },
     });
     expect(resolveAgentModelPrimary(cfg, "main")).toBe("codex-cli/gpt-5.5");
-    expect(resolveAgentModelFallbacksOverride(cfg, "main")).toEqual(["claude-cli/sonnet"]);
+    expect(resolveAgentModelFallbacksOverride(cfg, "main")).toEqual(["claude-cli/claude-opus-5-6"]);
   });
 
   it("with nothing installed, still routes to the first choice so the error says what's missing", () => {
     installed.clear();
     const cfg = apiCfg({ cliRoutingEnabled: true });
-    expect(resolveAgentModelPrimary(cfg, "main")).toBe("claude-cli/sonnet");
+    expect(resolveAgentModelPrimary(cfg, "main")).toBe("claude-cli/claude-opus-5-6");
     expect(resolveAgentModelFallbacksOverride(cfg, "main")).toEqual([]);
   });
 
   it("per-agent override beats the global switch both ways", () => {
     const cfg = apiCfg({ cliRoutingEnabled: false });
     cfg.agents!.list = [{ id: "main", default: true, cliRouting: true }, { id: "writer" }];
-    expect(resolveAgentModelPrimary(cfg, "main")).toBe("claude-cli/sonnet");
+    expect(resolveAgentModelPrimary(cfg, "main")).toBe("claude-cli/claude-opus-5-6");
     expect(resolveCliRoutingDecision({ cfg, agentId: "writer" })).toBeNull();
     const on = apiCfg({ cliRoutingEnabled: true });
     on.agents!.list = [
@@ -112,13 +113,40 @@ describe("routing decision", () => {
       { id: "writer", cliRouting: false, model: "openai/x" },
     ];
     expect(resolveAgentModelPrimary(on, "writer")).toBe("openai/x");
-    expect(resolveAgentModelPrimary(on, "main")).toBe("claude-cli/sonnet");
+    expect(resolveAgentModelPrimary(on, "main")).toBe("claude-cli/claude-opus-5-6");
   });
 
   it("leaves agents on a local model alone", () => {
     const cfg = apiCfg({ cliRoutingEnabled: true });
     cfg.agents!.list = [{ id: "main", default: true, model: "ollama/qwen3.8" }];
     expect(resolveAgentModelPrimary(cfg, "main")).toBe("ollama/qwen3.8");
+  });
+
+  it("leaves agents on a suffixed llama.cpp / strata provider alone (no grok-cli rewrite)", () => {
+    for (const ref of [
+      "llamacpp-qwen4/qwen4-35b-a3b",
+      "llamacpp-qwen4-dealign/qwen4-35b-a3b-uncensored",
+      "strata-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+      "ollama-gpu/qwen3.8",
+    ]) {
+      const cfg = apiCfg({ cliRoutingEnabled: true });
+      cfg.agents!.list = [{ id: "main", default: true, model: ref }];
+      expect(resolveAgentModelPrimary(cfg, "main")).toBe(ref);
+    }
+  });
+
+  it("treats a custom-named provider on a loopback baseUrl as local", () => {
+    const cfg = apiCfg({ cliRoutingEnabled: true });
+    (cfg as { models?: unknown }).models = {
+      providers: {
+        "my-box": { baseUrl: "http://127.0.0.1:8093/v1", api: "openai-completions", models: [] },
+      },
+    };
+    cfg.agents!.list = [{ id: "main", default: true, model: "my-box/qwen" }];
+    expect(resolveAgentModelPrimary(cfg, "main")).toBe("my-box/qwen");
+    expect(isLocalModelRef("my-box/qwen", cfg)).toBe(true);
+    expect(isLocalModelRef("openrouter/qwen", cfg)).toBe(false);
+    expect(isLocalModelRef("ollama-cloud/deepseek-v4-pro", cfg)).toBe(false);
   });
 
   it("fallbackToApi appends the agent's own models after the CLIs", () => {

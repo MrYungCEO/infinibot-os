@@ -30,7 +30,6 @@ export const SETUP_AREAS: readonly SetupArea[] = [
   { id: "phone", label: "Phone & remote access", icon: "smartphone", applies: "Applies right away, no restart." },
   { id: "browser", label: "Your browser", icon: "globe", applies: "Applies right away, no restart." },
   { id: "aiapps", label: "AI apps (MCP)", icon: "plug", applies: "Each app picks it up the next time it starts." },
-  { id: "kinglyvault", label: "KinglyVault", icon: "crown", applies: "Applies right away, no restart." },
   { id: "privacy", label: "Privacy · Secure Mode", icon: "lock", applies: "Applies right away, no restart." },
   { id: "recommend", label: "Plan · plugins", icon: "puzzle", applies: "Turning plugins on or off restarts InfiniBot for a few seconds." },
 ];
@@ -55,8 +54,10 @@ const ALIASES: Record<string, EditableStep> = {
   aiapps: "aiapps",
   "ai-apps": "aiapps",
   mcp: "aiapps",
-  kinglyvault: "kinglyvault",
-  kv: "kinglyvault",
+  // Older links to the retired "Your account" step land on the plan.
+  kinglyvault: "recommend",
+  kv: "recommend",
+  account: "recommend",
   privacy: "privacy",
   secure: "privacy",
   "secure-mode": "privacy",
@@ -69,6 +70,18 @@ const ALIASES: Record<string, EditableStep> = {
 export function stepFromParam(v: string | null | undefined): EditableStep | null {
   if (!v) return null;
   return ALIASES[v.trim().toLowerCase()] ?? null;
+}
+
+/**
+ * Story steps that exist only in the guided flow (no edit card): a
+ * `?step=welcome|first-win|plans` link resumes setup on them.
+ */
+export function storyStepFromParam(v: string | null | undefined): "welcome" | "win" | "planpick" | null {
+  const k = (v ?? "").trim().toLowerCase();
+  if (k === "welcome" || k === "start") return "welcome";
+  if (k === "win" || k === "first-win" || k === "firstwin") return "win";
+  if (k === "plans" || k === "pricing" || k === "planpick") return "planpick";
+  return null;
 }
 
 /** The `?step=` name used in URLs for a step. */
@@ -146,12 +159,11 @@ export interface SetupSnapshot {
   brain?: { primary?: string | null; account?: string | null } | null;
   channels?: Record<string, { configured?: boolean; connected?: boolean; linked?: boolean; running?: boolean }> | null;
   channelLabels?: Record<string, string> | null;
-  voice?: { backend?: string | null; ttsReachable?: boolean; sttReachable?: boolean; choice?: "local" | "cloud" | "later" | null } | null;
+  /** `cloud` = a speech step runs on the user's own provider key. */
+  voice?: { cloud?: boolean; ttsReachable?: boolean; sttReachable?: boolean; choice?: "local" | "cloud" | "later" | null } | null;
   phone?: { url?: string | null; tailscale?: boolean; loggedIn?: boolean } | null;
   browser?: { paired: boolean; connected: boolean; name?: string | null } | null;
   aiapps?: { added: string[] } | null;
-  /** KinglyVault Connect (kinglyvault-relay); off = plugin turned off. */
-  kinglyvault?: { connected: boolean; account?: string | null; off?: boolean } | null;
   secure?: { enabled: boolean; available: boolean } | null;
   plugins?: { enabled: string[]; names?: Record<string, string> } | null;
 }
@@ -191,8 +203,8 @@ export function summarizeSetup(s: SetupSnapshot): AreaSummary[] {
   // Voice
   const v = s.voice;
   if (!v) out.push({ id: "voice", value: "Couldn't read voice", state: "unknown" });
-  else if (v.backend === "robovoice") out.push({ id: "voice", value: "Cloud voice (Robovoice)", state: "ok" });
-  else if (v.ttsReachable || v.sttReachable) out.push({ id: "voice", value: "Local voice, running", state: "ok" });
+  else if (v.ttsReachable || v.sttReachable)
+    out.push({ id: "voice", value: v.cloud ? "Voice running (your API key)" : "Local voice, running", state: "ok" });
   else if (v.choice === "later") out.push({ id: "voice", value: "Off (set up later)", state: "off" });
   else out.push({ id: "voice", value: "Local voice, not set up yet", state: "off" });
   // Phone
@@ -211,12 +223,6 @@ export function summarizeSetup(s: SetupSnapshot): AreaSummary[] {
   if (!ai) out.push({ id: "aiapps", value: "Not checked yet", state: "unknown" });
   else if (!ai.added.length) out.push({ id: "aiapps", value: "Not added to any app yet", state: "off" });
   else out.push({ id: "aiapps", value: `Added to ${list(ai.added)}`, state: "ok" });
-  // KinglyVault
-  const kv = s.kinglyvault;
-  if (!kv) out.push({ id: "kinglyvault", value: "Couldn't read KinglyVault", state: "unknown" });
-  else if (kv.off) out.push({ id: "kinglyvault", value: "KinglyVault Connect is turned off", state: "off" });
-  else if (kv.connected) out.push({ id: "kinglyvault", value: `Connected${kv.account ? ` as ${kv.account}` : ""}`, state: "ok" });
-  else out.push({ id: "kinglyvault", value: "Not connected (optional)", state: "off" });
   // Privacy
   if (!s.secure) out.push({ id: "privacy", value: "Couldn't read Secure Mode", state: "unknown" });
   else if (!s.secure.available) out.push({ id: "privacy", value: "Not available on this InfiniBot", state: "off" });

@@ -5,6 +5,7 @@
  * session key, tools run as usual, and `chat.abort` / the group's Stop button
  * can cancel it. Resolves with the final reply text once the run is done.
  */
+import { admitAgentSpawn } from "../../agents/memory-admission.js";
 import { setSessionToolCwd } from "../../agents/session-tool-cwd.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { isLaunchPanelBrowserSession } from "../../launch-panel/runtime.js";
@@ -16,7 +17,11 @@ import { updateSessionStore } from "../../config/sessions/store.js";
 import { extractPanelRefsFromMessage } from "../../shared/chat-panels/panel-ref.js";
 import type { ChatPanelRef } from "../../shared/group-chat/types.js";
 import type { GroupRunSettings } from "../../shared/group-chat/settings.js";
-import { registerAgentRunContext } from "../../infra/agent-events.js";
+import {
+  type AgentEventPayload,
+  onAgentEvent,
+  registerAgentRunContext,
+} from "../../infra/agent-events.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { resolveChatRunExpiresAtMs } from "../chat-abort.js";
 import { applySessionsPatchToStore } from "../sessions-patch.js";
@@ -30,11 +35,32 @@ import {
   type ToolActivity,
 } from "../../shared/group-chat/activity.js";
 import type { AgentTurnRunner } from "./service.js";
+import { isCliMemberId } from "../../shared/group-chat/cli-members.js";
+import { runCliMemberTurn } from "./cli-member-turn.js";
 
 type Ctx = Pick<
   GatewayRequestContext,
   "chatAbortControllers" | "addChatRun" | "logGateway" | "loadGatewayModelCatalog"
->;
+> &
+  Partial<Pick<GatewayRequestContext, "broadcast" | "nodeSendToSession" | "agentRunSeq">>;
+
+/** `chat` frame for a CLI member's live bubble (same shape chat.cli.send emits). */
+function emitMemberChat(
+  ctx: Ctx,
+  sessionKey: string,
+  runId: string,
+  payload: Record<string, unknown>,
+) {
+  try {
+    const seq = (ctx.agentRunSeq?.get(runId) ?? 0) + 1;
+    ctx.agentRunSeq?.set(runId, seq);
+    const full = { runId, sessionKey, seq, ...payload };
+    ctx.broadcast?.("chat", full, { dropIfSlow: true });
+    ctx.nodeSendToSession?.(sessionKey, "chat", full);
+  } catch {
+    /* best effort: the final reply still lands in the group transcript */
+  }
+}
 
 /**
  * Pin the member's effective model / thinking on its own session — the exact
@@ -202,10 +228,98 @@ export function collectTurnActivity(
   }
 }
 
+/**
+ * CLI brains (Claude Code / Codex / Gemini / Grok / OpenCode) don't write tool
+ * calls into the member transcript, so `collectTurnActivity` sees none and the
+ * group shows a bare answer. The CLI runner's tool bridge emits `stream:"tool"`
+ * events for the run instead; this turns them into the same ledger entries.
+ * Native turns are ignored (their transcript entries are richer).
+ */
+export class CliTurnToolCollector {
+  private readonly calls: ToolActivity[] = [];
+  private off: (() => void) | null = null;
+
+  constructor(
+    private readonly runId: string,
+    private readonly subscribe: typeof onAgentEvent = onAgentEvent,
+  ) {}
+
+  start(): this {
+    const off = this.subscribe((evt) => this.onEvent(evt));
+    this.off = () => void off();
+    return this;
+  }
+
+  onEvent(evt: AgentEventPayload): void {
+    if (evt.runId !== this.runId || evt.stream !== "tool") return;
+    const d = evt.data ?? {};
+    if (d.phase !== "result" || d.meta !== "via CLI") return;
+    const tool = typeof d.name === "string" && d.name ? d.name : "tool";
+    this.calls.push({ tool, summary: `${tool} (via CLI)`, ok: d.isError !== true });
+  }
+
+  activity(): ToolActivity[] {
+    return [...this.calls];
+  }
+
+  stop(): void {
+    this.off?.();
+    this.off = null;
+  }
+}
+
 export function createGatewayAgentTurnRunner(getContext: () => Ctx | null): AgentTurnRunner {
-  return async ({ sessionKey, message, runId, signal, systemPrompt, cwd, settings, images }) => {
+  return async ({
+    sessionKey,
+    agentId,
+    message,
+    runId,
+    signal,
+    systemPrompt,
+    cwd,
+    settings,
+    images,
+    cliResumeId,
+  }) => {
     const context = getContext();
     if (!context) return { text: "", error: "gateway not ready" };
+    const memLimit = await admitAgentSpawn("group-chat", { signal });
+    if (memLimit) return { text: "", error: memLimit.message };
+    if (isCliMemberId(agentId)) {
+      // Coding-CLI member: spawned only now, resumes its own CLI session.
+      const abortController = new AbortController();
+      const onAbort = () => abortController.abort();
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) abortController.abort();
+      const startedAt = Date.now();
+      context.chatAbortControllers.set(runId, {
+        controller: abortController,
+        sessionId: runId,
+        sessionKey,
+        startedAtMs: startedAt,
+        expiresAtMs: resolveChatRunExpiresAtMs({ now: startedAt, timeoutMs: 30 * 60_000 }),
+      });
+      try {
+        return await runCliMemberTurn(
+          {
+            agentId,
+            sessionKey,
+            runId,
+            message,
+            signal: abortController.signal,
+            systemPrompt,
+            cwd,
+            cliResumeId,
+            images,
+          },
+          { emitChat: (key, id, payload) => emitMemberChat(context, key, id, payload) },
+        );
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+        context.chatAbortControllers.delete(runId);
+        context.agentRunSeq?.delete(runId);
+      }
+    }
     try {
       await applyMemberRunSettings({
         sessionKey,
@@ -272,6 +386,7 @@ export function createGatewayAgentTurnRunner(getContext: () => Ctx | null): Agen
       },
     });
 
+    const cliTools = new CliTurnToolCollector(runId).start();
     try {
       await dispatchInboundMessage({
         ctx,
@@ -296,10 +411,14 @@ export function createGatewayAgentTurnRunner(getContext: () => Ctx | null): Agen
     } catch (err) {
       errorText = err instanceof Error ? err.message : String(err);
     } finally {
+      cliTools.stop();
       signal.removeEventListener("abort", onAbort);
       context.chatAbortControllers.delete(runId);
     }
-    const { activity, evidenceText } = collectTurnActivity(sessionKey, startedAt);
+    const collected = collectTurnActivity(sessionKey, startedAt);
+    const evidenceText = collected.evidenceText;
+    // CLI turns: no tool entries in the transcript → use the CLI tool events.
+    const activity = collected.activity.length ? collected.activity : cliTools.activity();
     if (abortController.signal.aborted) return { text: "", error: "stopped", activity };
     let text = finalParts.join("\n\n").trim();
     if (!text && !errorText) text = lastAssistantTextSince(sessionKey, startedAt);

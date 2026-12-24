@@ -1,0 +1,84 @@
+/* Chief Development Officer page (views/cdo.ts) — scoped under .cdo */
+.cdo .cdo-tabs { display: flex; gap: 6px; margin: 18px 0 12px; flex-wrap: wrap; }
+.cdo .cdo-tab {
+  border: 1px solid var(--wg-hairline, rgba(217, 180, 95, 0.22));
+  background: transparent; color: inherit; border-radius: 999px;
+  padding: 7px 14px; font: inherit; font-size: 13px; cursor: pointer; min-height: 36px;
+}
+.cdo .cdo-tab.is-active { background: rgba(217, 180, 95, 0.14); border-color: var(--wg-gold); color: var(--wg-gold-hi); }
+.cdo .cdo-count { opacity: 0.7; margin-left: 4px; font-variant-numeric: tabular-nums; }
+.cdo .cdo-list { display: flex; flex-direction: column; gap: 10px; }
+.cdo .cdo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 12px; }
+.cdo .cdo-note { padding: 12px 16px; margin: 12px 0; font-size: 13px; }
+.cdo .cdo-note.is-error { color: #ff9a8a; }
+.cdo .cdo-row-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.cdo .cdo-sub { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.6; margin: 14px 0 6px; }
+.cdo .cdo-sub--section { margin-top: 22px; }
+.cdo .cdo-tag {
+  display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08); white-space: nowrap;
+}
+/* Requests */
+.cdo .cdo-req { padding: 0; overflow: hidden; }
+.cdo .cdo-req__head {
+  display: grid; grid-template-columns: auto 1fr auto auto; gap: 12px; align-items: center;
+  width: 100%; background: none; border: 0; color: inherit; font: inherit; text-align: left;
+  padding: 14px 16px; cursor: pointer; min-height: 52px;
+}
+.cdo .cdo-req__title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cdo .cdo-req__proof { font-size: 12px; color: var(--wg-gold-hi); font-variant-numeric: tabular-nums; }
+.cdo .cdo-req__when { font-size: 12px; opacity: 0.55; }
+.cdo .cdo-req__blocker { padding: 0 16px 12px; font-size: 13px; color: #f3c46b; display: flex; gap: 6px; align-items: center; }
+.cdo .cdo-req__body { padding: 0 16px 16px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.cdo .cdo-req__ask { opacity: 0.8; font-style: italic; margin: 12px 0 0; }
+.cdo .cdo-pill { font-size: 11px; padding: 3px 10px; border-radius: 999px; white-space: nowrap; background: rgba(255,255,255,0.07); }
+.cdo .cdo-pill--done, .cdo .cdo-pill--monitoring { background: rgba(80, 200, 140, 0.16); color: #7fe0ad; }
+.cdo .cdo-pill--blocked { background: rgba(243, 196, 107, 0.16); color: #f3c46b; }
+.cdo .cdo-pill--failed { background: rgba(255, 110, 90, 0.16); color: #ff9a8a; }
+.cdo .cdo-pill--in_progress, .cdo .cdo-pill--verifying { background: rgba(217, 180, 95, 0.16); color: var(--wg-gold-hi); }
+.cdo .cdo-criteria, .cdo .cdo-evidence { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.cdo .cdo-criteria li, .cdo .cdo-evidence li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cdo .cdo-criteria li.is-met { color: #7fe0ad; }
+.cdo .cdo-check svg { width: 15px; height: 15px; }
+.cdo .cdo-evidence li.is-fail { color: #ff9a8a; }
+.cdo .cdo-evidence code, .cdo .cdo-client code { font-size: 12px; opacity: 0.8; word-break: break-all; }
+.cdo .cdo-evidence a, .cdo .cdo-client a, .cdo .cdo-mon__name a { color: var(--wg-gold-hi); word-break: break-all; }
+.cdo .cdo-runs { display: flex; gap: 6px; flex-wrap: wrap; }
+/* Monitors */
+.cdo .cdo-mon { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.cdo .cdo-mon__top { display: flex; gap: 12px; align-items: center; }
+.cdo .cdo-mon__name { flex: 1; min-width: 0; font-weight: 600; }
+.cdo .cdo-mon__name a { display: block; font-weight: 400; font-size: 12px; opacity: 0.8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cdo .cdo-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: #8a8a8a; }
+.cdo .cdo-dot--up { background: #46d38a; box-shadow: 0 0 10px rgba(70, 211, 138, 0.6); }
+.cdo .cdo-dot--degraded { background: #f3c46b; box-shadow: 0 0 10px rgba(243, 196, 107, 0.6); }
+.cdo .cdo-dot--down { background: #ff6e5a; box-shadow: 0 0 10px rgba(255, 110, 90, 0.7); }
+.cdo .cdo-bars { display: flex; gap: 2px; height: 26px; align-items: stretch; }
+.cdo .cdo-bar { flex: 1; min-width: 2px; border-radius: 2px; background: rgba(255, 255, 255, 0.1); }
+.cdo .cdo-bar--up { background: rgba(70, 211, 138, 0.75); }
+.cdo .cdo-bar--degraded { background: rgba(243, 196, 107, 0.85); }
+.cdo .cdo-bar--down { background: rgba(255, 110, 90, 0.9); }
+.cdo .cdo-mon__meta { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; opacity: 0.85; }
+.cdo .cdo-mon__why { font-size: 12px; color: #f3c46b; }
+.cdo .cdo-incidents { padding: 8px 14px; }
+.cdo .cdo-incident { display: grid; grid-template-columns: auto 1.4fr 1fr 2fr auto; gap: 10px; align-items: center; font-size: 12px; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.05); }
+.cdo .cdo-incident:last-child { border-bottom: 0; }
+/* Clients + brief + forms */
+.cdo .cdo-client { padding: 16px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.cdo .cdo-client__name { font-weight: 600; font-size: 15px; }
+.cdo .cdo-client__row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cdo .cdo-client__row svg { width: 14px; height: 14px; opacity: 0.6; }
+.cdo .cdo-brief { padding: 16px; }
+.cdo .cdo-brief__text { white-space: pre-wrap; font: inherit; font-size: 13px; line-height: 1.6; margin: 0; }
+.cdo .cdo-form { padding: 16px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+.cdo .cdo-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; opacity: 0.9; }
+.cdo .cdo-form__actions { display: flex; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 640px) {
+  .cdo .cdo-req__head { grid-template-columns: auto 1fr; }
+  .cdo .cdo-req__when { display: none; }
+  .cdo .cdo-incident { grid-template-columns: auto 1fr auto; }
+  .cdo .cdo-incident span:nth-child(4) { display: none; }
+}
+.cdo .cdo-mon.is-paused { opacity: 0.55; }
+.cdo .cdo-dot--paused { background: #8a8a8a; box-shadow: none; }
+.cdo .cdo-grid { align-items: start; }

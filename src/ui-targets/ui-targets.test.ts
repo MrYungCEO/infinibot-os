@@ -19,11 +19,11 @@ import type { UiTarget, UiTargetEnv } from "./types.js";
 const ROOT = resolve(import.meta.dirname, "../..");
 const targets = buildUiTargets(collectStaticSources());
 const byId = new Map(targets.map((t) => [t.id, t]));
-/** Solatrix on, everything else installed-but-off — the scenario from the bug report. */
+/** Business & Agency on, everything else installed-but-off — the scenario from the bug report. */
 const env: UiTargetEnv = {
   cloud: false,
   installedPlugins: new Set(collectStaticSources().plugins.map((p) => p.id)),
-  enabledPlugins: new Set(["solatrix"]),
+  enabledPlugins: new Set(["business-agency"]),
 };
 
 describe("ui-targets.json dump", () => {
@@ -120,7 +120,8 @@ describe("data-ib-target attributes", () => {
   const templated: Array<{ prefix: string; at: string }> = [];
   for (const f of files) {
     const src = readFileSync(f, "utf8");
-    for (const m of src.matchAll(/data-ib-target="([^"$]+)"/g))
+    // `[data-ib-target="…"]` is a CSS selector that points at an element, not a markup use.
+    for (const m of src.matchAll(/(?<!\[)data-ib-target="([^"$]+)"/g))
       literal.push({ id: m[1]!, at: relative(ROOT, f) });
     for (const m of src.matchAll(/data-ib-target=\$\{`([^`$]*)\$\{/g))
       templated.push({ prefix: m[1]!, at: relative(ROOT, f) });
@@ -157,12 +158,8 @@ describe("data-ib-target attributes", () => {
 
 describe("natural-language resolution", () => {
   const cases: Array<[string, string]> = [
-    ["enable solatrix agent access", "plugin:solatrix/settings/agent-access"],
-    ["where do I turn on solatrix trading", "plugin:solatrix/settings/agent-access"],
-    ["navigate to where solatrix is enabled", "plugin:solatrix/enable"],
-    ["turn on solatrix", "plugin:solatrix/enable"],
-    ["set agent access to read-only", "control:solatrix/agent-access/mode/read"],
-    ["kill switch", "control:solatrix/agent-access/freeze"],
+    ["turn on the business agency plugin", "plugin:business-agency/enable"],
+    ["connect stripe revenue", "control:hub/revenue/connect"],
     ["where are api keys", "page:apikeys"],
     ["add an api key", "control:apikeys/add"],
     ["open coders", "page:setup/coders"],
@@ -197,12 +194,17 @@ describe("natural-language resolution", () => {
     const r = resolveTarget(targets, { target: "apikeys" });
     expect(r.ok && r.target.id).toBe("page:apikeys");
     expect(
-      resolveTarget(targets, { target: "plugin:solatrix/settings/agent-access" }),
+      resolveTarget(targets, { target: "plugin:business-agency/section/settings" }),
     ).toMatchObject({ ok: true, via: "id", confidence: 1 });
   });
 
-  it("ambiguous queries return candidates instead of guessing", () => {
+  it('"settings" opens the Settings hub (essentials nav)', () => {
     const r = resolveTarget(targets, { query: "settings" }, { env });
+    expect(r.ok && r.target.id).toBe("page:settings");
+  });
+
+  it("ambiguous queries return candidates instead of guessing", () => {
+    const r = resolveTarget(targets, { query: "models" }, { env });
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.reason).toBe("ambiguous");
@@ -226,16 +228,16 @@ describe("natural-language resolution", () => {
 
 describe("availability rules", () => {
   it("plugin targets are unavailable while the plugin is off, with a fix target", () => {
-    const t = byId.get("page:infinitrade")!;
+    const t = byId.get("page:content-pages")!;
     const a = evaluateAvailability(t, env);
-    expect(a).toMatchObject({ available: false, fixTarget: "plugin:infinitrade/enable" });
-    expect(
-      evaluateAvailability(byId.get("plugin:solatrix/settings/agent-access")!, env).available,
-    ).toBe(true);
+    expect(a).toMatchObject({ available: false, fixTarget: "plugin:content-studio/enable" });
+    expect(evaluateAvailability(byId.get("page:business")!, env).available).toBe(true);
   });
 
   it("the on/off switch of a disabled plugin is always reachable", () => {
-    expect(evaluateAvailability(byId.get("plugin:infinitrade/enable")!, env).available).toBe(true);
+    expect(evaluateAvailability(byId.get("plugin:content-studio/enable")!, env).available).toBe(
+      true,
+    );
   });
 
   it("local-only targets are unavailable on cloud", () => {
@@ -250,7 +252,7 @@ describe("availability rules", () => {
   it("uninstalled plugin points at Home › Plugins", () => {
     const e = { ...env, installedPlugins: new Set<string>() };
     expect(
-      evaluateAvailability(byId.get("page:solatrix")!, { ...e, enabledPlugins: new Set() }),
+      evaluateAvailability(byId.get("page:business")!, { ...e, enabledPlugins: new Set() }),
     ).toMatchObject({ available: false, fixTarget: "page:plugins" });
   });
 
@@ -287,27 +289,20 @@ describe("reveal plans", () => {
   });
 
   it("plugin page: its route, highlighting the sidebar entry", () => {
-    const p = plan("page:solatrix/settings");
-    expect(p.route).toBe("/solatrix/settings");
-    expect(p.selectors).toEqual(['.nav-item[data-tab-pill="solatrix-settings"]']);
-    expect(p.reveal).toContainEqual({ kind: "sidebar", tab: "solatrix-settings" });
+    const p = plan("page:business");
+    expect(p.route).toBe("/business");
+    expect(p.selectors).toEqual(['.nav-item[data-tab-pill="business"]']);
+    expect(p.reveal).toContainEqual({ kind: "sidebar", tab: "business" });
   });
 
-  it("settings section → control inherits the plugin-detail reveal chain", () => {
-    const p = plan("control:solatrix/agent-access/mode");
-    expect(p.route).toBe("/plugins?plugin=solatrix&ptab=settings");
+  it("plugin settings section: plugin-detail reveal chain", () => {
+    const p = plan("plugin:business-agency/section/settings");
+    expect(p.route).toBe("/plugins?plugin=business-agency&ptab=settings");
     expect(p.reveal[0]).toMatchObject({
       kind: "event",
       name: "infinibot:plugins-open",
-      detail: { plugin: "solatrix", section: "settings" },
+      detail: { plugin: "business-agency", section: "settings" },
     });
-    expect(
-      p.reveal.some(
-        (s) =>
-          s.kind === "wait" && s.selectors[0] === '[data-settings-section="solatrix:agent-access"]',
-      ),
-    ).toBe(true);
-    expect(p.selectors[0]).toBe('[data-ib-target="control:solatrix/agent-access/mode"]');
   });
 
   it("setup section: route + setup-section event", () => {

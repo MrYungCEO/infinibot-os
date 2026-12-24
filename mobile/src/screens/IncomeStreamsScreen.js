@@ -7,18 +7,20 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
-  StyleSheet,
   ScrollView,
   TouchableOpacity,
   RefreshControl,
   ActivityIndicator,
   TextInput,
-  Modal,
+
   Alert,
 } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { COLORS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
+import { ModalGlass } from '../ui-kit/Glass';
 
 const STREAM_TYPES = [
   { key: 'recurring', label: 'Recurring', icon: 'repeat' },
@@ -159,7 +161,7 @@ export function IncomeStreamsScreen({ navigation, gateway }) {
             loadStreams();
           }}
         >
-          <Ionicons name="refresh" size={18} color="#000" />
+          <Ionicons name="refresh" size={18} color={COLORS.onPrimary} />
           <Text style={styles.addButtonText}>RETRY</Text>
         </TouchableOpacity>
       </View>
@@ -197,7 +199,7 @@ export function IncomeStreamsScreen({ navigation, gateway }) {
 
         {/* Add Stream Button */}
         <TouchableOpacity style={styles.addButton} onPress={handleCreate}>
-          <Ionicons name="add" size={20} color="#000" />
+          <Ionicons name="add" size={20} color={COLORS.onPrimary} />
           <Text style={styles.addButtonText}>ADD INCOME STREAM</Text>
         </TouchableOpacity>
 
@@ -257,6 +259,7 @@ export function IncomeStreamsScreen({ navigation, gateway }) {
       <Modal visible={modalVisible} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
+            <ModalGlass radius={0} />
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
                 {editingStream ? 'EDIT STREAM' : 'ADD STREAM'}
@@ -328,7 +331,7 @@ export function IncomeStreamsScreen({ navigation, gateway }) {
 
             <TouchableOpacity style={styles.submitBtn} onPress={handleSubmit}>
               <LinearGradient
-                colors={[COLORS.primary, '#D4AF37']}
+                colors={[COLORS.primary, COLORS.primary]}
                 style={styles.submitBtnGradient}
               >
                 <Text style={styles.submitBtnText}>
@@ -343,14 +346,12 @@ export function IncomeStreamsScreen({ navigation, gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
   },
   loadingContainer: {
     flex: 1,
-    backgroundColor: COLORS.background,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -372,7 +373,7 @@ const styles = StyleSheet.create({
   },
   statCard: {
     flex: 1,
-    backgroundColor: 'rgba(10,10,10,0.9)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.cardBorder,
     padding: 12,
@@ -403,7 +404,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.5,
-    color: '#000',
+    color: COLORS.onPrimary,
   },
   emptyState: {
     alignItems: 'center',
@@ -486,9 +487,9 @@ const styles = StyleSheet.create({
   },
   modalContent: {
     width: '100%',
-    backgroundColor: COLORS.surface,
+    backgroundColor: 'transparent',
     borderWidth: 1,
-    borderColor: COLORS.primary,
+    borderColor: 'transparent',
     padding: 20,
   },
   modalHeader: {
@@ -513,7 +514,7 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
   },
   input: {
-    backgroundColor: COLORS.background,
+    backgroundColor: COLORS.inputBg,
     borderWidth: 1,
     borderColor: COLORS.primaryLight,
     paddingHorizontal: 12,
@@ -546,7 +547,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   optionBtnTextActive: {
-    color: '#000',
+    color: COLORS.onPrimary,
   },
   submitBtn: {
     marginTop: 20,
@@ -559,9 +560,9 @@ const styles = StyleSheet.create({
   submitBtnText: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#000',
+    color: COLORS.onPrimary,
     letterSpacing: 1,
   },
-});
+}));
 
 export default IncomeStreamsScreen;

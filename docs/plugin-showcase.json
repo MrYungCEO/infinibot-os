@@ -218,45 +218,6 @@
    }
   },
   {
-   "id": "robovoice",
-   "name": "Robovoice",
-   "kind": "marketplace",
-   "path": "automation-operator",
-   "outcome": "Give your agents a voice: characters, a speech pipeline and live calls.",
-   "forWho": "Businesses that want an AI receptionist or voice agents that answer with InfiniBot's brain.",
-   "capabilities": [
-    "Robovoice becomes InfiniBot's voice backend for every agent",
-    "Give each agent its own Robovoice character",
-    "Edit the speech-to-text, model and text-to-speech pipeline from InfiniBot"
-   ],
-   "steps": [
-    "Install Robovoice from the marketplace.",
-    "Link this install to your self-hosted Robovoice stack or Robovoice cloud.",
-    "Map agents to characters and take a call."
-   ],
-   "requirements": [
-    "A Robovoice self-hosted stack or a Robovoice cloud account",
-    "On Robovoice cloud, calls use your Robovoice wallet credits; self-hosted has no metering"
-   ],
-   "faqs": [
-    {
-     "q": "Which model answers the call?",
-     "a": "InfiniBot itself: a gateway agent or a CLI agent, streamed back for low-latency speech."
-    }
-   ],
-   "demo": {
-    "course": 30,
-    "lesson": 222,
-    "slug": "/courses/ai-business-use-cases/2026-10-27/ucs-04-voice-receptionist/ucs-04-voice-receptionist",
-    "title": "Voice receptionist: answer, qualify, take the message"
-   },
-   "learn": {
-    "course": 30,
-    "lesson": 222,
-    "title": "AI Business Use-Cases course"
-   }
-  },
-  {
    "id": "business-agency",
    "name": "Business & Agency",
    "kind": "marketplace",

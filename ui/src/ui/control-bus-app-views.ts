@@ -20,6 +20,10 @@ import { pluginNavSections } from "./plugin-host.js";
 import type { AppViewState } from "./app-view-state";
 import { attachViewController, UIControlBus, type RegistrationHandle } from "./control-bus";
 import { pickScrollTarget, type ScrollTarget } from "./control-bus-helpers";
+import * as dom from "./control-bus-dom";
+import { projectBoardTab } from "./deep-link-query";
+import { docPath, resolveDocument, type ResolvableDoc as DocResolveNode } from "./views/documents/doc-resolve";
+import { GENERIC_ELEMENT_ACTIONS, GENERIC_ELEMENT_OPS, previewTarget, runGenericElementAction } from "./control-bus-page-actions";
 import * as dbCtrl from "./controllers/databases";
 import * as kanbanCtrl from "./controllers/kanban";
 import * as chatCtrl from "./controllers/chat";
@@ -189,97 +193,48 @@ function reqClient(host: AppViewState) {
 /* ─── text-search helpers (used by page view) ─────────────────────────── */
 
 /**
- * Walk visible text nodes looking for a substring match. Skips script/style
- * and elements that aren't visible (offsetParent === null). Returns the
- * containing element + a short snippet for context.
+ * Walk visible text nodes (document + every open shadow root) looking for a
+ * substring match. Returns the containing element + a short snippet.
  */
 function findFirstTextNode(query: string, caseSensitive = false): { element: HTMLElement; snippet: string } | null {
-    const needle = caseSensitive ? query : query.toLowerCase();
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-        acceptNode(node) {
-            const parent = node.parentElement;
-            if (!parent) return NodeFilter.FILTER_REJECT;
-            const tag = parent.tagName;
-            if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return NodeFilter.FILTER_REJECT;
-            if (parent.offsetParent === null && tag !== "BODY") return NodeFilter.FILTER_REJECT;
-            const text = node.nodeValue ?? "";
-            const haystack = caseSensitive ? text : text.toLowerCase();
-            return haystack.includes(needle) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-        },
-    });
-    const first = walker.nextNode();
-    if (!first) return null;
-    const parent = first.parentElement!;
-    const fullText = first.nodeValue ?? "";
-    const idx = (caseSensitive ? fullText : fullText.toLowerCase()).indexOf(needle);
-    const start = Math.max(0, idx - 20);
-    const end = Math.min(fullText.length, idx + needle.length + 40);
-    const snippet = (start > 0 ? "…" : "") + fullText.slice(start, end) + (end < fullText.length ? "…" : "");
-    return { element: parent, snippet };
+    return findAllTextNodes(query, caseSensitive, 1)[0] ?? null;
 }
 
 function findAllTextNodes(query: string, caseSensitive = false, limit = 10): Array<{ element: HTMLElement; snippet: string }> {
     const needle = caseSensitive ? query : query.toLowerCase();
     const out: Array<{ element: HTMLElement; snippet: string }> = [];
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-        acceptNode(node) {
-            const parent = node.parentElement;
-            if (!parent) return NodeFilter.FILTER_REJECT;
-            const tag = parent.tagName;
-            if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return NodeFilter.FILTER_REJECT;
-            if (parent.offsetParent === null && tag !== "BODY") return NodeFilter.FILTER_REJECT;
-            const text = node.nodeValue ?? "";
-            const haystack = caseSensitive ? text : text.toLowerCase();
-            return haystack.includes(needle) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-        },
-    });
-    let node: Node | null;
-    while ((node = walker.nextNode())) {
+    const roots: Node[] = [document.body];
+    for (const el of dom.allElements()) {
+        const sr = (el as HTMLElement).shadowRoot;
+        if (sr) roots.push(sr);
+    }
+    for (const root of roots) {
         if (out.length >= limit) break;
-        const parent = (node as Text).parentElement!;
-        const fullText = node.nodeValue ?? "";
-        const idx = (caseSensitive ? fullText : fullText.toLowerCase()).indexOf(needle);
-        const start = Math.max(0, idx - 20);
-        const end = Math.min(fullText.length, idx + needle.length + 40);
-        const snippet = (start > 0 ? "…" : "") + fullText.slice(start, end) + (end < fullText.length ? "…" : "");
-        out.push({ element: parent, snippet });
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+            acceptNode(node) {
+                const parent = node.parentElement;
+                if (!parent) return NodeFilter.FILTER_REJECT;
+                const tag = parent.tagName;
+                if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return NodeFilter.FILTER_REJECT;
+                const text = node.nodeValue ?? "";
+                const haystack = caseSensitive ? text : text.toLowerCase();
+                if (!haystack.includes(needle)) return NodeFilter.FILTER_REJECT;
+                return dom.isVisible(parent) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+            },
+        });
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+            if (out.length >= limit) break;
+            const parent = (node as Text).parentElement!;
+            const fullText = node.nodeValue ?? "";
+            const idx = (caseSensitive ? fullText : fullText.toLowerCase()).indexOf(needle);
+            const start = Math.max(0, idx - 20);
+            const end = Math.min(fullText.length, idx + needle.length + 40);
+            const snippet = (start > 0 ? "…" : "") + fullText.slice(start, end) + (end < fullText.length ? "…" : "");
+            out.push({ element: parent, snippet });
+        }
     }
     return out;
-}
-
-/**
- * Find a clickable element whose text content contains the query. Preferred
- * tags first: button, a, [role=button], [onclick], inputs. Falls back to
- * any element with matching text whose parent chain has a click handler.
- */
-function findFirstClickableByText(query: string, role?: string): HTMLElement | null {
-    const needle = query.toLowerCase();
-    const candidateSelectors = role
-        ? [role.toLowerCase()]
-        : ["button", "a", '[role="button"]', '[role="link"]', "input[type='submit']", "input[type='button']"];
-    for (const sel of candidateSelectors) {
-        let els: NodeListOf<Element>;
-        try { els = document.querySelectorAll(sel); } catch { continue; }
-        for (const el of els) {
-            const elHtml = el as HTMLElement;
-            if (elHtml.offsetParent === null) continue;
-            const text = (elHtml.innerText ?? elHtml.textContent ?? "").toLowerCase();
-            if (text.includes(needle)) return elHtml;
-        }
-    }
-    // Fallback: any visible element whose own text (not descendants') contains the query.
-    const all = document.querySelectorAll("*");
-    for (const el of all) {
-        const elHtml = el as HTMLElement;
-        if (elHtml.offsetParent === null) continue;
-        const tag = elHtml.tagName;
-        if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") continue;
-        const text = (elHtml.innerText ?? "").toLowerCase();
-        if (text.includes(needle) && (elHtml.onclick || elHtml.getAttribute("role") === "button")) {
-            return elHtml;
-        }
-    }
-    return null;
 }
 
 /* ─── editor handle + highlight overlay ──────────────────────────────── */
@@ -717,6 +672,63 @@ function applyPdfViewerHash(iframe: HTMLIFrameElement, base: string, params: URL
     iframe.src = base + hash;
 }
 
+/* ─── Documents (notes tab) helpers ──────────────────────────────────── */
+
+type DocumentsWorkspaceEl = HTMLElement & {
+    openDocument?: (id: string) => Promise<{ id: string; title: string; kind: string } | null>;
+    agentState?: () => { ready: boolean; documentCount: number; selected: { id: string; title: string; kind: string } | null; saveState: string };
+};
+
+function documentsWorkspaceEl(): DocumentsWorkspaceEl | null {
+    if (typeof document === "undefined") return null;
+    return dom.deepQuery("ib-documents-workspace") as DocumentsWorkspaceEl | null;
+}
+
+/**
+ * Resolve id | title | path against documents.tree and show the doc: switch to
+ * the Notes tab (Documents section), wait for the workspace, open it.
+ */
+export async function openDocumentOnScreen(
+    host: AppViewState,
+    client: { request<T = unknown>(method: string, params?: unknown): Promise<T> },
+    ref: { id?: string; title?: string; path?: string; query?: string },
+): Promise<{ ok: boolean; result?: unknown; error?: string } & Record<string, unknown>> {
+    if (!ref.id && !ref.title && !ref.path && !ref.query) return { ok: false, error: "pass id, title or path" };
+    const tree = await client.request<{ nodes: DocResolveNode[] }>("documents.tree", {});
+    const nodes = tree?.nodes ?? [];
+    let r = resolveDocument(nodes, ref);
+    if (!r.ok && r.code === "NOT_FOUND" && (ref.title || ref.query)) {
+        // Body / extracted-text search (doc_search) as a fallback for loose titles.
+        try {
+            const s = await client.request<{ hits?: Array<{ id: string; kind: string; title: string; path: string }> }>("documents.search", { query: ref.title ?? ref.query, limit: 6 });
+            const hits = (s?.hits ?? []).filter((h) => h.kind !== "folder");
+            if (hits.length === 1) r = { ok: true, doc: { id: hits[0]!.id, title: hits[0]!.title, kind: hits[0]!.kind, path: hits[0]!.path }, matchedOn: "title-contains" };
+            else if (hits.length > 1) r = { ok: false, code: "AMBIGUOUS", error: `no exact title match; ${hits.length} documents mention "${ref.title ?? ref.query}". Retry with an id.`, candidates: hits.map((h) => ({ id: h.id, title: h.title, kind: h.kind, path: h.path })) };
+        } catch { /* older gateway without documents.search */ }
+    }
+    if (!r.ok) return { ok: false, error: r.error, code: r.code, candidates: r.candidates };
+    const doc = r.doc;
+    // Show the Documents section of the Notes tab.
+    const h = host as unknown as { setTab?: (t: string) => void; setHostView?: (v: string) => void; hostView?: Record<string, string>; requestUpdate?: () => void };
+    if (host.tab !== "notes") h.setTab?.("notes");
+    if (h.hostView?.notes === "ideas") h.setHostView?.("documents");
+    h.requestUpdate?.();
+    const ws = await dom.waitForElement(() => documentsWorkspaceEl(), 6000);
+    if (!ws) {
+        const secure = dom.deepQuery("ib-secure-docs");
+        return {
+            ok: false,
+            error: secure
+                ? "Secure Mode is on, so the Documents page shows the encrypted secure documents. Ask the user to turn Secure Mode off to open this document."
+                : "the Documents page did not appear (is the Notes tab enabled?)",
+            doc,
+        };
+    }
+    const opened = await ws.openDocument?.(doc.id);
+    if (!opened) return { ok: false, error: `found "${doc.title}" (${doc.id}) but it could not be opened`, doc };
+    return { ok: true, result: { opened: true, id: opened.id, title: opened.title, kind: opened.kind, path: doc.path, matchedOn: r.matchedOn, route: typeof window !== "undefined" ? window.location.pathname : undefined } };
+}
+
 export function registerAppViewControllers(host: AppViewState): void {
     unregisterAppViewControllers();
 
@@ -914,12 +926,10 @@ export function registerAppViewControllers(host: AppViewState): void {
                     (host as unknown as { requestUpdate?: () => void }).requestUpdate?.();
                     return { ok: true, result: { open: host.threadsSidebarOpen } };
                 case "toggle_voice_panel": {
-                    // Voice runs on Robovoice: the legacy action opens the
-                    // Voice page (Robovoice console, or Connect Robovoice
-                    // when this install isn't linked).
+                    // The legacy action opens the Voice page.
                     (host as unknown as { setTab?: (t: string) => void }).setTab?.("voice");
                     (host as unknown as { requestUpdate?: () => void }).requestUpdate?.();
-                    return { ok: true, result: { open: true, panel: "voice", provider: "robovoice" } };
+                    return { ok: true, result: { open: true, panel: "voice" } };
                 }
                 case "toggle_activity_panel":
                     host.activityPanelOpen = !host.activityPanelOpen;
@@ -928,8 +938,15 @@ export function registerAppViewControllers(host: AppViewState): void {
                 case "set_theme": {
                     const theme = a.theme as "system" | "light" | "dark" | undefined;
                     if (!theme) return { ok: false, error: "theme required" };
-                    host.theme = theme;
-                    (host as unknown as { requestUpdate?: () => void }).requestUpdate?.();
+                    // Same path as the Appearance page: persist the setting and
+                    // apply the resolved theme (assigning host.theme alone
+                    // didn't stick — the next settings apply reverted it).
+                    const setThemeFn = (host as unknown as { setTheme?: (t: "system" | "light" | "dark") => void }).setTheme;
+                    if (typeof setThemeFn === "function") setThemeFn.call(host, theme);
+                    else {
+                        host.theme = theme;
+                        (host as unknown as { requestUpdate?: () => void }).requestUpdate?.();
+                    }
                     return { ok: true, result: { theme } };
                 }
             }
@@ -941,7 +958,7 @@ export function registerAppViewControllers(host: AppViewState): void {
     registered.push(attachViewController({
         viewName: "page",
         description:
-            "Generic viewport control for whichever tab/page is currently active. Use this for 'scroll down', 'scroll to the X section', 'find Y in this page', 'click the Z button'. Scrolling falls through to the largest visible internal scroll container when the document body itself doesn't overflow (notes, kanban, databases all flex inside a non-scrolling shell).",
+            "GENERIC ELEMENT CONTROL for whatever page is on screen — works on EVERY page, no per-view code needed. Try this FIRST for 'click X', 'open X', 'press the Y button', 'type Z into the search box', 'pick option W': click {text} clicks the visible control whose label matches (buttons, links, tabs, list rows, menu items — inside shadow DOM too). Not sure what is on screen? get_visible_text returns a compact accessible tree with a [ref] for every control; then click {ref}. Ambiguous matches come back as candidates (code AMBIGUOUS) — retry with ref/index/role/within, never guess with pixel coordinates or screenshots. Human-only controls (payments, delete, secrets/password fields, live-trade confirms) are refused with code HUMAN_ONLY: ask the user to do it. Also scrolls (falls through to the largest internal scroll container).",
         getState: () => {
             if (typeof window === "undefined" || typeof document === "undefined") {
                 return { ready: false };
@@ -983,6 +1000,10 @@ export function registerAppViewControllers(host: AppViewState): void {
                 })(),
             };
         },
+        resolveActionTarget: (action) => {
+            const a = action as Record<string, unknown>;
+            return GENERIC_ELEMENT_OPS.has(String(a.type)) ? previewTarget(a) : null;
+        },
         describeActions: () => [
             { type: "scroll_to_top", doc: "Scroll the page to the very top." },
             { type: "scroll_to_bottom", doc: "Scroll the page to the very bottom." },
@@ -991,10 +1012,12 @@ export function registerAppViewControllers(host: AppViewState): void {
             { type: "scroll_to_element", args: { selector: "string CSS selector", behavior: "'smooth'|'instant'? default 'smooth'", block: "'start'|'center'|'end'|'nearest'? default 'start'" }, doc: "Scroll a specific element into view by CSS selector. Returns ok=false if the selector matches nothing." },
             { type: "scroll_to_text", args: { query: "string", caseSensitive: "boolean? default false", behavior: "'smooth'|'instant'? default 'smooth'" }, doc: "Find the first visible occurrence of `query` in the page and scroll it into view. Best for voice: \"scroll to the FastAPI section\"." },
             { type: "find_text", args: { query: "string", caseSensitive: "boolean? default false", limit: "number? default 10" }, doc: "Find occurrences of `query` in the page without scrolling. Returns matches with surrounding text snippets and CSS selectors when stable." },
-            { type: "click_text", args: { query: "string", role: "string? CSS-narrow ('button'|'link'|...)" }, doc: "Click the first element whose visible text contains `query`. Optional `role` narrows to <button>, <a>, etc. Returns ok=false on miss; agent can fall back to scroll_to_text + manual click." },
-            { type: "click_selector", args: { selector: "string CSS selector" }, doc: "Click an element by CSS selector. Use when you know the selector (e.g. from get_state of another view); use click_text otherwise." },
-            { type: "focus_selector", args: { selector: "string CSS selector" }, doc: "Move keyboard focus to an element (e.g. an input field) before typing into it." },
-            { type: "type_into", args: { selector: "string CSS selector", text: "string", clear: "boolean? default false" }, doc: "Type text into the focused element (or a selector). Sets .value AND dispatches input/change events so Lit / React state updates correctly." },
+            ...GENERIC_ELEMENT_ACTIONS,
+            { type: "click_text", args: { query: "string", role: "string?" }, doc: "Click anything by its visible text on any page (alias of click {text, role}; also canvas labels like knowledge-graph nodes)." },
+            { type: "open_by_name", args: { query: "string the item's name, e.g. 'Clothing Brand AI OS: Project Spec'", kind: "'document' (default) | 'project' | 'workflow'", section: "string? project tab, e.g. 'spec'" }, doc: "Open an item by name in ONE call from any page: documents → notes.open_document, projects → kanban.open_project_page, workflows → workflows.open_by_name. Gateway shortcut: ui_control action='open_by_name' {query, tab} also focuses that window." },
+            { type: "click_selector", args: { selector: "string CSS selector (pierces shadow DOM)" }, doc: "Legacy: click the first visible element matching a CSS selector. Prefer click {selector} (reports ambiguity)." },
+            { type: "focus_selector", args: { selector: "string CSS selector" }, doc: "Move keyboard focus to an element (pierces shadow DOM)." },
+            { type: "type_into", args: { selector: "string? CSS selector", text: "string", clear: "boolean? default false" }, doc: "Legacy: type into a selector or the focused element. Prefer type {text|name|ref, value}." },
         ],
         dispatch: async (action) => {
             const a = action as Record<string, unknown>;
@@ -1098,47 +1121,49 @@ export function registerAppViewControllers(host: AppViewState): void {
                         },
                     };
                 }
+                case "open_by_name": {
+                    const query = ((a.query as string | undefined) ?? (a.name as string | undefined) ?? (a.title as string | undefined) ?? "").trim();
+                    const id = typeof a.id === "string" ? a.id.trim() : "";
+                    if (!query && !id) return { ok: false, error: "query (the item's name) or id required" };
+                    const kind = String(a.kind ?? "document").toLowerCase();
+                    const section = typeof a.section === "string" ? a.section : undefined;
+                    if (kind === "project" || kind === "spec")
+                        return UIControlBus.dispatchTo("kanban", { type: "open_project_page", ...(id ? { projectId: id } : { name: query }), tab: section ?? (kind === "spec" ? "spec" : "tasks") });
+                    if (kind === "workflow") return UIControlBus.dispatchTo("workflows", { type: "open_by_name", query: id || query });
+                    return UIControlBus.dispatchTo("notes", { type: "open_document", ...(id ? { id } : { query }) });
+                }
                 case "click_text": {
-                    const query = ((a.query as string | undefined) ?? "").trim();
+                    const query = ((a.query as string | undefined) ?? (a.text as string | undefined) ?? "").trim();
                     if (!query) return { ok: false, error: "query required" };
-                    const roleFilter = a.role as string | undefined;
-                    const hit = findFirstClickableByText(query, roleFilter);
-                    if (!hit) return { ok: false, error: `no clickable element with text matching "${query}"` };
-                    hit.click();
-                    return { ok: true, result: { tag: hit.tagName.toLowerCase(), text: (hit as HTMLElement).innerText?.slice(0, 80) } };
+                    return runGenericElementAction({ type: "click", text: query, role: a.role }, host);
                 }
                 case "click_selector": {
                     const selector = a.selector as string | undefined;
                     if (!selector) return { ok: false, error: "selector required" };
-                    let el: HTMLElement | null = null;
-                    try { el = document.querySelector(selector) as HTMLElement | null; } catch (e) {
+                    let els: Element[];
+                    try { els = dom.deepQueryAll(selector).filter((e) => dom.isVisible(e)); } catch (e) {
                         return { ok: false, error: `invalid selector: ${(e as Error).message}` };
                     }
-                    if (!el) return { ok: false, error: `no element matches "${selector}"` };
-                    el.click();
-                    return { ok: true, result: { tag: el.tagName.toLowerCase() } };
+                    if (!els.length) return { ok: false, error: `no visible element matches "${selector}"` };
+                    return runGenericElementAction({ type: "click", ref: dom.refFor(els[0]!) }, host);
                 }
                 case "focus_selector": {
                     const selector = a.selector as string | undefined;
                     if (!selector) return { ok: false, error: "selector required" };
-                    const el = document.querySelector(selector) as HTMLElement | null;
+                    const el = dom.deepQueryAll(selector).find((e) => dom.isVisible(e)) as HTMLElement | undefined;
                     if (!el) return { ok: false, error: `no element matches "${selector}"` };
                     el.focus();
-                    return { ok: true };
+                    return { ok: true, result: dom.describe(el) };
                 }
                 case "type_into": {
                     const selector = a.selector as string | undefined;
                     const text = (a.text as string | undefined) ?? "";
-                    const target = (selector
-                        ? document.querySelector(selector)
-                        : document.activeElement) as (HTMLInputElement | HTMLTextAreaElement | null);
+                    const target = selector ? dom.deepQueryAll(selector).find((e) => dom.isVisible(e)) ?? null : dom.deepActiveElement();
                     if (!target) return { ok: false, error: "no target — pass selector or focus an input first" };
-                    if (a.clear) target.value = "";
-                    target.value = (target.value ?? "") + text;
-                    target.dispatchEvent(new Event("input", { bubbles: true }));
-                    target.dispatchEvent(new Event("change", { bubbles: true }));
-                    return { ok: true, result: { value: target.value } };
+                    return runGenericElementAction({ type: "type", ref: dom.refFor(target), value: text, clear: a.clear === true }, host);
                 }
+                default:
+                    if (GENERIC_ELEMENT_OPS.has(String(a.type))) return runGenericElementAction(a, host);
             }
             return { ok: false, error: `unknown action: ${a.type}` };
         },
@@ -1852,6 +1877,7 @@ export function registerAppViewControllers(host: AppViewState): void {
             { type: "select_project", args: { projectId: "string|null" }, doc: "Open a project (null returns to gallery)." },
             { type: "find_project", args: { query: "string", limit: "number? default 10" }, doc: "Fuzzy-search projects by name/id. Returns ranked matches — call refresh first if results look stale." },
             { type: "open_project_by_name", args: { query: "string" }, doc: "Resolve a name to a project id and open it in one call. Returns ok=false with candidates on ambiguity or miss." },
+            { type: "open_project_page", args: { projectId: "string? project id", name: "string? project name (if no id)", tab: "'spec'|'content'|'tasks'|'notes'|'files'|'subprojects'|'subpages' (default tasks; spec = the project's Content page)" }, doc: "Open a project ON SCREEN at a specific board tab in ONE call: switches to Projects, opens the project, shows + loads the tab (e.g. its spec). Deep link equivalent: /projects?project=<id>&tab=spec." },
             { type: "get_project_tasks", args: { projectId: "string?", status: "string?", limit: "number? default 100" }, doc: "Return tasks for a project (defaults to current selection). Filter by status. Includes title, status, priority, due date." },
             { type: "set_gallery_filter", args: { filter: "'tasks'|'ai'|'all'|'active'|'completed'|'paused'" }, doc: "Filter the gallery." },
             { type: "set_gallery_search", args: { query: "string" }, doc: "Search projects in the on-screen gallery (visual filter, not a server query)." },
@@ -1943,6 +1969,40 @@ export function registerAppViewControllers(host: AppViewState): void {
                             }),
                         },
                     };
+                }
+                case "open_project_page": {
+                    const boardTab = projectBoardTab(typeof a.tab === "string" ? a.tab : "tasks");
+                    if (!boardTab) return { ok: false, error: `unknown tab "${String(a.tab)}". Use spec | content | tasks | notes | files | subprojects | subpages.` };
+                    await ensureKanbanLoaded(host);
+                    const projects = host.kanbanProjects ?? [];
+                    let projectId = typeof a.projectId === "string" ? a.projectId.trim() : "";
+                    if (projectId && !projects.some((p) => p.id === projectId)) {
+                        await ensureKanbanLoaded(host, { force: true });
+                        if (!(host.kanbanProjects ?? []).some((p) => p.id === projectId)) {
+                            return { ok: false, code: "NOT_FOUND", error: `project "${projectId}" not found. Use find_project to list ids.` };
+                        }
+                    }
+                    if (!projectId) {
+                        const query = String(a.name ?? a.query ?? "").trim();
+                        if (!query) return { ok: false, error: "projectId or name required" };
+                        const matches = matchByName(query, projects.map((p) => ({ id: p.id, name: p.name })));
+                        if (!matches.length) return { ok: false, code: "NOT_FOUND", error: `no project matched "${query}"` };
+                        if (matches.length > 1 && matches[0]!.score === matches[1]!.score && matches[0]!.score < 1000) {
+                            return { ok: false, code: "AMBIGUOUS", error: `${matches.length} projects matched "${query}". Retry with projectId.`, candidates: matches.slice(0, 6).map((m) => ({ id: m.item.id, name: m.item.name })) };
+                        }
+                        projectId = matches[0]!.item.id;
+                    }
+                    const hh = host as unknown as { setTab?: (t: string) => void; requestUpdate?: () => void };
+                    if (host.tab !== "projects") hh.setTab?.("projects");
+                    (host as { kanbanOpenTaskId?: string | null }).kanbanOpenTaskId = null;
+                    host.kanbanSelectedProjectId = projectId;
+                    host.kanbanGalleryView = false;
+                    hh.requestUpdate?.();
+                    const { showKanbanBoardTab } = await import("./views/kanban");
+                    const shown = await showKanbanBoardTab(boardTab as Parameters<typeof showKanbanBoardTab>[0]);
+                    const name = (host.kanbanProjects ?? []).find((p) => p.id === projectId)?.name;
+                    if (!shown) return { ok: false, error: `opened project ${name ?? projectId} but its ${boardTab} tab did not render`, projectId };
+                    return { ok: true, result: { projectId, name, tab: boardTab, route: typeof window !== "undefined" ? window.location.pathname : undefined } };
                 }
                 case "open_project_by_name": {
                     const query = (a.query as string | undefined) ?? "";
@@ -2955,40 +3015,25 @@ export function registerAppViewControllers(host: AppViewState): void {
     registered.push(attachViewController({
         viewName: "notes",
         description:
-            "Notes view: list, open, fuzzy-find, create, update, delete notes. open / open_by_name brings the note up in the editor pane so the user sees it. find_note returns matches without changing the UI.",
+            "Documents page (the Notes tab). open_document {id | title | path} switches to Documents and opens the doc in the editor in ONE call — it searches the Documents workspace (same store as the notes tool's doc_search / create_doc), so a doc created a moment ago opens immediately. find_document lists matches without changing the UI. Ambiguous titles come back as candidates with ids + paths. Deep link: /notes?doc=<id>.",
         getState: () => {
-            const ns = host.notesState as
-                | {
-                      notes?: Array<{ id: string; name?: string; title?: string; updatedAt?: number }>;
-                      selected?: { id: string; name?: string; body?: string } | null;
-                      editing?: boolean;
-                      dirty?: boolean;
-                  }
-                | null;
+            const ws = documentsWorkspaceEl();
+            const ns = host.notesState as { notes?: unknown[] } | null;
             return {
-                ready: !!ns,
-                count: ns?.notes?.length ?? 0,
-                notes: (ns?.notes ?? []).slice(0, 50).map((n) => ({
-                    id: n.id,
-                    name: n.name ?? n.title,
-                    updatedAt: n.updatedAt,
-                })),
-                selected: ns?.selected
-                    ? { id: ns.selected.id, name: ns.selected.name, bodyLength: ns.selected.body?.length ?? 0 }
-                    : null,
-                editing: ns?.editing ?? false,
-                dirty: ns?.dirty ?? false,
+                onDocumentsPage: host.tab === "notes",
+                documents: ws?.agentState?.() ?? null,
+                legacyNotesLoaded: ns?.notes?.length ?? 0,
             };
         },
         describeActions: () => [
-            { type: "refresh", doc: "Reload notes list from the gateway." },
-            { type: "find_note", args: { query: "string", limit: "number? default 10" }, doc: "Fuzzy-search the loaded notes by name. Returns ranked matches — does not change the UI." },
-            { type: "open", args: { id: "string" }, doc: "Open a note in the editor pane by id. The note becomes the selected one and the user sees its body." },
-            { type: "open_by_name", args: { query: "string" }, doc: "Resolve a name and open the note in one call. Returns ok=false with candidates on ambiguity." },
-            { type: "set_editing", args: { editing: "boolean" }, doc: "Switch between rendered-markdown preview and raw-markdown editor for the currently open note." },
-            { type: "update", args: { id: "string?", name: "string?", body: "string?", description: "string?", tags: "string[]?", category: "string?", pinned: "boolean?" }, doc: "Update the open note (or a specific id). Only the fields you pass are changed. Goes straight to the gateway — no need to call open first." },
-            { type: "create", args: { name: "string", body: "string?", description: "string?" }, doc: "Create a new note." },
-            { type: "delete", args: { id: "string" }, doc: "Delete a note." },
+            { type: "open_document", args: { id: "string? document id (from create_doc / doc_search / find_document)", title: "string? document title (exact, then prefix, then contains)", path: "string? 'Folder / Sub / Title'", query: "string? any of the above" }, doc: "Open a document on screen in ONE call: switches to the Documents page, reloads the tree if the doc is new, selects + opens it in the editor. Ambiguous → ok=false code AMBIGUOUS with candidates [{id,title,path}]; retry with id." },
+            { type: "find_document", args: { query: "string (title / path / words)", limit: "number? default 10" }, doc: "Search the Documents workspace (titles + bodies, same as doc_search) without changing the UI. Returns [{id,title,kind,path}]." },
+            { type: "open", args: { id: "string" }, doc: "Alias of open_document {id} (accepts a document id or a legacy note id)." },
+            { type: "open_by_name", args: { query: "string" }, doc: "Alias of open_document {query}." },
+            { type: "find_note", args: { query: "string", limit: "number?" }, doc: "Alias of find_document." },
+            { type: "refresh", doc: "Reload the Documents tree on screen." },
+            { type: "update", args: { id: "string?", name: "string?", body: "string?", description: "string?", tags: "string[]?", category: "string?", pinned: "boolean?" }, doc: "Legacy notes.update of a note id (prefer the notes tool's update_doc for documents)." },
+            { type: "create", args: { name: "string", body: "string?", description: "string?" }, doc: "Legacy notes.create (prefer the notes tool's create_doc, then open_document)." },
         ],
         dispatch: async (action) => {
             const a = action as Record<string, unknown>;
@@ -2997,87 +3042,46 @@ export function registerAppViewControllers(host: AppViewState): void {
                 const fn = (notesCtrl as { loadNotes?: (s: unknown, c: unknown) => Promise<unknown> }).loadNotes;
                 if (fn) await fn(host, client);
             };
-            const ensureLoaded = async () => {
-                const ns = host.notesState as { notes?: unknown[] } | null;
-                if (!ns?.notes?.length) await loadList();
-            };
             switch (a.type) {
-                case "refresh": {
-                    await loadList();
-                    const ns = host.notesState as { notes?: unknown[] } | null;
-                    return { ok: true, result: { count: ns?.notes?.length ?? 0 } };
+                case "open_document":
+                case "open":
+                case "open_by_name": {
+                    const ref = {
+                        id: typeof a.id === "string" ? a.id : undefined,
+                        title: typeof a.title === "string" ? a.title : typeof a.name === "string" ? a.name : undefined,
+                        path: typeof a.path === "string" ? a.path : undefined,
+                        query: typeof a.query === "string" ? a.query : undefined,
+                    };
+                    return openDocumentOnScreen(host, client, ref);
                 }
+                case "find_document":
                 case "find_note": {
-                    await ensureLoaded();
                     const query = ((a.query as string | undefined) ?? "").trim();
                     const limit = Math.max(1, Math.min(50, (a.limit as number | undefined) ?? 10));
-                    const notes = ((host.notesState as { notes?: Array<{ id: string; name?: string; title?: string; updatedAt?: string }> } | null)?.notes ?? []);
-                    const entries = notes.map((n) => ({ id: n.id, name: n.name ?? n.title ?? "(untitled)" }));
+                    const tree = await client.request<{ nodes: DocResolveNode[] }>("documents.tree", {});
+                    const nodes = (tree?.nodes ?? []).filter((n) => !n.deletedAt);
+                    const byId = new Map(nodes.map((n) => [n.id, n]));
+                    const row = (n: DocResolveNode) => ({ id: n.id, title: n.title, kind: n.kind, path: docPath(byId, n), updatedAt: n.updatedAt });
                     if (!query) {
-                        return {
-                            ok: true,
-                            result: {
-                                query: "",
-                                total: entries.length,
-                                matches: entries.slice(0, limit).map((e) => ({ id: e.id, name: e.name, matchedOn: "(no query — listing all)" })),
-                            },
-                        };
+                        const recent = [...nodes].filter((n) => n.kind !== "folder").sort((x, y) => Date.parse(y.updatedAt ?? "") - Date.parse(x.updatedAt ?? ""));
+                        return { ok: true, result: { query: "", total: recent.length, matches: recent.slice(0, limit).map(row) } };
                     }
-                    const matches = matchByName(query, entries);
-                    return {
-                        ok: true,
-                        result: {
-                            query,
-                            total: entries.length,
-                            count: matches.length,
-                            matches: matches.slice(0, limit).map((m) => ({ id: m.item.id, name: m.item.name, matchedOn: m.matchedOn })),
-                        },
-                    };
+                    const local = resolveDocument(nodes, { query });
+                    const titleHits = local.ok ? [local.doc] : (local.candidates ?? []);
+                    let bodyHits: Array<{ id: string; title: string; kind: string; path: string; snippet?: string }> = [];
+                    try {
+                        const r = await client.request<{ hits?: Array<{ id: string; kind: string; title: string; path: string; snippet: string }> }>("documents.search", { query, limit });
+                        bodyHits = r?.hits ?? [];
+                    } catch { /* older gateway */ }
+                    const seen = new Set<string>();
+                    const matches = [...titleHits, ...bodyHits].filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true))).slice(0, limit);
+                    return { ok: true, result: { query, total: nodes.length, count: matches.length, matches } };
                 }
-                case "open": {
-                    const id = a.id as string | undefined;
-                    if (!id) return { ok: false, error: "id required" };
-                    await ensureLoaded();
-                    await notesCtrl.loadNote(host, client, id);
-                    const ns = host.notesState as { selected?: { id: string; name?: string } } | null;
-                    return {
-                        ok: true,
-                        result: { id, name: ns?.selected?.name },
-                    };
-                }
-                case "open_by_name": {
-                    const query = ((a.query as string | undefined) ?? "").trim();
-                    if (!query) return { ok: false, error: "query required" };
-                    await ensureLoaded();
-                    const notes = ((host.notesState as { notes?: Array<{ id: string; name?: string; title?: string }> } | null)?.notes ?? []);
-                    const entries = notes.map((n) => ({ id: n.id, name: n.name ?? n.title ?? "(untitled)" }));
-                    const matches = matchByName(query, entries);
-                    if (matches.length === 0) {
-                        return { ok: false, error: `no note matched "${query}" among ${entries.length} loaded notes. Try find_note "" to list them.` };
-                    }
-                    if (matches.length > 1 && matches[0]!.score === matches[1]!.score && matches[0]!.score < 1000) {
-                        return {
-                            ok: false,
-                            error: `ambiguous: ${matches.length} notes matched "${query}". Pick one and call open with its id.`,
-                            candidates: matches.slice(0, 5).map((m) => ({ id: m.item.id, name: m.item.name, matchedOn: m.matchedOn })),
-                        };
-                    }
-                    const picked = matches[0]!.item;
-                    await notesCtrl.loadNote(host, client, picked.id);
-                    return { ok: true, result: { id: picked.id, name: picked.name, matchedOn: matches[0]!.matchedOn } };
-                }
-                case "set_editing": {
-                    const ns = host.notesState as { editing?: boolean } | null;
-                    if (!ns) return { ok: false, error: "no note loaded — call open first" };
-                    ns.editing = a.editing === true;
-                    (host as unknown as { requestUpdate?: () => void }).requestUpdate?.();
-                    if (ns.editing && typeof requestAnimationFrame === "function") {
-                        requestAnimationFrame(() => {
-                            const ta = document.querySelector("textarea.notes-raw-editor") as HTMLTextAreaElement | null;
-                            ta?.focus();
-                        });
-                    }
-                    return { ok: true, result: { editing: ns.editing } };
+                case "refresh": {
+                    const ws = documentsWorkspaceEl();
+                    if (ws) await (ws as unknown as { loadTree?: () => Promise<void> }).loadTree?.();
+                    await loadList();
+                    return { ok: true, result: ws?.agentState?.() ?? { reloaded: true } };
                 }
                 case "update": {
                     const ns = host.notesState as { selected?: { id: string } | null } | null;
@@ -3747,7 +3751,7 @@ export function registerAppViewControllers(host: AppViewState): void {
     /* ─── vault ───────────────────────────────────────────────────── */
     registered.push(attachViewController({
         viewName: "vault",
-        description: "Vault dashboard (community / member management).",
+        description: "Member Hub dashboard (community / member management).",
         getState: () => ({ ready: !!host.vaultState }),
         describeActions: () => [],
         dispatch: async () => ({ ok: false, error: "vault: read-only for now" }),

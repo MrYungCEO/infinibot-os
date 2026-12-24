@@ -1,5 +1,9 @@
+import type { Api, Model } from "@mariozechner/pi-ai";
+
 export type CompactionSafeguardRuntimeValue = {
   maxHistoryShare?: number;
+  /** The embedded runner never initialises pi's extension context, so ctx.model is unset. */
+  model?: Model<Api>;
 };
 
 // Session-scoped runtime registry keyed by object identity.

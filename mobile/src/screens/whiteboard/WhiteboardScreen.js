@@ -18,7 +18,8 @@
  * loaded board" guard.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, Pressable, ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, Text, Pressable, ScrollView, StyleSheet } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
@@ -78,7 +79,7 @@ const errText = (e) => (e && e.message ? e.message : String(e || 'Unknown error'
 export function WhiteboardScreen({ navigation, gateway }) {
   const { colors, type } = useUIKit();
   const insets = useSafeAreaInsets();
-  const { width: winW, height: winH } = useWindowDimensions();
+  const { width: winW, height: winH } = useSceneDimensions();
   const landscape = winW > winH;
   const sendReq = gateway?.sendReq;
   const connected = gateway?.status === 'connected' || gateway?.connected === true;

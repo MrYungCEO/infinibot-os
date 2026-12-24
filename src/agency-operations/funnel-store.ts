@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { runMigrationsAdoptingReplicatedSchema } from "./replicated-schema.js";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
@@ -82,6 +83,20 @@ export class AgencyFunnelStore {
         .get() as { version: number }
     ).version;
     if (version >= 1) return;
+    // A satellite's replica may have created these tables from the master
+    // before this store first opened (see replicated-schema.ts).
+    runMigrationsAdoptingReplicatedSchema(
+      this.db,
+      {
+        bookkeepingTable: "agency_funnel_schema_migrations",
+        probeTable: "agency_funnels",
+        currentVersion: version,
+      },
+      () => this.migrateSteps(),
+    );
+  }
+
+  private migrateSteps(): void {
     this.db.transaction(() => {
       this.db.exec(`
         CREATE TABLE agency_funnels (

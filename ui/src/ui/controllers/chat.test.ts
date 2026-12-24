@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
     handleChatEvent,
     handleChatNotice,
+    CHAT_HISTORY_TIMEOUT_MS,
     loadChatHistory,
     type ChatEventPayload,
     type ChatState,
@@ -289,5 +290,38 @@ describe("pre-reply failures + model-heal notices", () => {
     expect(handleChatNotice(state, notice)).toBe(true);
     expect(textOf(state.chatMessages[0])).toContain("ollama-cloud/gpt-oss:120b");
     expect(textOf(state.chatMessages[0])).toContain("ollama-cloud/kimi-k2.5");
+  });
+});
+
+describe("loadChatHistory: a stuck gateway request", () => {
+  it("bounds chat.history with its own timeout and lets the next load retry", async () => {
+    const seen: Array<{ timeoutMs?: number }> = [];
+    let attempt = 0;
+    const transcript = [
+      { role: "user", content: [{ type: "text", text: "one" }], timestamp: 1 },
+      { role: "assistant", content: [{ type: "text", text: "two" }], timestamp: 2 },
+    ];
+    const client = {
+      request: async (method: string, _params: unknown, opts?: { timeoutMs?: number }) => {
+        if (method !== "chat.history") return {};
+        seen.push(opts ?? {});
+        attempt += 1;
+        // First attempt: what the client's timer does when the gateway never answers.
+        if (attempt === 1) throw new Error("chat.history timed out after 20s");
+        return { messages: transcript };
+      },
+    } as unknown as ChatState["client"];
+    const state = createState({ client, sessionKey: "agent:main:main" });
+
+    await loadChatHistory(state);
+    expect(state.chatLoading).toBe(false);
+    expect(state.lastError).toContain("timed out");
+    expect(seen[0].timeoutMs).toBe(CHAT_HISTORY_TIMEOUT_MS);
+    expect(CHAT_HISTORY_TIMEOUT_MS).toBeLessThan(60_000);
+
+    // The failed load is not stamped as loaded, so the retry goes through.
+    await loadChatHistory(state);
+    expect(state.lastError).toBeNull();
+    expect(state.chatMessages.map(textOf)).toEqual(["one", "two"]);
   });
 });

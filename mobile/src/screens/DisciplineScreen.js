@@ -20,16 +20,15 @@
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import {
   View, Text, ScrollView, StyleSheet, TouchableOpacity, FlatList,
-  RefreshControl, ActivityIndicator, Alert, Animated, Dimensions,
-  TextInput, Modal, Pressable,
+  RefreshControl, ActivityIndicator, Alert, Animated,
+  TextInput, Pressable,
 } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { LinearGradient } from 'expo-linear-gradient';
-import { BlurView } from 'expo-blur';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import { COLORS, FONTS, SPACING, GLASS } from '../constants/theme';
+import { COLORS, FONTS, SPACING } from '../constants/theme';
 import { GlassCard } from '../components/GlassCard';
 import { BlockCard } from '../components/discipline/BlockCard';
 import { CounterTile } from '../components/discipline/CounterTile';
@@ -40,8 +39,8 @@ import {
   blockStatus, minsToHHMM, humanDuration, streakCount, scoreColor,
   CATEGORY_COLORS, CATEGORY_LABELS, DISCIPLINE_CATEGORIES, todayIso,
 } from '../hooks/useDiscipline';
+import { themedStyles } from '../theme/themed-styles';
 
-const { width: SCREEN_W } = Dimensions.get('window');
 const MISSING_RX = /method not found|unknown method|not implemented|no handler|unsupported/i;
 
 // ── Sub-view definitions ──────────────────────────────────────────────────
@@ -70,7 +69,7 @@ function Shimmer({ style }) {
   return (
     <Animated.View
       style={[
-        { borderRadius: 8, backgroundColor: 'rgba(255,255,255,0.07)', opacity: anim },
+        { borderRadius: 8, backgroundColor: COLORS.glassThin, opacity: anim },
         style,
       ]}
     />
@@ -86,16 +85,16 @@ function BlockSkeleton() {
   );
 }
 
-const skStyles = StyleSheet.create({
+const skStyles = themedStyles(() => ({
   card: {
     borderRadius: 14,
     borderWidth: 1,
     borderColor: COLORS.primaryDim,
-    backgroundColor: 'rgba(15,15,15,0.6)',
+    backgroundColor: COLORS.glassPanel,
     padding: SPACING.md,
     marginBottom: SPACING.sm,
   },
-});
+}));
 
 // ── Oversight header row ──────────────────────────────────────────────────
 
@@ -217,7 +216,7 @@ function DayActionBar({ today, dayStarted, busy, onStart, onEnd, onShift }) {
                     size={16}
                     color={dayStarted ? '#fff' : '#000'}
                   />
-                  <Text style={[styles.dayPillText, dayStarted && { color: '#fff' }]}>
+                  <Text style={[styles.dayPillText, dayStarted && { color: COLORS.text }]}>
                     {dayStarted ? 'End Day' : 'Start Day'}
                   </Text>
                 </>
@@ -373,7 +372,7 @@ function TodayView({
           <Text style={styles.sectionHeading}>Today's activity</Text>
           <View style={styles.countersGrid}>
             {topKinds.map(([kind, count]) => (
-              <View key={kind} style={{ flex: 1, minWidth: (SCREEN_W - 48) / 3 - 8 }}>
+              <View key={kind} style={{ flex: 1, minWidth: 100 }}>
                 <CounterTile
                   label={kind.replace(/_/g, ' ')}
                   value={count}
@@ -589,7 +588,7 @@ function QuickLogModal({ visible, blocks, onClose, onSubmit }) {
             onPress={submit}
             disabled={!label.trim() || busy}
           >
-            {busy ? <ActivityIndicator size="small" color="#000" /> : (
+            {busy ? <ActivityIndicator size="small" color={COLORS.onPrimary} /> : (
               <Text style={qlStyles.submitText}>Log event</Text>
             )}
           </TouchableOpacity>
@@ -599,7 +598,7 @@ function QuickLogModal({ visible, blocks, onClose, onSubmit }) {
   );
 }
 
-const qlStyles = StyleSheet.create({
+const qlStyles = themedStyles(() => ({
   overlay: { flex: 1, justifyContent: 'flex-end' },
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.5)' },
   sheet: { margin: SPACING.md, padding: SPACING.xl, gap: SPACING.sm, borderRadius: 20 },
@@ -609,8 +608,8 @@ const qlStyles = StyleSheet.create({
     color: COLORS.text,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
-    backgroundColor: 'rgba(255,255,255,0.04)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
     padding: SPACING.md,
   },
   catRow: { flexDirection: 'row', gap: SPACING.sm, flexWrap: 'wrap' },
@@ -623,8 +622,8 @@ const qlStyles = StyleSheet.create({
     alignItems: 'center',
     marginTop: 4,
   },
-  submitText: { ...FONTS.small, color: '#000', fontWeight: '700' },
-});
+  submitText: { ...FONTS.small, color: COLORS.onPrimary, fontWeight: '700' },
+}));
 
 // ── Main screen ───────────────────────────────────────────────────────────
 
@@ -985,7 +984,7 @@ export default DisciplineScreen;
 
 // ── Styles ────────────────────────────────────────────────────────────────
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: { flex: 1, backgroundColor: 'transparent' },
   topBar: {
     flexDirection: 'row',
@@ -1011,12 +1010,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 8,
     paddingVertical: 5,
     paddingHorizontal: 4,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.06)',
+    borderColor: COLORS.border,
   },
   oversightVal: { ...FONTS.small, fontWeight: '700', fontSize: 12 },
   oversightLabel: { ...FONTS.tiny, color: COLORS.textMuted, fontSize: 9 },
@@ -1044,7 +1043,7 @@ const styles = StyleSheet.create({
   },
   dayPillStart: { backgroundColor: COLORS.primary },
   dayPillEnd: { backgroundColor: '#EF4444' },
-  dayPillText: { ...FONTS.small, color: '#000', fontWeight: '700' },
+  dayPillText: { ...FONTS.small, color: COLORS.onPrimary, fontWeight: '700' },
   shiftBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1073,8 +1072,8 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: 99,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.08)',
-    backgroundColor: 'rgba(255,255,255,0.02)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
   },
   tabActive: {
     backgroundColor: COLORS.primary + '18',
@@ -1182,8 +1181,8 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
     paddingHorizontal: SPACING.sm,
   },
   listSearch: {
@@ -1198,7 +1197,7 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 99,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
+    borderColor: COLORS.border,
   },
   sortChipActive: { backgroundColor: COLORS.primary + '18', borderColor: COLORS.primary + '60' },
   sortChipText: { ...FONTS.tiny, color: COLORS.textMuted, textTransform: 'capitalize' },
@@ -1260,4 +1259,4 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     maxWidth: 340,
   },
-});
+}));

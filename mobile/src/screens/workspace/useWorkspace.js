@@ -1,5 +1,5 @@
 /**
- * useWorkspace — state + gateway actions for the native Workspace page.
+ * useWorkspace — state + gateway actions for the native App Builder page.
  *
  * A port of the web controller (ui/src/ui/controllers/workspace.ts): same
  * RPCs, same order, same persistence semantics (AsyncStorage instead of

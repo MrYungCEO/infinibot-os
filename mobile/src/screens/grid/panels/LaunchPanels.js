@@ -9,7 +9,7 @@
  *           (agentActivity renders the native Activity feed inline)
  */
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { Button, SPACE, useUIKit } from '../../../ui-kit';
@@ -19,6 +19,7 @@ import { usePluginAvailability } from '../../../components/PluginGate';
 import { VIEW_KINDS } from '../grid-model';
 import { PanelEmpty } from '../panel-kit';
 import { ActivityPanel } from './ActivityPanel';
+import { themedStyles } from '../../../theme/themed-styles';
 
 function LaunchCard({ icon, title, message, status, actions }) {
   const { colors, type } = useUIKit();
@@ -106,10 +107,10 @@ export function ViewPanel({ panel, gateway, navigation, refreshSignal }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   card: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: SPACE.sm, padding: SPACE.lg },
   icon: { width: 52, height: 52, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   pill: { flexDirection: 'row', alignItems: 'center', gap: SPACE.xs, borderWidth: 1, borderRadius: 999, paddingHorizontal: SPACE.sm, paddingVertical: 2 },
   pip: { width: 6, height: 6, borderRadius: 3 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: SPACE.sm, marginTop: SPACE.sm },
-});
+}));

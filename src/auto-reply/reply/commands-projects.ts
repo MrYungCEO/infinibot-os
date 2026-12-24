@@ -21,6 +21,41 @@ import type { CommandHandler, CommandHandlerResult } from "./commands-types.js";
 // /project COMMAND
 // ═══════════════════════════════════════════════════════════════════
 
+/**
+ * Text commands handled in this file (not in the core command registry).
+ * Listed by the `commands.list` RPC so chat composers can offer them; keep in
+ * sync with the switch statements below.
+ */
+export const PROJECT_TEXT_COMMANDS: ReadonlyArray<{
+  name: string;
+  description: string;
+  acceptsArgs?: boolean;
+}> = [
+  { name: "/project", description: "Show current project status" },
+  { name: "/project list", description: "List all projects" },
+  { name: "/project new", description: "Create a new project", acceptsArgs: true },
+  {
+    name: "/project extend",
+    description: "Add subtasks to the current project",
+    acceptsArgs: true,
+  },
+  { name: "/project complete", description: "Mark the project as complete" },
+  { name: "/project pause", description: "Pause the current project" },
+  { name: "/project resume", description: "Resume a paused project" },
+  { name: "/session", description: "Show current session info" },
+  { name: "/session list", description: "List sessions with projects" },
+  { name: "/session link", description: "Link this session to a project", acceptsArgs: true },
+  { name: "/session unlink", description: "Unlink the current project" },
+  { name: "/onboard", description: "Start project onboarding" },
+  { name: "/cmd pwd", description: "Show the working directory" },
+  { name: "/cmd cwd", description: "Set the project working directory", acceptsArgs: true },
+  { name: "/cmd info", description: "Show full project context info" },
+  { name: "/cmd context", description: "List context files" },
+  { name: "/cmd context add", description: "Add files to context", acceptsArgs: true },
+  { name: "/cmd context remove", description: "Remove a file from context", acceptsArgs: true },
+  { name: "/cmd context clear", description: "Clear all context files" },
+];
+
 export const handleProjectCommand: CommandHandler = async (params, allowTextCommands) => {
   if (!allowTextCommands) return null;
 

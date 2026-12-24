@@ -14,6 +14,7 @@ import {
   newChatSessionKey,
   rememberSession,
   sessionPreview,
+  relTimeAgo,
   sessionTitle,
   webchatPathForKey,
 } from "./chat-sessions";
@@ -69,6 +70,27 @@ describe("titles + previews", () => {
     expect(sessionTitle(row("k", { label: "Roadmap", derivedTitle: "x" }))).toBe("Roadmap");
     expect(sessionTitle(row("k", { derivedTitle: "Hello there [message_id: 12]" }))).toBe("Hello there");
     expect(sessionTitle(row("k"))).toBe("New chat");
+  });
+
+  it("never shows a raw id or date as the title; long first messages become 3-6 words", () => {
+    expect(sessionTitle(row("k", { derivedTitle: "abcd1234 (2024-03-15)" }))).toBe("New chat");
+    expect(sessionTitle(row("k", { derivedTitle: "abcd1234", lastMessagePreview: "Deploy the docs site now please" }))).toBe(
+      "Deploy the docs site now please",
+    );
+    expect(
+      sessionTitle(row("k", { derivedTitle: "Hey can you please look into why the nightly backup job keeps faili…" })),
+    ).toBe("Look into why the nightly backup");
+    expect(sessionTitle(row("k", { derivedTitle: "Fix login bug" }))).toBe("Fix login bug");
+    expect(sessionTitle(row("agent:main:groupchat-x", { label: "Claude Code + Codex · Fix login" }))).toBe(
+      "Claude Code + Codex · Fix login",
+    );
+  });
+
+  it("relative time reads as '2h ago'", () => {
+    const now = new Date(2026, 10, 4, 15, 0).getTime();
+    expect(relTimeAgo(now - 2 * 3_600_000, now)).toBe("2h ago");
+    expect(relTimeAgo(now - 5 * 60_000, now)).toBe("5m ago");
+    expect(relTimeAgo(now - 1000, now)).toBe("now");
   });
 
   it("previews collapse whitespace and truncate", () => {
@@ -146,8 +168,19 @@ describe("fetchHistoryPage", () => {
       sessionKey: "agent:main:webchat-1",
       limit: 60,
       beforeIndex: 180,
+      compact: true,
     });
     expect(page).toMatchObject({ startIndex: 120, hasMore: true });
+  });
+
+  it("retries without compact on a gateway that rejects it", async () => {
+    const request = vi.fn(async (_m: string, p: { compact?: boolean }) => {
+      if (p.compact) throw new Error("invalid chat.history params: at root: unexpected property 'compact'");
+      return { messages: [{ role: "user" }], startIndex: 0, hasMore: false };
+    });
+    const page = await fetchHistoryPage(asClient(request), "k", { limit: 60 });
+    expect(page.messages).toHaveLength(1);
+    expect(request).toHaveBeenLastCalledWith("chat.history", { sessionKey: "k", limit: 60 });
   });
 
   it("loads the whole transcript from a gateway without cursors", async () => {
@@ -204,5 +237,14 @@ describe("remembered session per agent", () => {
     expect(loadRememberedSession("main", s)).toBeNull();
     s.setItem(LAST_SESSION_STORAGE_KEY, JSON.stringify({ main: "agent:ops:webchat-x" }));
     expect(loadRememberedSession("main", s)).toBeNull();
+  });
+});
+
+describe("KinglyVault envelope titles", () => {
+  it("an auto-title cut from the envelope alone falls through to the next candidate", () => {
+    expect(
+      sessionTitle(row("agent:main:kv-x-cs_1", { derivedTitle: "[KinglyVault context] Page open in KinglyVault", displayName: "KinglyVault Connect" })),
+    ).toBe("KinglyVault Connect");
+    expect(sessionTitle(row("agent:main:kv-x-cs_2", { derivedTitle: "[KinglyVault context] Lesson 3 [Message] Explain lesson 3" }))).toBe("Explain lesson 3");
   });
 });

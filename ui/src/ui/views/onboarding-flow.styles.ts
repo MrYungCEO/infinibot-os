@@ -363,4 +363,11 @@ export const onboardingFlowStyles = html`<style>
 /* Setup-guide video buttons (ui/src/ui/setup-guide-video.ts) */
 .sob-hero__guide { margin-top: 14px; display: flex; justify-content: center; }
 .sob-guide-chip { margin: 2px 0 14px; }
+/* Opened from a chat error card ("Fix in AI Brain setup", chat/brain-issue.ts) */
+.iob-fix { display: grid; gap: 6px; margin: 0 0 16px; padding: 14px 16px; border-radius: 16px; border: 1px solid color-mix(in srgb, var(--warn, #e0a33a) 45%, transparent); background: color-mix(in srgb, var(--warn, #e0a33a) 8%, transparent); }
+.iob-fix__head { display: flex; align-items: center; gap: 8px; font-size: 14.5px; }
+.iob-fix__head svg { width: 17px; height: 17px; color: var(--warn, #e0a33a); flex: none; }
+.iob-fix__why, .iob-fix__hint { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--c-text-2, var(--muted)); }
+.iob-fix__back { justify-self: start; margin-top: 4px; }
+.is-fix-focus { outline: 2px solid var(--warn, #e0a33a) !important; outline-offset: 3px; box-shadow: 0 0 0 6px color-mix(in srgb, var(--warn, #e0a33a) 18%, transparent) !important; }
 </style>`;

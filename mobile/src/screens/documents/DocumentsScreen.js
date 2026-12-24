@@ -19,7 +19,8 @@
  * Route params: { docId?, view?: 'documents' | 'ideas', type?, ideaId? }.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -78,13 +79,14 @@ import {
 import { ImportSheet } from './ImportSheet';
 import { DocView } from './DocView';
 import { uploadAsset } from './documents-http';
+import { themedStyles } from '../../theme/themed-styles';
 
 const LS_RECENT = '@infinibot/documents/recent';
 const LS_PREFS = '@infinibot/documents/prefs';
 
 export function DocumentsScreen({ navigation, route, gateway }) {
   const { colors, type } = useUIKit();
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const sendReq = gateway?.sendReq;
   const connected = gateway?.status === 'connected';
   const params = readRouteParams(route?.params);
@@ -720,7 +722,7 @@ export function DocumentsScreen({ navigation, route, gateway }) {
           }}
         />
         {toast ? (
-          <View pointerEvents="none" style={[s.toast, { backgroundColor: colors.surfaceDeep || colors.surface, borderColor: withAlpha(colors.primary, 0.4) }]}>
+          <View pointerEvents="none" style={[s.toast, { backgroundColor: colors.glassSheet, borderColor: withAlpha(colors.primary, 0.4) }]}>
             <Text style={[type.small, { color: colors.text }]}>{toast}</Text>
           </View>
         ) : null}
@@ -1127,7 +1129,7 @@ export function DocumentsScreen({ navigation, route, gateway }) {
             <Pressable
               onPress={() => openDoc(n.id)}
               onLongPress={() => setActionsNode(n)}
-              style={[s.card, { borderColor: withAlpha(colors.primary, 0.22), backgroundColor: withAlpha(colors.text, 0.03) }]}
+              style={[s.card, { borderColor: withAlpha(colors.primary, 0.22), backgroundColor: colors.glassPanel }]}
               accessibilityRole="button"
               accessibilityLabel={n.title}
             >
@@ -1171,7 +1173,7 @@ export function DocumentsScreen({ navigation, route, gateway }) {
   );
 }
 
-const s = StyleSheet.create({
+const s = themedStyles(() => ({
   flex: { flex: 1 },
   pad: { padding: SPACE.lg },
   top: { paddingHorizontal: SPACE.lg, paddingTop: SPACE.sm, gap: SPACE.sm },
@@ -1196,6 +1198,6 @@ const s = StyleSheet.create({
   th: { paddingHorizontal: SPACE.sm, justifyContent: 'center', minHeight: 44 },
   td: { paddingHorizontal: SPACE.sm, paddingVertical: SPACE.xs, justifyContent: 'center' },
   toast: { position: 'absolute', left: SPACE.lg, right: SPACE.lg, bottom: 32, borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.md },
-});
+}));
 
 export default DocumentsScreen;

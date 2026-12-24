@@ -350,6 +350,21 @@ export type InfinibotConfig = {
     completedAt?: number;
     /** Which path completed onboarding ("quickstart-web", "onboard-tui", etc). */
     via?: string;
+    /**
+     * The AI brain the user picked during onboarding (Setup › AI brain): a
+     * subscription CLI ("codex-cli"), a model on this computer, or an API key.
+     * The single source of truth for the default chat brain and the default
+     * coder backend (see agents/brain-choice.ts).
+     */
+    brain?: {
+      kind: "subscription" | "local" | "apikey";
+      /** Subscription: the cliRouting provider id ("codex-cli"). */
+      provider?: string;
+      /** Local / API key: the model ref that was saved. */
+      model?: string;
+      /** Epoch ms of the pick. */
+      at?: number;
+    };
   };
   /**
    * Coding agent backend selection. Defaults to "claude-code".
@@ -366,6 +381,12 @@ export type InfinibotConfig = {
      *                           the coder backend registry and Setup › Coders).
      */
     backend?: AgentCoderBackend;
+    /**
+     * Who wrote `backend`: "user" (Setup › Coders, explicit) or "onboarding"
+     * (derived from the onboarding brain choice). Unset = legacy value.
+     * A "user" value is never replaced by an onboarding choice.
+     */
+    backendSetBy?: "user" | "onboarding";
     /**
      * Per-backend model defaults for coding agent spawns.
      * OpenCode expects provider/model format, for example "openrouter/deepseek/deepseek-v4-flash:free".
@@ -444,13 +465,13 @@ export type InfinibotConfig = {
     livekitUrlExternal?: string;
     autoFromMaster?: boolean;
     masterHost?: string;
-    /** Optional legacy Robovoice HTTP backend. The proxy is disabled when unset. */
-    robovoiceUrl?: string;
     /**
      * Which voice provider serves voice: "auto" (default — the first loaded
      * voice-provider plugin, else the built-in "local"), or a provider id.
      */
     backend?: string;
+    /** Voice page persona library: custom personas, edited built-ins, defaults. */
+    personaLibrary?: import("../gateway/voice/persona/persona-types.js").VoicePersonaLibrary;
     /**
      * Unified voice-setup selection (written by the onboarding wizard, the
      * browser setup-ui Voice step, and `infinibot voice doctor`). Two
@@ -468,7 +489,7 @@ export type InfinibotConfig = {
       ttsModel?: string;
     };
     native?: {
-      tts?: "kokoro" | "piper";
+      tts?: "kokoro" | "piper" | "chatterbox";
       ttsVoice?: string;
       sttModel?: string;
       wakeWord?: boolean;
@@ -544,6 +565,13 @@ export type CliRoutingConfig = {
   models?: Record<string, string>;
   /** After every CLI fails, try the agent's normal (API) model. Default false. */
   fallbackToApi?: boolean;
+  /**
+   * When the CLI that should answer a turn fails (usage limit, signed out),
+   * re-run the turn on the next CLI in `providers`. Default false: the CLI the
+   * user picked answers alone and its failure is shown (
+   * a Grok pick must never come back from Claude).
+   */
+  failover?: boolean;
   /** Give the CLI InfiniBot's tools (memory, kanban, …) through the infinibot MCP server. Default true. */
   tools?: boolean;
   /**

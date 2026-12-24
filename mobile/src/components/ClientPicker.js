@@ -12,12 +12,14 @@
  * Ranking + filtering live in lib/client-picker-model.js (unit-tested).
  */
 import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, FlatList, Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { useSceneDimensions } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 
 import { BottomSheet, useUIKit, SPACE, RADIUS } from '../ui-kit';
 import { withAlpha } from '../theme/color-utils';
 import { clientRows, clientSuggestionLabel, findClient } from '../lib/client-picker-model';
+import { themedStyles } from '../theme/themed-styles';
 
 function initials(name) {
   const parts = String(name || '?').replace(/[^A-Za-z0-9\u00C0-\u024F\u0E00-\u0E7F ]/g, ' ').trim().split(/\s+/);
@@ -34,7 +36,7 @@ function Monogram({ name, on, colors }) {
 
 export function ClientPickerPanel({ clients = [], usage = {}, selectedId, onSelect, onCancel, loading, error, onRetry, suggestion, height, autoFocus = true, testID = 'client-picker' }) {
   const { colors, type } = useUIKit();
-  const { height: winH } = useWindowDimensions();
+  const { height: winH } = useSceneDimensions();
   const [query, setQuery] = useState('');
   const rows = useMemo(() => clientRows(clients, query, usage), [clients, query, usage]);
   const h = height || Math.min(560, Math.round(winH * 0.62));
@@ -79,7 +81,7 @@ export function ClientPickerPanel({ clients = [], usage = {}, selectedId, onSele
           value={query}
           onChangeText={setQuery}
           placeholder={`Search ${clients.length || ''} clients`.replace('  ', ' ')}
-          placeholderTextColor={withAlpha(colors.text, 0.35)}
+          placeholderTextColor={colors.textMuted}
           autoFocus={autoFocus}
           autoCorrect={false}
           autoCapitalize="none"
@@ -236,7 +238,7 @@ export function ClientField({ label = 'Client', clientId, clientName, clients = 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   search: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, borderWidth: 1, borderRadius: RADIUS.md, paddingLeft: SPACE.md, paddingRight: SPACE.sm },
   cancel: { minHeight: 44, justifyContent: 'center', paddingHorizontal: SPACE.sm, flexShrink: 0 },
   header: { marginTop: SPACE.sm, marginBottom: 2 },
@@ -245,4 +247,4 @@ const styles = StyleSheet.create({
   chip: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', maxWidth: '100%', minHeight: 32, paddingHorizontal: SPACE.md, paddingVertical: 6, borderRadius: RADIUS.pill, borderWidth: 1 },
   mono: { width: 30, height: 30, borderRadius: 15, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   empty: { padding: SPACE.lg, textAlign: 'center' },
-});
+}));

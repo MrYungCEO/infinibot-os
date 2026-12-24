@@ -10,6 +10,8 @@ import {
   type InstallReview,
   type MarketEntry,
   type PackagesHost,
+  updateErrorNotice,
+  updateStageView,
 } from "./packages.js";
 
 const entry = (over: Partial<MarketEntry> = {}): MarketEntry => ({
@@ -203,7 +205,7 @@ describe("install deep link (marketplace site → Plugins page)", () => {
   });
 
   it("paid plugin without a token: shows the card and sends the user to buy it (no licence key field)", async () => {
-    const paid = entry({ firstParty: true, pricing: { model: "paid", priceCents: 2900, currency: "USD", purchaseUrl: "https://cloud.example/marketplace/demo?buy=1" }, priceLabel: "$29.00" });
+    const paid = entry({ firstParty: false, pricing: { model: "paid", priceCents: 2900, currency: "USD", purchaseUrl: "https://cloud.example/marketplace/demo?buy=1" }, priceLabel: "$29.00" });
     const { pk, calls } = rig([paid]);
     await pk.openInstallLink({ id: "demo", source: null, token: null });
     expect(methods(calls)).toEqual(["plugins.marketplace.list"]);
@@ -251,5 +253,102 @@ describe("install deep link (marketplace site → Plugins page)", () => {
     await b.pk.openInstallLink({ id: "demo", source: null, token: null });
     expect(b.pk.marketError).toBe("registry down");
     expect(b.pk.review).toBeNull();
+  });
+});
+
+describe("plugin updates: progress, Update all, errors with a next step", () => {
+  const plugin = (id: string, over: Record<string, unknown> = {}) =>
+    ({ id, name: id.toUpperCase(), status: "loaded", updateAvailable: "1.1.0", ...over }) as never;
+
+  function updateRig(replies: Record<string, (params: Record<string, unknown>) => unknown>, plugins: unknown[]) {
+    const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const host: PackagesHost = {
+      rpc: async <T,>(method: string, params: Record<string, unknown> = {}) => {
+        calls.push({ method, params });
+        const r = replies[`${method}:${String(params.id ?? "")}`] ?? replies[method];
+        if (!r) throw new Error(`unexpected rpc ${method}`);
+        return r(params) as T;
+      },
+      update: () => undefined,
+      refresh: async () => undefined,
+      open: () => undefined,
+      plugins: () => plugins as never,
+      runningSubagents: () => 0,
+      countSubagents: () => undefined,
+    };
+    const pk = new PluginPackages(host);
+    pk.setUpdatesSummary({ checkedAt: null, registryUrl: null, error: null, available: plugins.length, hotReload: true });
+    return { pk, calls };
+  }
+  const reject = (message: string, details: Record<string, unknown>) => () => {
+    throw Object.assign(new Error(message), { details });
+  };
+
+  it("stage labels walk download → verify → install → reload with a rising bar", () => {
+    const seq = ["downloading", "verifying", "installing", "reloading", "done"].map((s) =>
+      updateStageView(s, s === "downloading" ? 40 : null),
+    );
+    expect(seq.map((v) => v.label)).toEqual([
+      "Downloading 40%",
+      "Verifying the checksum…",
+      "Installing (atomic swap)…",
+      "Reloading the plugin — no restart…",
+      "Done",
+    ]);
+    const values = seq.map((v) => v.value);
+    expect([...values].sort((a, b) => a - b)).toEqual(values);
+  });
+
+  it("a hot update needs no confirm and says it's running the new version", async () => {
+    const { pk, calls } = updateRig(
+      { "plugins.update": () => ({ status: "updated", version: "1.1.0", restartRequired: false, reloaded: "hot" }) },
+      [plugin("demo")],
+    );
+    pk.askUpdate(plugin("demo"), "1.1.0");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(pk.confirm).toBeNull();
+    expect(calls.map((c) => c.method)).toEqual(["plugins.update"]);
+    expect(pk.notice?.text).toMatch(/running the new version now, no restart needed/);
+    expect(pk.progress.size).toBe(0);
+  });
+
+  it("Update all: runs each, one summary, ONE restart prompt for the ones that need it", async () => {
+    const { pk, calls } = updateRig(
+      {
+        "plugins.update:a": () => ({ status: "updated", version: "1.1.0", reloaded: "hot", restartRequired: false }),
+        "plugins.update:b": () => ({ status: "updated", version: "1.1.0", restartRequired: true, restartReason: "it adds a chat channel" }),
+        "plugins.update:c": reject("The new version didn't start…", { code: "load_failed", rolledBack: true, detail: "boom" }),
+      },
+      [plugin("a"), plugin("b"), plugin("c")],
+    );
+    await pk.updateAll();
+    expect(calls.map((c) => c.params?.id)).toEqual(["a", "b", "c"]);
+    expect(pk.notice?.text).toMatch(/Updated A — running now, no restart\./);
+    expect(pk.notice?.text).toMatch(/B installed; a restart loads it\./);
+    expect(pk.notice?.text).toMatch(/C could not be updated: C 1.1.0 didn't start, so InfiniBot put the previous version back/);
+    expect(pk.confirm).toMatchObject({ kind: "restart", plugins: [{ version: "1.1.0" }] });
+    expect(pk.updatingAll).toBeNull();
+  });
+
+  it("errors → the next step: update InfiniBot, retry when offline", () => {
+    const retry = () => undefined;
+    const unlock = updateErrorNotice("InfiniTrade", "2026.11.6", Object.assign(new Error("x"), {
+      details: { code: "payment_required", upgradeUrl: "https://kinglyvault.com/infinibot-plugins", purchaseUrl: null },
+    }), retry);
+    expect(unlock.actions?.map((a) => [a.label, a.href ?? "run"])).toEqual([
+      ["Retry", "run"],
+    ]);
+    expect(unlock.text).toMatch(/current version keeps working/);
+    // No reason (an older gateway): neutral, never "your plan doesn't include it".
+    expect(unlock.text).toMatch(/didn't let InfiniTrade 2026\.11\.6 download/);
+    expect(unlock.text).not.toMatch(/doesn't include/);
+    const host = updateErrorNotice("InfiniTrade", "2026.11.6", Object.assign(new Error("x"), {
+      details: { code: "host", minHostVersion: "2026.10.23", hostVersion: "2026.9.1" },
+    }), retry);
+    expect(host.text).toBe("InfiniTrade 2026.11.6 needs InfiniBot 2026.10.23 or newer (you have 2026.9.1). Update InfiniBot, then update the plugin.");
+    expect(host.actions?.[0]).toMatchObject({ label: "Update InfiniBot" });
+    const offline = updateErrorNotice("Demo", "1.1.0", Object.assign(new Error("x"), { details: { code: "network", offline: true } }), retry);
+    expect(offline.text).toMatch(/offline\. Nothing was changed/);
+    expect(offline.actions?.[0]).toMatchObject({ label: "Retry" });
   });
 });

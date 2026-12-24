@@ -1,0 +1,110 @@
+#!/usr/bin/env node
+/*
+ * Fake adb for Android Ops tests. Talks to NO hardware:
+ * it answers the argv the Android Ops adapters send with canned output, logs
+ * every invocation, and reports version 99 so the console's "highest adb wins"
+ * resolver always picks it over a real platform-tools on the same host.
+ *
+ * Env:
+ *   FAKE_ADB_LOG      append one JSON line per call here
+ *   FAKE_ADB_DEVICES  comma-separated "serial[:state]" list (default fake-01)
+ *   FAKE_ADB_SCREEN   ui fixture name in ../fixtures (default ui-login),
+ *                     or a file whose content names the fixture (so a test
+ *                     can "navigate" between screens)
+ *   FAKE_ADB_SOCIAL_STATE  JSON state file: turns on the stateful fake
+ *                     Instagram/TikTok in fake-social.js (posting e2e)
+ *   FAKE_ADB_DEVICES_FILE  file whose content overrides FAKE_ADB_DEVICES, so a
+ *                     running side gateway can "plug/unplug" phones live
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+
+const args = process.argv.slice(2);
+const fixtures = path.join(__dirname, "..", "fixtures");
+if (process.env.FAKE_ADB_LOG) {
+  try { fs.appendFileSync(process.env.FAKE_ADB_LOG, JSON.stringify(args) + "\n"); } catch {}
+}
+/* synchronous, so process.exit() cannot cut a large (PNG) write short on a pipe */
+const out = (s) => {
+  const buf = Buffer.isBuffer(s) ? s : Buffer.from(String(s));
+  let off = 0;
+  while (off < buf.length) {
+    try {
+      off += fs.writeSync(1, buf, off, buf.length - off);
+    } catch (e) {
+      if (e.code !== "EAGAIN") throw e;
+    }
+  }
+};
+const done = (s = "") => { out(s); process.exit(0); };
+
+let serial = null;
+let rest = args;
+if (rest[0] === "-s") { serial = rest[1]; rest = rest.slice(2); }
+const cmd = rest[0];
+
+/* Stateful fake Instagram/TikTok (posting-queue e2e): see fake-social.js. */
+if (process.env.FAKE_ADB_SOCIAL_STATE) {
+  const handled = require("./fake-social.js").handle(process.env.FAKE_ADB_SOCIAL_STATE, rest);
+  if (handled) done(handled.out);
+}
+
+function screenName() {
+  const v = process.env.FAKE_ADB_SCREEN || "ui-login";
+  try {
+    if (fs.existsSync(v) && fs.statSync(v).isFile()) return fs.readFileSync(v, "utf8").trim() || "ui-login";
+  } catch {}
+  return v;
+}
+
+if (cmd === "version") done("Android Debug Bridge version 1.0.41\nVersion 99.0.0-fake\nInstalled as " + __filename + "\n");
+if (cmd === "start-server" || cmd === "kill-server") done("");
+if (cmd === "devices") {
+  let spec = process.env.FAKE_ADB_DEVICES ?? "fake-01";
+  try {
+    if (process.env.FAKE_ADB_DEVICES_FILE) spec = fs.readFileSync(process.env.FAKE_ADB_DEVICES_FILE, "utf8").trim();
+  } catch {}
+  const list = spec.split(",").map((x) => x.trim()).filter(Boolean);
+  done("List of devices attached\n" + list.map((d) => {
+    const [s, state] = d.split("|");
+    return `${s}\t${state || "device"} product:fake model:Pixel_8 device:shiba transport_id:1`;
+  }).join("\n") + "\n\n");
+}
+if (cmd === "connect") done(`connected to ${rest[1]}\n`);
+if (cmd === "disconnect") done(`disconnected ${rest[1] || "everything"}\n`);
+if (cmd === "pair") done(`Successfully paired to ${rest[1]} [guid=adb-FAKE-1234]\n`);
+if (cmd === "tcpip") done(`restarting in TCP mode port: ${rest[1]}\n`);
+if (cmd === "install") done("Performing Streamed Install\nSuccess\n");
+if (cmd === "uninstall") done("Success\n");
+if (cmd === "push") done(`${rest[1]}: 1 file pushed, 0 skipped. 12.3 MB/s (2048 bytes in 0.001s)\n`);
+if (cmd === "logcat") done("10-03 12:00:00.000  1234  1234 I ActivityManager: fake log line 1\n10-03 12:00:01.000  1234  1234 I ActivityManager: fake log line 2\n");
+if (cmd === "exec-out") {
+  if (rest[1] === "screencap") {
+    done(fs.readFileSync(path.join(fixtures, "screen.png")));
+  }
+  /* real argv is one script string; older builds sent `sh -c <script>` */
+  if (/uiautomator dump/.test(rest.slice(1).join(" "))) {
+    done(fs.readFileSync(path.join(fixtures, screenName() + ".xml"), "utf8"));
+  }
+  done("");
+}
+if (cmd === "shell") {
+  const sh = rest.slice(1).join(" ");
+  if (sh.startsWith("settings get secure android_id")) done("a1b2c3d4e5f60718\n");
+  if (sh.startsWith("dumpsys battery")) done("Current Battery Service state:\n  AC powered: false\n  USB powered: true\n  level: 87\n  plugged: 2\n");
+  if (sh.startsWith("df")) done("Filesystem     1K-blocks     Used Available Use% Mounted on\n/dev/block/dm-48 115000000 40000000 75000000  35% /data\n");
+  if (sh.startsWith("dumpsys wifi")) done('Wi-Fi is enabled\nmWifiInfo SSID: "RackNet", BSSID: 02:00:00:00:00:00, RSSI: -51, Link speed: 866Mbps\n');
+  if (sh.startsWith("getprop")) done("[ro.product.manufacturer]: [Google]\n[ro.product.model]: [Pixel 8]\n[ro.product.device]: [shiba]\n[ro.build.version.release]: [14]\n[ro.build.version.sdk]: [34]\n[ro.build.display.id]: [AP2A.240905.003]\n[persist.sys.timezone]: [Asia/Bangkok]\n[sys.boot_completed]: [1]\n");
+  if (sh.startsWith("ip -o addr")) done("1: lo    inet 127.0.0.1/8 scope host lo\n18: wlan0    inet 192.168.1.44/24 brd 192.168.1.255 scope global wlan0\n21: tun0    inet 100.64.0.4/32 scope global tun0\n21: tun0    inet6 fd7a:115c:a1e0::1/128 scope global\n");
+  if (sh.startsWith("dumpsys power")) done("  mWakefulness=Awake\nDisplay Power: state=ON\n  mCurrentFocus=Window{1a2b u0 com.android.launcher3/com.android.launcher3.Launcher}\n  mShowingLockscreen=false mShowingDream=false\n  KeyguardController:\n    mKeyguardShowing=false\n");
+  if (sh.startsWith("dumpsys activity activities")) done("ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\nDisplay #0 (activities from top to bottom):\n  * Task{2c1 #12 type=standard A=10123:com.instagram.android}\n  topResumedActivity=ActivityRecord{8a1f2 u0 com.instagram.android/com.instagram.mainactivity.LauncherActivity t12}\n");
+  if (sh.startsWith("pm list packages")) done("package:com.instagram.android\npackage:com.zhiliaoapp.musically\npackage:com.tailscale.ipn\n");
+  if (sh.startsWith("am force-stop")) done("");
+  if (sh.startsWith("monkey")) done("  bash arg: -p\nEvents injected: 1\n## Network stats: elapsed time=12ms\n");
+  if (sh.startsWith("input")) done("");
+  if (/(wget|curl)/.test(sh)) done("203.0.113.7\n");
+  if (sh.startsWith("uptime")) done(" 12:00:00 up 3 days,  1:02,  0 users\n");
+  done("");
+}
+process.stderr.write(`fake adb: unhandled ${JSON.stringify(args)}\n`);
+process.exit(1);

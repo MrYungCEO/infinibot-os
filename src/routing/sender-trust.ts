@@ -132,8 +132,8 @@ export function resolveChannelOwnerIds(params: {
 }
 
 /**
- * External voice-call sessions (a caller on a voice provider such as a
- * Robovoice location, calling back into the gateway for the LLM step):
+ * External voice-call sessions (a caller on an external voice provider such
+ * as a phone line, calling back into the gateway for the LLM step):
  * `agent:<id>:voicecall:<provider>:…` is a caller who is NOT the operator;
  * `agent:<id>:voicecall-owner:<provider>:…` is one the provider authenticated
  * as the owner. See src/gateway/voice/voice-llm-turn.ts.

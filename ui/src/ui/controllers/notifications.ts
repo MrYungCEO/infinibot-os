@@ -17,6 +17,8 @@ export interface AppNotification {
   progress?: number; // 0-100
   accentColor?: string;
   deepLink?: string | null;
+  /** Never pause the auto-dismiss on hover (transient status toasts). */
+  noPause?: boolean;
 }
 
 export type NotificationsState = {
@@ -224,8 +226,12 @@ export function getActiveNotifications(state: NotificationsState): AppNotificati
   return state.notifications
     .filter((n) => !n.dismissed)
     .sort((a, b) => b.timestamp - a.timestamp)
-    .slice(0, 4);
+    // At most 3 cards on screen: the stack must never grow down over page
+    // controls. The rest stay in the bell panel (badge counts them all).
+    .slice(0, MAX_VISIBLE_TOASTS);
 }
+
+export const MAX_VISIBLE_TOASTS = 3;
 
 export function toggleNotificationHistory(state: NotificationsState): void {
   state.notificationHistoryOpen = !state.notificationHistoryOpen;

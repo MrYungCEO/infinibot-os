@@ -325,12 +325,47 @@ export function osInstallHint(hints: { win: string; unix: string }): string {
  * Returns `{ installed, version, binPath }` on success, or
  * `{ installed: false, installHint }` when the binary can't be found/run.
  */
+/**
+ * `<cli> --version` is a synchronous child process (0.2–2 s for node-based
+ * CLIs). coder.backends.list and cliRouting.status run it for every backend
+ * on every poll; with ~20 polling UI clients that serialized the event loop
+ * (requests queued 50–90 s, agent.tools.invoke timeouts, heap growth from
+ * the backlog). Results are cached per resolved binary: found for 60 s,
+ * missing for 10 s so a fresh install shows up quickly.
+ */
+const CLI_STATUS_TTL_OK_MS = 60_000;
+const CLI_STATUS_TTL_MISSING_MS = 10_000;
+const cliStatusCache = new Map<string, { at: number; status: BackendInstallStatus }>();
+
+export function clearCliInstallCache(): void {
+  cliStatusCache.clear();
+}
+
 export function checkCliInstalled(
   bin: string,
   installHint: string,
   versionArgs: string[] = ["--version"],
 ): BackendInstallStatus {
   const binPath = resolveBin(bin);
+  const key = `${bin}\0${binPath ?? ""}\0${versionArgs.join("\0")}\0${installHint}`;
+  const hit = cliStatusCache.get(key);
+  const now = Date.now();
+  if (hit) {
+    const ttl = hit.status.installed ? CLI_STATUS_TTL_OK_MS : CLI_STATUS_TTL_MISSING_MS;
+    if (now - hit.at < ttl) return { ...hit.status };
+  }
+  const status = probeCliInstalled(bin, binPath, installHint, versionArgs);
+  if (cliStatusCache.size > 200) cliStatusCache.clear();
+  cliStatusCache.set(key, { at: now, status });
+  return { ...status };
+}
+
+function probeCliInstalled(
+  bin: string,
+  binPath: string | undefined,
+  installHint: string,
+  versionArgs: string[],
+): BackendInstallStatus {
   // Use the resolved absolute path when we have one (immune to a stripped PATH
   // in the child); otherwise fall back to the bare name with an enriched PATH.
   const target = binPath ?? bin;

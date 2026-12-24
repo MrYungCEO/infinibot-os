@@ -11,6 +11,7 @@
  */
 import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const rootDir = resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
@@ -60,3 +61,18 @@ if (missing.length > 0) {
 }
 
 console.log(`[verify-build] OK: all markers present (${REQUIRED_MARKERS.join(", ")})`);
+
+// The MCP bridge is its own process with its own module load order, so an
+// import cycle can kill it while the gateway itself runs fine (12-19: every
+// CLI lost its InfiniBot tools for a day). Prove it loads.
+const bridge = spawnSync(process.execPath, [join(distDir, "cli", "mcp-bridge.js"), "--check"], {
+  encoding: "utf8",
+  timeout: 60_000,
+});
+if (bridge.status !== 0) {
+  console.error(
+    `[verify-build] FAIL: the MCP bridge does not start:\n${bridge.stderr || bridge.error || `exit ${bridge.status}`}`,
+  );
+  process.exit(1);
+}
+console.log("[verify-build] OK: MCP bridge loads");

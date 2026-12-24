@@ -21,7 +21,8 @@ import { inferBasePathFromPathname, normalizeBasePath } from "../navigation";
 import { pluginNavSections } from "../plugin-host";
 import type { HighlightStyle, OpenableSurface, RevealPlan } from "../../../../src/ui-targets/types.js";
 import { HIGHLIGHT_STYLES, TARGET_ATTR } from "../../../../src/ui-targets/types.js";
-import { GuideController, type Advance, type GuideAgent, type GuideEnv, type HighlightSpec, type PlanOutcome } from "./runner";
+import { GuideController, type Advance, type GuideAgent, type GuideEnv, type HighlightSpec, type PlanOutcome, type SessionInfo } from "./runner";
+import type { CheckEnv } from "./session-checks";
 
 type HostLike = {
   client?: GatewayBrowserClient | null;
@@ -48,9 +49,56 @@ function currentRoute(): string {
   return `${p}${window.location.search}`;
 }
 
+/**
+ * Selector chains from the AI-first registry: `A >> text=Strategy >> B`.
+ * Each CSS step queries inside the previous matches (piercing shadow roots);
+ * a `text=` step keeps the matches whose text contains it (case-insensitive).
+ * Lets manifests address tabs / per-item buttons that have no id or URL.
+ */
+/**
+ * The element's own readable text for `text=` matching: skips dropdown
+ * options, scripts and styles (a "Copy from… ▾" <select> listing every route
+ * name must not make its card match every name). Pierces open shadow roots.
+ */
+function matchText(el: Element): string {
+  const out: string[] = [];
+  const walk = (n: Node) => {
+    if (n.nodeType === Node.TEXT_NODE) {
+      out.push(n.textContent ?? "");
+      return;
+    }
+    if (!(n instanceof Element)) return;
+    if (n.matches("select, option, datalist, script, style, template, [hidden], [aria-hidden='true']")) return;
+    if (n.shadowRoot) n.shadowRoot.childNodes.forEach(walk);
+    n.childNodes.forEach(walk);
+  };
+  walk(el);
+  return out.join(" ").replace(/\s+/g, " ");
+}
+
+export function queryChain(selector: string): Element[] {
+  if (!selector.includes(">>")) return deepQueryAll(selector);
+  const steps = selector.split(/\s*>>\s*/).filter(Boolean);
+  let cur: Element[] | null = null;
+  for (const step of steps) {
+    if (step.startsWith("text=")) {
+      const want = step.slice(5).trim().toLowerCase();
+      const base: Element[] = cur ?? [];
+      cur = base.filter((el: Element) => matchText(el).toLowerCase().includes(want));
+    } else {
+      const roots: Array<Document | Element> = cur === null ? [document] : cur;
+      const next: Element[] = [];
+      for (const r of roots) for (const el of deepQueryAll(step, r)) if (!next.includes(el)) next.push(el);
+      cur = next;
+    }
+    if (!cur.length) return [];
+  }
+  return cur ?? [];
+}
+
 function firstVisible(selectors: string[]): Element | null {
   for (const sel of selectors) {
-    const hit = deepQueryAll(sel).find(isVisible);
+    const hit = queryChain(sel).find(isVisible);
     if (hit) return hit;
   }
   return null;
@@ -197,6 +245,13 @@ export function createDomGuideEnv(host: HostLike): GuideEnv {
       window.dispatchEvent(new PopStateEvent("popstate"));
     },
     query: firstVisible,
+    queryAny: (selectors) => {
+      for (const sel of selectors) {
+        const hit = queryChain(sel).find((e) => e.isConnected && e.getBoundingClientRect().height > 0);
+        if (hit) return hit;
+      }
+      return null;
+    },
     wait: waitFor,
     click(el) {
       (el as HTMLElement).click?.();
@@ -232,12 +287,20 @@ function ensureLayer(c: GuideController): Promise<void> {
       document.documentElement.appendChild(el);
     }
     (el as unknown as { attach(c: GuideController): void }).attach(c);
+  }).catch((err) => {
+    layerReady = null; // failed chunk: let the next guide retry
+    throw err;
   });
   return layerReady;
 }
 
 export function guideController(): GuideController | null {
   return controller;
+}
+
+/** Mount the highlight overlay (Jet and other presenters draw rings through it). */
+export function ensureGuideLayer(): Promise<void> {
+  return controller ? ensureLayer(controller) : Promise.resolve();
 }
 
 function planOf(v: unknown): RevealPlan | null {
@@ -282,6 +345,66 @@ function visibleTargets(): Array<{ id: string; label: string }> {
   return out;
 }
 
+// ── guide sessions (gateway-driven walkthroughs, src/guides) ─────────────────
+
+const SESSION_KEY = "ib.guide.session";
+
+function rememberSession(id: string | null): void {
+  try {
+    if (id) localStorage.setItem(SESSION_KEY, id);
+    else localStorage.removeItem(SESSION_KEY);
+  } catch {
+    /* storage blocked */
+  }
+}
+
+function rememberedSession(): string | null {
+  try {
+    return localStorage.getItem(SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function controlValue(el: Element): string | null {
+  const ctl = (el.matches?.("input,textarea,select") ? el : (el.querySelector?.("input,textarea,select") ?? null)) as HTMLInputElement | null;
+  if (!ctl) {
+    const inner = el.shadowRoot?.querySelector("input,textarea,select") as HTMLInputElement | null | undefined;
+    return inner ? (inner.value ?? "") : null;
+  }
+  return ctl.value ?? "";
+}
+
+const domCheckEnv: CheckEnv = {
+  query: firstVisible,
+  currentRoute,
+  valueOf: controlValue,
+  textOf: (el) => (el as HTMLElement).innerText ?? el.textContent ?? "",
+};
+
+function sessionOf(v: unknown): SessionInfo | null {
+  const x = (v ?? {}) as Record<string, unknown>;
+  if (typeof x.sessionId !== "string" || typeof x.index !== "number") return null;
+  const check = (x.check && typeof x.check === "object" ? x.check : { kind: "manual" }) as SessionInfo["check"];
+  const rb = x.roadblock as SessionInfo["roadblock"] | undefined;
+  return {
+    sessionId: x.sessionId,
+    guideId: String(x.guideId ?? ""),
+    guideTitle: String(x.guideTitle ?? "Guide"),
+    index: x.index,
+    total: typeof x.total === "number" ? x.total : 1,
+    stepId: String(x.stepId ?? ""),
+    ...(typeof x.enter === "string" ? { enter: x.enter } : {}),
+    ...(typeof x.why === "string" ? { why: x.why } : {}),
+    check,
+    optional: x.optional === true,
+    sensitive: x.sensitive === true,
+    status: String(x.status ?? "running"),
+    ...(typeof x.parked === "string" ? { parked: x.parked } : {}),
+    ...(rb && typeof rb.title === "string" ? { roadblock: { code: String(rb.code), title: rb.title, fix: String(rb.fix ?? ""), actions: Array.isArray(rb.actions) ? rb.actions : [] } } : {}),
+  };
+}
+
 export function installGuide(host: HostLike): void {
   if (typeof window === "undefined") return;
   if (!controller) {
@@ -290,15 +413,25 @@ export function installGuide(host: HostLike): void {
     window.addEventListener(
       "keydown",
       (e) => {
-        if (e.key === "Escape" && (c.state.highlight || c.state.guide)) c.clear();
+        if (e.key === "Escape" && (c.state.highlight || c.state.guide)) {
+          if (!c.sessionEvent("exit")) c.clear();
+        }
       },
       true,
     );
     window.addEventListener("pointerdown", (e) => c.noteUserClick(e.composedPath()), true);
     // Debug/QA hook (headless verification + console).
     (window as unknown as { __ibGuide?: GuideController }).__ibGuide = c;
+    (window as unknown as { __ibGuideLayer?: () => Promise<void> }).__ibGuideLayer = () => ensureLayer(c);
+    (window as unknown as { __ibScreen?: () => Record<string, unknown> }).__ibScreen = collectScreenContext;
   }
   const c = controller;
+  c.setSessionHandler((sessionId, event, extra) => {
+    if (event === "exit") rememberSession(null);
+    void host.client?.request("guides.event", { sessionId, event, ...(extra ?? {}) }).catch(() => {
+      /* older gateway */
+    });
+  }, domCheckEnv);
   handle?.unregister();
   handle = attachViewController({
     viewName: "guide",
@@ -309,6 +442,8 @@ export function installGuide(host: HostLike): void {
       { type: "navigate", args: { plan: "RevealPlan from the gateway" }, doc: "Route + reveal a target." },
       { type: "highlight", args: { plan: "RevealPlan", text: "callout", style: "pulse|spotlight|outline|arrow", durationMs: "ms (0 = until dismissed)" }, doc: "Reveal + highlight." },
       { type: "guide", args: { steps: "[{ plan, text, style, advance }]" }, doc: "Multi-step walkthrough." },
+      { type: "session-step", args: { plan: "RevealPlan", view: "GuideStepView (src/guides)" }, doc: "One step of a gateway-driven guide session (Back/Skip/Exit/Next, checks)." },
+      { type: "session-clear", args: { sessionId: "id" }, doc: "Close a guide session's step." },
       { type: "clear", doc: "Remove highlights / stop the guide." },
       { type: "next", doc: "Advance the running guide." },
       { type: "prev", doc: "Previous guide step." },
@@ -366,6 +501,31 @@ export function installGuide(host: HostLike): void {
           const o = await c.startGuide(steps, agentOf(a.agent), typeof a.title === "string" ? a.title : undefined);
           return outcome(o, { started: true, step: 1, total: steps.length });
         }
+        case "session-step": {
+          const plan = planOf(a.plan);
+          const view = (a.view ?? {}) as Record<string, unknown>;
+          const session = sessionOf(view);
+          if (!plan || !session) return { ok: false, error: "plan and view required" };
+          await ensureLayer(c);
+          rememberSession(session.sessionId);
+          const o = await c.showSession(
+            {
+              plan,
+              text: typeof view.text === "string" ? view.text : "",
+              title: typeof view.title === "string" ? view.title : plan.title,
+              style: styleOf(view.style),
+              session,
+            },
+            agentOf(a.agent),
+          );
+          return outcome(o, { session: session.sessionId, step: session.index + 1, total: session.total });
+        }
+        case "session-clear": {
+          const id = typeof a.sessionId === "string" ? a.sessionId : undefined;
+          if (!id || rememberedSession() === id) rememberSession(null);
+          c.clearSession(id);
+          return { ok: true, result: { cleared: true } };
+        }
         case "clear":
           c.clear();
           return { ok: true, result: { cleared: true } };
@@ -389,6 +549,99 @@ export function installGuide(host: HostLike): void {
   startActivityReporting(host);
 }
 
+// ── screen snapshot (AI-first: the agent sees what the user sees) ──────────
+
+let lastClicked = "";
+
+function textOf(el: Element | null | undefined, n = 60): string {
+  if (!el) return "";
+  return ((el as HTMLElement).innerText ?? el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, n);
+}
+
+/**
+ * Compact, generic snapshot of the screen — route, heading, selected tabs,
+ * open dialog, explicit `[data-ib-context]` state, visible registry targets,
+ * last clicked control, text selection. Works for every page and plugin
+ * without per-view code; views can add `data-ib-context="key"` (+
+ * `data-ib-value`) for state that isn't visible text.
+ */
+export function collectScreenContext(): Record<string, unknown> {
+  const vis = (sel: string) => queryChain(sel).filter(isVisible);
+  const heading = textOf(vis("main h1, .content h1, h1")[0], 100) || textOf(vis(".page-title, .content h2, h2")[0], 100);
+  const tabs: string[] = [];
+  for (const el of vis('[role="tab"][aria-selected="true"], [role="tab"].is-on, [role="tab"].on, button[class*="-tab"].is-on, button[class*="-tab"].on')) {
+    const t = textOf(el, 40);
+    if (t && !tabs.includes(t)) tabs.push(t);
+    if (tabs.length >= 4) break;
+  }
+  const state: Record<string, string> = {};
+  for (const el of vis("[data-ib-context]").slice(0, 12)) {
+    const k = el.getAttribute("data-ib-context") ?? "";
+    const v = el.getAttribute("data-ib-value") ?? textOf(el, 100);
+    if (k && v) state[k] = v;
+  }
+  const dlg = vis('[role="dialog"][aria-modal="true"], dialog[open], [role="dialog"]').pop();
+  const dialog = dlg ? dlg.getAttribute("aria-label") || textOf(dlg.querySelector("h1,h2,h3,header"), 80) : "";
+  let selection = "";
+  try {
+    selection = (window.getSelection()?.toString() ?? "").trim().slice(0, 300);
+  } catch {
+    /* ignore */
+  }
+  const w = window.innerWidth;
+  const ua = navigator.userAgent;
+  return {
+    route: currentRoute(),
+    title: document.title,
+    ...(heading ? { heading } : {}),
+    ...(tabs.length ? { tabs } : {}),
+    ...(Object.keys(state).length ? { state } : {}),
+    targets: visibleTargets().slice(0, 16).map((t) => t.id),
+    ...(dialog ? { dialog } : {}),
+    ...(lastClicked ? { lastClicked } : {}),
+    ...(selection ? { selection } : {}),
+    viewport: w < 700 ? "phone" : w < 1100 ? "tablet" : "desktop",
+    surface: /Electron/i.test(ua) ? "desktop" : /infinibot\.cloud|fly\.dev/i.test(location.hostname) ? "cloud" : w < 700 ? "mobile-web" : "web",
+  };
+}
+
+function noteClick(path: EventTarget[]): void {
+  for (const n of path) {
+    if (!(n instanceof Element)) continue;
+    const id = n.getAttribute(TARGET_ATTR);
+    if (id) {
+      lastClicked = id;
+      return;
+    }
+    if (n.matches("button, a, [role=tab], [role=button], label")) {
+      lastClicked = textOf(n, 50);
+      return;
+    }
+  }
+}
+
+// ── live sync (agent changed something → refresh what's on screen) ─────────
+
+let syncBound: unknown = null;
+
+function bindUiSync(host: HostLike): void {
+  const client = host.client as (GatewayBrowserClient & { subscribe?: (h: (e: { event: string; payload?: unknown }) => void) => () => void }) | null | undefined;
+  if (!client?.subscribe || syncBound === client) return;
+  syncBound = client;
+  client.subscribe((evt) => {
+    if (evt.event !== "ui.sync") return;
+    const p = (evt.payload ?? {}) as { tab?: string; target?: string; pluginId?: string; actionId?: string };
+    // Plugin views listen for this to reload their own data.
+    window.dispatchEvent(new CustomEvent("infinibot:ui-sync", { detail: p }));
+    const h = host as unknown as { tab?: string };
+    if (!p.tab || p.tab === h.tab) {
+      void import("../app-settings")
+        .then((m) => m.refreshActiveTab(host as never))
+        .catch(() => {});
+    }
+  });
+}
+
 // ── activity reporting (which tab is the user on?) ──────────────────────────
 
 let activityStarted = false;
@@ -397,9 +650,18 @@ function startActivityReporting(host: HostLike): void {
   if (activityStarted) return;
   activityStarted = true;
   let lastInteractSent = 0;
+  let lastCtx = "";
   const send = (interacted: boolean) => {
     const client = host.client;
     if (!client) return;
+    bindUiSync(host);
+    let context: Record<string, unknown> | undefined;
+    try {
+      context = collectScreenContext();
+      lastCtx = JSON.stringify(context);
+    } catch {
+      context = undefined;
+    }
     void client
       .request("ui.client.activity", {
         focused: document.hasFocus(),
@@ -407,6 +669,8 @@ function startActivityReporting(host: HostLike): void {
         interacted,
         route: currentRoute(),
         title: document.title,
+        screen: windowGeometry(),
+        ...(context ? { context } : {}),
       })
       .catch(() => {
         /* older gateway without the method */
@@ -424,6 +688,24 @@ function startActivityReporting(host: HostLike): void {
   };
   window.addEventListener("pointerdown", interact, true);
   window.addEventListener("keydown", interact, true);
+  // A click usually changes the screen (tab, dialog, selection): re-snapshot
+  // shortly after it, but only send when something actually changed.
+  let clickTimer: ReturnType<typeof setTimeout> | null = null;
+  window.addEventListener(
+    "pointerdown",
+    (e) => {
+      noteClick(e.composedPath());
+      if (clickTimer) clearTimeout(clickTimer);
+      clickTimer = setTimeout(() => {
+        try {
+          if (JSON.stringify(collectScreenContext()) !== lastCtx) send(false);
+        } catch {
+          /* ignore */
+        }
+      }, 700);
+    },
+    true,
+  );
   // Initial report once connected.
   setTimeout(() => send(document.hasFocus()), 500);
   // In-app navigation uses pushState (no event): report route/title changes
@@ -441,7 +723,50 @@ function startActivityReporting(host: HostLike): void {
 export function reportGuideActivityNow(host: HostLike): void {
   const client = host.client;
   if (!client) return;
+  // A walkthrough was on screen before the reload / reconnect: the gateway
+  // re-shows its current step in this tab.
+  const sessionId = rememberedSession();
+  if (sessionId)
+    setTimeout(() => {
+      void client
+        .request("guides.active", { sessionId })
+        .then((r) => {
+          if ((r as { active?: boolean } | null)?.active === false) rememberSession(null);
+        })
+        .catch(() => {});
+    }, 900);
+  bindUiSync(host);
+  let context: Record<string, unknown> | undefined;
+  try {
+    context = collectScreenContext();
+  } catch {
+    /* ignore */
+  }
   void client
-    .request("ui.client.activity", { focused: document.hasFocus(), visible: document.visibilityState === "visible", interacted: document.hasFocus(), route: currentRoute(), title: document.title })
+    .request("ui.client.activity", { focused: document.hasFocus(), visible: document.visibilityState === "visible", interacted: document.hasFocus(), route: currentRoute(), title: document.title, screen: windowGeometry(), ...(context ? { context } : {}) })
     .catch(() => {});
+}
+
+/**
+ * Where this window sits on the desktop (for ui_control list_tabs "monitor").
+ * Wayland browsers report 0,0 positions — the gateway then asks the compositor
+ * (src/gateway/ui-monitors.ts) and this is only the fallback.
+ */
+function windowGeometry(): Record<string, number> | undefined {
+  try {
+    const sc = window.screen as Screen & { availLeft?: number; availTop?: number; left?: number; top?: number };
+    return {
+      x: window.screenX,
+      y: window.screenY,
+      w: window.outerWidth,
+      h: window.outerHeight,
+      sx: sc.availLeft ?? sc.left ?? 0,
+      sy: sc.availTop ?? sc.top ?? 0,
+      sw: sc.width,
+      sh: sc.height,
+      dpr: window.devicePixelRatio || 1,
+    };
+  } catch {
+    return undefined;
+  }
 }

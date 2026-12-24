@@ -28,6 +28,8 @@ export type OnboardingProfile = {
   localModels?: boolean;
   secureMode?: boolean;
   voice?: "local" | "cloud" | "later";
+  /** "light": the system, not lessons (Courses fold into one Learn entry). */
+  learning?: "on" | "light";
   updatedAt: number;
   completedAt?: number | null;
 };
@@ -40,14 +42,18 @@ const ID = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
 
 function ids(v: unknown): string[] {
   if (!Array.isArray(v)) return [];
-  return [...new Set(v.filter((x): x is string => typeof x === "string" && ID.test(x)))].slice(0, LIST_MAX);
+  return [...new Set(v.filter((x): x is string => typeof x === "string" && ID.test(x)))].slice(
+    0,
+    LIST_MAX,
+  );
 }
 
 /** Validate + normalise untrusted input. Returns null when it isn't a profile at all. */
 export function sanitizeProfile(raw: unknown, now = Date.now()): OnboardingProfile | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const v = raw as Record<string, unknown>;
-  const voice = v.voice === "local" || v.voice === "cloud" || v.voice === "later" ? v.voice : undefined;
+  const voice =
+    v.voice === "local" || v.voice === "cloud" || v.voice === "later" ? v.voice : undefined;
   return {
     useCases: ids(v.useCases),
     courses: ids(v.courses),
@@ -57,8 +63,10 @@ export function sanitizeProfile(raw: unknown, now = Date.now()): OnboardingProfi
     ...(typeof v.localModels === "boolean" ? { localModels: v.localModels } : {}),
     ...(typeof v.secureMode === "boolean" ? { secureMode: v.secureMode } : {}),
     ...(voice ? { voice } : {}),
+    ...(v.learning === "on" || v.learning === "light" ? { learning: v.learning } : {}),
     updatedAt: typeof v.updatedAt === "number" && Number.isFinite(v.updatedAt) ? v.updatedAt : now,
-    completedAt: typeof v.completedAt === "number" && Number.isFinite(v.completedAt) ? v.completedAt : null,
+    completedAt:
+      typeof v.completedAt === "number" && Number.isFinite(v.completedAt) ? v.completedAt : null,
   };
 }
 
@@ -94,7 +102,10 @@ export const onboardingProfileHandlers: GatewayRequestHandlers = {
     }
     const profile = sanitizeProfile(raw);
     if (!profile) {
-      respond(false, undefined, { code: "INVALID_PARAMS", message: "expected { profile: { useCases: [...] } }" });
+      respond(false, undefined, {
+        code: "INVALID_PARAMS",
+        message: "expected { profile: { useCases: [...] } }",
+      });
       return;
     }
     try {

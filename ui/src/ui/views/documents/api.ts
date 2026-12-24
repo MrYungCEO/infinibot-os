@@ -64,6 +64,8 @@ export interface ImportJob {
   };
   report: ImportReport;
   errorCount: number;
+  /** NOTION_AUTH_FAILED / NOT_CONFIGURED when the saved Notion key is the problem. */
+  errorCode?: string;
   error?: string;
   obsidian?: { source: "folder" | "zip" | "git"; origin: string; vaultName: string; createTasks: boolean; tasksProject?: string };
   map?: { folderId: string; role: MappingRole };
@@ -198,7 +200,14 @@ export class DocumentsApi {
     return this.client.request<{ node: DocSummary }>("documents.uploadUrl", { url, parentId });
   }
   notionStatus() {
-    return this.client.request<{ connected: boolean }>("documents.notion.status", {});
+    return this.client.request<{
+      connected: boolean;
+      configured?: boolean;
+      needsReconnect?: boolean;
+      code?: string;
+      message?: string;
+      limits?: unknown;
+    }>("documents.notion.status", {});
   }
   notionSearch(query: string, token?: string) {
     return this.client.request<{ results: NotionSearchResult[] }>("documents.notion.search", { query, token: token || undefined });

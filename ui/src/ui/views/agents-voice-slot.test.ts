@@ -1,12 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-const host = vi.hoisted(() => ({ robovoice: false }));
-vi.mock("../plugin-host.js", () => ({
-  PLUGIN_HOST_EVENT: "infinibot-plugin-host",
-  isTabAvailable: (tab: string) => (tab === "robovoice" ? host.robovoice : true),
-}));
-// The Robovoice card is lazy-loaded when the plugin is on; keep it out of node.
-vi.mock("../components/robovoice-agent-voice.js", () => ({}));
+vi.mock("../plugin-host.js", () => ({ PLUGIN_HOST_EVENT: "infinibot-plugin-host", isTabAvailable: () => true }));
 
 import { getAgentVoiceSlot, registerAgentVoiceSlot, renderAgentVoiceSlot } from "./agents-voice-slot";
 
@@ -28,37 +22,25 @@ const ctx = (agentId: string) => ({
   requestUpdate: () => {},
 });
 
-describe("agents voice slot (unified)", () => {
-  beforeEach(() => {
-    host.robovoice = false;
-  });
-
-  it("shows a neutral note when Robovoice is off", () => {
-    const out = text(renderAgentVoiceSlot("main"));
-    expect(out).toContain("agent-voice-slot-off");
-    expect(out).not.toContain("<robovoice-agent-voice");
-  });
-
-  it("renders the Robovoice voice-agent card when the plugin is on", () => {
-    host.robovoice = true;
+describe("agents voice slot (built in, no plugin)", () => {
+  it("every roster agent gets a voice card with a call button — no Robovoice", () => {
     const out = text(getAgentVoiceSlot()(ctx("cmo")));
-    expect(out).toContain("<robovoice-agent-voice");
-    expect(out).toContain('variant="card"');
-    expect(out).toContain("cmo");
+    expect(out).toContain("agent-voice-slot");
+    expect(out).toContain("agent-voice-call");
+    expect(out).toContain("Setup › Voice");
+    expect(out).toContain("voice-persona-panel");
+    expect(out).not.toMatch(/robovoice/i);
   });
 
-  it("points virtual CLI nodes at the Backend picker instead of an unknown agent", () => {
-    host.robovoice = true;
+  it("points virtual CLI nodes at the Voice page CLI route", () => {
     const out = text(renderAgentVoiceSlot("cli:claude"));
     expect(out).toContain("agent-voice-slot-cli");
-    expect(out).not.toContain("<robovoice-agent-voice");
   });
 
   it("a registered provider replaces the built-in renderer until unregistered", () => {
-    host.robovoice = true;
     const off = registerAgentVoiceSlot(() => null);
     expect(getAgentVoiceSlot()(ctx("main"))).toBeNull();
     off();
-    expect(text(getAgentVoiceSlot()(ctx("main")))).toContain("<robovoice-agent-voice");
+    expect(text(getAgentVoiceSlot()(ctx("main")))).toContain("agent-voice-call");
   });
 });

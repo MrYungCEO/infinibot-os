@@ -66,7 +66,15 @@ export type ApprovalDecision = "approved" | "denied";
 export type ApprovalStatus = "pending" | "approved" | "denied" | "redirected";
 
 /** Where a resolution came from. */
-export type ApprovalVia = "telegram" | "ui" | "cli" | "discord" | "chat" | "mcp" | "system";
+export type ApprovalVia =
+  | "telegram"
+  | "ui"
+  | "mobile"
+  | "cli"
+  | "discord"
+  | "chat"
+  | "mcp"
+  | "system";
 
 export interface ApprovalRequester {
   agentId?: string | null;
@@ -203,13 +211,78 @@ export interface ResolveApprovalInput {
 }
 
 export type ResolveApprovalResult =
-  | { ok: true; record: ApprovalRecord }
+  | {
+      ok: true;
+      record: ApprovalRecord;
+      /**
+       * True when this call repeated the decision that already won (same
+       * action from the same surface/person — a double tap, a retried push
+       * action, a replayed offline queue). Nothing changed; callers treat it
+       * as success.
+       */
+      duplicate?: boolean;
+      message?: string;
+    }
   | {
       ok: false;
-      error: "not_found" | "already_resolved" | "option_not_allowed" | "not_authorized";
+      error:
+        | "not_found"
+        | "already_resolved"
+        | "expired"
+        | "option_not_allowed"
+        | "note_required"
+        | "not_authorized";
       record: ApprovalRecord | null;
+      /** Plain-language reason, safe to show the operator as-is. */
       message?: string;
     };
+
+const VIA_LABEL: Record<ApprovalVia, string> = {
+  telegram: "Telegram",
+  ui: "the web app",
+  mobile: "the InfiniBot app",
+  cli: "the CLI",
+  discord: "Discord",
+  chat: "chat",
+  mcp: "an MCP client",
+  system: "the system",
+};
+
+/** "the InfiniBot app" / "Telegram" … for a via code (unknown → the code). */
+export function approvalViaLabel(via: ApprovalVia | string | null | undefined): string {
+  return (via && VIA_LABEL[via as ApprovalVia]) || String(via ?? "an unknown surface");
+}
+
+function clock(ms: number): string {
+  return new Date(ms).toISOString().slice(11, 16) + " UTC";
+}
+
+/**
+ * One sentence saying how a resolved request ended, e.g.
+ * "Already approved by @owner via Telegram at 17:52 UTC." Used for every
+ * "someone else got there first" reply so all surfaces say the same thing.
+ */
+export function describeApprovalOutcome(rec: ApprovalRecord): string {
+  if (rec.status === "pending") return "Still waiting for a decision.";
+  const at = clock(rec.decidedAt ?? rec.expiresAt);
+  if (rec.decidedVia === "system") {
+    if (rec.reason === "expired") {
+      return `This request expired at ${at} and was denied automatically, so your decision was not applied.`;
+    }
+    if (rec.reason === "gateway_restart") {
+      return `This request was closed (denied) at ${at} because the gateway restarted before anyone decided.`;
+    }
+    return `This request was closed (${rec.status}) by the system at ${at}.`;
+  }
+  const verb =
+    rec.status === "approved"
+      ? rec.action === "approve-always"
+        ? "approved (always)"
+        : "approved"
+      : rec.status;
+  const who = rec.decidedBy ? ` by ${rec.decidedBy}` : "";
+  return `Already ${verb}${who} via ${approvalViaLabel(rec.decidedVia)} at ${at}.`;
+}
 
 const INTERACTIVE_MODES = new Set(["ui", "webchat"]);
 
@@ -440,15 +513,14 @@ function armExpiry(rec: ApprovalRecord): void {
   const delay = Math.max(0, rec.expiresAt - state.now());
   const timer = setTimeout(() => {
     state.timers.delete(rec.id);
-    resolveApprovalRequest(rec.id, {
-      action: "deny",
-      via: "system",
-      by: "system",
-      reason: "expired",
-    });
+    expireNow(rec.id);
   }, delay);
   (timer as { unref?: () => void }).unref?.();
   state.timers.set(rec.id, timer);
+}
+
+function expireNow(id: string): void {
+  resolveApprovalRequest(id, { action: "deny", via: "system", by: "system", reason: "expired" });
 }
 
 export function createApprovalRequest(input: CreateApprovalRequestInput): ApprovalRecord {
@@ -530,13 +602,65 @@ export function resolveApprovalRequest(
 ): ResolveApprovalResult {
   ensureLoaded();
   const rec = state.records.get(id);
-  if (!rec) return { ok: false, error: "not_found", record: null };
-  if (rec.status !== "pending") return { ok: false, error: "already_resolved", record: rec };
+  if (!rec) {
+    return {
+      ok: false,
+      error: "not_found",
+      record: null,
+      message: "This approval no longer exists (it may have been cleaned up).",
+    };
+  }
+  // A decision that arrives after the deadline loses, even when the expiry
+  // timer has not fired yet (laptop sleep, a busy event loop, a push action
+  // queued offline). Close it as expired first so every surface agrees.
+  if (rec.status === "pending" && input.via !== "system" && rec.expiresAt <= state.now()) {
+    expireNow(rec.id);
+    audit({ event: "late_decision_rejected", id, action: input.action, via: input.via });
+    return { ok: false, error: "expired", record: rec, message: describeApprovalOutcome(rec) };
+  }
+  if (rec.status !== "pending") {
+    if (rec.decidedVia === "system" && rec.reason === "expired") {
+      audit({ event: "late_decision_rejected", id, action: input.action, via: input.via });
+      return { ok: false, error: "expired", record: rec, message: describeApprovalOutcome(rec) };
+    }
+    // Same decision from the same surface + person: a double tap or a retry.
+    if (
+      rec.action === input.action &&
+      rec.decidedVia === input.via &&
+      (rec.decidedBy ?? null) === (input.by ?? null)
+    ) {
+      return { ok: true, record: rec, duplicate: true, message: describeApprovalOutcome(rec) };
+    }
+    return {
+      ok: false,
+      error: "already_resolved",
+      record: rec,
+      message: describeApprovalOutcome(rec),
+    };
+  }
   if (input.action === "redirect" && !rec.options.includes("redirect")) {
-    return { ok: false, error: "option_not_allowed", record: rec };
+    return {
+      ok: false,
+      error: "option_not_allowed",
+      record: rec,
+      message: "This request can't be redirected; approve or deny it instead.",
+    };
+  }
+  if (input.action === "redirect" && !input.note?.trim()) {
+    return {
+      ok: false,
+      error: "note_required",
+      record: rec,
+      message: "Write the new instructions for the agent before redirecting.",
+    };
   }
   if (input.action === "approve-always" && !rec.options.includes("approve-always")) {
-    return { ok: false, error: "option_not_allowed", record: rec };
+    return {
+      ok: false,
+      error: "option_not_allowed",
+      record: rec,
+      message: '"Always allow" isn\'t offered for this request.',
+    };
   }
   if (rec.resolverPolicy && input.action !== "deny") {
     const why = approvalActorRejection(rec.resolverPolicy, input.actor);
@@ -626,11 +750,15 @@ export function getApprovalRequest(id: string): ApprovalRecord | null {
 export function listApprovalRequests(filter?: {
   status?: ApprovalStatus | "all";
   limit?: number;
+  /** Only records created or decided after this epoch-ms (reconnect catch-up). */
+  since?: number;
 }): ApprovalRecord[] {
   ensureLoaded();
   const want = filter?.status ?? "pending";
+  const since = typeof filter?.since === "number" ? filter.since : null;
   const all = [...state.records.values()]
     .filter((r) => want === "all" || r.status === want)
+    .filter((r) => since === null || Math.max(r.createdAt, r.decidedAt ?? 0) > since)
     .sort((a, b) => b.createdAt - a.createdAt);
   return typeof filter?.limit === "number" ? all.slice(0, Math.max(0, filter.limit)) : all;
 }

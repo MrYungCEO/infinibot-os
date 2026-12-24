@@ -70,7 +70,9 @@ const GROK_STDIO: ["ignore", "pipe", "pipe"] = ["ignore", "pipe", "pipe"];
 const GROK_CLEARED_ENV = ["XAI_API_KEY", "GROK_CODE_XAI_API_KEY"] as const;
 
 /** Models offered in pickers; the CLI also accepts any id its account lists. */
-export const GROK_MODELS: string[] = ["grok-build", "grok-4.6", "grok-code-fast-1"];
+// Ids from `grok models` (Grok Build 1.0.70, SuperGrok, 2026-11-05). The old
+// "grok-build" / "grok-code-fast-1" ids now fail: "unknown model id".
+export const GROK_MODELS: string[] = ["grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"];
 
 // ── Path helpers ───────────────────────────────────────────────────────────
 

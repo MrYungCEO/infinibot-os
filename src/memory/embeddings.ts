@@ -62,32 +62,68 @@ function isMissingApiKeyError(err: unknown): boolean {
   return message.includes("No API key found for provider");
 }
 
+/**
+ * One shared llama runtime + model + embedding context per (modelPath, cacheDir).
+ *
+ * Memory note (gateway leak 2026-11-19): every MemoryIndexManager (one per agent) and the
+ * knowledge index used to create its OWN provider, and each provider loaded its own copy
+ * of the GGUF model plus an embedding context into Vulkan/GPU-mapped host memory
+ * (~230-330 MB each, never disposed). With ~10 agents using memory_search the live
+ * gateway's /dev/nvidiactl mapping reached 2.5 GB of RSS and kept stepping up.
+ * Now all providers for the same model share one context; a failed load is evicted so
+ * the next call can retry.
+ */
+type SharedLocalEmbedder = { context: Promise<LlamaEmbeddingContext> };
+const sharedLocalEmbedders = new Map<string, SharedLocalEmbedder>();
+let localModelLoads = 0;
+
+/** Test/diagnostic hook. */
+export function getLocalEmbedderStats(): { sharedContexts: number; modelLoads: number } {
+  return { sharedContexts: sharedLocalEmbedders.size, modelLoads: localModelLoads };
+}
+
+/** Test hook: forget shared embedders (does not dispose native objects). */
+export function resetLocalEmbeddersForTests(): void {
+  sharedLocalEmbedders.clear();
+  localModelLoads = 0;
+}
+
+function getSharedLocalEmbeddingContext(
+  modelPath: string,
+  modelCacheDir: string | undefined,
+): Promise<LlamaEmbeddingContext> {
+  const key = `${modelPath}\u0000${modelCacheDir ?? ""}`;
+  const existing = sharedLocalEmbedders.get(key);
+  if (existing) return existing.context;
+  const entry: SharedLocalEmbedder = {
+    context: (async () => {
+      // Lazy-load node-llama-cpp to keep startup light unless local is enabled.
+      const { getLlama, resolveModelFile, LlamaLogLevel } = await importNodeLlamaCpp();
+      const llama: Llama = await getLlama({ logLevel: LlamaLogLevel.error });
+      const resolved = await resolveModelFile(modelPath, modelCacheDir || undefined);
+      localModelLoads += 1;
+      const model: LlamaModel = await llama.loadModel({ modelPath: resolved });
+      return await model.createEmbeddingContext();
+    })(),
+  };
+  sharedLocalEmbedders.set(key, entry);
+  entry.context.catch(() => {
+    if (sharedLocalEmbedders.get(key) === entry) sharedLocalEmbedders.delete(key);
+  });
+  return entry.context;
+}
+
 async function createLocalEmbeddingProvider(
   options: EmbeddingProviderOptions,
 ): Promise<EmbeddingProvider> {
   const modelPath = options.local?.modelPath?.trim() || DEFAULT_LOCAL_MODEL;
-  const modelCacheDir = options.local?.modelCacheDir?.trim();
+  const modelCacheDir = options.local?.modelCacheDir?.trim() || undefined;
 
-  // Lazy-load node-llama-cpp to keep startup light unless local is enabled.
-  const { getLlama, resolveModelFile, LlamaLogLevel } = await importNodeLlamaCpp();
+  // Probe the module up-front so a missing node-llama-cpp still fails at creation time
+  // (createEmbeddingProvider relies on that for its fallback logic).
+  await importNodeLlamaCpp();
 
-  let llama: Llama | null = null;
-  let embeddingModel: LlamaModel | null = null;
-  let embeddingContext: LlamaEmbeddingContext | null = null;
-
-  const ensureContext = async () => {
-    if (!llama) {
-      llama = await getLlama({ logLevel: LlamaLogLevel.error });
-    }
-    if (!embeddingModel) {
-      const resolved = await resolveModelFile(modelPath, modelCacheDir || undefined);
-      embeddingModel = await llama.loadModel({ modelPath: resolved });
-    }
-    if (!embeddingContext) {
-      embeddingContext = await embeddingModel.createEmbeddingContext();
-    }
-    return embeddingContext;
-  };
+  const ensureContext = () => getSharedLocalEmbeddingContext(modelPath, modelCacheDir);
 
   return {
     id: "local",

@@ -1,0 +1,12 @@
+{
+  "name": "@infinibot/solidcraft",
+  "version": "2026.12.6",
+  "type": "module",
+  "description": "Agentic parametric 3D CAD for InfiniBot with SolidCraft over MCP, live holographic preview",
+  "license": "FSL-1.1-ALv2",
+  "infinibot": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}

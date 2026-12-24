@@ -1,0 +1,25 @@
+[Unit]
+Description=Chatterbox TTS (Resemble AI, Turbo) - OpenAI-compatible local voice for InfiniBot
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.infinibot/chatterbox
+Environment=CHATTERBOX_HOST=127.0.0.1
+Environment=CHATTERBOX_PORT=8893
+Environment=CHATTERBOX_MODEL=turbo
+Environment=HF_HUB_OFFLINE=1
+Environment=PYTHONUNBUFFERED=1
+Environment=TOKENIZERS_PARALLELISM=false
+ExecStart=%h/.infinibot/chatterbox/venv/bin/python -P %h/.infinibot/chatterbox/server.py
+Restart=on-failure
+RestartSec=5
+# Voice must never stutter. A --user unit can't lower its nice value (Nice=-2
+# was silently ignored), but the cpu controller IS delegated: weight 1000 vs
+# the default 100 of the gateway / agents / ComfyUI cgroups gives the voice
+# the CPU first whenever the box is busy (Turbo's token loop is CPU-bound).
+CPUWeight=1000
+MemoryMax=8G
+
+[Install]
+WantedBy=default.target

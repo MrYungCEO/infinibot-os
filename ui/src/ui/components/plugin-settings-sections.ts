@@ -16,6 +16,11 @@ type SectionRenderer = (ctx: { client: GatewayBrowserClient | null; section: Plu
 
 /** First-party settings renderers, keyed by the manifest's `builtin`. */
 export const SETTINGS_SECTION_RENDERERS: Readonly<Record<string, SectionRenderer>> = {
+  // Community Manager: what's on / live, health, pause everything (UI lives in the plugin).
+  "community-manager-overview": ({ client }) => {
+    void import("../../../../extensions/community-manager/ui/settings-section.js");
+    return html`<community-manager-settings .client=${client}></community-manager-settings>`;
+  },
   // Solatrix: agent access mode, trading limits, kill switch, audit log.
   "solatrix-agent-access": ({ client }) => {
     void import("../../../../extensions/solatrix/ui/agent-access.js");

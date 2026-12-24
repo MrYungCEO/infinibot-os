@@ -1,3 +1,4 @@
+import { courseTipForTurn } from "../../growth/free-nudges.js";
 import crypto from "node:crypto";
 import {
   abortEmbeddedPiRun,
@@ -179,10 +180,19 @@ export async function runPreparedReply(
       })
     : "";
   const groupSystemPrompt = sessionCtx.GroupSystemPrompt?.trim() ?? "";
-  const extraSystemPrompt = [groupIntro, groupSystemPrompt].filter(Boolean).join("\n\n");
   const baseBody = sessionCtx.BodyStripped ?? sessionCtx.Body ?? "";
   // Use CommandBody/RawBody for bare reset detection (clean message without structural context).
   const rawBodyTrimmed = (ctx.CommandBody ?? ctx.RawBody ?? ctx.Body ?? "").trim();
+  // Free builds promote Starter (free-to-starter-1128): on Free, the agent may suggest ONE
+  // course per conversation when the message is about something a course teaches.
+  const courseTip = courseTipForTurn({
+    cfg,
+    sessionKey,
+    message: rawBodyTrimmed,
+    isGroupChat,
+    isHeartbeat,
+  });
+  const extraSystemPrompt = [groupIntro, groupSystemPrompt, courseTip].filter(Boolean).join("\n\n");
   const baseBodyTrimmedRaw = baseBody.trim();
   if (
     allowTextCommands &&
@@ -248,7 +258,7 @@ export async function runPreparedReply(
   const prefixedBody = [threadStarterNote, prefixedBodyBase].filter(Boolean).join("\n\n");
   const mediaNote = buildInboundMediaNote(ctx);
   const mediaReplyHint = mediaNote
-    ? "To send an image back, prefer the message tool (media/path/filePath). If you must inline, use MEDIA:/path or MEDIA:https://example.com/image.jpg (spaces ok, quote if needed). Keep caption in the text body."
+    ? 'To send an image back, prefer the message tool (media/path/filePath). If you must inline, use MEDIA:/path or MEDIA:https://example.com/image.jpg (spaces ok, quote if needed). Keep caption in the text body. In the InfiniBot chat a MEDIA: line (or a bare path / media URL on its own line) renders inline, and a ```choices block (one "- option" per line) renders quick-reply buttons.'
     : undefined;
   let prefixedCommandBody = mediaNote
     ? [mediaNote, mediaReplyHint, prefixedBody ?? ""].filter(Boolean).join("\n").trim()

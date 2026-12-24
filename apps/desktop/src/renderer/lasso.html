@@ -1,0 +1,91 @@
+<!doctype html>
+<!--
+  Freeze-frame lasso (desktop orb, Windows / macOS / Linux X11).
+  The captured frame is shown dimmed; drag a loop around anything (or click to
+  take the whole screen region under a small box), Esc / right-click cancels.
+  The frame is masked to the loop here and handed back; nothing is stored.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>InfiniBot lasso</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; cursor: crosshair; user-select: none; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+  .hint {
+    position: fixed; top: 22px; left: 50%; transform: translateX(-50%);
+    padding: 9px 20px; border-radius: 999px; font: 600 13px Inter, "Segoe UI", system-ui, sans-serif; color: #f6f0e2;
+    background: rgba(10, 9, 8, 0.88); box-shadow: inset 0 0 0 1.2px rgba(217, 182, 87, 0.9); white-space: nowrap;
+    animation: in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  @keyframes in { from { opacity: 0; transform: translate(-50%, -8px); } }
+  @media (prefers-reduced-motion: reduce) { .hint { animation: none; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hint">Draw a loop around anything &nbsp;·&nbsp; Esc to cancel</div>
+<script>
+(() => {
+  const GOLD = "#d9b657", IVORY = "#f6f0e2";
+  const c = document.getElementById("c");
+  const ctx = c.getContext("2d");
+  const img = new Image();
+  let pts = [], drawing = false, W = 0, H = 0, sx = 1, sy = 1;
+  const bridge = window.infinibotLasso;
+  const timeout = setTimeout(() => bridge.cancel(), 60000);
+
+  function fit() {
+    c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio;
+    ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0); paint();
+  }
+  function paint() {
+    if (!img.complete) return;
+    ctx.drawImage(img, 0, 0, innerWidth, innerHeight);
+    ctx.fillStyle = "rgba(4, 3, 2, 0.42)"; ctx.fillRect(0, 0, innerWidth, innerHeight);
+    if (pts.length > 1) {
+      ctx.save(); ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+      for (const p of pts.slice(1)) ctx.lineTo(p[0], p[1]);
+      if (!drawing) ctx.closePath();
+      ctx.clip(); ctx.drawImage(img, 0, 0, innerWidth, innerHeight); ctx.restore();
+      ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+      for (const p of pts.slice(1)) ctx.lineTo(p[0], p[1]);
+      if (!drawing) ctx.closePath();
+      const g = ctx.createLinearGradient(0, 0, innerWidth, innerHeight);
+      g.addColorStop(0, GOLD); g.addColorStop(0.5, IVORY); g.addColorStop(1, GOLD);
+      ctx.strokeStyle = g; ctx.lineWidth = 2.6; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.stroke();
+    }
+  }
+  function area(p) { let a = 0; for (let i = 0; i < p.length; i++) { const [x0, y0] = p[i], [x1, y1] = p[(i + 1) % p.length]; a += x0 * y1 - x1 * y0; } return Math.abs(a) / 2; }
+  function finish() {
+    if (pts.length < 6 || area(pts) < 400) { pts = []; paint(); return; }
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    const bx = Math.max(0, Math.floor(Math.min(...xs))), by = Math.max(0, Math.floor(Math.min(...ys)));
+    const bw = Math.min(innerWidth, Math.ceil(Math.max(...xs))) - bx, bh = Math.min(innerHeight, Math.ceil(Math.max(...ys))) - by;
+    // Source pixels of the frame per CSS pixel.
+    const kx = img.naturalWidth / innerWidth, ky = img.naturalHeight / innerHeight;
+    const fitk = Math.min(1, 1600 / Math.max(bw * kx, bh * ky));
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(bw * kx * fitk)); out.height = Math.max(1, Math.round(bh * ky * fitk));
+    const o = out.getContext("2d");
+    o.scale(kx * fitk, ky * fitk);
+    o.beginPath(); o.moveTo(pts[0][0] - bx, pts[0][1] - by);
+    for (const p of pts.slice(1)) o.lineTo(p[0] - bx, p[1] - by);
+    o.closePath(); o.clip();
+    o.drawImage(img, bx * kx, by * ky, bw * kx, bh * ky, 0, 0, bw, bh);
+    clearTimeout(timeout);
+    bridge.done({ dataUrl: out.toDataURL("image/png"), width: out.width, height: out.height, bbox: { x: bx, y: by, width: bw, height: bh } });
+    img.src = ""; // drop the frame
+  }
+  addEventListener("pointerdown", (e) => { if (e.button === 2) return bridge.cancel(); if (e.button !== 0) return; drawing = true; pts = [[e.clientX, e.clientY]]; c.setPointerCapture(e.pointerId); });
+  addEventListener("pointermove", (e) => { if (!drawing) return; const l = pts[pts.length - 1]; if ((e.clientX - l[0]) ** 2 + (e.clientY - l[1]) ** 2 >= 9) { pts.push([e.clientX, e.clientY]); paint(); } });
+  addEventListener("pointerup", () => { if (!drawing) return; drawing = false; paint(); finish(); });
+  addEventListener("keydown", (e) => { if (e.key === "Escape") bridge.cancel(); });
+  addEventListener("contextmenu", (e) => e.preventDefault());
+  addEventListener("resize", fit);
+  bridge.onInit((init) => { img.onload = fit; img.src = init.frame; });
+})();
+</script>
+</body>
+</html>

@@ -131,7 +131,14 @@ describe("toSanitizedMarkdownHtml — footnotes", () => {
     const html = toSanitizedMarkdownHtml("See note[^1].\n\n[^1]: The footnote body.");
     expect(html).toContain('<sup class="footnote-ref"');
     expect(html).toContain('href="#fn-1"');
-    expect(html).toContain("[1]");
+    expect(html).toContain('data-ref="1"');
+    expect(html).toContain('title="The footnote body."');
+  });
+
+  it("links a reference chip straight to the source URL in its definition", () => {
+    const html = toSanitizedMarkdownHtml("Claim[^1].\n\n[^1]: Reuters https://reuters.com/x.");
+    expect(html).toContain('href="https://reuters.com/x"');
+    expect(html).toContain("ref-chip");
   });
 
   it("renders footnote definitions section", () => {

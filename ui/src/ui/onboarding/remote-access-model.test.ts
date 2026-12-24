@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  interpretVerify,
   checklist,
   demoStatus,
   homeScreenSteps,
@@ -50,5 +51,44 @@ describe("remote access model", () => {
     expect(phoneWebAppUrl("https://a.ts.net:8443/")).toBe("https://a.ts.net:8443/mobile-web/");
     expect(lanBase("192.168.1.13", 18789)).toBe("http://192.168.1.13:18789");
     expect(lanBase(null, 18789)).toBeNull();
+  });
+});
+
+describe("interpretVerify", () => {
+  const api = { path: "/api/access/status", ok: true, status: 200, detail: "answered" };
+  const phone503 = { path: "/mobile-web/", ok: false, status: 503, detail: "unexpected reply (503)" };
+  it("old gateway: /mobile-web/ 503 alone is a warning, not a failed link", () => {
+    const r = interpretVerify({ ok: false, url: "https://x.ts.net", ms: 5, checks: [api, phone503] });
+    expect(r.ok).toBe(true);
+    expect(r.failures).toEqual([]);
+    expect(r.phoneAppMissing).toBe(true);
+    expect(r.phoneDetail).toBe("unexpected reply (503)");
+  });
+  it("new gateway shape", () => {
+    const r = interpretVerify({
+      ok: true,
+      url: "https://x.ts.net",
+      ms: 5,
+      checks: [{ ...api, required: true }, { ...phone503, required: false }],
+      phoneApp: { ok: false, detail: "unexpected reply (503)" },
+      warnings: ["w"],
+    });
+    expect(r).toMatchObject({ ok: true, phoneAppMissing: true });
+  });
+  it("API down is a failure and lists only the API path", () => {
+    const r = interpretVerify({
+      ok: false,
+      url: "https://x.ts.net",
+      ms: 5,
+      checks: [{ ...api, ok: false, status: 502, detail: "unexpected reply (502)" }, phone503],
+    });
+    expect(r.ok).toBe(false);
+    expect(r.failures).toEqual(["/api/access/status unexpected reply (502)"]);
+    expect(r.phoneAppMissing).toBe(false);
+  });
+  it("RPC error (single / check) stays a failure", () => {
+    const r = interpretVerify({ ok: false, url: "u", ms: 0, checks: [{ path: "/", ok: false, status: null, detail: "timeout" }] });
+    expect(r.ok).toBe(false);
+    expect(r.failures).toEqual(["/ timeout"]);
   });
 });

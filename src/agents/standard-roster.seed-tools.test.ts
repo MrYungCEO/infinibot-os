@@ -53,9 +53,21 @@ describe("seedStandardAgents additive tool upgrade", () => {
     const first = seedStandardAgents(oldMain(["kanban"]));
     const main = mainOf(first)!;
     const cfg = oldMain([...(main.tools?.allow ?? [])], main._seedTools);
+    // Carry the one-time owner-access migration (profile + marker) like a saved config would.
+    Object.assign(mainOf(cfg)!, { _ownerAccess: (main as Record<string, unknown>)._ownerAccess });
+    mainOf(cfg)!.tools = { ...mainOf(cfg)!.tools, ...{ profile: "owner" } } as Entry["tools"];
     const before = JSON.stringify(mainOf(cfg));
     // Other missing roster agents may still be inserted; `main` itself must not change.
     expect(JSON.stringify(mainOf(seedStandardAgents(cfg)))).toBe(before);
+  });
+
+  it("every seeded agent gets the guided-walkthrough tools, fresh and on upgrade", () => {
+    const guide = ["guide_list", "guide_start", "guide_advance", "guide_status", "ui_locate"];
+    const fresh = seedStandardAgents({} as InfinibotConfig) as { agents: { list: Entry[] } };
+    for (const a of fresh.agents.list.filter((x) => x.tools?.allow?.length))
+      expect(a.tools?.allow).toEqual(expect.arrayContaining(guide));
+    const upgraded = mainOf(seedStandardAgents(oldMain(["kanban"])))!;
+    expect(upgraded.tools?.allow).toEqual(expect.arrayContaining(guide));
   });
 
   it("main carries the phone-rack tools (core android_ops + Droid Swarm's droid_swarm)", () => {

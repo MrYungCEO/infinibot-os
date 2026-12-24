@@ -12,11 +12,12 @@ import {
   TouchableOpacity,
   Animated,
   RefreshControl,
-  Modal,
+
   ScrollView,
   ActivityIndicator,
   Platform,
 } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import {
   TERMINAL_COLORS as C,
@@ -26,6 +27,8 @@ import {
   TERMINAL_SHADOWS,
 } from '../constants/terminal-theme';
 import { useTheme } from '../theme/ThemeProvider';
+import { themedStyles } from '../theme/themed-styles';
+import { ModalPage } from './ScreenBackdrop';
 
 // Status → Ionicons glyph mapping
 const STATUS_ICON = {
@@ -418,13 +421,14 @@ function AgentDetailModal({ agent, gateway, visible, onClose }) {
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
-      <View style={[detailStyles.root, { backgroundColor: colors.background || '#050505' }]}>
+<ModalPage>
+      <View style={detailStyles.root}>
         {/* Header */}
         <View style={[
           detailStyles.header,
           {
             paddingTop: Platform.OS === 'ios' ? 52 : 24,
-            backgroundColor: withAlpha(colors.background || '#050505', 0.98),
+            backgroundColor: colors.glassThin,
             borderBottomColor: withAlpha(colors.primary || '#f59e0b', 0.15),
           },
         ]}>
@@ -532,11 +536,12 @@ function AgentDetailModal({ agent, gateway, visible, onClose }) {
           )}
         </ScrollView>
       </View>
-    </Modal>
+    </ModalPage>
+</Modal>
   );
 }
 
-const detailStyles = StyleSheet.create({
+const detailStyles = themedStyles(() => ({
   root: { flex: 1 },
   header: {
     flexDirection: 'row', alignItems: 'center',
@@ -596,7 +601,7 @@ const detailStyles = StyleSheet.create({
   msgText: { fontSize: 12, lineHeight: 18 },
 
   itemLast: { borderBottomWidth: 0 },
-});
+}));
 
 // Main component
 export function SubAgentActivity({ gateway, onAgentPress, style, compact = false }) {
@@ -769,7 +774,7 @@ export function SubAgentActivity({ gateway, onAgentPress, style, compact = false
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     backgroundColor: C.bg1,
     borderRadius: R.panel,
@@ -954,6 +959,6 @@ const styles = StyleSheet.create({
     ...F.tiny,
     color: C.gold,
   },
-});
+}));
 
 export default SubAgentActivity;

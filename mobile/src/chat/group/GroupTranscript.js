@@ -7,18 +7,22 @@
  * reply used, and the chat panels (show_panel / plugin cards) a member's run
  * produced — the same PanelCard the 1:1 transcript renders.
  */
-import React, { memo, useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { memo, useCallback, useEffect, useMemo } from 'react';
 import { ActivityIndicator, FlatList, Image, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useChatTokens } from '../chat-tokens';
 import { MarkdownText, PanelCard, TranscriptSkeleton, TypingDots } from '../ChatTranscript';
+import { ChatRich } from '../rich/ChatRich';
 import { shortModel } from './composer-logic';
 import { GroupAvatar, AvatarStack } from './GroupAvatar';
 import { ActivityLedger } from './GroupContext';
 import { MODE_LABELS, agentColor, cardRun, filterMessages, rosterName } from './group-logic';
 import { runOptions } from './workflow-logic';
 import { tap } from '../../utils/haptics';
+import { useStickToBottom } from '../useStickToBottom';
+import { sentLocallyWithin } from '../scroll-follow';
+import { themedStyles } from '../../theme/themed-styles';
 
 const STEP_ICON = { pending: 'ellipse-outline', running: 'sync', done: 'checkmark-circle', error: 'alert-circle', skipped: 'remove-circle-outline' };
 
@@ -32,7 +36,7 @@ export const RunCard = memo(function RunCard({ run, agents }) {
           ? <ActivityIndicator size="small" color={tone} />
           : <Ionicons name={run.status === 'done' ? 'checkmark-circle' : 'alert-circle'} size={16} color={tone} />}
         <Text numberOfLines={1} style={[styles.runName, { color: t.textStrong, fontFamily: t.font.semiBold }]}>{run.workflowName}</Text>
-        <Text style={{ color: tone, fontSize: 11, fontFamily: t.font.semiBold, textTransform: 'uppercase', letterSpacing: 0.5 }}>{run.status}</Text>
+        <Text style={{ color: tone, fontSize: 12, fontFamily: t.font.semiBold, textTransform: 'uppercase', letterSpacing: 0.5 }}>{run.status}</Text>
       </View>
       <View style={styles.steps}>
         {run.steps.map((s) => {
@@ -124,7 +128,7 @@ const Message = memo(function Message({ m, agents, group, onShowRun, runFilter, 
     <AgentRow id={m.agentId} name={name} url={agents?.find((a) => a.id === m.agentId)?.identity?.avatarUrl} time={time} tag={m.workflowRunId ? 'workflow' : null} model={m.model} error={m.error}>
       {m.error
         ? <Text style={[styles.err, { color: t.danger, backgroundColor: t.dangerSubtle, borderColor: t.danger }]}>{m.text}</Text>
-        : m.text ? <MarkdownText text={m.text} /> : null}
+        : m.text ? <><MarkdownText text={m.text} rich /><ChatRich text={m.text} interactive={false} /></> : null}
       {m.panels?.length ? (
         <View style={styles.panels}>
           {m.panels.map((p, i) => <PanelCard key={p.panelId || i} panel={p} sendReq={sendReq} onOpenLink={onOpenLink} />)}
@@ -144,10 +148,10 @@ function AgentRow({ id, name, url, time, tag, model, error, live, children }) {
       <View style={[styles.agentBody, live ? { borderLeftColor: agentColor(id || name, { a: 0.6 }), borderLeftWidth: 2, paddingLeft: 10 } : null]}>
         <View style={styles.agentHead}>
           <Text numberOfLines={1} style={{ color: error ? t.danger : agentColor(id || name, { l: 70, s: 65 }), fontFamily: t.font.semiBold, fontSize: 13.5, flexShrink: 1 }}>{name}</Text>
-          <Text numberOfLines={1} style={{ color: t.muted, fontFamily: t.font.mono, fontSize: 11 }}>@{id || 'agent'}</Text>
+          <Text numberOfLines={1} style={{ color: t.muted, fontFamily: t.font.mono, fontSize: 12 }}>@{id || 'agent'}</Text>
           {tag ? <Text style={[styles.tag, { color: t.accent, borderColor: t.borderStrong }]}>{tag}</Text> : null}
           {model ? <Text numberOfLines={1} style={[styles.model, { color: t.muted, borderColor: t.borderNeutral }]}>{shortModel(model)}</Text> : null}
-          {time ? <Text style={{ color: t.mutedStrong, fontSize: 11, marginLeft: 'auto' }}>{time}</Text> : null}
+          {time ? <Text style={{ color: t.mutedStrong, fontSize: 12, marginLeft: 'auto' }}>{time}</Text> : null}
         </View>
         {children}
       </View>
@@ -155,10 +159,9 @@ function AgentRow({ id, name, url, time, tag, model, error, live, children }) {
   );
 }
 
-export function GroupTranscript({ group, agents, members, onShowRun, onRefresh, refreshing, contentStyle, bottomPad, topPad = 12, sendReq, onOpenLink }) {
+
+export function GroupTranscript({ group, agents, members, onShowRun, onRefresh, refreshing, contentStyle, bottomPad, topPad = 12, sendReq, onOpenLink, onJumpState }) {
   const t = useChatTokens();
-  const listRef = useRef(null);
-  const nearBottom = useRef(true);
   const g = group.group;
   const runFilter = group.runFilter;
   const filtered = useMemo(() => filterMessages(group.messages, runFilter ? { runId: runFilter } : null), [group.messages, runFilter]);
@@ -172,27 +175,21 @@ export function GroupTranscript({ group, agents, members, onShowRun, onRefresh, 
   ], [filtered, liveTurns]);
   const card = cardRun(g, runFilter);
 
-  // Stick to the newest message unless the user scrolled up. Scroll events
-  // caused by our own scrollToEnd (or by content growing under it while
-  // markdown lays out) must not un-stick it, so they're ignored briefly.
-  const programmaticUntil = useRef(0);
-  const toEnd = useCallback((animated) => {
-    programmaticUntil.current = Date.now() + 900;
-    listRef.current?.scrollToEnd({ animated });
-  }, []);
+  // Open at the newest message and stay pinned while at the bottom; while the
+  // user reads older messages nothing yanks — the jump button counts arrivals.
+  const groupKey = group.group?.key;
+  const isOwnItem = useCallback((item) => item?.type === 'msg' && item.m?.kind === 'user' && sentLocallyWithin(groupKey), [groupKey]);
+  const follow = useStickToBottom({
+    items: data,
+    resetKey: `${group.group?.key || ''}|${runFilter || ''}`,
+    // The user's message sent from THIS device always jumps to the latest.
+    isOwn: isOwnItem,
+  });
   const tail = `${data.length}:${liveTurns.map((x) => x.text.length).join(',')}`;
-  useEffect(() => {
-    if (!nearBottom.current || !data.length) return undefined;
-    const id = setTimeout(() => toEnd(true), 60);
-    return () => clearTimeout(id);
-  }, [tail, bottomPad]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { nearBottom.current = true; }, [runFilter, group.group?.key]);
-
-  const onScroll = useCallback((e) => {
-    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    const near = contentSize.height - (contentOffset.y + layoutMeasurement.height) < 120;
-    if (near || Date.now() > programmaticUntil.current) nearBottom.current = near;
-  }, []);
+  const { followIfPinned, showJump, unread, jump } = follow;
+  useEffect(() => { followIfPinned(); }, [tail, bottomPad, followIfPinned]);
+  useEffect(() => { onJumpState?.({ show: showJump, unread, jump }); }, [showJump, unread, jump, onJumpState]);
+  useEffect(() => () => onJumpState?.(null), [onJumpState]);
 
   const renderItem = useCallback(({ item }) => {
     if (item.type === 'msg') return <Message m={item.m} agents={agents} group={g} onShowRun={onShowRun} runFilter={runFilter} sendReq={sendReq} onOpenLink={onOpenLink} />;
@@ -200,7 +197,7 @@ export function GroupTranscript({ group, agents, members, onShowRun, onRefresh, 
     const name = rosterName(agents, x.agentId, g?.members?.find((m) => m.id === x.agentId)?.name);
     return (
       <AgentRow id={x.agentId} name={name} url={agents?.find((a) => a.id === x.agentId)?.identity?.avatarUrl} tag={x.workflowRunId ? 'workflow' : null} live>
-        {x.text ? <MarkdownText text={x.text} /> : <TypingDots />}
+        {x.text ? <><MarkdownText text={x.text} rich /><ChatRich text={x.text} streaming interactive={false} /></> : <TypingDots />}
       </AgentRow>
     );
   }, [agents, g, onShowRun, runFilter, sendReq, onOpenLink]);
@@ -218,13 +215,12 @@ export function GroupTranscript({ group, agents, members, onShowRun, onRefresh, 
 
   return (
     <FlatList
-      ref={listRef}
+      ref={follow.listRef}
+      {...follow.listProps}
+      testID="group-transcript-list"
       data={data}
       keyExtractor={(item) => item.id}
       renderItem={renderItem}
-      onScroll={onScroll}
-      onContentSizeChange={() => { if (nearBottom.current) toEnd(false); }}
-      scrollEventThrottle={32}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="interactive"
       contentContainerStyle={[contentStyle, { paddingTop: topPad, flexGrow: 1 }]}
@@ -248,7 +244,7 @@ export function GroupTranscript({ group, agents, members, onShowRun, onRefresh, 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   run: { borderWidth: 1, borderRadius: 14, padding: 12, marginBottom: 14, gap: 10 },
   runTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   runName: { flex: 1, fontSize: 14 },
@@ -274,4 +270,4 @@ const styles = StyleSheet.create({
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 24, paddingVertical: 40 },
   emptyTitle: { fontSize: 17, textAlign: 'center', marginTop: 6 },
   emptyText: { fontSize: 13, lineHeight: 19, textAlign: 'center', maxWidth: 320 },
-});
+}));

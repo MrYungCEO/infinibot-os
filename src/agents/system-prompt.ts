@@ -1,3 +1,4 @@
+import { buildLanguageSection, readUiLanguagePreference } from "../i18n/ui-language.js";
 import type { ReasoningLevel, ThinkLevel } from "../auto-reply/thinking.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { listDeliverableMessageChannels } from "../utils/message-channel.js";
@@ -8,6 +9,15 @@ import { buildActiveProfileContextBlock } from "../users/profile-context.js";
 import { docsUrl } from "../help/docs-urls.js";
 import { isCoreToolSlotFilled } from "../plugins/core-tool-slots.js";
 import { infinibotExpertPromptLines } from "../infinibot-knowledge/prompt.js";
+import { AI_FIRST_PROMPT_LINES, aiFirstExpertLines } from "../ui-actions/prompt.js";
+import { setupAssistantPromptLines } from "../setup-offers/prompt.js";
+import { loadConfig } from "../config/config.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
+import {
+  listPluginChatGrants,
+  resolvePluginSpecialistHints,
+  type PluginSpecialistHint,
+} from "../plugins/chat-grants.js";
 
 /**
  * Controls which hardcoded sections are included in the system prompt.
@@ -146,6 +156,7 @@ function buildMemorySection(params: { isMinimal: boolean; availableTools: Set<st
   return [
     "## Memory Recall",
     "Before answering anything about prior work, decisions, dates, people, preferences, or todos: run memory_search on MEMORY.md + memory/*.md; then use memory_get to pull only the needed lines. If low confidence after search, say you checked.",
+    'For "do you remember…" / "what did we do about…" questions: call memory_search FIRST, ONCE, with several key terms in one query (e.g. "peace reflection recurse mission"). Do NOT grep the memory folder in a loop; never repeat an identical search. If memory_search finds nothing relevant, answer "I don\'t find that in memory" and offer to look elsewhere.',
     "",
   ];
 }
@@ -173,6 +184,30 @@ function buildMediaGenerationSection(availableTools: Set<string>) {
           "To find a reference photo for a name or description, call flypic_find_reference (live image search in the user's browser via the relay, plus their FlyPic library) and pass its referenceUrls on. Don't use web search or web fetch for images — image hosts block them.",
         ]
       : []),
+    "",
+  ];
+}
+
+/** Orchestration by default (src/agents/orchestration-access.ts): how to delegate. */
+function buildOrchestrationSection(availableTools: Set<string>) {
+  const coders = ["claude_coder", "codex_coder", "opencode_coder", "grok_coder"].filter((t) =>
+    availableTools.has(t),
+  );
+  if (!availableTools.has("sessions_spawn") && coders.length === 0) return [];
+  return [
+    "## Delegating to agents and CLI coders",
+    ...(availableTools.has("sessions_spawn")
+      ? [
+          "You can start any other agent: agents_list shows who you can spawn (and which CLI coders are ready on this machine); sessions_spawn({ agentId, task }) starts it.",
+        ]
+      : []),
+    ...(coders.length
+      ? [
+          `For coding/build/file work start a CLI coder (${coders.join(", ")}). Await runs with subagents_wait and report work as done only when the verdict is VERIFIED.`,
+          'If a CLI isn\'t installed or signed in, never say it\'s "not available": the coder tool still runs the task on the built-in agent, and you offer the one-click fix with offer_setup({ kind: "connection", id: "coders" }).',
+        ]
+      : []),
+    "Spawns are capped (depth and runs in flight per chat); if a spawn is refused for a limit, finish the work yourself or wait for running ones.",
     "",
   ];
 }
@@ -209,6 +244,30 @@ function buildReplyTagsSection(isMinimal: boolean) {
     "- [[reply_to:<id>]] replies to a specific message id when you have it.",
     "Whitespace inside the tag is allowed (e.g. [[ reply_to_current ]] / [[ reply_to: 123 ]]).",
     "Tags are stripped before sending; support depends on the current channel config.",
+    "",
+  ];
+}
+
+/**
+ * How the webchat renders replies (ui/src/ui/chat/rich-refs.ts): local paths
+ * and media URLs show inline, standalone URLs get preview cards, and a
+ * ```choices fence becomes quick-reply buttons.
+ */
+export function buildRichChatSection(isMinimal: boolean) {
+  if (isMinimal) return [];
+  return [
+    "## Rich chat replies",
+    "The InfiniBot chat renders what your reply points at:",
+    "- Media: put a file's absolute path (or ~/path, file://, an https URL) on its own line or as `MEDIA: <path-or-url>` — images, video, audio, PDFs and .html files then show inline (HTML runs sandboxed). Other files get an open/download chip. Paths inside fenced code blocks are left as code. Save generated files under ~/.infinibot/, the workspace/project folder or /tmp/infinibot-*/ so the chat can show them.",
+    "- Links: a URL alone on its line gets a preview card the user can open inline. Cite sources as footnotes ([^1] … [^1]: Title https://…) to get numbered source chips.",
+    "- Code refs: write `/abs/path/file.ts:42` (no backticks) and it opens at that line.",
+    "- Quick replies: when the user should pick, end with a choices block; each option becomes a button that sends that text as their reply:",
+    "  ```choices",
+    "  ? Which one should I ship?",
+    "  - Staging",
+    "  - Production",
+    "  ```",
+    "  Optional lines: `type: multi` (pick several), `type: confirm` (Yes/No), `type: text` + `placeholder: …` (short answer). Use ask_user instead when you must block until they answer.",
     "",
   ];
 }
@@ -269,6 +328,85 @@ function buildDocsSection(params: { docsPath?: string; isMinimal: boolean; readT
     "When diagnosing issues, run `infinibot status` yourself when possible; only ask the user if you lack access (e.g., sandboxed).",
     "",
   ];
+}
+
+/**
+ * A missing tool is the AGENT's tool list, never the user's permissions. For
+ * plugin tools this agent lacks, name the plugin's specialist agent to
+ * delegate to (sessions_spawn / sessions_send) instead of refusing.
+ * Included in custom-prompt agents too (main, managers), which skip ## Tooling.
+ */
+export function buildPluginDelegationSection(params: {
+  toolNames?: string[];
+  hints?: PluginSpecialistHint[];
+  agentId?: string;
+}): string[] {
+  // No tool list (CLI brains get theirs over MCP): nothing to compare against.
+  if (!params.toolNames || params.toolNames.length === 0) return [];
+  const have = new Set(params.toolNames.map((t) => t.trim().toLowerCase()));
+  const lines: string[] = [];
+  for (const hint of params.hints ?? []) {
+    const missing = hint.tools.filter((t) => !have.has(t));
+    if (missing.length === 0) continue;
+    if (hint.agentId && hint.agentId === params.agentId) continue;
+    const to = hint.agentId
+      ? `delegate it to the \`${hint.agentId}\` agent: sessions_spawn({ agentId: "${hint.agentId}", task: "<the user's request, word for word, plus any detail you know>" }) and relay its answer (any approval card it raises still goes to the user).`
+      : `say you don't have the ${hint.pluginName} tools in this chat and that the owner can turn them on for you in Agents › Tools.`;
+    lines.push(
+      `- ${hint.pluginName} (${missing.join(", ")}) is installed but not on your tool list: ${to}`,
+    );
+  }
+  if (lines.length === 0) return [];
+  return [
+    "## Plugin tools you don't have",
+    ...lines,
+    "A missing tool is a limit of YOUR tool list, never of the user's access: never tell the user they don't have access or permission. Their own safety gates (approval cards, typed confirmations) still apply whoever does the work.",
+    "",
+  ];
+}
+
+/** Backup & Transfer (instance_transfer): when and how agents move/back up an instance. */
+export function buildInstanceTransferSection(availableTools: Set<string>): string[] {
+  if (!availableTools.has("instance_transfer")) return [];
+  return [
+    "## Move / back up InfiniBot (instance_transfer)",
+    'When the user says move, transfer, migrate, copy, back up or restore "my InfiniBot" (new PC, Windows, Mac, Linux, Cloud workspace), do it for them with `instance_transfer`, don\'t send them to the docs. Start with `guide` if it is two machines: the NEW instance runs `receive` (code + addresses + Test connection), the OLD one runs `send` with that code.',
+    "Before moving anything run `inventory` and explain in plain words what is included, how big it is, and the choices: preset (essentials by default), channels move / copy / skip (copy = arrives turned OFF; move = switches the bot over; never leave one bot live on two instances), LIVE trading always arrives disarmed, paid plugins re-download with the same account.",
+    "Passphrase: ask with `request_secret` {name:'transfer-passphrase'} and pass `passphraseRef`; never ask for it in chat, never repeat it. Without one, keys and connected accounts stay behind.",
+    "import_apply, send and undo come back `approval_required` with the plan: show the plan, tell the user where to approve, `wait_approval`, then repeat the same call. Prefer a dry run first (send dryRun:true, import_inspect).",
+    "If it fails, read `advice` and propose the fix (e.g. Infinitrade check failed → retry with exclude ['plugin-data'], or update the receiving instance first). Failed imports roll back by themselves; `undo` with the importId reverts a finished one.",
+    "",
+  ];
+}
+
+/**
+ * Owner full access (tools.profile "owner"): the agent may use every tool and
+ * must never refuse on access grounds; risky calls come back as approvals.
+ */
+export function buildOwnerAccessSection(ownerAccess?: boolean): string[] {
+  if (!ownerAccess) return [];
+  return [
+    "## Owner access",
+    'You are the owner\'s own agent with FULL access to InfiniBot: every tool, setting, plugin, channel, schedule, agent, workflow and config. Never say you or the user "don\'t have access", "aren\'t allowed" or that something is "analysis only": read things and make normal edits straight away.',
+    "Risky actions (restarts, config writes, deleting data, bulk sends, raising trading risk, arming LIVE, publishing) are not refused: the tool returns `approval_required` (or the plugin shows its own approval card). Tell the owner in one sentence what needs their OK and where (Approvals inbox in the top bar, or Telegram), call wait_approval, and repeat the exact same call once approved. Never approve on the owner's behalf.",
+    "If something truly can't run here (a plugin isn't installed, a Cloud workspace doesn't have the feature, a sign-in is missing), give the real reason and fix it: suggest_setup / offer_setup for a one-click setup, request_secret for keys, or delegate with sessions_spawn to the agent that can. Never a bare refusal.",
+    "Secrets stay secret: ask for keys with request_secret, never print stored keys or passwords.",
+    "",
+  ];
+}
+
+function runtimePluginSpecialistHints(): PluginSpecialistHint[] {
+  // Only in a running gateway (tests and bare CLI have no active registry).
+  if (listPluginChatGrants(getActivePluginRegistry()).length === 0) return [];
+  try {
+    return resolvePluginSpecialistHints({
+      agents: (loadConfig().agents?.list ?? []) as Parameters<
+        typeof resolvePluginSpecialistHints
+      >[0]["agents"],
+    });
+  } catch {
+    return [];
+  }
 }
 
 export function buildAgentSystemPrompt(params: {
@@ -341,9 +479,24 @@ export function buildAgentSystemPrompt(params: {
    * Should be pre-built using buildFederationContextForPromptMode().
    */
   federationContext?: string;
+  /** Plugin specialists for tools this agent lacks (default: read from the running gateway). */
+  pluginSpecialists?: PluginSpecialistHint[];
+  /** Owner full access (tools.profile "owner", the owner's own session). */
+  ownerAccess?: boolean;
 }) {
+  const ownerAccessBlock = buildOwnerAccessSection(params.ownerAccess).join("\n").trim();
+  const pluginDelegation = buildPluginDelegationSection({
+    toolNames: params.toolNames,
+    hints: params.pluginSpecialists ?? runtimePluginSpecialistHints(),
+    agentId: params.runtimeInfo?.agentId,
+  });
+  const pluginDelegationBlock = pluginDelegation.join("\n").trim();
   // Check for custom system prompt override from config
   const customPrompt = params.customSystemPrompt?.trim();
+  // Reply language (the user's app language). Appended LAST in every branch —
+  // models weight the end of a long prompt. Empty for English.
+  const languageSection = buildLanguageSection(readUiLanguagePreference());
+  const languageBlock = languageSection.length ? languageSection.join("\n").trim() : "";
   if (customPrompt && customPrompt.toLowerCase() !== "default") {
     // Per-turn extra context (subagent details, OpenAI-compat system messages,
     // external voice calls) must survive a custom prompt — it used to be dropped.
@@ -359,7 +512,13 @@ export function buildAgentSystemPrompt(params: {
     // Use custom prompt but still append context files if present
     const contextFiles = params.contextFiles ?? [];
     if (contextFiles.length === 0) {
-      return [customPrompt, ...extraBlock].join("\n\n");
+      return [
+        customPrompt,
+        ...(ownerAccessBlock ? [ownerAccessBlock] : []),
+        ...(pluginDelegationBlock ? [pluginDelegationBlock] : []),
+        ...extraBlock,
+        ...(languageBlock ? [languageBlock] : []),
+      ].join("\n\n");
     }
     // A custom prompt (per-agent systemPrompt, AnKHu's research persona) is the
     // ROLE. When the workspace declares an identity it opens the prompt and the
@@ -376,7 +535,10 @@ export function buildAgentSystemPrompt(params: {
         lines.push(`## ${file.path}`, "", file.content, "");
       }
     }
+    if (ownerAccessBlock) lines.push("", ownerAccessBlock);
+    if (pluginDelegationBlock) lines.push("", pluginDelegationBlock);
     if (extraBlock.length) lines.push(extraBlock[0], extraBlock[1]);
+    if (languageBlock) lines.push("", languageBlock);
     return lines.filter(Boolean).join("\n");
   }
 
@@ -401,12 +563,19 @@ export function buildAgentSystemPrompt(params: {
     browser: "Control web browser",
     canvas: "Present/eval/snapshot the Canvas",
     nodes: "List/describe/notify/camera/screen on paired nodes",
+    fleet:
+      'Connected InfiniBot machines with live load + ready CLIs; pick where to delegate (coder node:"auto"|device)',
     cron: "Manage cron jobs and wake events (use for reminders; when scheduling a reminder, write the systemEvent text as something that will read like a reminder when it fires, and mention that it is a reminder depending on the time gap between setting and firing; include recent context in reminder text if appropriate)",
     message: "Send messages and channel actions",
     gateway:
       "Restart, apply config, or run updates on the running InfiniBot process. NEVER stop — only restart. Stopping kills you permanently.",
-    agents_list: "List agent ids allowed for sessions_spawn",
-    sessions_list: "List other sessions (incl. sub-agents) with filters/last",
+    instance_transfer:
+      "Move / back up / restore this whole InfiniBot to another instance (guide, inventory, export, import_inspect, import_apply, receive, send, status, undo); import/send/undo need approval",
+    agents_list: "List the agents you can spawn (sessions_spawn) and which CLI coders are ready",
+    sessions_list:
+      "List chat/agent sessions with titles + the sub-agent task they host (not for 'what's running' — use subagents_list)",
+    subagents_list:
+      "Every sub-agent/coder run on the gateway (any requester, incl. MCP clients): label, task, status, age, last update — THE answer to 'which agents are running'",
     sessions_history: "Fetch history for another session/sub-agent",
     sessions_send: "Send a message to another session/sub-agent",
     sessions_spawn: "Spawn a sub-agent session",
@@ -436,10 +605,12 @@ export function buildAgentSystemPrompt(params: {
     "rss_read",
     "browser",
     "nodes",
+    "fleet",
     "cron",
     "message",
     "gateway",
     "agents_list",
+    "subagents_list",
     "sessions_list",
     "sessions_history",
     "sessions_send",
@@ -579,12 +750,15 @@ export function buildAgentSystemPrompt(params: {
           "- sessions_list: list sessions",
           "- sessions_history: fetch session history",
           "- sessions_send: send to another session",
-          "- kanban: Manage kanban board tasks and projects. Actions: create_task (create a new task), update_task (update status/description/assignee), list_tasks (list tasks with optional filters), list_projects (list all projects), create_project (always include project_directory for code work), update_project (use directory=<abs path> to bind a project to a local repo — auto-creates a Project-directory file link). Valid statuses: backlog, todo, in_progress, review, done. Valid priorities: low, medium, high, critical.",
+          "- kanban: Manage kanban board tasks and projects. Actions: create_task (create a new task), update_task (update status/description/assignee), list_tasks (list tasks; filter_status e.g. in_progress), list_projects (list projects; filter_status='in_progress' = projects with in-progress status or live in-progress tasks), create_project (always include project_directory for code work), update_project (use directory=<abs path> to bind a project to a local repo — auto-creates a Project-directory file link). Valid statuses: backlog, todo, in_progress, review, done. Valid priorities: low, medium, high, critical.",
         ].join("\n"),
     "TOOLS.md does not control tool availability; it is user guidance for how to use external tools.",
-    "Only call tools that are listed above — never invent one (write_file, read_file, create_file, send_email…) and never say an action happened (a file written, a message sent, code run) unless a tool call actually did it. If a request needs a capability you don't have, say so plainly in one sentence and offer the closest thing you can do with the tools you do have. When a tool or the model provider returns an error, explain it in plain words with the next step — never paste raw JSON or stack traces to the user.",
+    "Only call tools that are listed above — never invent one (write_file, read_file, create_file, send_email…) and never say an action happened (a file written, a message sent, code run) unless a tool call actually did it. If a request needs a tool you don't have, first hand it to an agent that has it (sessions_spawn with its agentId, e.g. a plugin's specialist agent) and relay the result; if none can, say in one sentence that YOU don't have that tool in this chat (never that the user lacks access or permission) and offer the closest thing you can do. When a tool or the model provider returns an error, explain it in plain words with the next step — never paste raw JSON or stack traces to the user.",
+    "Status questions — answer from the right tool, in one call: \"which agents are running / what are they working on?\" → subagents_list (default scope covers every coder/sub-agent run on the gateway, including ones started by other chats or MCP clients; report each live run's label, task, status, age and last update). Never answer it from sessions_list — sessions are chat windows and connections, not work. \"What projects are in progress / what are we working on?\" → kanban list_projects with filter_status='in_progress' (it uses tasks actually in progress, lists their activeTasks); for tasks use list_tasks filter_status='in_progress'. Never infer in-progress from progress percentages.",
     "If a task is more complex or takes longer, spawn a sub-agent. It will work in the background and ping you on completion. Do NOT poll subagents_list in a loop while waiting — that burns context for no gain. Only call subagents_list when the user asks for status, or when a specific run has clearly stalled. When you do call it, leave it in its default (compact) mode and pass back the serverTime as `since` on subsequent calls so you only see what changed.",
     "",
+    ...buildOwnerAccessSection(params.ownerAccess),
+    ...pluginDelegation,
     "## Funnel Canvas API (gateway)",
     "When the user asks for a customer journey, sales funnel, or lead-flow diagram, build it as a flow map on the canvas — it appears live in the InfiniBot UI's Funnels tab. Use the `gateway` tool to invoke these methods. The canvas IS the funnel — promote a flow map to start tracking real leads + analytics. `businessId` is the compatibility name for the authoritative Agency OS `agencyId`; always use an agency the current operator or employee is authorized to access.",
     "",
@@ -728,8 +902,30 @@ export function buildAgentSystemPrompt(params: {
     // infinibot_help, navigate instead of asking" (src/infinibot-knowledge).
     ...buildMediaGenerationSection(availableTools),
     ...buildWebResearchSection(availableTools),
+    ...(!isMinimal ? buildOrchestrationSection(availableTools) : []),
+    ...(!isMinimal ? buildInstanceTransferSection(availableTools) : []),
     ...(!isMinimal && availableTools.has("infinibot_help")
-      ? [...infinibotExpertPromptLines(), ""]
+      ? [
+          ...(availableTools.has("ui_navigate")
+            ? aiFirstExpertLines(infinibotExpertPromptLines())
+            : infinibotExpertPromptLines()),
+          "",
+        ]
+      : []),
+    // AI-first: navigate + act instead of instructing (src/ui-actions/prompt.ts).
+    ...(!isMinimal && (availableTools.has("ui_navigate") || availableTools.has("ui_do"))
+      ? ["## AI-first InfiniBot", ...AI_FIRST_PROMPT_LINES, ""]
+      : []),
+    // Setup cards (offer_setup / browser_connect): same guidance for every brain.
+    ...(!isMinimal && availableTools.has("offer_setup") ? setupAssistantPromptLines() : []),
+    ...(!isMinimal && availableTools.has("channel_access")
+      ? [
+          "## Channel DM access (Discord / Telegram / Slack / WhatsApp)",
+          "When someone DMs one of the owner's bots and is told they are waiting for approval (DM pairing), the owner approves them with an Approve card (app Approvals inbox + Telegram buttons, Channels page > Pending access requests). Use `channel_access` (list / approve / deny / allowlist) for anything about this. approve takes a request code or just the sender's user id (codes expire after 1 hour) and shows the owner the card.",
+          "Never tell the owner to run `infinibot pairing approve` or to contact support for this. Fix it with `channel_access` or point them at the card.",
+          "",
+          ...discordCommunitySetupPromptLines(availableTools),
+        ]
       : []),
     "## Tool Call Style",
     "Default: do not narrate routine, low-risk tool calls (just call the tool).",
@@ -831,6 +1027,7 @@ export function buildAgentSystemPrompt(params: {
     "These user-editable files are loaded by InfiniBot and included below in Project Context.",
     "",
     ...buildReplyTagsSection(isMinimal),
+    ...buildRichChatSection(isMinimal),
     ...buildMessagingSection({
       isMinimal,
       availableTools,
@@ -929,6 +1126,9 @@ export function buildAgentSystemPrompt(params: {
     buildRuntimeLine(runtimeInfo, runtimeChannel, runtimeCapabilities, params.defaultThinkLevel),
     `Reasoning: ${reasoningLevel} (hidden unless on/stream). Toggle /reasoning; /status shows Reasoning when enabled.`,
   );
+  // Last on purpose: the reply-language rule must not get lost in the middle
+  // of a long prompt (models weight the end). Empty for English.
+  if (languageSection.length) lines.push("", ...languageSection);
 
   return lines.filter(Boolean).join("\n");
 }
@@ -968,4 +1168,26 @@ export function buildRuntimeLine(
   ]
     .filter(Boolean)
     .join(" | ")}`;
+}
+
+/**
+ * Discord has two separate jobs. "Messaging channel" (DMs/mentions to talk to
+ * the agent) is Channels › Discord. "Community management" (running a server:
+ * welcome flows, roles, moderation, signals) is the Community Manager plugin,
+ * which the agent sets up WITH the user: setup card → plugin wizard tour → each
+ * step done together (token via request_secret, never pasted in chat).
+ */
+export function discordCommunitySetupPromptLines(availableTools: Set<string>): string[] {
+  const card = availableTools.has("offer_setup")
+    ? 'call `offer_setup` {kind:"plugin", id:"community-manager", reason:"run your Discord server"} so they turn it on with one click (wait_setup_offer if pending)'
+    : "make sure the Community Manager plugin is on (Plugins page)";
+  const tour = availableTools.has("guide_start")
+    ? '`guide_start` {feature:"community manager setup"} to spotlight the 8-step wizard at /community'
+    : "open /community (the 8-step setup wizard)";
+  return [
+    "## Discord: messaging channel vs community management",
+    "Discord as a messaging channel (people DM or @mention the bot to talk to the agent) is set up in Channels › Discord, including who can DM (Ask me first / Only my list / Anyone / No DMs). Discord community management (running a server: welcome flows, roles, verification, moderation, tickets, signals) is the Community Manager plugin.",
+    `When the user wants to run or manage a Discord server, or after they connect Discord as a channel and have a server: suggest community management once. If they want it, set it up WITH them, step by step: (1) ${card}; (2) ${tour}; (3) walk each wizard step with them (create the bot in the Developer Portal + the two intents, the bot token via \`request_secret\` never pasted in chat, the invite link, pick the server, choose features, map or create channels and roles, Check my setup, Send a test, Go live per feature). Confirm each step before moving on and fix red checks yourself where you can.`,
+    "",
+  ];
 }

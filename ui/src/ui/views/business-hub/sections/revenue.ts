@@ -72,7 +72,7 @@ function connectModal(h: BusinessHubApp): TemplateResult {
         : nothing}
       <div class="chips" style="margin-bottom:12px">${(["whop", "stripe"] as const).map((p) => html`<button class="chip" aria-pressed=${provider === p} @click=${() => { h.ui.revProvider = p; h.refresh(); }}>${PROVIDER_LABEL[p]}</button>`)}</div>
       <form class="stack" @submit=${(e: Event) => e.preventDefault()}>
-        <div class="field-row"><label class="field">Label<input class="input" name="label" required placeholder=${provider === "whop" ? "KinglyVault (Whop)" : "Main Stripe"} /></label>
+        <div class="field-row"><label class="field">Label<input class="input" name="label" required placeholder=${provider === "whop" ? "Courses (Whop)" : "Main Stripe"} /></label>
           ${provider === "whop" ? html`<label class="field">Company id<input class="input" name="companyRef" placeholder="biz_…" /></label>` : nothing}</div>
         <div class="chips"><button type="button" class="chip" aria-pressed=${keyMode === "paste"} @click=${() => { h.ui.revKeyMode = "paste"; h.refresh(); }}>Paste key</button><button type="button" class="chip" aria-pressed=${keyMode === "ref"} @click=${() => { h.ui.revKeyMode = "ref"; h.refresh(); }}>Read from an env file</button></div>
         ${keyMode === "paste"
@@ -316,9 +316,7 @@ function mappingView(h: BusinessHubApp): TemplateResult {
   const catalogCount = rows.filter((row) => row.catalog).length;
   const customCount = rows.filter((row) => row.explicit).length;
   const sourceName = (row: ProjectMapping) =>
-    row.sourceLabel.startsWith("Kingly Systems")
-      ? "Whop · Kingly Systems"
-      : row.sourceProvider === "whop"
+    row.sourceProvider === "whop"
         ? `Whop · ${row.sourceLabel}`
         : row.sourceLabel;
   const visible = query

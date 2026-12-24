@@ -318,6 +318,14 @@ export async function createGatewayRuntimeState(params: {
       await federationHub.start();
       debugLog("Hub started successfully!");
       params.log.info("federation hub started (master mode)");
+      // Replica sync: version master-side edits for satellites (federation/replica).
+      void import("../federation/replica/gateway-integration.js")
+        .then((m) => m.startReplicaMasterTimer())
+        .catch((err) => params.log.warn(`replica sync timer not started: ${String(err)}`));
+      // Per-device sync status, synthetic round-trip check, owner alerts.
+      void import("../federation/sync-monitor.js")
+        .then((m) => m.startSyncMonitor())
+        .catch((err) => params.log.warn(`federation sync monitor not started: ${String(err)}`));
     } catch (err) {
       debugLog(`Hub start failed: ${String(err)}`);
       params.log.warn(`federation hub failed to start: ${String(err)}`);

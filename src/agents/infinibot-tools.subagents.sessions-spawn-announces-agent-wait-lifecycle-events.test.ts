@@ -1,9 +1,19 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const callGatewayMock = vi.fn();
 vi.mock("../gateway/call.js", () => ({
   callGateway: (opts: unknown) => callGatewayMock(opts),
 }));
+
+// The registry's post-run review pipeline (verification judge, auto-reviewer,
+// run-reviews capture) runs in the background after the fake run ends and can
+// log after this file's environment is torn down. It isn't under test here.
+vi.mock("./auto-reviewer/index.js", () => ({ autoReview: async () => undefined }));
+vi.mock("./run-reviews/index.js", () => ({ captureRunReview: async () => undefined }));
+process.env.INFINIBOT_VERIFIED_COMPLETION = "0";
+// These cases pin the INLINE launch (the mocked `agent` call answers its own
+// run id). The fast-accept path has its own suite: sessions-spawn-fast-accept.test.ts.
+process.env.INFINIBOT_SPAWN_FAST_ACCEPT = "0";
 
 let configOverride: ReturnType<(typeof import("../config/config.js"))["loadConfig"]> = {
   session: {
@@ -33,6 +43,13 @@ describe("infinibot-tools: subagents", () => {
         scope: "per-sender",
       },
     };
+  });
+
+  // The spawn's background announce/cleanup can still log after the assertions;
+  // let it settle so it never outlives the test file (vitest teardown error).
+  afterEach(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    resetSubagentRegistryForTests();
   });
 
   it("sessions_spawn deletes session when cleanup=delete via agent.wait", async () => {

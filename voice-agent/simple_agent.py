@@ -34,6 +34,11 @@ logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
+# Voice barge-in: speech while the agent is replying cancels that reply.
+# Off by default — the utterance queues behind the reply instead
+# (docs/design/message-queue.md, same flag as agent.py).
+VOICE_BARGE_IN = os.environ.get("INFINIBOT_VOICE_BARGE_IN", "").strip().lower() in ("1", "true", "on", "yes")
+
 logger = logging.getLogger("infinibot-voice-agent")
 
 # Configuration
@@ -343,9 +348,18 @@ class VoiceAgent:
                 if not self.is_speaking:
                     # Agent finished by the time STT returned; treat as normal turn.
                     is_interrupt_candidate = False
-                else:
+                elif VOICE_BARGE_IN:
                     logger.info(f"[Interrupt] Accepted: '{cleaned}'")
                     await self._interrupt_agent_if_speaking()
+                else:
+                    # Barge-in off (default): don't cancel the reply — this
+                    # utterance waits its turn and runs right after it (FIFO).
+                    prev = self.current_turn_task
+                    me = asyncio.current_task()
+                    self.current_turn_task = me
+                    if prev is not None and prev is not me and not prev.done():
+                        logger.info(f"[Queue] Agent mid-reply — '{cleaned}' runs after it")
+                        await asyncio.wait({prev})
 
             logger.info(f"[User] {cleaned}")
             await self.publish_chat("user", cleaned)

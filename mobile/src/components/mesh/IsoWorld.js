@@ -7,11 +7,12 @@
  * signs), federation islands, heatmap blobs and every agent (sprite, halo,
  * status pip, provider badge, Zzz while resting).
  *
- * Camera-dependent HUD text (zone labels, nameplates, build tags) is drawn by
- * IsoLabels in screen space, counter-scaled the way the web does it.
+ * These are the vector shapes only. WorldStage turns the station into one cached
+ * picture and LiveAgentLayer each agent into a small one; both then move without
+ * being redrawn. HUD text (zone labels, nameplates, build tags) is IsoLabels.
  */
 import React, { memo } from 'react';
-import Svg, { Circle, Defs, Ellipse, G, Image as SvgImage, Line, Path, Polygon, RadialGradient, Rect, Stop, Text as SvgText } from 'react-native-svg';
+import { Circle, Defs, Ellipse, G, Image as SvgImage, Line, Path, Polygon, RadialGradient, Rect, Stop, Text as SvgText } from 'react-native-svg';
 
 import { AGENT_SPRITES, GALACTIC, PROP_IMAGES, PROP_SIZE, PROVIDER_BADGES } from '../../lib/mesh/mesh-assets';
 import { CENTER } from '../../lib/mesh/world';
@@ -146,7 +147,7 @@ export const StationLayer = memo(function StationLayer({ station, district, isla
 });
 
 /** Heatmap blobs under the agents (world-overlays heatmap-layer.ts). */
-export function HeatLayer({ blobs }) {
+export const HeatLayer = memo(function HeatLayer({ blobs }) {
   if (!blobs?.length) return null;
   return (
     <G>
@@ -161,65 +162,54 @@ export function HeatLayer({ blobs }) {
       {blobs.map((b) => <Ellipse key={b.key} cx={b.x} cy={b.y} rx={70 + 90 * b.t} ry={(70 + 90 * b.t) * 0.55} fill={`url(#hm-${b.id})`} />)}
     </G>
   );
+});
+
+/** Everything an agent paints, in world px around its spot (0, 0). */
+export const AGENT_BOX = { x: -36, y: -64, w: 72, h: 94 };
+
+/** The parts of an agent that change its picture, so a picture is redrawn only for them. */
+export function agentLook(a) {
+  const resting = !!a.resting || a.status === 'completed' || a.status === 'failed' || a.status === 'idle' || !a.status;
+  return { status: a.status || 'idle', parked: !!a.resting, resting, sprite: spriteSlot(a), badge: badgeFor(a), build: !!a.coderBackend && !resting };
 }
 
-/** One agent: halo / build ring, sprite, status pip, provider badge, Zzz. */
-export const AgentSprite = memo(function AgentSprite({ a, p: base, selected, dimmed, dx = 0, dy = 0 }) {
-  const p = { x: base.x + dx, y: base.y + dy };
-  const resting = a.resting || a.status === 'completed' || a.status === 'failed' || a.status === 'idle' || !a.status;
+/** One agent at (0, 0): halo / build ring, sprite, status pip, provider badge, Zzz. */
+export const AgentSprite = memo(function AgentSprite({ status, parked, resting, sprite, badge, build, selected, dimmed }) {
   const working = !resting;
-  const col = STATUS_COLOR[a.status] || STATUS_COLOR.idle;
+  const col = STATUS_COLOR[status] || STATUS_COLOR.idle;
   const H = 64;
   const W = (H * 128) / 192;
-  const y0 = p.y + 16;
-  const badge = badgeFor(a);
-  const build = !!a.coderBackend && working;
+  const y0 = 16;
   return (
     <G opacity={dimmed ? 0.35 : 1}>
       {build ? (
         <G>
-          <Ellipse cx={p.x} cy={p.y + 14} rx={23} ry={10} fill="none" stroke={col} strokeWidth={1.5} strokeOpacity={0.85} />
-          <Ellipse cx={p.x} cy={p.y + 14} rx={30} ry={13} fill="none" stroke={col} strokeWidth={1} strokeOpacity={0.45} strokeDasharray="4 4" />
+          <Ellipse cx={0} cy={14} rx={23} ry={10} fill="none" stroke={col} strokeWidth={1.5} strokeOpacity={0.85} />
+          <Ellipse cx={0} cy={14} rx={30} ry={13} fill="none" stroke={col} strokeWidth={1} strokeOpacity={0.45} strokeDasharray="4 4" />
         </G>
       ) : (
-        <Ellipse cx={p.x} cy={p.y + 14} rx={working ? 13 : 9} ry={working ? 6.5 : 4.5} fill={working ? '#fbbf24' : '#7dd3fc'} fillOpacity={working ? 0.2 : 0.1} />
+        <Ellipse cx={0} cy={14} rx={working ? 13 : 9} ry={working ? 6.5 : 4.5} fill={working ? '#fbbf24' : '#7dd3fc'} fillOpacity={working ? 0.2 : 0.1} />
       )}
-      {selected ? <Ellipse cx={p.x} cy={p.y + 14} rx={26} ry={12} fill="none" stroke={GALACTIC.goldLt} strokeWidth={2} /> : null}
-      <SvgImage href={AGENT_SPRITES[spriteSlot(a)]} x={p.x - W / 2} y={y0 - H} width={W} height={H} opacity={resting ? 0.72 : 1} />
-      <Circle cx={p.x + 9} cy={y0 - 30} r={3.4} fill={col} stroke="#0b0d14" strokeWidth={1} />
+      {selected ? <Ellipse cx={0} cy={14} rx={26} ry={12} fill="none" stroke={GALACTIC.goldLt} strokeWidth={2} /> : null}
+      <SvgImage href={AGENT_SPRITES[sprite]} x={-W / 2} y={y0 - H} width={W} height={H} opacity={resting ? 0.72 : 1} />
+      <Circle cx={9} cy={y0 - 30} r={3.4} fill={col} stroke="#0b0d14" strokeWidth={1} />
       {badge ? (
         <G>
-          <Circle cx={p.x} cy={y0 - 57} r={9} fill="#0b0d14" stroke={GALACTIC.gold} strokeWidth={1} />
-          <SvgImage href={PROVIDER_BADGES[badge]} x={p.x - 8.1} y={y0 - 57 - 8.1} width={16.2} height={16.2} />
+          <Circle cx={0} cy={y0 - 57} r={9} fill="#0b0d14" stroke={GALACTIC.gold} strokeWidth={1} />
+          <SvgImage href={PROVIDER_BADGES[badge]} x={-8.1} y={y0 - 57 - 8.1} width={16.2} height={16.2} />
         </G>
       ) : null}
-      {resting && a.status !== 'failed' && a.status !== 'completed' ? (
-        <SvgText x={p.x + 12} y={y0 - 64} fill={GALACTIC.goldLt} fillOpacity={0.7} fontSize={10} fontWeight="700" fontFamily="monospace">z z</SvgText>
+      {resting && status !== 'failed' && status !== 'completed' ? (
+        <SvgText x={12} y={y0 - 64} fill={GALACTIC.goldLt} fillOpacity={0.7} fontSize={10} fontWeight="700" fontFamily="monospace">z z</SvgText>
       ) : null}
-      {a.status === 'completed' && a.resting ? <SvgText x={p.x + 12} y={y0 - 60} fill="#22c55e" fontSize={12} fontWeight="700">✓</SvgText> : null}
-      {a.status === 'failed' && a.resting ? <SvgText x={p.x + 12} y={y0 - 60} fill="#ef4444" fontSize={12} fontWeight="700">✕</SvgText> : null}
+      {status === 'completed' && parked ? <SvgText x={12} y={y0 - 60} fill="#22c55e" fontSize={12} fontWeight="700">✓</SvgText> : null}
+      {status === 'failed' && parked ? <SvgText x={12} y={y0 - 60} fill="#ef4444" fontSize={12} fontWeight="700">✕</SvgText> : null}
     </G>
   );
 });
 
-/** Review packets in flight (review-mesh-layer.ts heads: r 11 @0.22, 6.5 @0.5, 3.6 @1). */
-export function PacketLayer({ heads }) {
-  if (!heads?.length) return null;
-  return (
-    <G>
-      {heads.map((h) => (
-        <G key={h.id}>
-          <Circle cx={h.x} cy={h.y} r={11} fill={h.color} fillOpacity={0.22} />
-          <Circle cx={h.x} cy={h.y} r={6.5} fill={h.color} fillOpacity={0.5} />
-          <Circle cx={h.x} cy={h.y} r={3.6} fill={h.color} />
-        </G>
-      ))}
-    </G>
-  );
-}
-
 /** The Auditor (review-mesh-layer.ts): aura + shield + check. */
-export function Auditor({ p, active }) {
+export const Auditor = memo(function Auditor({ p, active }) {
   const shield = [0, -76, 17, -70, 17, -55, 14, -45, 0, -34, -14, -45, -17, -55, -17, -70];
   const poly = [];
   for (let i = 0; i < shield.length; i += 2) poly.push(`${p.x + shield[i]},${p.y + shield[i + 1]}`);
@@ -232,6 +222,4 @@ export function Auditor({ p, active }) {
       <Path d={`M${p.x - 7} ${p.y - 56}L${p.x - 2} ${p.y - 50}L${p.x + 8} ${p.y - 62}`} stroke="#22c55e" strokeWidth={3} fill="none" strokeLinecap="round" strokeLinejoin="round" />
     </G>
   );
-}
-
-export { Svg };
+});

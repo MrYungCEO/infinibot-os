@@ -430,7 +430,7 @@ export function libraryAction(it) {
   if (!it) return null;
   if (it.source === 'idea') return { kind: 'idea', id: it.id };
   if (it.source === 'report') return { kind: 'nav', route: 'ReportsModal', params: {} };
-  if (it.source === 'research') return { kind: 'nav', route: 'MainTabs', params: { screen: 'Knowledge', params: { screen: 'Research', initial: false } } };
+  if (it.source === 'research') return { kind: 'nav', route: 'WebSurfaceModal', params: { path: '/research', title: 'Research' } };
   return { kind: 'doc', id: it.id };
 }
 

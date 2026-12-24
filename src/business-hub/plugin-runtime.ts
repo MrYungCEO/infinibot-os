@@ -16,6 +16,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveStateDirWithLegacyEnv } from "../config/paths.js";
+import { loadConfig } from "../config/config.js";
 import {
   agencyClientLinker,
   emitPipelineEvent,
@@ -39,6 +40,14 @@ export const BUSINESS_HUB_HTTP_PATHS = [
   `${BASE}/webhooks/revenue`,
   `${BASE}/book`,
   `${BASE}/book/ics`,
+  // Scheduler public page + API (direct mode; scheduling/http.ts).
+  `${BASE}/meet`,
+  `${BASE}/meet/embed.js`,
+  `${BASE}/meet/api/event-types`,
+  `${BASE}/meet/api/event`,
+  `${BASE}/meet/api/request`,
+  `${BASE}/meet/api/status`,
+  `${BASE}/meet/api/manage`,
 ] as const;
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => Promise<void>;
@@ -161,7 +170,12 @@ export function createBusinessHubRoutes(): Record<string, Handler> {
   };
   const out: Record<string, Handler> = {};
   for (const path of BUSINESS_HUB_HTTP_PATHS) {
-    if (path.endsWith("/webhooks/revenue") || path.endsWith("/book") || path.endsWith("/book/ics"))
+    if (
+      path.endsWith("/webhooks/revenue") ||
+      path.endsWith("/book") ||
+      path.endsWith("/book/ics") ||
+      path.includes("/meet")
+    )
       continue;
     out[path] = async (req, res) => {
       const map = await loadEmailTracking();
@@ -220,6 +234,20 @@ export function createBusinessHubRoutes(): Record<string, Handler> {
     bookingRoutes.catch(() => (bookingRoutes = null));
     return bookingRoutes;
   };
+  let meetRoutes: Promise<Record<string, Handler>> | null = null;
+  const loadMeetRoutes = () => {
+    meetRoutes ??= import("./scheduling/http.js").then(({ createMeetHttpHandlers }) =>
+      createMeetHttpHandlers({ getDb: () => getHubDb() }),
+    );
+    meetRoutes.catch(() => (meetRoutes = null));
+    return meetRoutes;
+  };
+  for (const path of BUSINESS_HUB_HTTP_PATHS.filter((p) => p.includes("/meet"))) {
+    out[path] = async (req, res) => {
+      const handlers = await loadMeetRoutes();
+      await handlers[path](req, res);
+    };
+  }
   for (const path of [`${BASE}/book`, `${BASE}/book/ics`]) {
     out[path] = async (req, res) => {
       const handlers = await loadBookingRoutes();
@@ -234,8 +262,24 @@ export function createBusinessHubRoutes(): Record<string, Handler> {
 let timers: Array<ReturnType<typeof setInterval>> = [];
 let running = false;
 
-export function businessHubSchedulersEnabled(env = process.env): boolean {
-  return env.INFINIBOT_BUSINESS_HUB_SCHEDULERS !== "0";
+export function businessHubSchedulersEnabled(
+  env = process.env,
+  federationMode: string | undefined = readFederationMode(),
+): boolean {
+  if (env.INFINIBOT_BUSINESS_HUB_SCHEDULERS === "0") return false;
+  if (env.INFINIBOT_BUSINESS_HUB_SCHEDULERS === "1") return true;
+  // A federation satellite holds a REPLICA of the master's business data
+  // (federation/replica). Its email/autopilot/DM/funnel schedulers would send
+  // everything a second time, so they only run on the master unless forced.
+  return federationMode !== "satellite";
+}
+
+function readFederationMode(): string | undefined {
+  try {
+    return loadConfig().federation?.mode;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function startBusinessHubService(): Promise<void> {
@@ -317,6 +361,20 @@ export async function startBusinessHubService(): Promise<void> {
   }, 60_000);
   autopilot.unref?.();
   timers.push(autopilot);
+  // Scheduler (scheduling/service.ts): calendar busy refresh, reminders and the
+  // outbound booking-relay pull. No-op until an event type exists.
+  if (process.env.INFINIBOT_SCHEDULER !== "0") {
+    const scheduler = setInterval(() => {
+      void (async () => {
+        const { schedulerTick } = await import("./scheduling/service.js");
+        await schedulerTick(getHubDb());
+      })().catch((err) =>
+        log.warn(`scheduler tick failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
+    }, 15_000);
+    scheduler.unref?.();
+    timers.push(scheduler);
+  }
 }
 
 export async function stopBusinessHubService(): Promise<void> {

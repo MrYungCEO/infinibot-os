@@ -13,7 +13,7 @@
  */
 
 import React, { useCallback, useMemo, useState } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text } from 'react-native';
 
 import {
   Screen,
@@ -43,6 +43,7 @@ import {
   formatMoney,
   formatDate,
 } from '../kis/vocab';
+import { themedStyles } from '../theme/themed-styles';
 
 const ALL = '__all__';
 
@@ -481,7 +482,7 @@ export function OpportunitiesScreen({ navigation, gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   statRow: { flexDirection: 'row', gap: SPACE.sm, marginTop: SPACE.sm },
   stat: { flex: 1 },
   section: { marginTop: SPACE.xl, gap: SPACE.xs },
@@ -489,6 +490,6 @@ const styles = StyleSheet.create({
   sectionMeta: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   convert: { marginTop: SPACE.xl, gap: SPACE.sm },
   sheetActions: { marginTop: SPACE.xl, gap: SPACE.sm },
-});
+}));
 
 export default OpportunitiesScreen;

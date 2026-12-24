@@ -67,12 +67,14 @@ export const MARKET_STYLES = css`
   }
   .pm-hero-text { position: relative; min-width: 0; }
   .pm-eyebrow { margin: 0 0 6px; font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--pp-accent-text); font-weight: 600; }
-  .pm-hero-title { margin: 0; font-family: var(--font-display, inherit); font-size: clamp(26px, 3.2vw, 36px); line-height: 1.1; letter-spacing: -0.02em; color: var(--pp-strong); font-weight: 700; }
+  .pm-hero-title { margin: 0; font-family: var(--glass-font, "Inter", system-ui, sans-serif); font-size: clamp(30px, 3.6vw, 44px); line-height: 1.04; letter-spacing: -0.03em; font-weight: 800;
+  }
+  .pm-hero-title .pm-grad { background: linear-gradient(100deg, #ffffff 0%, #fff3cf 26%, #f4d77f 62%, #c9a227 100%); -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; }
   .pm-hero-sub { margin: 8px 0 0; max-width: 62ch; font-size: 13px; line-height: 1.6; color: var(--pp-muted); }
   .pm-hero-stats { position: relative; display: flex; gap: 8px; margin: 0; }
-  .pm-hero-stats div { min-width: 92px; padding: 10px 14px; border: 1px solid var(--pp-line); border-radius: var(--pm-radius-sm); background: var(--pm-glass); }
-  .pm-hero-stats dt { font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--pp-muted); }
-  .pm-hero-stats dd { margin: 2px 0 0; font-size: 22px; font-weight: 700; color: var(--pp-strong); font-variant-numeric: tabular-nums; }
+  .pm-hero-stats div { min-width: 110px; padding: 12px 14px 13px; border: 1px solid rgba(233, 196, 106, 0.16); border-radius: 14px; background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.02)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06); }
+  .pm-hero-stats dt { font-size: 12px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--pp-muted); }
+  .pm-hero-stats dd { margin: 6px 0 0; font-size: 26px; font-weight: 800; color: var(--pp-strong); font-variant-numeric: tabular-nums; }
 
   /* ── toolbar ── */
   .pm-toolbar {
@@ -201,6 +203,7 @@ export const MARKET_STYLES = css`
   .pm-status.s-setup, .pm-status.s-degraded, .pm-status.s-applying { color: var(--pp-warn); }
   .pm-status.s-locked, .pm-status.s-soon, .pm-status.s-selfhost { color: var(--pp-muted, #a1a1aa); }
   .pm-status.s-locked .pm-dot { background: var(--pp-warn); }
+  .pm-cloud-gate { margin: 0 0 16px; }
   .pm-cloud-note { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; margin: 0 0 16px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--pp-warn) 45%, transparent); background: color-mix(in srgb, var(--pp-warn) 10%, transparent); font-size: 13px; line-height: 1.5; }
   .pm-cloud-note strong { display: block; margin-bottom: 2px; }
   .pm-cloud-note[data-cloud-partial] { border-color: color-mix(in srgb, var(--pp-accent, var(--pp-warn)) 40%, transparent); background: color-mix(in srgb, var(--pp-accent, var(--pp-warn)) 7%, transparent); }
@@ -217,11 +220,13 @@ export const MARKET_STYLES = css`
   .pm-status.s-applying .pm-dot { animation: pm-pulse 1.1s ease-in-out infinite; }
   @keyframes pm-pulse { 50% { opacity: 0.3; } }
   .pm-action {
-    height: 30px; padding: 0 14px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    min-height: 40px; padding: 0 16px; border-radius: 12px; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap;
     border: 1px solid var(--pp-line-strong); background: var(--pp-raised); color: var(--pp-fg);
     transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
   }
-  .pm-action:hover { border-color: var(--pp-accent); }
+  .pm-action:hover { border-color: var(--pp-accent); transform: translateY(-1px); }
+  .pm-action:active { transform: scale(0.97); }
+  .pm-action:focus-visible { outline: 2px solid var(--glass-gold, #fbbf24); outline-offset: 2px; }
   .pm-action:active { transform: scale(0.97); }
   .pm-action.primary { background: var(--pp-accent); border-color: var(--pp-accent); color: #0a0a0a; }
   .pm-action.primary:hover { filter: brightness(1.08); }
@@ -280,7 +285,7 @@ export const MARKET_STYLES = css`
   .pm-dhero-body { position: relative; z-index: 1; display: flex; gap: 20px; align-items: flex-end; padding: 96px 26px 24px; }
   .pm-dhero-text { flex: 1; min-width: 0; }
   .pm-dhero-kicker { font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: #fcd34d; font-weight: 600; }
-  .pm-dname { margin: 4px 0 0; font-family: var(--font-display, inherit); font-size: clamp(24px, 3vw, 34px); font-weight: 800; letter-spacing: -0.02em; line-height: 1.1; color: #ffffff; }
+  .pm-dname { margin: 4px 0 0; font-family: var(--glass-font, "Inter", system-ui, sans-serif); font-size: clamp(24px, 3vw, 34px); font-weight: 800; letter-spacing: -0.02em; line-height: 1.1; color: #ffffff; }
   .pm-dtagline { margin: 6px 0 0; font-size: 14px; line-height: 1.5; color: #d4d4d8; max-width: 70ch; }
   .pm-dmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 12px; font-size: 12px; color: #d4d4d8; }
   .pm-dhero .pm-status.s-on { color: #4ade80; }
@@ -296,7 +301,7 @@ export const MARKET_STYLES = css`
   .pm-dhero .pp-switch[aria-checked="true"]::after { background: #fbbf24; }
   .pm-dnote { margin: 12px 0 0; }
   .pm-enable-cta { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-top: 12px; padding: 12px 16px; border-radius: var(--pm-radius-sm); border: 1px solid var(--pm-accent-line); background: var(--pm-accent-soft); font-size: 13px; }
-  /* ── KinglyVault CEO plan (Included badge, Unlock with Vault, member downloads link) ── */
+  /* ── Pro plan (Included badge, Unlock with Pro, member downloads link) ── */
   .pm-vault-badge {
     display: inline-flex; align-items: center; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap;
     color: var(--pp-accent-text, var(--pp-accent)); border: 1px solid var(--pm-accent-line); background: var(--pm-accent-soft);

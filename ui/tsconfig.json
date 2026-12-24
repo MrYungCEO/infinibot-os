@@ -8,6 +8,7 @@
     "experimentalDecorators": true,
     "skipLibCheck": true,
     "types": ["vite/client"],
+    "jsx": "react-jsx",
     "useDefineForClassFields": false,
     "noEmit": true
   },

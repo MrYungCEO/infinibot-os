@@ -178,6 +178,30 @@ export async function saveVoiceSetup(setup: VoiceSetupConfig): Promise<VoiceSetu
   return validated;
 }
 
+export type NativeTtsEngine = "kokoro" | "piper" | "chatterbox";
+
+/** The selected local TTS engine (`voice.native.tts`), default kokoro. */
+export function getNativeTtsEngine(cfg: InfinibotConfig = loadConfig()): NativeTtsEngine {
+  const v = cfg.voice?.native?.tts;
+  return v === "chatterbox" || v === "piper" ? v : "kokoro";
+}
+
+/**
+ * Switch ONLY `voice.native.tts` in infinibot.json (Kokoro ↔ Chatterbox).
+ * Unlike saveVoiceSetup this never rewrites voice.json, so the runtime mode
+ * (docker/native), STT models and keys stay exactly as they are. Takes effect
+ * on the next TTS request (config hot-reload; no gateway restart).
+ */
+export async function setNativeTtsEngine(engine: NativeTtsEngine): Promise<NativeTtsEngine> {
+  const snapshot = await readConfigFileSnapshot();
+  const base: InfinibotConfig = snapshot.valid ? snapshot.config : (snapshot.config ?? {});
+  const voice = { ...base.voice } as NonNullable<InfinibotConfig["voice"]>;
+  voice.native = { ...voice.native, tts: engine };
+  if (!voice.provider) voice.provider = "native";
+  await writeConfigFile({ ...base, voice } as InfinibotConfig);
+  return engine;
+}
+
 /**
  * One-shot startup migrator. When the runtime store (voice.json) is absent but
  * the rich infinibot.json::voice block exists (e.g. an install that only ran

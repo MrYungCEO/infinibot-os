@@ -20,6 +20,7 @@ import {
   detectInstallManager,
   type InstallProgress,
 } from "../../infra/prod-updater.js";
+import { offerManualBackup, redeemManualBackup } from "../../infra/manual-backup.js";
 import { getFederationSatellite } from "../../federation/satellite.js";
 import { isSatelliteMode } from "../../federation/satellite-context.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
@@ -63,9 +64,11 @@ export const prodUpdateHandlers: GatewayRequestHandlers = {
    * Run `npm install -g infinibot@<version>` (or the detected manager's
    * equivalent), streaming each output line to clients as
    * `update.prod.progress` events. Resolves with the final result; the
-   * caller restarts manually.
+   * caller restarts manually. When the backup fails, a person's window also
+   * gets a one-time `manualBackup` offer (manual-backup.ts); sending its token
+   * back as `manualBackupToken` installs that version without the backup.
    */
-  "update.prod.install": async ({ params, respond, context }) => {
+  "update.prod.install": async ({ params, respond, context, client }) => {
     if (installInFlight) {
       respond(
         false,
@@ -107,8 +110,14 @@ export const prodUpdateHandlers: GatewayRequestHandlers = {
     });
 
     try {
+      const scope = `npm:${version ?? "latest"}`;
       const result = await runInstall({
         version,
+        manualBackupConfirmed: redeemManualBackup(
+          client,
+          scope,
+          (params as { manualBackupToken?: unknown }).manualBackupToken,
+        ),
         onProgress: (p: InstallProgress) => {
           context.broadcast(
             "update.prod.progress",
@@ -127,7 +136,9 @@ export const prodUpdateHandlers: GatewayRequestHandlers = {
         hint: result.hint ?? null,
       });
 
-      respond(true, { ...result, installId }, undefined);
+      const manualBackup =
+        result.errorKind === "backup" ? offerManualBackup(client, scope) : undefined;
+      respond(true, { ...result, installId, ...(manualBackup ? { manualBackup } : {}) }, undefined);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       context.broadcast("update.prod.progress", {

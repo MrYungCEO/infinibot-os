@@ -6,12 +6,13 @@
  * Polls every 10 s; "Open Activity" goes to the full native page.
  */
 import React, { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, Text, View } from 'react-native';
 
 import { BottomSheet, ListRow, ProgressBar, SPACE, StatCard, StatusChip, useUIKit } from '../../../ui-kit';
 import { navigateToScreen } from '../../../navigation/screen-registry';
 import { activityModel, relTime } from '../grid-data';
 import { MiniLabel, PanelEmpty, PanelError, PanelLoading, PanelOpen, useRpc, withTimeout } from '../panel-kit';
+import { themedStyles } from '../../../theme/themed-styles';
 
 export function ActivityPanel({ gateway, navigation, refreshSignal }) {
   const { colors, type } = useUIKit();
@@ -72,9 +73,9 @@ export function ActivityPanel({ gateway, navigation, refreshSignal }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   flex: { flex: 1 },
   pad: { padding: SPACE.md, paddingTop: SPACE.sm },
   stats: { flexDirection: 'row', gap: SPACE.sm },
-});
+}));

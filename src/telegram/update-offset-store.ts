@@ -75,3 +75,18 @@ export async function writeTelegramUpdateOffset(params: {
   await fs.chmod(tmp, 0o600);
   await fs.rename(tmp, filePath);
 }
+
+/** Offset plus when it was last written (file mtime). */
+export async function readTelegramUpdateOffsetWithMeta(params: {
+  accountId?: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<{ lastUpdateId: number | null; updatedAtMs: number | null }> {
+  const filePath = resolveTelegramUpdateOffsetPath(params.accountId, params.env);
+  const lastUpdateId = await readTelegramUpdateOffset(params);
+  try {
+    const st = await fs.stat(filePath);
+    return { lastUpdateId, updatedAtMs: st.mtimeMs };
+  } catch {
+    return { lastUpdateId, updatedAtMs: null };
+  }
+}

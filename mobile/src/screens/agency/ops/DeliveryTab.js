@@ -5,7 +5,8 @@
  * per-card assignee + status — the touch replacement for drag-and-drop).
  */
 import React, { useMemo, useState } from 'react';
-import { View, Text, ScrollView, useWindowDimensions } from 'react-native';
+import { View, Text, ScrollView } from 'react-native';
+import { useSceneDimensions } from '../../../lib/layout/use-layout';
 import { Button, Chip, PriorityChip, ProgressBar, SegmentedControl, SPACE, StatusChip, useUIKit } from '../../../ui-kit';
 import { withAlpha } from '../../../theme/color-utils';
 import {
@@ -155,7 +156,7 @@ function ProjectCard({ ctx, project, tasks, clientName }) {
 function TaskBoard({ ctx }) {
   const { ops, delivery, setDelivery } = ctx;
   const { colors, type } = useUIKit();
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const s = ops.state;
   const projectNames = useMemo(() => new Map(s.projects.map((p) => [p.id, p.name])), [s.projects]);
   const employeeById = useMemo(() => new Map(s.employees.map((e) => [e.id, e])), [s.employees]);

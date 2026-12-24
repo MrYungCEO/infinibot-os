@@ -13,11 +13,12 @@
  * screen's own RPC error state covers a plugin that turns out to be off.
  */
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlugins } from '../plugins/plugin-store';
 import { isPluginActive } from '../plugins/plugin-nav';
 import { useUIKit, SPACE, Button, AppHeader } from '../ui-kit';
+import { themedStyles } from '../theme/themed-styles';
 
 /** 'on' | 'off' | 'missing' | 'unknown' for a plugins.list result. */
 export function pluginAvailability(list, pluginId) {
@@ -66,11 +67,11 @@ export function PluginGate({ pluginId, pluginName, title, navigation, children }
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: SPACE.xl, gap: SPACE.md },
   title: { fontSize: 18, fontWeight: '700', textAlign: 'center' },
   body: { fontSize: 14, lineHeight: 20, textAlign: 'center', maxWidth: 320 },
-});
+}));
 
 export default PluginGate;

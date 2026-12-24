@@ -242,7 +242,7 @@ export const CURATED: CuratedEntry[] = [
     kind: "flow",
     title: "Connect Telegram (or another messaging channel)",
     summary:
-      "Channels let you talk to your agents from Telegram, WhatsApp, Discord, Slack, Signal, iMessage and more. Telegram needs a bot token from @BotFather; your own chat id becomes the owner/approvals chat.",
+      'Channels let you talk to your agents from Telegram, WhatsApp, Discord, Slack, Signal, iMessage and more. Telegram needs a bot token from @BotFather; your own chat id becomes the owner/approvals chat. DM access (pairing): when a stranger DMs a bot (Discord, Telegram, Slack, WhatsApp…) they are told to wait, and the owner gets an Approve / Deny card in the app (Channels › Pending access requests, the chat and the Approvals inbox) and on Telegram; no CLI is needed and agents use the channel_access tool. Channels › Discord › "Who can DM your agent" sets the policy (ask me first / only my list / anyone / no DMs) and the allowlist. Discord as a messaging channel (DMs and mentions) is set up in Channels; running a Discord server (welcome flows, roles, moderation, signals) is the Community Manager plugin (/community).',
     at: "page:channels",
     steps: [
       "Create a bot with @BotFather in Telegram and copy its token.",
@@ -338,7 +338,7 @@ export const CURATED: CuratedEntry[] = [
     kind: "flow",
     title: "Enable (or disable) a plugin, or buy a paid one",
     summary:
-      "Plugins add their own sidebar section, pages, tools and settings while enabled. Free plugins (Business & Agency, Canvas Library, Content Studio, Discipline, Whiteboard, Robovoice) are included. Paid plugins are a one-time purchase that unlocks on the Plugins page (Buy; Purchases restores them on another install); no plugin is limited to the desktop app. Turning one on/off reloads the gateway (connections reconnect, running sub-agents stop). Some plugins also have their own agent access or permissions that start Off even after enabling.",
+      "Plugins add their own sidebar section, pages, tools and settings while enabled. Free plugins (Business & Agency, Canvas Library, Content Studio, Discipline, Whiteboard) are included. Paid plugins are a one-time purchase that unlocks on the Plugins page (Buy; Purchases restores them on another install); no plugin is limited to the desktop app. Turning one on/off reloads the gateway (connections reconnect, running sub-agents stop). Some plugins also have their own agent access or permissions that start Off even after enabling.",
     at: "page:plugins",
     steps: [
       'Open Home › Plugins (or ⌘K "plugins").',
@@ -367,7 +367,7 @@ export const CURATED: CuratedEntry[] = [
     kind: "flow",
     title: "Set up voice (talk to InfiniBot)",
     summary:
-      'Local voice is the default (Whisper to listen, Kokoro or Piper to speak, on this machine, no API keys); on the desktop app "Set up voice for me" installs the built-in engine in one click with no Docker (the Docker GPU engine is under Advanced). Cloud voice (Robovoice) is an optional, free choice the user picks; usage is measured to keep it fair, and if it\'s busy one click switches back to local voice. Robovoice is never needed to talk to InfiniBot. Configure listen/talk providers and the voice brain in Setup › Voice, then talk on the Voice page or say the wake word.',
+      'Local voice is the default (Whisper to listen, Kokoro or Piper to speak, on this machine, no API keys); on the desktop app "Set up voice for me" installs the built-in engine in one click with no Docker (the Docker GPU engine is under Advanced). Setup › Voice shows Local (one Start button with live per-component status) and Cloud side by side: cloud voices run on the user\'s own provider keys set in InfiniBot (OpenAI speech-to-text and voices, Groq or Deepgram speech-to-text, ElevenLabs or Cartesia voices), mixed freely with local engines. No separate voice account or sign-in is needed. Configure listen/talk providers and the voice brain in Setup › Voice, then talk on the Voice page or say the wake word.',
     at: "section:setup/voice",
     steps: [
       "Open Settings › Setup › Voice (Listen, talk & voice brain).",
@@ -376,6 +376,45 @@ export const CURATED: CuratedEntry[] = [
     ],
     keywords: ["voice", "voice setup", "microphone", "tts", "stt", "wake word", "talk", "speech"],
     targets: ["check:core.voice", "page:voice"],
+    localOnly: true,
+  },
+
+  // ── Tailscale dashboard link ─────────────────────────────────────────────
+  {
+    id: flowTarget("tailscale-dashboard-link"),
+    kind: "flow",
+    title: "Open the dashboard from another device (Tailscale link)",
+    summary:
+      'Setup › Remote access shows a "Tailscale dashboard link" card (also on Settings › Access for admins): this computer\'s MagicDNS link, e.g. https://<machine>.<tailnet>.ts.net/dashboard, which any phone or computer signed in to the same Tailscale account can open. It has Copy, Open and a QR code for phones, plus live status (installed, running, signed in, connected, MagicDNS, HTTPS). The plain link never contains a secret; "Copy link with access" is a separate, confirmed button that copies a link with the access token in it. When the gateway only listens on this computer, "Turn on HTTPS link" runs tailscale serve for this gateway only (other Tailscale links stay untouched); if the gateway already listens on the tailnet, the card also shows the 100.x IP fallback. Not shown on InfiniBot Cloud (the workspace already has a web link). Data: the network.tailscale.dashboardLink RPC.',
+    at: "section:setup/remote",
+    steps: [
+      "Open Settings › Setup › Remote access.",
+      'Look at the "Tailscale dashboard link" card at the top: follow its steps until the link appears.',
+      "Click Copy, Open or QR code; use Copy link with access only for your own devices.",
+    ],
+    keywords: [
+      "tailscale dashboard link",
+      "magicdns link",
+      "ts.net link",
+      "tailnet link",
+      "dashboard url",
+      "open dashboard on my phone",
+      "open dashboard from another computer",
+      "tailscale serve",
+      "copy link with access",
+    ],
+    targets: ["control:setup/tailscale-dashboard-link", "control:access/tailscale-dashboard-link"],
+    verify: [
+      {
+        file: "ui/src/ui/components/tailscale-dashboard-link.ts",
+        contains: [
+          "Tailscale dashboard link",
+          "Copy link with access",
+          "Turn on HTTPS link",
+          "QR code",
+        ],
+      },
+    ],
     localOnly: true,
   },
 
@@ -440,7 +479,7 @@ export const CURATED: CuratedEntry[] = [
     kind: "flow",
     title: "First-time setup (Get started onboarding)",
     summary:
-      'Get started is the 8-step guided setup a new install opens with (on the desktop app, right after choosing the data folder): Your goals → AI brain ("Which of these do you already have?": an existing Claude/ChatGPT/Google/Grok plan via its CLI on the desktop app, a local model via Ollama/vLLM, or a provider key; Google Gemini and Groq have free tiers, OpenRouter is one key for hundreds of models) → Channels (just this app, Telegram, WhatsApp or Discord) → Voice → Phone (pair the mobile app) → Privacy (Secure Mode) → Your plan (recommended plugins and courses) → Finish. Steps can be skipped; Save and exit keeps progress. On the desktop app a personal learning path then walks the user through the app based on their goals.',
+      'Get started is the guided setup a new install opens with (on the desktop app, right after choosing the data folder): Welcome → AI brain ("Which of these do you already have?": an existing Claude/ChatGPT/Google/Grok plan via its CLI on the desktop app, a local model via Ollama/vLLM, or a provider key; Google Gemini and Groq have free tiers, OpenRouter is one key for hundreds of models) → Your goal → Course + plugins → First win → optional extras (Channels: just this app, Telegram, WhatsApp or Discord; Voice; Phone: pair the mobile app; Browser; AI apps; Privacy: Secure Mode) → Finish. Steps can be skipped; Save and exit keeps progress. On the desktop app a personal learning path then walks the user through the app based on their goals.',
     at: "section:setup/wizard",
     steps: [
       "Open Settings › Setup › Get started.",
@@ -460,13 +499,15 @@ export const CURATED: CuratedEntry[] = [
       {
         file: "ui/src/ui/views/onboarding-flow.ts",
         contains: [
-          "Your goals",
+          "Welcome",
           "AI brain",
+          "Your goal",
+          "Course + plugins",
+          "First win",
           "Channels",
           "Voice",
           "Phone",
           "Privacy",
-          "Your plan",
           "Finish",
           "Save and exit",
         ],

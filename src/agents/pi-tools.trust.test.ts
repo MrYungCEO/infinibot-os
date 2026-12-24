@@ -10,7 +10,7 @@ import type { AnyAgentTool } from "./pi-tools.types.js";
 import { seedStandardAgents } from "./standard-roster.js";
 
 const ownerCfg = {
-  channels: { telegram: { dmPolicy: "allowlist", allowFrom: ["8390923206"] } },
+  channels: { telegram: { dmPolicy: "allowlist", allowFrom: ["1000000001"] } },
   agents: { list: [{ id: "main", workspace: "/tmp/w5-trust" }] },
 } as InfinibotConfig;
 
@@ -58,7 +58,7 @@ describe("origin × tool matrix (createInfiniBotCodingTools)", () => {
   });
 
   it("owner's own Telegram identity keeps the full tool set", () => {
-    const tools = names(build({ messageProvider: "telegram", senderId: "8390923206" }));
+    const tools = names(build({ messageProvider: "telegram", senderId: "1000000001" }));
     expect(tools).toEqual(expect.arrayContaining(["claude_coder", "exec", "gateway"]));
   });
 
@@ -67,9 +67,9 @@ describe("origin × tool matrix (createInfiniBotCodingTools)", () => {
       channels: {
         telegram: {
           dmPolicy: "allowlist",
-          allowFrom: ["8390923206"],
+          allowFrom: ["1000000001"],
           botToken: "test:token",
-          defaultChatId: "8390923206",
+          defaultChatId: "1000000001",
         },
       },
     } as InfinibotConfig);

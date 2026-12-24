@@ -33,6 +33,9 @@ import { renderTelegramCard } from "./channels.telegram";
 import { renderWhatsAppCard } from "./channels.whatsapp";
 import { renderPlanLockedChannelCard } from "./channels.plan-lock";
 import { channelsGlassStyles } from "./settings-glass.styles";
+import { channelsExcluded } from "../cloud/plan-channels";
+import "../components/channels-setup-hub";
+import "../components/channel-access";
 
 const refreshIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6v5h-5"></path><path d="M4 18v-5h5"></path><path d="M18.5 9A7 7 0 0 0 6.2 6.2L4 8"></path><path d="M5.5 15A7 7 0 0 0 17.8 17.8L20 16"></path></svg>`;
 
@@ -85,6 +88,15 @@ export function renderChannels(props: ChannelsProps) {
           >${refreshIcon}</button>
         </div>
       </header>
+
+      <!-- People who DMed a bot and wait for the owner's OK (no CLI needed). -->
+      <channel-access-requests variant="page"></channel-access-requests>
+
+      <channels-setup-hub
+        variant="channels"
+        .excludeIds=${[...channelsExcluded()]}
+        @channel-setup-saved=${() => props.onRefresh(false)}
+      ></channels-setup-hub>
 
       <section class="channels-grid" data-learn-id="channels-grid">
         ${props.loading && !props.snapshot

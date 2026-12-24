@@ -10,12 +10,13 @@
  * surface.
  */
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUIKit, SPACE, RADIUS, BottomSheet, Button, Chip, Card } from '../../ui-kit';
 import { withAlpha } from '../../theme/color-utils';
 import { walkthroughSteps, walkthroughRow } from './learn-model';
 import { Md, Flash } from './parts';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function WalkthroughSheet({ track, walkthrough, progress, busy, flash, onClose, onStep, onComplete, onReset, onRunOnWeb, onOpenRoute }) {
   const { colors, type } = useUIKit();
@@ -139,9 +140,9 @@ export function WalkthroughSheet({ track, walkthrough, progress, busy, flash, on
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   row: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   stepHead: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   num: { width: 26, height: 26, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   note: { flexDirection: 'row', gap: SPACE.sm, padding: SPACE.sm, borderRadius: RADIUS.sm, borderWidth: 1, marginTop: SPACE.sm },
-});
+}));

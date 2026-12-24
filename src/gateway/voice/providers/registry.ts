@@ -17,6 +17,7 @@ import { createDeepgramStt } from "./deepgram-stt.js";
 import { createElevenLabsTts } from "./elevenlabs-tts.js";
 import { createOpenAiTts } from "./openai-tts.js";
 import { createCartesiaTts } from "./cartesia-tts.js";
+import { createDeepgramTts } from "./deepgram-tts.js";
 import { createNativeStt } from "./native-stt.js";
 import { createNativeTts } from "./native-tts.js";
 import { localProvidersEnabled } from "../../../saas/config.js";
@@ -36,7 +37,7 @@ export function createSttProvider(stt: VoiceSttConfig): SttProvider {
   const apiKey = resolveSttApiKey(stt);
   if (!apiKey) {
     throw new VoiceConfigError(
-      "Cloud STT requires an API key — set it via Quickstart → Voice → STT provider.",
+      `${stt.provider} speech-to-text needs an API key — add it on Setup › Voice (Cloud voices) or Setup › API keys.`,
     );
   }
   switch (stt.provider) {
@@ -63,16 +64,18 @@ export function createTtsProvider(tts: VoiceTtsConfig): TtsProvider {
   const apiKey = resolveTtsApiKey(tts);
   if (!apiKey) {
     throw new VoiceConfigError(
-      "Cloud TTS requires an API key — set it via Quickstart → Voice → TTS provider.",
+      `${tts.provider} voice needs an API key — add it on Setup › Voice (Cloud voices) or Setup › API keys.`,
     );
   }
   switch (tts.provider) {
     case "elevenlabs":
-      return createElevenLabsTts({ apiKey, voice: tts.voice });
+      return createElevenLabsTts({ apiKey, voice: tts.voice, model: tts.model });
     case "openai":
-      return createOpenAiTts({ apiKey, voice: tts.voice });
+      return createOpenAiTts({ apiKey, voice: tts.voice, model: tts.model });
     case "cartesia":
-      return createCartesiaTts({ apiKey, voice: tts.voice });
+      return createCartesiaTts({ apiKey, voice: tts.voice, model: tts.model });
+    case "deepgram":
+      return createDeepgramTts({ apiKey, voice: tts.voice });
     default:
       throw new VoiceConfigError(`unknown TTS provider ${JSON.stringify(tts.provider)}`);
   }

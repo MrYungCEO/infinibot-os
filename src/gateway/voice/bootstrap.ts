@@ -45,6 +45,43 @@ async function prewarmKokoro(log: BootstrapLog): Promise<void> {
 }
 
 /**
+ * Gateway-start auto-start of the local pipeline (Setup › Voice "Start with
+ * InfiniBot"): starts this install's own stopped containers / built-in engine
+ * and warms the models. Never installs or downloads. Returns "ready" when
+ * every local part is ready, "partial" when InfiniBot voice exists here but a
+ * part isn't ready (Setup › Voice shows why), "none" when there is no local
+ * voice to start.
+ */
+export async function autoStartLocalVoice(
+  log: BootstrapLog,
+): Promise<"ready" | "partial" | "none"> {
+  try {
+    const cfg = loadVoiceConfig();
+    if (!cfg || cfg.autoStart === false) return "none";
+    if (cfg.stt.provider !== "native" && cfg.tts.provider !== "native") return "none";
+    const { getLocalVoicePipeline } = await import("./local-setup/pipeline.js");
+    const pipeline = await getLocalVoicePipeline();
+    const s = await pipeline.start("all", { boot: true });
+    const local = s.components.filter((c) => c.backend !== "cloud");
+    const summary = local.map((c) => `${c.id}=${c.phase}`).join(", ");
+    if (local.length > 0 && local.every((c) => c.phase === "ready")) {
+      log.info(`[VOICE] local voice auto-started: ${summary}`);
+      return "ready";
+    }
+    if (local.some((c) => c.backend !== "none")) {
+      log.warn(`[VOICE] local voice auto-start: ${summary}`);
+      return "partial";
+    }
+    return "none";
+  } catch (err) {
+    log.warn(
+      `[VOICE] local voice auto-start failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return "none";
+  }
+}
+
+/**
  * Bootstrap the voice runtime according to voice.json. Safe to call once at
  * gateway start. Returns nothing; status is observable via voice.runtime.status.
  */
@@ -62,6 +99,11 @@ export async function bootstrapVoiceRuntime(log: BootstrapLog): Promise<void> {
     return;
   }
 
+  if (cfg.autoStart === false && (cfg.mode === "docker" || cfg.mode === "native")) {
+    log.info("[VOICE] local voice auto-start is off (Setup › Voice) — not starting it");
+    return;
+  }
+
   // One-click voice setup ("Set up voice for me") owns the engine it set up:
   // the built-in engine starts here (and restarts itself on crash); containers
   // it created come back on their own via their unless-stopped policy, so the
@@ -69,12 +111,18 @@ export async function bootstrapVoiceRuntime(log: BootstrapLog): Promise<void> {
   if (cfg.mode === "docker") {
     if (await ensureNativeVoiceEngine()) {
       log.info("[VOICE] built-in voice engine starting (one-click setup)");
+      void autoStartLocalVoice(log);
       return;
     }
     if (setupUsesDocker()) {
-      log.info("[VOICE] Docker voice from one-click setup — containers restart on their own");
+      log.info("[VOICE] Docker voice from one-click setup — starting any stopped containers");
+      void autoStartLocalVoice(log);
       return;
     }
+    // Existing InfiniBot Speaches/Kokoro containers: start them directly and
+    // never bring up the repo compose stack on top of them, even when a part
+    // isn't ready yet (e.g. a busy GPU).
+    if ((await autoStartLocalVoice(log)) !== "none") return;
   }
 
   if (cfg.mode === "docker") {

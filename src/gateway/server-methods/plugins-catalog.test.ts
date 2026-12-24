@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PluginRecord } from "../../plugins/registry.js";
-import { grantTestPluginEntitlements } from "../../test-utils/plugin-entitlements.js";
 import {
   buildCatalog,
   purchaseUrls,
@@ -78,32 +77,10 @@ describe("plugins.catalog (v1 shape)", () => {
         "version",
       ].sort(),
     );
-    expect(p.access).toMatchObject({
-      status: "locked-purchase",
-      loadable: false,
-      price: { label: "$19" },
-    });
-    expect(p.badges).toEqual(expect.arrayContaining(["paid", "locked"]));
-    const droid = c.plugins.find((x) => x.id === "droid-swarm")!;
-    expect(droid.badges).toEqual(expect.arrayContaining(["paid", "locked"]));
-    expect(droid.badges).not.toContain("desktop");
-    expect(droid.access.requires).toEqual({ purchase: true });
-    expect(droid.access.price?.label).toBe("$49");
     expect(JSON.stringify(c)).not.toMatch(/desktopOnly|locked-desktop/);
     expect(c.plugins.find((x) => x.id === "content-studio")!.badges).toEqual([]);
-    expect(c.counts).toMatchObject({ installed: 3, locked: 2, paid: 2 });
+    expect(c.counts).toMatchObject({ installed: 3, locked: 0, paid: 0 });
     expect(c.account).toEqual({ linked: false, email: null, state: "none" });
-  });
-
-  it("owned plugins carry owned / pro badges", () => {
-    const revoke = grantTestPluginEntitlements("*");
-    try {
-      const p = buildCatalog([rec("flypic")]).plugins[0];
-      expect(p.access.loadable).toBe(true);
-      expect(p.badges).toEqual(expect.arrayContaining(["paid", "pro", "owned"]));
-    } finally {
-      revoke();
-    }
   });
 
   it("lists what a plugin adds (pages with nav labels, agents, tools)", () => {

@@ -1,7 +1,8 @@
 import React, { useRef } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Animated, Pressable } from 'react-native';
+import { View, Text, TouchableOpacity, Animated, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 // Category-keyed icon names
 const KIND_ICONS = {
@@ -107,7 +108,7 @@ export function CounterTile({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   tile: {
     borderRadius: 14,
     borderWidth: 1,
@@ -167,4 +168,4 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     textAlign: 'center',
   },
-});
+}));

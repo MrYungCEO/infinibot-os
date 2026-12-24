@@ -91,12 +91,17 @@ describe("nav sidebar favorites and hierarchy", () => {
     expect(state.tabSectionOverrides.infinitrade).toBe("default-work");
   });
 
-  it("migrates the owner's real prior layout and round-trips all legacy and new fields", () => {
+  it("migrates an older layout and round-trips all legacy and new fields", () => {
     let state = mergeNavSidebarState(ownerLayout);
     expect(state.layoutVersion).toBe(NAV_LAYOUT_VERSION);
     expect(state.tabCustomNames).toEqual(ownerLayout.tabCustomNames);
     expect(state.pluginSections).toEqual(ownerLayout.pluginSections);
-    expect(state.categories.map((category) => category.id)).toEqual(ownerLayout.categories.map((category: { id: string }) => category.id));
+    // 12-17 regroup adds the "Computer" group before Settings; every owner group stays.
+    expect(state.categories.map((category) => category.id)).toEqual(
+      ownerLayout.categories
+        .map((category: { id: string }) => category.id)
+        .flatMap((id: string) => (id === "default-settings" ? ["default-computer", id] : [id])),
+    );
     state = addFavorite(state, "dashboard");
     state = nestSection(state, "default-settings", "default-agents", state.categories.map((category) => category.id));
     saveNavSidebarState(state);

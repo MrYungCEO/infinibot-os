@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
@@ -12,7 +13,33 @@ function normalizeBase(input: string): string {
   return `${trimmed}/`;
 }
 
+/**
+ * Hand control runs MediaPipe in a CLASSIC worker (ui/public/hand-control/hand-landmarker.worker.js) so
+ * the WASM glue loads through native, synchronous importScripts — WebKit/Electron would not see
+ * `ModuleFactory` via the old module-worker eval shim. Mirror the runtime into the public dir
+ * (unhashed, gitignored) so it ships at <base>/hand-control/wasm/ next to the model.
+ */
+function syncHandControlWasm(): void {
+  const pkg = [path.resolve(here, "node_modules/@mediapipe/tasks-vision"), path.resolve(here, "../node_modules/@mediapipe/tasks-vision")].find(
+    (p) => fs.existsSync(path.join(p, "vision_bundle.cjs")),
+  );
+  if (!pkg) return;
+  const dest = path.resolve(here, "public/hand-control/wasm");
+  fs.mkdirSync(dest, { recursive: true });
+  const files: Array<[string, string]> = [
+    [path.join(pkg, "vision_bundle.cjs"), "vision_bundle.js"] /* .js: importScripts needs a JS MIME type */,
+    ...fs.readdirSync(path.join(pkg, "wasm")).map((f): [string, string] => [path.join(pkg, "wasm", f), f]),
+  ];
+  for (const [src, name] of files) {
+    const out = path.join(dest, name);
+    const a = fs.statSync(src);
+    const b = fs.existsSync(out) ? fs.statSync(out) : null;
+    if (!b || b.size !== a.size || b.mtimeMs < a.mtimeMs) fs.copyFileSync(src, out);
+  }
+}
+
 export default defineConfig(({ command }) => {
+  syncHandControlWasm();
   const envBase = process.env.INFINIBOT_CONTROL_UI_BASE_PATH?.trim();
   const base = envBase ? normalizeBase(envBase) : "./";
   return {
@@ -25,7 +52,19 @@ export default defineConfig(({ command }) => {
     // core 9× (~3 MB) and logged "Multiple instances of Three.js" per copy.
     resolve: {
       dedupe: ["lit", "lit-html", "lit-element", "@lit/reactive-element", "three"],
+      // On-device Whisper (ui/src/ui/lib/stt/whisper.worker.ts): self-host the
+      // onnxruntime-web runtime transformers.js ships, as hashed assets that
+      // work under / (desktop) and /app/ (cloud). Its exports map hides dist/.
+      alias: {
+        "ib-transformers-dist": path.resolve(here, "../node_modules/@huggingface/transformers/dist"),
+        // Hand control (ui/src/ui/hand-control/hand-landmarker.worker.ts): self-host the MediaPipe
+        // WASM runtime as hashed assets. Installed via @react-three/drei; ui/ first, then the root.
+        "ib-mediapipe-vision": [path.resolve(here, "node_modules/@mediapipe/tasks-vision"), path.resolve(here, "../node_modules/@mediapipe/tasks-vision")].find((p) =>
+          fs.existsSync(p),
+        ) ?? path.resolve(here, "node_modules/@mediapipe/tasks-vision"),
+      },
     },
+    worker: { format: "es" },
     optimizeDeps: {
       include: ["lit/directives/repeat.js"],
     },
@@ -33,13 +72,27 @@ export default defineConfig(({ command }) => {
       outDir: path.resolve(here, "../dist/control-ui"),
       emptyOutDir: true,
       sourcemap: false,
+      // Build memory (Fly's 8–16 GB builders SIGKILLed this build): the gzip
+      // pass re-compresses every chunk only to print sizes.
+      reportCompressedSize: false,
       rollupOptions: {
+        // Rollup's transform cache keeps a second copy of every module's code +
+        // AST for incremental rebuilds; a one-shot build never reads it.
+        cache: false,
+        maxParallelFileOps: 64,
+        // ~1000 identical "use client" warnings (react libs) per build.
+        onwarn(warning, warn) {
+          if (warning.code === "MODULE_LEVEL_DIRECTIVE") return;
+          warn(warning);
+        },
         external: [],
-        // Two pages: the app, and the local setup wizard (`infinibot
+        // The app, and the local setup wizard (`infinibot
         // quickstart`), which shares the onboarding console but not the shell.
         input: {
           main: path.resolve(here, "index.html"),
           setup: path.resolve(here, "setup.html"),
+          // Desktop hotkey orb (Hyprland layer-shell / Electron window).
+          orb: path.resolve(here, "orb.html"),
         },
         output: {
           manualChunks(id) {

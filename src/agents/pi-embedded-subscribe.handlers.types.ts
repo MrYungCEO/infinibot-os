@@ -50,6 +50,12 @@ export type EmbeddedPiSubscribeState = {
 
   compactionInFlight: boolean;
   pendingCompactionRetry: number;
+  /** The last assistant message was a context-overflow error that pi may
+   * compact-and-retry; its agent_end must not end the chat turn yet. */
+  overflowErrorPending: boolean;
+  /** A lifecycle "end" was held back for an overflow retry and has not been
+   * emitted since. The runner emits it if the run finishes without a retry. */
+  deferredLifecycleEnd: boolean;
   compactionRetryResolve?: () => void;
   compactionRetryPromise: Promise<void> | null;
 

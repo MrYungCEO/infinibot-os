@@ -146,7 +146,8 @@ export function createObjectRelationsTool(_options?: { agentId?: string }): AnyA
       '"reports_for" (type + id) lists every report for a business object, and "report_associations" (reportId) ' +
       "lists everything one report covers. After producing a PDF with the `report` tool, associate it — or pass " +
       "clientId / opportunityId / projectId to the `report` tool and it links automatically.\n" +
-      "\nUse `business_objects` to read or write the records themselves.",
+      "\nUse `business_objects` to read or write the records themselves, and `knowledge_graph` to search the whole " +
+      "knowledge graph by name, find the path between two things or highlight them in the user's open graph view.",
     parameters: ObjectRelationsSchema,
     execute: async (_toolCallId: string, args: Record<string, unknown>) => {
       const params = args as Record<string, unknown>;

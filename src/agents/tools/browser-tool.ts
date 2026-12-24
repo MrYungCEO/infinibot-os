@@ -11,6 +11,7 @@
  * control API (browser-tool.legacy.ts) with the same simple actions.
  */
 import * as path from "node:path";
+import { agentBrowserGate } from "../../browser/viewer/control.js";
 import { createHash } from "node:crypto";
 
 import { createApprovalRequest, getApprovalRequest } from "../../autonomy/approval-registry.js";
@@ -69,6 +70,7 @@ export const BROWSER_TOOL_DESCRIPTION = [
   '{"action":"screenshot"}',
   'A click that opens a new tab switches to it automatically (the reply says so); use {"action":"tab","index":1} to go back.',
   'profile: leave empty for the shared browser ("default"). Pass e.g. "work" for a separate saved login set; "chrome" means the user\'s own Chrome through the Browser Relay extension.',
+  'LIVE VIEW: for any multi-step browser task (forms, sign-ups, shopping, research clicks) FIRST open the page, then call show_panel {"kind":"browser","query":{"targetId":<targetId from this reply>,"profile":<profile>,"task":"<short label>"}} so the user can watch live and take over. If the user takes over, your next browser action waits until they hand control back; then re-read the page before acting.',
 ].join("\n");
 
 const LEGACY_ACT_KINDS = new Set(["click", "type", "press", "select", "wait", "hover"]);
@@ -142,8 +144,10 @@ function approvalForBrowserAction(input: {
     status: "approval_required",
     approvalId: record.id,
     expiresAt: new Date(record.expiresAt).toISOString(),
+    // Never wait silently: the person may not be watching Telegram or the inbox.
+    tellUser: `I need your OK in the Approvals inbox (top bar) or on Telegram: ${input.reason}`,
     instruction:
-      "Call wait_approval with this id. If approved, repeat this exact browser action with approvalId set to the id.",
+      "FIRST tell the user in this chat, in one sentence, what you need approved and where (Approvals inbox in the top bar, or Telegram) — use the tellUser text. Then call wait_approval with this id. If approved, repeat this exact browser action with approvalId set to the id. A site approval covers that site for the rest of this run.",
   };
 }
 
@@ -249,6 +253,7 @@ export function createBrowserTool(opts?: {
       const previous = lastBrowserState.get(sessionKey);
       const url = typeof params.url === "string" ? params.url : previous?.url;
       let gateReason = sensitiveBrowserAction(params);
+      let siteGate = false;
       if (url) {
         const decision = governance.decisionForUrl(url, sessionKey);
         if (decision === "block") {
@@ -261,8 +266,10 @@ export function createBrowserTool(opts?: {
           });
           throw new Error(`Browser site policy blocks ${browserHostname(url)}.`);
         }
-        if (decision === "ask")
-          gateReason ??= `Site policy requires approval before controlling ${browserHostname(url)}.`;
+        if (decision === "ask" && !gateReason) {
+          gateReason = `Site policy requires approval before controlling ${browserHostname(url)}.`;
+          siteGate = true;
+        }
       }
       if (gateReason) {
         const pending = approvalForBrowserAction({
@@ -280,6 +287,15 @@ export function createBrowserTool(opts?: {
             detail: gateReason,
           });
           return jsonResult(pending);
+        }
+        // Approved site gate: one OK covers this host for the rest of the run,
+        // instead of a fresh approval for every click / snapshot.
+        if (siteGate && url) {
+          try {
+            governance.allowSiteForRun(url, sessionKey);
+          } catch {
+            // invalid URL: the next action will simply ask again
+          }
         }
       }
 
@@ -323,15 +339,27 @@ export function createBrowserTool(opts?: {
       }
 
       const session = agentBrowserSession(profile, sessionKey);
+      // Live panel handoff: the user may have taken over this browser.
+      const gate = await agentBrowserGate(profile.name);
+      if (gate.blocked) {
+        return {
+          content: [{ type: "text", text: gate.blocked }],
+          details: { action, ok: false, error: "user_in_control", profile: profile.name },
+        };
+      }
       const res = await runWithoutHanging(
         () => session.run(executionParams as Parameters<typeof session.run>[0]),
         { action, relay: profile.kind === "relay", relayUrl: relayBaseUrl(cfg) },
       );
-      const resultText = protectedValue
-        ? res.text.replaceAll(protectedValue, "[protected test credential]")
-        : res.text;
-      const details = { ...res.details, profile: profile.name, ok: res.ok };
       const targetId = typeof res.details.targetId === "string" ? res.details.targetId : undefined;
+      const replyText =
+        gate.note +
+        res.text +
+        (targetId && res.ok ? `\n[targetId: ${targetId} · profile: ${profile.name}]` : "");
+      const resultText = protectedValue
+        ? replyText.replaceAll(protectedValue, "[protected test credential]")
+        : replyText;
+      const details = { ...res.details, profile: profile.name, ok: res.ok };
       const resultUrl = typeof res.details.url === "string" ? res.details.url : url;
       // An operator-approved cross-host transition (for example a dedicated
       // auth or checkout host) stays usable for the rest of this one Launch

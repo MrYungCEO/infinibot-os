@@ -276,6 +276,7 @@ export class KgAiDrawer extends LitElement {
           }}
         >
           <textarea
+            data-ib-composer="kg-ai"
             rows="2"
             placeholder="Ask about these items…"
             .value=${this.draft}

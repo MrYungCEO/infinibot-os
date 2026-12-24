@@ -48,6 +48,11 @@ const ROOT = path.resolve(__dirname, "..", "..");
  * Value: why it is excluded. Never add an entry without a reason.
  */
 const ALLOWLIST: Record<string, string> = {
+  // Probed at runtime by src/federation/device-capabilities.ts (hostname, CPU, feature
+  // flags, collectedAt) and advertised to the master; it is never an operator setting.
+  "federation.capabilities.device":
+    "runtime-detected device snapshot (device-capabilities.ts), not configurable",
+
   // `AgentModelListConfig` is shared by `model` and `imageModel`, but these two
   // fields are text-model-only (see the doc comment on AgentModelListConfig).
   // Keeping them off the imageModel schema makes a misplaced key a load error

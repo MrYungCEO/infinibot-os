@@ -1,7 +1,7 @@
 /**
  * <GlassButton> — the Infini page's frosted-glass control.
  *
- * Blurred backdrop (expo-blur), a faint top-lit sheen, a hairline gold
+ * Blurred backdrop (expo-blur), a faint top-lit sheen, a hairline
  * border with a brighter top edge, and a polished press state (spring scale
  * + border/sheen brighten + a soft haptic tick) — all on the UI thread.
  *
@@ -14,17 +14,21 @@ import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming } fr
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 
+import { COLORS } from '../constants/theme';
+import { withAlpha } from '../theme/color-utils';
+import { darken, lighten } from '../theme/palettes';
 import { haptic } from './InfiniFace';
 
+// The call page's palette, read live from the theme (the ∞ face keeps its gold:
+// that is the InfiniBot mark, not a theme colour).
 export const GLASS = {
-  gold: '#e9b949',
-  goldHi: '#fbe6a2',
-  hairline: 'rgba(233, 185, 73, 0.34)',
-  hairlineHot: 'rgba(251, 230, 162, 0.85)',
-  fill: 'rgba(16, 13, 8, 0.74)',
-  fillPressed: 'rgba(46, 34, 12, 0.66)',
-  text: '#f4ead2',
-  textMuted: 'rgba(244, 234, 210, 0.62)',
+  get gold() { return COLORS.primary; },
+  get goldHi() { return COLORS.isLight ? COLORS.primary : lighten(COLORS.primary, 0.45); },
+  get hairline() { return COLORS.borderStrong; },
+  get hairlineHot() { return withAlpha(lighten(COLORS.primary, 0.4), 0.85); },
+  get fill() { return COLORS.glassPanel; },
+  get text() { return COLORS.text; },
+  get textMuted() { return COLORS.textMuted; },
   danger: '#c2412f',
 };
 
@@ -52,8 +56,8 @@ export function GlassButton({
   }));
   const sheen = useAnimatedStyle(() => ({ opacity: 0.55 + 0.45 * p.value }));
   const ghost = tone === 'ghost';
-  const border = tone === 'danger' ? 'rgba(255, 170, 150, 0.55)' : active ? GLASS.hairlineHot : ghost ? 'rgba(233, 185, 73, 0.2)' : GLASS.hairline;
-  const fill = tone === 'danger' ? 'rgba(178, 52, 38, 0.86)' : tone === 'gold' || active ? 'rgba(52, 38, 13, 0.8)' : ghost ? 'rgba(14, 11, 7, 0.34)' : GLASS.fill;
+  const border = tone === 'danger' ? 'rgba(255, 170, 150, 0.55)' : active ? GLASS.hairlineHot : ghost ? COLORS.border : GLASS.hairline;
+  const fill = tone === 'danger' ? 'rgba(178, 52, 38, 0.86)' : tone === 'gold' || active ? (COLORS.isLight ? withAlpha(COLORS.primary, 0.14) : withAlpha(darken(COLORS.primary, 0.72), 0.8)) : ghost ? COLORS.glassThin : GLASS.fill;
 
   return (
     <AnimatedPressable
@@ -76,7 +80,7 @@ export function GlassButton({
         <View style={[StyleSheet.absoluteFill, { backgroundColor: fill }]} />
         <Animated.View style={[StyleSheet.absoluteFill, sheen]}>
           <LinearGradient
-            colors={tone === 'danger' ? ['rgba(255,190,170,0.28)', 'rgba(255,190,170,0)'] : ['rgba(255,240,200,0.14)', 'rgba(255,240,200,0.02)', 'rgba(255,240,200,0)']}
+            colors={tone === 'danger' ? ['rgba(255,190,170,0.28)', 'rgba(255,190,170,0)'] : ['rgba(255,255,255,0.14)', 'rgba(255,255,255,0.02)', 'rgba(255,255,255,0)']}
             locations={tone === 'danger' ? [0, 1] : [0, 0.45, 1]}
             style={StyleSheet.absoluteFill}
           />

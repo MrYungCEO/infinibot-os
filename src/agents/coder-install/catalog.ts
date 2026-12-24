@@ -128,6 +128,11 @@ export interface CoderCatalogEntry {
   /** argv that reports sign-in state; exit 0 = signed in. */
   authStatusArgs?: string[];
   /**
+   * argv of the CLI's own updater (e.g. `claude update`), used to update a
+   * system install InfiniBot didn't make (the native installer's copy).
+   */
+  selfUpdateArgs?: string[];
+  /**
    * For CLIs without a status command: credential files (under the home
    * directory, "~/" prefix) whose presence means signed in. An env var
    * override of the CLI's home dir is honoured via authHomeEnv.
@@ -160,6 +165,7 @@ export const CODER_CATALOG: readonly CoderCatalogEntry[] = [
     bin: "claude",
     versionArgs: ["--version"],
     authStatusArgs: ["auth", "status"],
+    selfUpdateArgs: ["update"],
     install: [
       { kind: "npm", package: "@anthropic-ai/claude-code", version: "latest", needsScripts: true },
     ],
@@ -215,7 +221,13 @@ export const CODER_CATALOG: readonly CoderCatalogEntry[] = [
       {
         kind: "api-key",
         label: "Provider API key",
-        envVars: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY"],
+        envVars: [
+          "ANTHROPIC_API_KEY",
+          "OPENAI_API_KEY",
+          "OPENROUTER_API_KEY",
+          "GEMINI_API_KEY",
+          "OLLAMA_API_KEY",
+        ],
       },
     ],
     authFiles: ["~/.local/share/opencode/auth.json"],

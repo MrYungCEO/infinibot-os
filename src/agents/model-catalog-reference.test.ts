@@ -194,6 +194,38 @@ describe("loadCatalogReference", () => {
     expect(getCatalogReferenceSync(cachePath)).toBeNull(); // sync accessor is off under vitest
   });
 
+  it("does not let a hung refresh wedge later loads", async () => {
+    let now = 1_700_000_000_000;
+    const good = await loadCatalogReference({
+      cachePath,
+      now: () => now,
+      fetchImpl: fakeFetch(routes),
+    });
+    expect(good?.providers.google).toBeTruthy();
+
+    now += 7 * 60 * 60 * 1000; // TTL expired → refresh
+    let hungCalls = 0;
+    const hang = async () => {
+      hungCalls += 1;
+      return await new Promise<Response>(() => {});
+    };
+    const t0 = Date.now();
+    const stale = await loadCatalogReference({
+      cachePath,
+      now: () => now,
+      fetchImpl: hang,
+      deadlineMs: 50,
+    });
+    expect(Date.now() - t0).toBeLessThan(2000);
+    // Answered from the last known lists instead of hanging.
+    expect(stale?.providers.google.models.map((m) => m.id)).toContain("gemini-3.8-flash");
+
+    // The hung refresh is no longer the shared in-flight promise.
+    const before = hungCalls;
+    await loadCatalogReference({ cachePath, now: () => now, fetchImpl: hang, deadlineMs: 50 });
+    expect(hungCalls).toBeGreaterThan(before);
+  });
+
   it("returns null with no cache and no network (static list is used)", async () => {
     const ref = await loadCatalogReference({ cachePath, fetchImpl: fakeFetch({}) });
     expect(ref).toBeNull();

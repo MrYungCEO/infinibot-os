@@ -32,16 +32,26 @@
  * ../lib/desktop-update.ts.
  */
 
+import { isCloudBuild } from "../cloud/cloud-env";
 import { html, nothing, type TemplateResult } from "lit";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../gateway";
 import { icons } from "../icons.js";
 import {
+  canBackUpManually,
   checkDesktopFeed,
   desktopChipModel,
+  desktopErrorCopy,
+  desktopUpdateNeedsAttention,
   detectDesktopMode,
   type DesktopMode,
   type DesktopUpdateState,
 } from "../lib/desktop-update";
+import {
+  confirmManualBackup,
+  MANUAL_BACKUP_RISK,
+  readManualBackupOffer,
+  type ManualBackupOffer,
+} from "../lib/manual-backup";
 import { ensureHomeGlassStyles } from "./home-glass";
 
 interface FederationInfo {
@@ -86,6 +96,10 @@ interface State {
   lastLine: string | null;
   installId: string | null;
   lastCheckedAt: number | null;
+  /** The backup failed and the gateway lets this window update after a manual copy. */
+  manualBackup: ManualBackupOffer | null;
+  /** The copy instructions are open. */
+  manualBackupOpen: boolean;
 }
 
 const S: State = {
@@ -100,6 +114,8 @@ const S: State = {
   lastLine: null,
   installId: null,
   lastCheckedAt: null,
+  manualBackup: null,
+  manualBackupOpen: false,
 };
 
 let bumpRender: (() => void) | null = null;
@@ -160,17 +176,22 @@ async function runCheck(force = false): Promise<void> {
 
 // ── Update (prod npm path) ─────────────────────────────────────────────────
 
-async function runUpdate(version?: string | null): Promise<void> {
+async function runUpdate(
+  version?: string | null,
+  manualBackupToken?: string,
+): Promise<void> {
   if (S.phase === "updating" || S.phase === "preflight") return;
   const check = S.check;
   const target = version ?? S.targetVersion ?? check?.latestVersion ?? "latest";
 
   // Dev checkout: the npm path can't help — use the source updater.
   if (check?.installKind === "dev") {
-    return runDevUpdate();
+    return runDevUpdate(manualBackupToken);
   }
 
+  // A manual copy was just confirmed: that was the question.
   if (
+    !manualBackupToken &&
     !confirm(
       `Update InfiniBot from ${check?.currentVersion ?? "current"} to ${target}?\n\nThe new version installs globally. You'll restart InfiniBot afterwards to apply it.`,
     )
@@ -217,6 +238,8 @@ async function runUpdate(version?: string | null): Promise<void> {
     progressPhase: "Starting",
     lastLine: null,
     installId: null,
+    manualBackup: null,
+    manualBackupOpen: false,
   });
 
   try {
@@ -226,7 +249,10 @@ async function runUpdate(version?: string | null): Promise<void> {
       errorKind?: string;
       hint?: string;
       commandLine?: string;
-    }>("update.prod.install", { version: target });
+    }>("update.prod.install", {
+      version: target,
+      ...(manualBackupToken ? { manualBackupToken } : {}),
+    });
     if (result.ok) {
       patch({ phase: "updated", progressPct: 100, progressPhase: "Done" });
     } else {
@@ -235,6 +261,7 @@ async function runUpdate(version?: string | null): Promise<void> {
         error: result.hint ?? `Install failed (exit ${result.exitCode ?? "?"})`,
         errorKind: result.errorKind ?? "unknown",
         hint: result.hint ?? null,
+        manualBackup: readManualBackupOffer(result),
       });
     }
   } catch (err) {
@@ -246,20 +273,27 @@ async function runUpdate(version?: string | null): Promise<void> {
 
 // ── Update (dev source path — existing update-runner) ───────────────────────
 
-async function runDevUpdate(): Promise<void> {
+async function runDevUpdate(manualBackupToken?: string): Promise<void> {
   if (
+    !manualBackupToken &&
     !confirm(
       "This is a source/dev checkout. Run the source updater (git rebase + rebuild)?\n\nThe gateway will restart afterwards.",
     )
   ) {
     return;
   }
-  patch({ phase: "updating", progressPct: 50, progressPhase: "Building…", lastLine: null });
+  patch({
+    phase: "updating",
+    progressPct: 50,
+    progressPhase: "Building…",
+    lastLine: null,
+    manualBackup: null,
+    manualBackupOpen: false,
+  });
   try {
-    const r = await call<{ result?: { applied?: boolean; error?: string } }>(
-      "update.auto.apply",
-      {},
-    );
+    const r = await call<{
+      result?: { applied?: boolean; error?: string; result?: { reason?: string } };
+    }>("update.auto.apply", manualBackupToken ? { manualBackupToken } : {});
     const applied = r?.result?.applied;
     if (applied) {
       patch({ phase: "updated", progressPct: 100, progressPhase: "Done" });
@@ -268,12 +302,21 @@ async function runDevUpdate(): Promise<void> {
       patch({
         phase: "error",
         error: r?.result?.error ?? "Source update failed",
-        errorKind: "unknown",
+        errorKind: r?.result?.result?.reason === "backup-failed" ? "backup" : "unknown",
+        manualBackup: readManualBackupOffer(r),
       });
     }
   } catch (err) {
     patch({ phase: "error", error: (err as Error).message, errorKind: "unknown" });
   }
+}
+
+/** "I've made a copy, update now": ask once more, then spend the one-time token. */
+function updateAfterManualBackup(): void {
+  const offer = S.manualBackup;
+  if (!offer || !confirmManualBackup(offer)) return;
+  patch({ phase: "available" });
+  void runUpdate(S.targetVersion, offer.token);
 }
 
 // ── Streamed install progress ───────────────────────────────────────────────
@@ -335,6 +378,7 @@ export function renderSidebarUpdateWidget(host: {
   ensureHomeGlassStyles();
   bumpRender = () => host.requestUpdate?.();
   activeClient = host.client ?? null;
+  // InfiniBot Cloud: the workspace updates by rolling its cloud Machine, not npm.
   const desktop = detectDesktopMode(window);
   if (desktop) return renderDesktopWidget(desktop);
   // Refresh on first paint (force = always re-check on sidebar open).
@@ -344,7 +388,7 @@ export function renderSidebarUpdateWidget(host: {
   }
   return html`
     ${STYLE}
-    ${renderButton()}
+    ${S.phase === "error" && S.errorKind === "backup" ? renderBackupFailed() : renderButton()}
     ${renderFederationPin()}
     ${renderProgress()}
   `;
@@ -429,11 +473,26 @@ async function desktopAction(action: ReturnType<typeof desktopChipModel>["action
     if (action === "download") setDesktopState(await mode.bridge.download());
     else if (action === "open-download") await mode.bridge.openDownload();
     else if (action === "install") await mode.bridge.install();
+    else if (action === "retry") {
+      // Shells before 2026.12.18 have no retry: a new check restarts the update.
+      setDesktopState(await (mode.bridge.retry ? mode.bridge.retry() : mode.bridge.check()));
+    } else if (action === "manual-backup") await mode.bridge.manualBackup?.();
     return;
   }
+  if (action === "retry") return desktopRefresh(true);
   if ((action === "open-download" || action === "download") && s?.downloadUrl) {
     window.open(s.downloadUrl, "_blank", "noopener");
   }
+}
+
+/** Simple view's copy of the desktop widget; nothing while there is nothing to do. */
+export function renderDesktopUpdateNotice(requestUpdate: () => void): TemplateResult | typeof nothing {
+  if (isCloudBuild()) return nothing;
+  const mode = detectDesktopMode(window);
+  if (mode?.kind !== "ipc") return nothing;
+  bumpRender = requestUpdate;
+  startDesktopUpdates(mode);
+  return desktopUpdateNeedsAttention(D.state) ? renderDesktopWidget(mode) : nothing;
 }
 
 function renderDesktopWidget(mode: DesktopMode): TemplateResult {
@@ -454,8 +513,9 @@ function renderDesktopWidget(mode: DesktopMode): TemplateResult {
         canSelfUpdate: false,
         downloadUrl: "",
       });
+  const failed = s ? desktopErrorCopy(s) : null;
   const icon =
-    m.kind === "ok"
+    failed ? (icons.refresh ?? icons.download) : m.kind === "ok"
       ? (icons.check ?? icons.download)
       : m.kind === "muted" || m.kind === "active"
         ? (icons.refresh ?? icons.download)
@@ -464,6 +524,12 @@ function renderDesktopWidget(mode: DesktopMode): TemplateResult {
   return html`
     ${STYLE}
     <div class="sidebar-upd-desktop" data-desktop-update=${s?.status ?? "checking"}>
+      ${failed
+        ? html`<div class="sidebar-upd-why" role="status">
+            <strong>${failed.heading}</strong>
+            <span>${failed.reason}</span>
+          </div>`
+        : nothing}
       ${chip({
         kind: m.kind,
         icon,
@@ -473,11 +539,61 @@ function renderDesktopWidget(mode: DesktopMode): TemplateResult {
         spinning: m.spinning,
         dot: m.kind === "ok" ? "ok" : undefined,
       })}
+      ${canBackUpManually(mode, s)
+        ? secondButton("Back up manually", () => void desktopAction("manual-backup"))
+        : failed && s?.downloadUrl && !s.manualBackup
+        ? html`<button
+            class="sidebar-upd-alt"
+            type="button"
+            @click=${() => void desktopAction("open-download")}
+          >Download in browser instead</button>`
+        : nothing}
       ${m.progress !== undefined
         ? html`<div class="sidebar-upd-progress">
             <div class="sidebar-upd-bar"><div class="sidebar-upd-fill" style="width:${pct}%"></div></div>
           </div>`
         : nothing}
+    </div>
+  `;
+}
+
+function secondButton(text: string, onClick: () => void): TemplateResult {
+  return html`<button class="sidebar-upd-second" type="button" @click=${onClick}>${text}</button>`;
+}
+
+/** npm / source install: the backup failed. Same card as the desktop app, plus the copy steps. */
+function renderBackupFailed(): TemplateResult {
+  const offer = S.manualBackup;
+  if (offer && S.manualBackupOpen) {
+    return html`
+      <div class="sidebar-upd-desktop" data-backup-failed="steps">
+        <div class="sidebar-upd-why" role="status">
+          <strong>Back up manually</strong>
+          <span>On the computer that runs InfiniBot, copy this whole folder:</span>
+          <code>${offer.dataDir}</code>
+          <span>Put the copy somewhere outside that folder, like Documents or a USB drive. InfiniBot is still running, so do it while nothing is working in it.</span>
+          <span>${MANUAL_BACKUP_RISK}</span>
+        </div>
+        ${secondButton("I've made a copy, update now", updateAfterManualBackup)}
+        ${secondButton("Cancel", () => set("manualBackupOpen", false))}
+      </div>
+    `;
+  }
+  const version = S.targetVersion ?? S.check?.latestVersion;
+  return html`
+    <div class="sidebar-upd-desktop" data-backup-failed="choose">
+      <div class="sidebar-upd-why" role="status">
+        <strong>${version ? `Update to ${version} didn't finish` : "The update didn't finish"}</strong>
+        <span>Your data couldn't be backed up, so the update was stopped. Nothing was changed.</span>
+      </div>
+      ${chip({
+        kind: "error",
+        icon: icons.refresh ?? icons.download,
+        title: S.error ?? "",
+        text: "Try again",
+        onClick: () => void runUpdate(S.targetVersion),
+      })}
+      ${offer ? secondButton("Back up manually", () => set("manualBackupOpen", true)) : nothing}
     </div>
   `;
 }
@@ -656,6 +772,39 @@ const STYLE = html`
     .sidebar-upd-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     /* Desktop labels carry the call to action ("… — Download"): wrap, don't clip. */
     .sidebar-upd-desktop .sidebar-upd-text { white-space: normal; line-height: 1.35; }
+    .sidebar-upd-why {
+      display: flex; flex-direction: column; gap: 4px; margin-top: 8px;
+      color: #d4d4d8; font: 400 12px/1.45 'Inter', system-ui, sans-serif;
+      overflow-wrap: anywhere;
+    }
+    .sidebar-upd-why strong { color: #fafafa; font-weight: 600; }
+    /* !important: the sidebar strip's glass skin (home-glass.ts) flattens .sidebar-upd,
+       which made the second button look like the main one. */
+    .sidebar-upd-why + .sidebar-upd {
+      justify-content: center; min-height: 36px;
+      background: var(--g-primary, #fbbf24) !important; border-color: transparent !important; color: #18181b !important;
+    }
+    .sidebar-upd-why + .sidebar-upd .sidebar-upd-text { flex: 0 1 auto; }
+    .sidebar-upd-why + .sidebar-upd:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--g-primary, #fbbf24) 85%, white) !important;
+    }
+    .sidebar-upd-why code {
+      padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,0.06);
+      color: #fafafa; font: 500 11px/1.45 'JetBrains Mono', monospace; user-select: all;
+    }
+    .sidebar-upd-second {
+      width: 100%; min-height: 36px; margin-top: 6px; padding: 8px 10px; border-radius: 8px;
+      background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.16);
+      color: #fafafa; font: 600 11px/1.35 'Inter', system-ui, sans-serif; cursor: pointer;
+    }
+    .sidebar-upd-second:hover { background: rgba(255,255,255,0.12); border-color: rgba(255,255,255,0.26); }
+    .sidebar-upd-alt {
+      width: 100%; margin-top: 4px; padding: 8px 10px; border: 0; background: none;
+      color: #a1a1aa; font: 500 11px/1.3 'Inter', system-ui, sans-serif;
+      text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+    }
+    .sidebar-upd-alt:hover { color: #e4e4e7; }
+    .sidebar-upd:focus-visible, .sidebar-upd-second:focus-visible, .sidebar-upd-alt:focus-visible { outline: 2px solid var(--g-primary, #fbbf24); outline-offset: 2px; }
     .sidebar-upd-dot {
       width: 7px; height: 7px; border-radius: 999px; flex-shrink: 0;
       background: #22c55e;

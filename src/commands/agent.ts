@@ -11,6 +11,11 @@ import { runCliAgent } from "../agents/cli-runner.js";
 import { getCliSessionId } from "../agents/cli-session.js";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { loadModelCatalog } from "../agents/model-catalog.js";
+import {
+  announceModelSwitch,
+  isPinnedCliRun,
+  resolveAutoFallbackPolicy,
+} from "../agents/model-pin.js";
 import { describeAgentTurnFailure, emitModelHealedNotice } from "../agents/turn-failure.js";
 import { runWithModelFallback } from "../agents/model-fallback.js";
 import {
@@ -392,6 +397,15 @@ export async function agentCommand(
     const startedAt = Date.now();
     let lifecycleEnded = false;
 
+    // A pinned per-run model (voice brain) never falls back to another one.
+    // Same for a thread whose picked model is a subscription CLI (model-pin.ts).
+    const strictModel =
+      Boolean(runPrimaryModel && opts.strictModel) ||
+      (!runPrimaryModel && isPinnedCliRun({ provider, model, entry: sessionEntry, cfg }));
+    console.log(
+      `[agent] run ${runId} model=${provider}/${model}${runPrimaryModel ? " (per-run pin)" : ""}${strictModel ? " strict: no fallback" : ""} channel=${opts.messageChannel ?? "-"}`,
+    );
+
     let result: Awaited<ReturnType<typeof runEmbeddedPiAgent>>;
     let fallbackProvider = provider;
     let fallbackModel = model;
@@ -410,6 +424,10 @@ export async function agentCommand(
         sessionKey,
         runId,
         fallbacksOverride: resolveAgentModelFallbacksOverride(cfg, sessionAgentId),
+        ...(strictModel ? { strict: true } : {}),
+        autoFallback:
+          !strictModel &&
+          resolveAutoFallbackPolicy({ provider, model, entry: sessionEntry, cfg }).allowed,
         onModelHealed: ({ from, to, message }) => {
           emitModelHealedNotice({ runId, sessionKey, from, to, message });
         },
@@ -490,6 +508,15 @@ export async function agentCommand(
       result = fallbackResult.result;
       fallbackProvider = fallbackResult.provider;
       fallbackModel = fallbackResult.model;
+      if (!fallbackResult.healedFrom) {
+        announceModelSwitch({
+          runId,
+          sessionKey,
+          requested: { provider, model },
+          used: { provider: fallbackResult.provider, model: fallbackResult.model },
+          attempts: fallbackResult.attempts,
+        });
+      }
       if (!lifecycleEnded) {
         emitAgentEvent({
           runId,

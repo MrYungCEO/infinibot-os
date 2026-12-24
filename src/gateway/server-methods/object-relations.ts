@@ -13,17 +13,14 @@
  *
  *   objrel.link   (write) — create a directed typed edge between two objects
  *   objrel.unlink (write) — remove an edge by id or by (from,edge,to) match
+ *   objrel.update (write) — replace an edge's metadata (e.g. its display label)
  *   objrel.list   (read)  — list edges (by endpoint or generic filter)
  *   objrel.graph  (read)  — the connected neighborhood around an object
  */
 
 import type { GatewayRequestHandlers } from "./types.js";
 import { getRelationsStore } from "../../relations/store.js";
-import type {
-  RelationCreateParams,
-  RelationMatch,
-  RelationQuery,
-} from "../../relations/types.js";
+import type { RelationCreateParams, RelationMatch, RelationQuery } from "../../relations/types.js";
 
 export const objectRelationHandlers: GatewayRequestHandlers = {
   "objrel.link": async ({ params, respond }) => {
@@ -75,6 +72,28 @@ export const objectRelationHandlers: GatewayRequestHandlers = {
       }
       const deleted = getRelationsStore().deleteMatch(match);
       respond(true, { deleted });
+    } catch (e) {
+      respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
+    }
+  },
+
+  // Replace a relation's metadata (the knowledge graph's link label lives in meta.label).
+  "objrel.update": async ({ params, respond }) => {
+    try {
+      const p = (params ?? {}) as { id?: string; meta?: unknown };
+      if (!p.id || !p.meta || typeof p.meta !== "object" || Array.isArray(p.meta)) {
+        respond(false, undefined, {
+          code: "INVALID_REQUEST",
+          message: "id and meta (object) are required",
+        });
+        return;
+      }
+      const rel = getRelationsStore().updateMeta(p.id, p.meta as Record<string, unknown>);
+      if (!rel) {
+        respond(false, undefined, { code: "NOT_FOUND", message: `Relation "${p.id}" not found` });
+        return;
+      }
+      respond(true, rel);
     } catch (e) {
       respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
     }

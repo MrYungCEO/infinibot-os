@@ -1,3 +1,4 @@
+import { ensureLocal } from "../../saas/storage/tiering.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -38,16 +39,18 @@ export function resolveMirroredTranscriptText(params: {
   mediaUrls?: string[];
 }): string | null {
   const mediaUrls = params.mediaUrls?.filter((url) => url && url.trim()) ?? [];
+  const trimmed = (params.text ?? "").trim();
   if (mediaUrls.length > 0) {
+    // Keep the caption and one `MEDIA:` line per attachment so the webchat
+    // renders the image/video/file inline (ui/src/ui/chat/rich-refs.ts).
+    const lines = mediaUrls.map((url) => `MEDIA: ${url.trim()}`);
+    if (trimmed) return [trimmed, ...lines].join("\n");
     const names = mediaUrls
       .map((url) => extractFileNameFromMediaUrl(url))
       .filter((name): name is string => Boolean(name && name.trim()));
-    if (names.length > 0) return names.join(", ");
-    return "media";
+    return [names.length > 0 ? names.join(", ") : "media", ...lines].join("\n");
   }
 
-  const text = params.text ?? "";
-  const trimmed = text.trim();
   return trimmed ? trimmed : null;
 }
 
@@ -55,6 +58,9 @@ async function ensureSessionHeader(params: {
   sessionFile: string;
   sessionId: string;
 }): Promise<void> {
+  if (fs.existsSync(params.sessionFile)) return;
+  // A transcript archived to cloud storage is restored, never re-created empty.
+  await ensureLocal(params.sessionFile);
   if (fs.existsSync(params.sessionFile)) return;
   await fs.promises.mkdir(path.dirname(params.sessionFile), { recursive: true });
   const header = {
@@ -142,6 +148,8 @@ export async function appendCliTurnToSessionTranscript(params: {
   sessionFile: string;
   sessionId: string;
   userText: string;
+  /** Images the user sent with this turn: kept on the user message so chat history shows them. */
+  userImages?: Array<{ data: string; mimeType: string }>;
   assistantText: string;
   provider: string;
   model: string;
@@ -159,10 +167,18 @@ export async function appendCliTurnToSessionTranscript(params: {
     .some((e) => e.type === "message" && e.message.role === "assistant");
   const now = Date.now();
   const userText = params.userText.trim();
-  if (userText) {
+  const userImages = (params.userImages ?? []).filter((img) => img?.data && img?.mimeType);
+  if (userText || userImages.length) {
     sessionManager.appendMessage({
       role: "user",
-      content: [{ type: "text", text: userText }],
+      content: [
+        ...(userText ? [{ type: "text" as const, text: userText }] : []),
+        ...userImages.map((img) => ({
+          type: "image" as const,
+          data: img.data,
+          mimeType: img.mimeType,
+        })),
+      ],
       timestamp: now,
     });
   }

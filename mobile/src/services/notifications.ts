@@ -18,12 +18,18 @@ function wsUrlToHttp(wsUrl: string): string {
 export async function registerForPushNotificationsAsync(): Promise<string | null> {
   // Foreground: show banner + play sound + update badge
   Notifications.setNotificationHandler({
-    handleNotification: async () => ({
-      shouldShowBanner: true,
-      shouldShowList: true,
-      shouldPlaySound: true,
-      shouldSetBadge: true,
-    }),
+    handleNotification: async (n) => {
+      // Data-only "approval.resolved" push: it only clears the tray (see
+      // src/approvals/approval-push.js); never show it as an alert.
+      const data = n?.request?.content?.data as Record<string, unknown> | undefined;
+      const silent = data?.type === 'approval.resolved';
+      return {
+        shouldShowBanner: !silent,
+        shouldShowList: !silent,
+        shouldPlaySound: !silent,
+        shouldSetBadge: !silent,
+      };
+    },
   });
 
   if (!Device.isDevice) {
@@ -74,7 +80,7 @@ export async function registerForPushNotificationsAsync(): Promise<string | null
     const baseUrl = wsUrlToHttp(wsUrl);
     const res = await fetch(`${baseUrl}/api/push-tokens/register`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(await getGatewayAuthHeaders()) },
+      headers: { 'Content-Type': 'application/json', ...(await getGatewayAuthHeaders()) } as Record<string, string>,
       body: JSON.stringify({
         token,
         platform: Platform.OS,
@@ -109,23 +115,7 @@ export function openSystemNotificationSettings(): Promise<void> {
   return Linking.openSettings();
 }
 
-/**
- * Wire up the background/killed-state tap handler.
- * Call once after navigation is ready. Returns a cleanup function.
- *
- * `handler` receives { runId, sessionKey } from the notification data so the
- * caller can navigate to the relevant screen.
- */
-export function addNotificationTapHandler(
-  handler: (payload: { runId?: string; sessionKey?: string; kind?: string }) => void,
-): () => void {
-  const sub = Notifications.addNotificationResponseReceivedListener((response) => {
-    const data = (response.notification.request.content.data ?? {}) as Record<string, unknown>;
-    handler({
-      runId: data.runId as string | undefined,
-      sessionKey: data.sessionKey as string | undefined,
-      kind: data.kind as string | undefined,
-    });
-  });
-  return () => sub.remove();
-}
+// Push taps are handled in ONE place: useNotifications' response listener +
+// App.js's cold-start replay, both behind the launch-routing push-tap gate
+// (src/navigation/launch-routing.js). The old addNotificationTapHandler() here
+// was an unused second listener and has been removed.

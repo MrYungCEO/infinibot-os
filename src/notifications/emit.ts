@@ -55,6 +55,12 @@ export interface EmitNotificationOpts {
    * payload so the Alerts row can render it without re-parsing `body`.
    */
   summary?: string;
+  /**
+   * Notification category the phone app registered (Expo
+   * setNotificationCategoryAsync) — puts action buttons on the push, e.g.
+   * "approval" → Approve / Deny / Reply.
+   */
+  pushCategoryId?: string;
 }
 
 type BroadcastFn = (event: string, payload: unknown) => void;
@@ -88,6 +94,7 @@ const CHANNEL_ID_MAP: Record<string, string> = {
   "autonomy.budget.warning": "system",
   "autonomy.budget.hit": "system",
   "credits.threshold": "system",
+  "storage.threshold": "system",
   manual: "default",
 };
 
@@ -135,6 +142,7 @@ export async function emitNotification(rawOpts: EmitNotificationOpts): Promise<s
     stateDir,
     displayTitle,
     summary,
+    pushCategoryId,
   } = opts;
 
   const id = crypto.randomUUID();
@@ -169,7 +177,6 @@ export async function emitNotification(rawOpts: EmitNotificationOpts): Promise<s
 
   // 1. Persist to history
   const store = getNotificationHistoryStore(stateDir);
-  const prefs = store.getPreferences();
   const catPref = store.getCategoryPreference(category);
 
   // Check category preference: enabled + severity threshold
@@ -259,10 +266,15 @@ export async function emitNotification(rawOpts: EmitNotificationOpts): Promise<s
     channelId: isCritical && channelId === "agent-messages" ? "agent-critical" : channelId,
     // iOS: keep critical alerts visible in foreground
     ...(isCritical ? { _displayInForeground: true } : {}),
+    ...(pushCategoryId ? { categoryId: pushCategoryId } : {}),
+    // Don't deliver a stale push (e.g. an expired approval) after a phone
+    // comes back online days later.
+    ...(expiresAt && expiresAt > ts ? { expiration: Math.floor(expiresAt / 1000) } : {}),
   }));
 
   try {
-    const { invalidTokens } = await sendExpoPushMessages(messages);
+    const { invalidTokens, failed } = await sendExpoPushMessages(messages);
+    if (failed > 0) log.warn("push undelivered after retries", { category, failed });
     for (const token of invalidTokens) {
       tokenStore.markInvalid(token);
       log.info("marked token invalid", { tokenSuffix: token.slice(-10) });

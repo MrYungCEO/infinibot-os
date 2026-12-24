@@ -4,11 +4,12 @@
  * agent's own hue (agentHue — same colour as on the web for the same id).
  */
 import React, { memo } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { Image, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useChatTokens } from '../chat-tokens';
 import { agentColor, initials } from './group-logic';
+import { themedStyles } from '../../theme/themed-styles';
 
 export const GroupAvatar = memo(function GroupAvatar({ id, name, url, size = 30, ring, style }) {
   const t = useChatTokens();
@@ -61,8 +62,8 @@ export function AvatarStack({ members, size = 26, max = 4 }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   img: { backgroundColor: '#222' },
   mono: { alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   stack: { flexDirection: 'row', alignItems: 'center' },
-});
+}));

@@ -366,9 +366,11 @@ export class ProactiveToast extends LitElement {
   static styles = css`
     :host {
       position: fixed;
-      top: 16px;
+      /* Placement is owned by styles/shell-layers.css (below the top bar,
+         under the notification stack, left of the open chat dock). */
+      top: calc(var(--ib-top-inset, 0px) + 12px);
       right: 16px;
-      z-index: 9990;
+      z-index: var(--z-toast, 9800);
       pointer-events: none;
     }
     .pt-stack {

@@ -15,17 +15,27 @@
  *                       separate messages are joined with a space;
  *   - speakable:        markdown, code fences, JSON / tool payload lines,
  *                       links and emoji are removed before TTS;
- *   - short:            past `maxChars` the turn stops at a sentence end and
- *                       says the rest is in the chat (the full text is kept
- *                       in `fullText` for the transcript).
+ *   - complete:         the whole reply is spoken by default (TTS gets it
+ *                       sentence by sentence). Only a caller that sets
+ *                       `maxChars` gets a cap: the turn then stops at a
+ *                       sentence end and always says the rest is in the chat
+ *                       (the full text is kept in `fullText` for the transcript).
  *
  * The FIRST message streams with no extra latency (released at each word
  * boundary). Later messages are released a sentence at a time, because that
  * is the unit the duplicate check needs.
  */
 
-export const DEFAULT_MAX_SPOKEN_CHARS = 520;
+/**
+ * No cap by default: a live call used to stop after ~520 chars, mid-paragraph,
+ * and never resume. The brain is already asked for short spoken replies; when
+ * the owner asks for detail, they hear all of it.
+ */
+export const DEFAULT_MAX_SPOKEN_CHARS = Number.POSITIVE_INFINITY;
 export const OVERFLOW_NOTE = "The full details are in the chat.";
+
+/** End of a sentence inside streamed text (fresh regex: no shared lastIndex). */
+const SENTENCE_END_RE = () => /[.!?…。！？]["')\]]*(?=\s|$)/;
 
 const SENTENCE_RE = /[^.!?…。！？]+(?:[.!?…。！？]+["')\]]*|$)/g;
 
@@ -72,8 +82,24 @@ function cleanLineStart(line: string): string {
   return line.replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*•+]\s+|\d{1,2}[.)]\s+)/, "");
 }
 
+/** First words a stock hold line can open with (see FILLER_LEAD). */
+const HOLD_FIRST_WORDS = new Set(
+  "alright all okay ok so yeah right got cool bet aight quick sorry apologies apologize hang hold one just give bear still almost nearly this it's it that's that working keep keeping stay please any won't in".split(
+    " ",
+  ),
+);
+
 export type SpeechShaperOptions = {
   emit: (text: string) => void;
+  /**
+   * Per-sentence post-filter for the brain's own words (returns the sentence
+   * to speak, "" = drop). When set, every sentence after the first is checked
+   * before TTS, and the first one too when the reply opens like a hold line
+   * (`holdLead`); any other first sentence streams with no added latency.
+   */
+  filter?: (sentence: string) => string;
+  /** Opening that makes the first sentence wait for its end and the filter. */
+  holdLead?: RegExp;
   maxChars?: number;
   overflowNote?: string;
 };
@@ -94,9 +120,17 @@ export class SpeechShaper {
   private truncated = false;
   private overflowChars = 0;
   private ended = false;
+  private readonly filter?: (sentence: string) => string;
+  private readonly holdLead?: RegExp;
+  /** First message with a filter: deciding (lead words), streaming the first sentence, or past it. */
+  private firstMode: "undecided" | "stream" | "hold" = "undecided";
+  private leadBuf = "";
+  private bypass = false;
 
   constructor(opts: SpeechShaperOptions) {
     this.emitRaw = opts.emit;
+    this.filter = opts.filter;
+    this.holdLead = opts.holdLead;
     this.maxChars = opts.maxChars ?? DEFAULT_MAX_SPOKEN_CHARS;
     this.overflowNote = opts.overflowNote ?? OVERFLOW_NOTE;
   }
@@ -131,24 +165,31 @@ export class SpeechShaper {
   boundary(): void {
     if (this.ended) return;
     this.drain(true);
+    this.flushLead();
     this.flushHold(true);
     if (this.spoken || this.full) this.messageIndex++;
   }
 
   /** Speak a whole message at once (an acknowledgement, a background result). */
-  say(text: string): void {
+  say(text: string, opts: { filtered?: boolean } = {}): void {
     this.boundary();
+    // Lines the voice layer composed itself are already checked (and recorded
+    // as heard): they skip the brain filter unless the caller asks for it.
+    this.bypass = !opts.filtered;
     this.push(text);
     this.boundary();
+    this.bypass = false;
   }
 
   /** End of the turn: release what is left, then the overflow note if text was cut. */
   end(): void {
     if (this.ended) return;
     this.drain(true);
+    this.flushLead();
     this.flushHold(true);
     this.ended = true;
-    if (this.truncated && this.overflowChars >= 60) this.out(` ${this.overflowNote}`, true);
+    // Text was cut: say so, however short the cut part (never a silent drop).
+    if (this.truncated && this.overflowChars > 0) this.out(` ${this.overflowNote}`, true);
   }
 
   // ── internals ────────────────────────────────────────────────────────────────
@@ -215,12 +256,82 @@ export class SpeechShaper {
     const t = cleanInline(raw);
     if (!t.trim() && !/\s$/.test(t)) return;
     this.full += t;
-    if (this.messageIndex === 0) {
+    if (this.messageIndex === 0 && (!this.filter || this.bypass)) {
       this.release(t);
+    } else if (this.messageIndex === 0) {
+      this.firstText(t);
     } else {
       this.sentenceHold += t;
       this.flushHold(false);
     }
+  }
+
+  /**
+   * First message with a filter, one sentence at a time. Each sentence's
+   * opening words decide: a hold-line opening ("Alright, this one ...",
+   * "Sorry ...", "Quick update ...") waits for its sentence end and the
+   * filter; anything else streams word by word (no added latency). Only an
+   * opening word a hold line can start with waits, for up to four words
+   * (about the first TTS phrase anyway).
+   */
+  private firstText(t: string): void {
+    let piece = t;
+    if (this.firstMode === "undecided") {
+      this.leadBuf += piece;
+      const words = this.leadBuf.trim().split(/\s+/).filter(Boolean);
+      const first = (words[0] ?? "").toLowerCase().replace(/[^a-z']/g, "");
+      const suspect = first ? HOLD_FIRST_WORDS.has(first) : true;
+      if (!words.length) return;
+      if (suspect && words.length < 4 && !SENTENCE_END_RE().test(this.leadBuf)) return;
+      piece = this.leadBuf;
+      this.leadBuf = "";
+      this.firstMode = this.holdLead?.test(piece.trim()) ? "hold" : "stream";
+    }
+    const m = SENTENCE_END_RE().exec(piece);
+    const cut = m
+      ? m.index + m[0].length + (/^\s*/.exec(piece.slice(m.index + m[0].length))?.[0].length ?? 0)
+      : -1;
+    const head = cut >= 0 ? piece.slice(0, cut) : piece;
+    const rest = cut >= 0 ? piece.slice(cut) : "";
+    if (this.firstMode === "stream") {
+      this.release(head);
+    } else {
+      this.leadHold += head;
+      if (cut < 0) return;
+      this.releaseFiltered(this.leadHold);
+      this.leadHold = "";
+    }
+    if (cut < 0) return;
+    this.firstMode = "undecided";
+    if (rest) this.firstText(rest);
+  }
+
+  private leadHold = "";
+
+  /** One held sentence through the filter and the once-per-turn check. */
+  private releaseFiltered(sentence: string): void {
+    const s = this.filter && !this.bypass ? this.filter(sentence).trim() : sentence.trim();
+    if (!s) return;
+    const key = normalizeSentence(s);
+    if (!key || this.spokenSentences.has(key)) return;
+    const lead = this.spoken && !/\s$/.test(this.spoken) ? " " : "";
+    const tail = /\s$/.test(sentence) ? " " : "";
+    this.release(`${lead}${s}${tail}`);
+  }
+
+  /** A message ends while a sentence of its opening is still undecided or held. */
+  private flushLead(): void {
+    if (this.firstMode === "undecided" && this.leadBuf.trim()) {
+      const piece = this.leadBuf;
+      this.leadBuf = "";
+      this.firstMode = this.holdLead?.test(piece.trim()) ? "hold" : "stream";
+      if (this.firstMode === "stream") this.release(piece);
+      else this.leadHold += piece;
+    }
+    if (this.leadHold.trim()) this.releaseFiltered(this.leadHold);
+    this.leadHold = "";
+    this.leadBuf = "";
+    this.firstMode = "undecided";
   }
 
   /** Later messages: release complete sentences that were not spoken yet. */
@@ -234,7 +345,9 @@ export class SpeechShaper {
     const lastComplete = /[.!?…。！？]["')\]]*\s*$/.test(this.sentenceHold);
     const ready = final || lastComplete ? sentences : sentences.slice(0, -1);
     const rest = final || lastComplete ? "" : (sentences[sentences.length - 1] ?? "");
-    for (const s of ready) {
+    for (const raw of ready) {
+      const s = this.filter && !this.bypass ? this.filter(raw).trim() : raw;
+      if (!s) continue;
       const key = normalizeSentence(s);
       if (!key || this.spokenSentences.has(key)) continue;
       const lead = this.spoken && !/\s$/.test(this.spoken) ? " " : "";

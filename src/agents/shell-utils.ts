@@ -39,7 +39,10 @@ export function getShellConfig(): { shell: string; args: string[] } {
     const sh = resolveShellFromPath("sh");
     if (sh) return { shell: sh, args: ["-c"] };
   }
-  const shell = envShell && envShell.length > 0 ? envShell : "sh";
+  // No $SHELL (clean env): use the absolute POSIX shell so a caller-supplied PATH
+  // that lacks /bin cannot make the spawn fail with ENOENT.
+  const posixSh = fs.existsSync("/bin/sh") ? "/bin/sh" : "sh";
+  const shell = envShell && envShell.length > 0 ? envShell : posixSh;
   return { shell, args: ["-c"] };
 }
 

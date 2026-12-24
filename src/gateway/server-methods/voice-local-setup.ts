@@ -47,7 +47,7 @@ const CLOUD = {
   supported: false,
   reason: "cloud",
   message:
-    "On InfiniBot Cloud, voice runs in the cloud with Robovoice. Local voice is for InfiniBot on your own computer.",
+    "Local voice is for InfiniBot on your own computer. On InfiniBot Cloud, add a cloud voice key (OpenAI, ElevenLabs, Deepgram, Groq or Cartesia) on Setup › Voice.",
 };
 
 let subscribed = false;

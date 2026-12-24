@@ -102,10 +102,9 @@ if (mode === "synthetic") {
   report.rooms = await sectors(page);
   await page.evaluate((df) => {
     const viz = eval(df)(document, "agency-world-viz");
-    const plugins = ["infinitrade", "solatrix", "omniclinic", "robovoice", "flypic", "discipline", "content-studio", "products", "canvas-library", "business-agency", "infinicode", "whiteboard"];
+    const plugins = ["infinitrade", "solatrix", "omniclinic", "flypic", "discipline", "content-studio", "products", "canvas-library", "business-agency", "infinicode", "whiteboard"];
     const tools = {
-      infinitrade: ["infinitrade_market", "infinitrade_order"], solatrix: ["solana_market", "solana_portfolio"], omniclinic: ["omniclinic_research"],
-      robovoice: ["gateway:robovoice.status"], flypic: ["flypic_generate_image"], discipline: ["focus", "discipline"], "content-studio": ["content_intel", "script"],
+      infinitrade: ["infinitrade_market", "infinitrade_order"], solatrix: ["solana_market", "solana_portfolio"], omniclinic: ["omniclinic_research"],  flypic: ["flypic_generate_image"], discipline: ["focus", "discipline"], "content-studio": ["content_intel", "script"],
       products: ["gateway:products.list"], "canvas-library": ["canvas_library"], "business-agency": ["lead_generation", "client_contacts"], infinicode: ["gateway:infinicode.fleet.list"], whiteboard: ["excalidraw_create_element"],
     };
     const backends = ["claude-code", "codex", "opencode", undefined];

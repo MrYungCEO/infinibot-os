@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View, Text, ScrollView, StyleSheet, TouchableOpacity, FlatList,
-  TextInput, RefreshControl, ActivityIndicator, Modal, KeyboardAvoidingView,
+  TextInput, RefreshControl, ActivityIndicator, KeyboardAvoidingView,
   Platform, Alert,
 } from 'react-native';
+import { Modal } from '../../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { COLORS, FONTS, SPACING } from '../../constants/theme';
@@ -11,6 +12,8 @@ import { GlassCard } from '../../components/GlassCard';
 import {
   CATEGORY_COLORS, CATEGORY_LABELS, DISCIPLINE_CATEGORIES, humanDuration,
 } from '../../hooks/useDiscipline';
+import { themedStyles } from '../../theme/themed-styles';
+import { ModalGlass } from '../../ui-kit/Glass';
 
 const RANGE_OPTS = [
   { label: 'Today', days: 0 },
@@ -357,7 +360,7 @@ export function DisciplineLogScreen({ navigation, route }) {
         activeOpacity={0.85}
         accessibilityLabel="Log discipline event"
       >
-        <Ionicons name="add" size={28} color="#000" />
+        <Ionicons name="add" size={28} color={COLORS.onPrimary} />
       </TouchableOpacity>
 
       {/* Quick-log sheet. Single screen, minimal fields, defaults wired to
@@ -378,6 +381,7 @@ export function DisciplineLogScreen({ navigation, route }) {
             onPress={closeLogSheet}
           />
           <View style={[styles.sheet, { paddingBottom: insets.bottom + SPACING.lg }]}>
+            <ModalGlass sheet radius={20} />
             <View style={styles.sheetGrabber} />
             <View style={styles.sheetHeader}>
               <Text style={styles.sheetTitle}>Log event</Text>
@@ -467,7 +471,7 @@ export function DisciplineLogScreen({ navigation, route }) {
               activeOpacity={0.85}
             >
               {logSheet.saving ? (
-                <ActivityIndicator size="small" color="#000" />
+                <ActivityIndicator size="small" color={COLORS.onPrimary} />
               ) : (
                 <Text style={styles.sheetSaveText}>Save</Text>
               )}
@@ -481,13 +485,14 @@ export function DisciplineLogScreen({ navigation, route }) {
 
 export default DisciplineLogScreen;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: { flex: 1, backgroundColor: 'transparent' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: SPACING.lg,
-    paddingVertical: SPACING.sm,
+    paddingVertical: 0,
+    minHeight: 44,
     gap: SPACING.sm,
   },
   backBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
@@ -512,8 +517,8 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.sm,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
     alignItems: 'center',
   },
   rangeChipActive: {
@@ -527,8 +532,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
     overflow: 'hidden',
   },
   searchInput: {
@@ -549,7 +554,7 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     paddingVertical: SPACING.xs,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.04)',
+    borderBottomColor: COLORS.border,
     gap: SPACING.sm,
   },
   logDot: { width: 6, height: 6, borderRadius: 3, marginTop: 6 },
@@ -613,13 +618,13 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: '#0f0f12',
+    backgroundColor: 'transparent',
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     padding: SPACING.lg,
     paddingTop: SPACING.sm,
     borderTopWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
+    borderColor: 'transparent',
     gap: SPACING.sm,
   },
   sheetGrabber: {
@@ -654,9 +659,9 @@ const styles = StyleSheet.create({
   sheetInput: {
     ...FONTS.body,
     color: COLORS.text,
-    backgroundColor: 'rgba(255,255,255,0.04)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: COLORS.border,
     borderRadius: 10,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.sm,
@@ -674,8 +679,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
   },
   catChipDot: { width: 7, height: 7, borderRadius: 3.5 },
   catChipText: { ...FONTS.tiny, color: COLORS.textMuted },
@@ -687,5 +692,5 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   sheetSaveDisabled: { opacity: 0.5 },
-  sheetSaveText: { ...FONTS.body, color: '#000', fontWeight: '700' },
-});
+  sheetSaveText: { ...FONTS.body, color: COLORS.onPrimary, fontWeight: '700' },
+}));

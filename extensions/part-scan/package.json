@@ -1,6 +1,6 @@
 {
   "name": "@infinibot/part-scan",
-  "version": "2026.11.1",
+  "version": "2026.9.28",
   "type": "module",
   "description": "Camera-to-metric textured 3D part scanning for InfiniBot",
   "license": "FSL-1.1-ALv2",

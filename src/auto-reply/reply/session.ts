@@ -35,6 +35,7 @@ import { stripMentions, stripStructuralPrefixes } from "./mentions.js";
 import { formatInboundBodyWithSenderMeta } from "./inbound-sender-meta.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import { normalizeSessionDeliveryFields } from "../../utils/delivery-context.js";
+import { isAgentContactKey } from "../../shared/agent-contacts/keys.js";
 
 export type SessionInitResult = {
   sessionCtx: TemplateContext;
@@ -213,8 +214,12 @@ export async function initSessionState(params: {
     resetType,
     resetOverride: channelReset,
   });
+  // An agent contact owns ONE persistent chat (agent:<id>:contact): the daily /
+  // idle reset never rotates it, or its history vanishes from the sidebar chat.
+  // An explicit /new still starts over.
   const freshEntry = entry
-    ? evaluateSessionFreshness({ updatedAt: entry.updatedAt, now, policy: resetPolicy }).fresh
+    ? isAgentContactKey(sessionKey) ||
+      evaluateSessionFreshness({ updatedAt: entry.updatedAt, now, policy: resetPolicy }).fresh
     : false;
 
   if (!isNewSession && freshEntry) {

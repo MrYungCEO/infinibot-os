@@ -47,8 +47,8 @@ beforeEach(() => {
     cloud: false,
     plugins: src.plugins.map((p) => ({
       ...p,
-      enabled: p.id === "solatrix",
-      status: p.id === "solatrix" ? "loaded" : "disabled",
+      enabled: p.id === "business-agency",
+      status: p.id === "business-agency" ? "loaded" : "disabled",
     })),
   }));
 });
@@ -188,8 +188,8 @@ describe("handleGuideAction", () => {
     const r = await handleGuideAction(
       {
         action: "highlight",
-        target: "control:solatrix/agent-access/mode",
-        text: "Set this to Read-only",
+        target: "plugin:business-agency/section/settings",
+        text: "Open the settings",
         sessionKey: "agent:main:main",
       } as never,
       deps,
@@ -203,13 +203,13 @@ describe("handleGuideAction", () => {
       style: string;
       agent: { name: string };
     };
-    expect(args.plan.targetId).toBe("control:solatrix/agent-access/mode");
-    expect(args.plan.route).toBe("/plugins?plugin=solatrix&ptab=settings");
-    expect(args.text).toBe("Set this to Read-only");
+    expect(args.plan.targetId).toBe("plugin:business-agency/section/settings");
+    expect(args.plan.route).toBe("/plugins?plugin=business-agency&ptab=settings");
+    expect(args.text).toBe("Open the settings");
     expect(args.style).toBe("pulse");
     expect(typeof args.agent.name).toBe("string");
     expect(r).toMatchObject({
-      resolved: { id: "control:solatrix/agent-access/mode", via: "id" },
+      resolved: { id: "plugin:business-agency/section/settings", via: "id" },
       delivered: { tabs: ["Bravo"] },
     });
   });
@@ -217,17 +217,17 @@ describe("handleGuideAction", () => {
   it("natural-language navigate + args-shaped params", async () => {
     const { deps, sent } = fakeDeps([{ connId: "c1" }]);
     const r = await handleGuideAction(
-      { action: "navigate", args: { query: "where do I turn on solatrix trading" } } as never,
+      { action: "navigate", args: { query: "turn on the business agency plugin" } } as never,
       deps,
     );
     expect(r.ok).toBe(true);
-    expect((r.resolved as { id: string }).id).toBe("plugin:solatrix/settings/agent-access");
+    expect((r.resolved as { id: string }).id).toBe("plugin:business-agency/enable");
     expect(sent[0]!.action).toBe("navigate");
   });
 
   it("ambiguous → candidates, nothing sent", async () => {
     const { deps, sent } = fakeDeps([{ connId: "c1" }]);
-    const r = await handleGuideAction({ action: "highlight", query: "settings" } as never, deps);
+    const r = await handleGuideAction({ action: "highlight", query: "health" } as never, deps);
     expect(r).toMatchObject({ ok: false, code: "AMBIGUOUS_TARGET" });
     expect((r.candidates as unknown[]).length).toBeGreaterThan(1);
     expect(sent).toHaveLength(0);
@@ -236,13 +236,13 @@ describe("handleGuideAction", () => {
   it("plugin off → TARGET_UNAVAILABLE with fixTarget, nothing sent", async () => {
     const { deps, sent } = fakeDeps([{ connId: "c1" }]);
     const r = await handleGuideAction(
-      { action: "navigate", target: "page:infinitrade" } as never,
+      { action: "navigate", target: "page:content-pages" } as never,
       deps,
     );
     expect(r).toMatchObject({
       ok: false,
       code: "TARGET_UNAVAILABLE",
-      fixTarget: "plugin:infinitrade/enable",
+      fixTarget: "plugin:content-studio/enable",
     });
     expect(sent).toHaveLength(0);
   });
@@ -343,12 +343,12 @@ describe("handleGuideAction", () => {
     expect(f.ok).toBe(true);
     expect((f.targets as Array<{ id: string }>)[0]!.id).toBe("page:apikeys");
     const l = await handleGuideAction(
-      { action: "list_targets", args: { plugin: "solatrix", limit: 500 } } as never,
+      { action: "list_targets", args: { plugin: "business-agency", limit: 500 } } as never,
       deps,
     );
     expect(
       (l.targets as Array<{ id: string }>).some(
-        (t) => t.id === "control:solatrix/agent-access/mode",
+        (t) => t.id === "plugin:business-agency/section/settings",
       ),
     ).toBe(true);
     expect(sent).toHaveLength(0);

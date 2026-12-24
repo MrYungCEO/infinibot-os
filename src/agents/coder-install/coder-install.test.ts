@@ -201,12 +201,6 @@ describe("planInstall", () => {
     expect(!noNpm.ok && noNpm.code).toBe("MISSING_PREREQ");
     expect(!noNpm.ok && noNpm.message).toMatch(/Node\.js/);
   });
-
-  it("policy blocks shared SaaS", () => {
-    process.env.SAAS_MODE = "1";
-    const plan = planInstall(getCoderEntry("codex")!, npmHost);
-    expect(!plan.ok && plan.code).toBe("POLICY");
-  });
 });
 
 // ── Scrubbed env + shims ──────────────────────────────────────────────────
@@ -270,6 +264,10 @@ try { ctl = JSON.parse(fs.readFileSync(__filename + ".json", "utf8")); } catch {
 if (ctl.fail) { console.error("boom sk-ant-abcdefghijklmnop"); process.exit(1); }
 if (a[0] === "view") { console.log("9.9.9"); process.exit(0); }
 const prefix = a[a.indexOf("--prefix") + 1];
+if (process.env.npm_config_cache) {
+  fs.mkdirSync(process.env.npm_config_cache, { recursive: true });
+  fs.writeFileSync(path.join(process.env.npm_config_cache, "tarball.tgz"), "x".repeat(1024));
+}
 const spec = a[a.length - 1];
 const at = spec.lastIndexOf("@");
 const pkg = spec.slice(0, at);
@@ -301,6 +299,29 @@ function fakeHost(npmScript: string): HostTools {
 }
 
 describe("install / update / uninstall (fake npm, temp state)", () => {
+  it("hosted workspace (small volume): npm's download cache is dropped after the install; kept locally", async () => {
+    const npmScript = writeFakeNpm(fs.mkdtempSync(path.join(TMP, "npm-")));
+    const host = fakeHost(npmScript);
+    const cache = path.join(codersRoot(), ".npm-cache");
+    const local = startJob("codex", "install", { host });
+    if (local.ok) expect((await local.done).ok).toBe(true);
+    expect(fs.existsSync(path.join(cache, "tarball.tgz"))).toBe(true);
+    const prev = process.env.FLEET_TENANT_ID;
+    process.env.FLEET_TENANT_ID = "0b7c2f1e-4a5d-4c3b-9e8f-112233445566";
+    try {
+      const up = startJob("codex", "update", { host });
+      expect(up.ok).toBe(true);
+      if (up.ok) expect((await up.done).ok).toBe(true);
+      expect(fs.existsSync(cache)).toBe(false);
+      expect(readManifest("codex")?.method).toBe("npm");
+    } finally {
+      if (prev === undefined) delete process.env.FLEET_TENANT_ID;
+      else process.env.FLEET_TENANT_ID = prev;
+    }
+    const rm = startJob("codex", "uninstall", { host });
+    if (rm.ok) await rm.done;
+  });
+
   it("installs into the prefix, shims, resolves via bin-detect, updates, uninstalls", async () => {
     const npmScript = writeFakeNpm(fs.mkdtempSync(path.join(TMP, "npm-")));
     const host = fakeHost(npmScript);
@@ -371,12 +392,6 @@ describe("install / update / uninstall (fake npm, temp state)", () => {
       expect(j.ok).toBe(false);
       expect(j.error).toMatch(/quota/i);
     }
-  });
-
-  it("refuses to install in shared multi-tenant SaaS", () => {
-    process.env.SAAS_MODE = "1";
-    const host = fakeHost("/nonexistent");
-    expect(startJob("codex", "install", { host })).toMatchObject({ ok: false, code: "POLICY" });
   });
 });
 

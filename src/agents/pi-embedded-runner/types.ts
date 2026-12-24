@@ -18,6 +18,8 @@ export type EmbeddedPiRunMeta = {
   durationMs: number;
   agentMeta?: EmbeddedPiAgentMeta;
   aborted?: boolean;
+  /** Loop guard ended the run (reason). Not a clean "done". */
+  loopGuarded?: string;
   systemPromptReport?: SessionSystemPromptReport;
   error?: {
     kind: "context_overflow" | "compaction_failure" | "role_ordering";

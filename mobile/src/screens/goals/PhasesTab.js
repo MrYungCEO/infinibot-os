@@ -19,6 +19,8 @@ import {
   confirmAsync, usePersistentDraft, useFlash, useGatewayEvents, useInterval, targetOptions, st,
 } from './shared';
 import { CheckEditor } from './GoalsTab';
+import { COLORS } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 const DRAFT_KEY = 'infinibot.queue.phases.draft.v1';
 const QUEUE_EVENTS = [
@@ -906,7 +908,7 @@ function AttemptRow({ a, now, log, onToggleLogs, onCopy }) {
   );
 }
 
-const s = StyleSheet.create({
+const s = themedStyles(() => ({
   pad: { padding: SPACE.md, paddingBottom: SPACE.xxl * 2 },
   split: { flex: 1, flexDirection: 'row' },
   colLeft: { flex: 1, maxWidth: 520 },
@@ -921,7 +923,7 @@ const s = StyleSheet.create({
   railLine: { width: 1, flex: 1, marginTop: 2 },
   gate: { borderWidth: 1, borderRadius: RADIUS.sm, paddingHorizontal: SPACE.sm, paddingVertical: 4, maxWidth: '100%' },
   attempt: { borderWidth: 1, borderRadius: RADIUS.sm, padding: SPACE.sm, gap: SPACE.xs },
-  event: { paddingVertical: SPACE.xs, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(255,255,255,0.06)' },
-});
+  event: { paddingVertical: SPACE.xs, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: COLORS.border },
+}));
 
 export default PhasesTab;

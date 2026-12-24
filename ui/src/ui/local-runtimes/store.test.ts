@@ -54,7 +54,7 @@ describe("local runtimes store", () => {
     expect(getLocalRuntimesState().status?.swap?.phase).toBe("starting");
     expect(handleLocalRuntimesEvent("chat", {})).toBe(false);
     await startLocalRuntime("vllm-qwen");
-    expect(request).toHaveBeenCalledWith("localRuntimes.start", { id: "vllm-qwen" });
+    expect(request).toHaveBeenCalledWith("localRuntimes.start", { id: "vllm-qwen", wait: true });
     expect(normalizeStatus({})).toBeNull();
   });
 });

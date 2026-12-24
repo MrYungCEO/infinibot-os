@@ -16,8 +16,10 @@
  * data + actions in hooks/useOversight.js and screens/oversight/useRunReviews.js.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Linking } from 'react-native';
-import { Screen, AppHeader, SegmentedControl, SPACE, DOCK_SPACE } from '../ui-kit';
+import { Linking, StyleSheet, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Screen, AppHeader, Button, IconButton, SegmentedControl, SPACE, DOCK_SPACE, useUIKit } from '../ui-kit';
+import { useDockSpace } from '../lib/layout/use-layout';
 import { useOversight } from '../hooks/useOversight';
 import { useRunReviews } from './oversight/useRunReviews';
 import { useGatewayHttp } from './oversight/ui';
@@ -33,7 +35,11 @@ const TABS = [
   { key: 'oversight', label: 'Oversight', icon: 'eye-outline' },
 ];
 
-export function OversightScreen({ navigation, route, gateway }) {
+/** `embedded`: inside the Agents hub: one slim row (sub-tabs + refresh) instead of the header. */
+export function OversightScreen({ navigation, route, gateway, embedded = false }) {
+  const { colors } = useUIKit();
+  const insets = useSafeAreaInsets();
+  const dock = useDockSpace();
   const params = route?.params || {};
   const deepRunId = params.runId || params.run || null;
   const [tab, setTabState] = useState(params.view === 'oversight' || deepRunId ? 'oversight' : 'reviews');
@@ -51,14 +57,15 @@ export function OversightScreen({ navigation, route, gateway }) {
     if (!deepRunId && !params.view && ov.persistedTab) setTabState(ov.persistedTab);
   }, [ov.hydrated, ov.persistedTab, deepRunId, params.view]);
 
-  // New deep link while mounted.
-  const lastDeep = useRef(deepRunId);
+  // New deep link while mounted (the same run again counts when re-navigated).
+  const deepSig = deepRunId ? `${deepRunId}:${params._ts || ''}` : null;
+  const lastDeep = useRef(deepSig);
   useEffect(() => {
-    if (deepRunId && deepRunId !== lastDeep.current) {
-      lastDeep.current = deepRunId;
+    if (deepSig && deepSig !== lastDeep.current) {
+      lastDeep.current = deepSig;
       setDetail({ runId: deepRunId, from: 'deeplink' });
     }
-  }, [deepRunId]);
+  }, [deepSig, deepRunId]);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 30_000);
@@ -114,7 +121,24 @@ export function OversightScreen({ navigation, route, gateway }) {
       ? `${rr.reviews.length} run review${rr.reviews.length === 1 ? '' : 's'}`
       : `${ov.entries.length} runs${ov.runningCount ? ` · ${ov.runningCount} live` : ''}`;
 
-  const header = (
+  const refresh = () => {
+    ov.load();
+    rr.load();
+  };
+  const busy = detail ? ov.loading || rr.loading : tab === 'reviews' ? rr.loading : ov.loading;
+  const bottomPad = embedded ? dock.bottom + insets.bottom : DOCK_SPACE;
+
+  const header = embedded ? (
+    <View style={[styles.bar, { backgroundColor: colors.background }]}>
+      {detail ? (
+        <Button title="All runs" icon="chevron-back" variant="ghost" size="sm" onPress={back} />
+      ) : (
+        <SegmentedControl options={TABS} value={tab} onChange={setTab} size="sm" style={styles.seg} />
+      )}
+      {detail ? <View style={styles.seg} /> : null}
+      <IconButton icon="refresh" onPress={refresh} loading={busy} accessibilityLabel="Refresh reviews" />
+    </View>
+  ) : (
     <AppHeader
       eyebrow="Agents"
       title={detail ? 'Run review' : 'Reviews'}
@@ -127,11 +151,8 @@ export function OversightScreen({ navigation, route, gateway }) {
           key: 'refresh',
           icon: 'refresh',
           label: 'Refresh',
-          busy: detail ? ov.loading || rr.loading : tab === 'reviews' ? rr.loading : ov.loading,
-          onPress: () => {
-            ov.load();
-            rr.load();
-          },
+          busy,
+          onPress: refresh,
         },
       ]}
     >
@@ -143,13 +164,10 @@ export function OversightScreen({ navigation, route, gateway }) {
     return (
       <Screen
         header={header}
-        edges={['bottom']}
+        edges={embedded ? [] : ['bottom']}
         refreshing={false}
-        onRefresh={() => {
-          ov.load();
-          rr.load();
-        }}
-        contentStyle={{ paddingBottom: DOCK_SPACE }}
+        onRefresh={refresh}
+        contentStyle={{ paddingBottom: bottomPad }}
       >
         <RunDetail
           key={detail.runId}
@@ -168,14 +186,19 @@ export function OversightScreen({ navigation, route, gateway }) {
   }
 
   return (
-    <Screen header={header} edges={['bottom']} scroll={false} padded={false}>
+    <Screen header={header} edges={embedded ? [] : ['bottom']} scroll={false} padded={false}>
       {tab === 'reviews' ? (
-        <RunReviewsList rr={rr} onOpen={openRun} now={now} />
+        <RunReviewsList rr={rr} onOpen={openRun} now={now} contentPad={{ paddingBottom: bottomPad }} />
       ) : (
-        <OversightList ov={ov} gateway={gateway} onOpen={openRun} onOpenSession={openSession} onOpenTask={openTask} />
+        <OversightList ov={ov} gateway={gateway} contentPad={{ paddingBottom: bottomPad }} onOpen={openRun} onOpenSession={openSession} onOpenTask={openTask} />
       )}
     </Screen>
   );
 }
+
+const styles = StyleSheet.create({
+  bar: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingHorizontal: SPACE.md, paddingVertical: SPACE.xs },
+  seg: { flex: 1 },
+});
 
 export default OversightScreen;

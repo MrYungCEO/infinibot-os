@@ -45,6 +45,10 @@ export type CardSpec = {
   publisher: string;
   verified?: boolean;
   version?: string | null;
+  /** A newer version is out: the byline reads "v2026.9.28 → 2026.11.7". */
+  updateTo?: string | null;
+  /** Header action next to the name (the one-click Update). Sits above the card's hit area. */
+  headAction?: Slot;
   tagline: string;
   /** Overlays on the cover: trust tier (top-left), update chip / price (bottom-right). */
   coverBadges?: Slot;
@@ -89,7 +93,15 @@ export function renderPluginCard(c: CardSpec): TemplateResult {
             @click=${() => c.onOpen()}
             aria-label=${`${c.name} — details`}
           >${c.name}</button></h3>
-          <div class="pm-byline">${c.publisher}${c.verified ? renderVerified() : nothing}${c.version ? html`<span aria-hidden="true"> · </span>v${c.version}` : nothing}</div>
+          <div class="pm-byline">${c.publisher}${c.verified ? renderVerified() : nothing}${c.version && !c.updateTo
+            ? html`<span aria-hidden="true"> · </span>v${c.version}`
+            : nothing}</div>
+          ${c.updateTo || c.headAction
+            ? html`<div class="pm-update-line">
+                ${c.updateTo ? html`<span class="pm-ver-up" data-version-arrow=${c.id}>v${c.version ?? "?"} → <b>${c.updateTo}</b></span>` : nothing}
+                ${c.headAction ? html`<span class="pm-head-action">${c.headAction}</span>` : nothing}
+              </div>`
+            : nothing}
         </div>
       </div>
       <p class="pm-desc">${c.tagline || html`<span class="pp-muted">No description.</span>`}</p>
@@ -119,15 +131,21 @@ export function renderGallery(opts: {
   src: (s: Screenshot) => string | undefined;
   onError: (s: Screenshot) => void;
   onOpen: (index: number, from: HTMLElement) => void;
+  /** Public pages: each shot is a plain link to the full image (no lightbox script). */
+  href?: (s: Screenshot) => string;
 }): TemplateResult | typeof nothing {
   const { shots } = opts;
   if (!shots.length) return nothing;
   return html`<div class="pm-gallery" role="list" aria-label="Screenshots" data-gallery>
     ${shots.map(
       (s, i) => html`<figure class="pm-shot" role="listitem">
-        <button class="pm-shot-btn" aria-label=${`Open screenshot ${i + 1} of ${shots.length}${s.caption ? `: ${s.caption}` : ""}`} @click=${(e: Event) => opts.onOpen(i, e.currentTarget as HTMLElement)}>
+        ${opts.href
+          ? html`<a class="pm-shot-btn" href=${opts.href(s)} target="_blank" rel="noopener" aria-label=${`Open screenshot ${i + 1} of ${shots.length}${s.caption ? `: ${s.caption}` : ""}`}>
+          <img src=${opts.src(s) ?? ""} alt=${s.caption ?? `${opts.name} screenshot ${i + 1}`} loading="lazy" decoding="async" />
+        </a>`
+          : html`<button class="pm-shot-btn" aria-label=${`Open screenshot ${i + 1} of ${shots.length}${s.caption ? `: ${s.caption}` : ""}`} @click=${(e: Event) => opts.onOpen(i, e.currentTarget as HTMLElement)}>
           <img src=${opts.src(s) ?? ""} alt=${s.caption ?? `${opts.name} screenshot ${i + 1}`} loading="lazy" decoding="async" @error=${() => opts.src(s) && opts.onError(s)} />
-        </button>
+        </button>`}
         ${s.caption ? html`<figcaption>${s.caption}</figcaption>` : nothing}
       </figure>`,
     )}
@@ -146,6 +164,8 @@ export type HeroSpec = {
   actions?: Slot;
   backLabel: string;
   onBack: () => void;
+  /** Public pages: the back control is a real link instead of a button. */
+  backHref?: string;
 };
 
 const BACK = html`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>`;
@@ -153,9 +173,11 @@ const BACK = html`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6
 /** The detail page's cover hero (installed and marketplace detail). */
 export function renderDetailHero(h: HeroSpec): TemplateResult {
   return html`<div class="pm-dhero">
-    <div class="pm-dhero-cover" aria-hidden="true"><img src=${h.cover} alt="" @error=${() => h.onCoverError?.()} /></div>
+    <div class="pm-dhero-cover" aria-hidden="true"><img src=${h.cover} alt="" fetchpriority="high" @error=${() => h.onCoverError?.()} /></div>
     <div class="pm-dhero-shade" aria-hidden="true"></div>
-    <button class="pm-back" data-back @click=${() => h.onBack()} aria-label=${`Back to ${h.backLabel.toLowerCase()}`}>${BACK}<span>${h.backLabel}</span></button>
+    ${h.backHref
+      ? html`<a class="pm-back" data-back href=${h.backHref} aria-label=${`Back to ${h.backLabel.toLowerCase()}`}>${BACK}<span>${h.backLabel}</span></a>`
+      : html`<button class="pm-back" data-back @click=${() => h.onBack()} aria-label=${`Back to ${h.backLabel.toLowerCase()}`}>${BACK}<span>${h.backLabel}</span></button>`}
     <div class="pm-dhero-body">
       ${renderCardIcon(h.icon, "xl")}
       <div class="pm-dhero-text" data-learn-id="plugin-detail-hero">

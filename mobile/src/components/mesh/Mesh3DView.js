@@ -18,6 +18,7 @@ import { PixelRatio, Platform, StyleSheet, Text, View } from 'react-native';
 
 import { glSurfaceFor, probeHalfFloat } from '../../kg/kg-gl-surface';
 import { createMesh3DTouchRouter } from '../../lib/mesh/mesh3d-gestures';
+import { anchorsSig } from '../../lib/mesh/label-sig';
 
 let GLView = null;
 let mesh3d = null;
@@ -37,7 +38,10 @@ export function mesh3dAvailable() {
 }
 
 const STATE_DOT = { working: '#fbbf24', waiting: '#a78bfa', error: '#ef4444', done: '#22c55e', idle: '#94a3b8' };
-const LABEL_MS = 100;
+/** Label refresh tick while moving (ms); at rest every LABEL_EVERY-th tick (~100 ms). */
+const LABEL_TICK_MS = 33;
+const LABEL_EVERY = 3;
+
 
 export const Mesh3DView = forwardRef(function Mesh3DView(
   { agents, nodes, plugins, tools, drainWorldEvents, selectedKey, followKey, reducedMotion = false, active = true, theme, onAgentPress, onZonePress, onReady, onError, onUnavailable, onStats, style },
@@ -94,9 +98,26 @@ export const Mesh3DView = forwardRef(function Mesh3DView(
   syncRef.current = sync;
   useEffect(() => { sync(); }, [sync]);
   // Beams arrive between snapshots: drain the bridge queue a few times a second.
+  // Only events are applied here — the snapshot itself is reloaded by the
+  // effect above when the data changes, not on every tick.
+  const drainRef = useRef(drainWorldEvents);
+  drainRef.current = drainWorldEvents;
   useEffect(() => {
     if (!active) return undefined;
-    const t = setInterval(() => syncRef.current(), 400);
+    const t = setInterval(() => {
+      const m = modelRef.current;
+      const scene = sceneRef.current;
+      const events = drainRef.current?.() || [];
+      if (!m || !events.length) return;
+      m.apply(events);
+      if (!scene) return;
+      scene.setLayout(m.layout());
+      const fx = m.effectsSince(lastFx.current);
+      if (fx.length) {
+        lastFx.current = fx[fx.length - 1].id;
+        scene.playEffects(fx);
+      }
+    }, 400);
     return () => clearInterval(t);
   }, [active]);
 
@@ -110,17 +131,31 @@ export const Mesh3DView = forwardRef(function Mesh3DView(
   const themeKey = theme ? `${theme.mode}|${theme.primary}|${theme.secondary}` : '';
   useEffect(() => { if (theme) sceneRef.current?.setTheme(theme); }, [themeKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Name tags (native only) + HUD stats, ~10 Hz.
+  // Name tags (native only) + HUD stats. ~10 Hz at rest, ~30 Hz while a
+  // finger or a coast moves the camera (so tags don't trail the world), and
+  // React only re-renders when a tag actually moved or changed.
+  const movingRef = useRef(false);
+  const anchorSig = useRef('');
   useEffect(() => {
     if (!active) return undefined;
+    let n = 0;
     const t = setInterval(() => {
       const scene = sceneRef.current;
       if (!scene) return;
+      n++;
+      // continuousPrev: the scene is tweening / damping / walking agents this frame.
+      const moving = movingRef.current || scene.continuousPrev === true;
+      if (!moving && n % LABEL_EVERY !== 0) return;
       // (anchors carry the agent panels on every platform; tags + signs only natively)
       const all = scene.labelAnchors();
-      setAnchors(nativeLabels ? all : all.filter((a) => a.kind === 'panel'));
-      cbRef.current.onStats?.(scene.stats());
-    }, LABEL_MS);
+      const next = nativeLabels ? all : all.filter((a) => a.kind === 'panel');
+      const sig = anchorsSig(next);
+      if (sig !== anchorSig.current) {
+        anchorSig.current = sig;
+        setAnchors(next);
+      }
+      if (n % LABEL_EVERY === 0) cbRef.current.onStats?.(scene.stats());
+    }, LABEL_TICK_MS);
     return () => clearInterval(t);
   }, [active, nativeLabels]);
   const pal = sceneRef.current?.palette;
@@ -136,6 +171,7 @@ export const Mesh3DView = forwardRef(function Mesh3DView(
     // Drop every handle: RN-web keeps layout handlers on the host node, so a
     // lingering node must not pin the scene or model.
     sceneRef.current = null;
+    routerRef.current?.dispose?.();
     routerRef.current = null;
     surfaceRef.current = null;
     modelRef.current = null;
@@ -171,7 +207,7 @@ export const Mesh3DView = forwardRef(function Mesh3DView(
       sceneRef.current = scene;
       // Agent panels are drawn by this view (RN), at a phone-sized box.
       scene.setPanelBox({ w: PANEL.w, h: PANEL.h, ew: PANEL.w, eh: PANEL.h });
-      routerRef.current = createMesh3DTouchRouter(scene);
+      routerRef.current = createMesh3DTouchRouter(scene, { onMotion: (on) => { movingRef.current = on; } });
       syncRef.current();
       scene.select(selectedKey || null);
       scene.resetView(0);

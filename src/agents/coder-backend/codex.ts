@@ -60,6 +60,7 @@ import type {
 } from "./types.js";
 import { allowCoderBypassFlag } from "./approval-policy.js";
 import { CappedOutput } from "./capped-output.js";
+import { smallMachineHeapCapMb } from "../machine-memory.js";
 
 export const CODEX_EXEC_STDIO: ["ignore", "pipe", "pipe"] = ["ignore", "pipe", "pipe"];
 
@@ -834,6 +835,9 @@ export function registerInfinibotInCodex(opts: {
   if (opts.gatewayToken) env.MOLTBOT_GATEWAY_TOKEN = opts.gatewayToken;
   if (opts.gatewayPassword) env.MOLTBOT_GATEWAY_PASSWORD = opts.gatewayPassword;
   if (opts.defaultSessionKey) env.MOLTBOT_DEFAULT_SESSION_KEY = opts.defaultSessionKey;
+  // Small machines: cap the MCP server's heap (stdio MCP env is not inherited).
+  const heapCapMb = smallMachineHeapCapMb();
+  if (heapCapMb) env.NODE_OPTIONS = `--max-old-space-size=${heapCapMb}`;
 
   const distEntry = join(repoRoot(), "dist", "cli", "mcp-stdio.js");
   const newEntry: McpServerEntry = {

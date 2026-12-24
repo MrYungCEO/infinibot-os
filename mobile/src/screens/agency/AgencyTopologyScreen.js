@@ -16,7 +16,8 @@
  * Landscape: a controls column on the left, the map (bands side by side) right.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View, useWindowDimensions, RefreshControl } from 'react-native';
+import { ScrollView, Text, View, RefreshControl } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -59,12 +60,13 @@ import {
   summarize,
   toggleFocus,
 } from './topology/topology-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 function TopologyBody({ navigation, gateway }) {
   useRotationWhileFocused();
   const { colors, type } = useUIKit();
   const insets = useSafeAreaInsets();
-  const { width: winW, height: winH } = useWindowDimensions();
+  const { width: winW, height: winH } = useSceneDimensions();
   const landscape = winW > winH;
 
   const topo = useAgencyTopology(gateway);
@@ -348,7 +350,7 @@ function TopologyBody({ navigation, gateway }) {
   );
 
   const mapStage = (
-    <View style={[styles.stage, { borderColor: withAlpha(colors.primary, 0.22), backgroundColor: withAlpha(colors.background, 0.35) }]} testID="topology-stage">
+    <View style={[styles.stage, { borderColor: withAlpha(colors.primary, 0.22), backgroundColor: colors.glassThin }]} testID="topology-stage">
       <View style={styles.stageHead}>
         <View style={[styles.dot, { backgroundColor: colors.primary }]} />
         <View style={styles.fill} accessible accessibilityLabel={`Topology map, ${layout ? layout.nodes.length : model.nodes.length} nodes. Pinch to zoom, drag to pan, tap a node for details`}>
@@ -535,7 +537,7 @@ export function AgencyTopologyScreen({ navigation, route, gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   fill: { flex: 1 },
   row: { flex: 1, flexDirection: 'row', gap: SPACE.md, paddingTop: SPACE.sm, paddingBottom: SPACE.sm },
   sideCol: { width: 280, flexGrow: 0 },
@@ -554,6 +556,6 @@ const styles = StyleSheet.create({
   mapControls: { flexDirection: 'row', alignItems: 'center' },
   strip: { flexDirection: 'row', gap: SPACE.xs, paddingTop: SPACE.sm, justifyContent: 'space-between' },
   stripChip: { flexShrink: 1 },
-});
+}));
 
 export default AgencyTopologyScreen;

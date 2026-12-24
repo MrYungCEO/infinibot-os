@@ -134,10 +134,10 @@ that's expected for an unsigned binary).
 ## Runtime dependencies
 
 - **Node**: bundled by Electron — nothing to install.
-- **Voice**: nothing to install locally. Voice runs on **Robovoice** — the
-  wizard's optional "Connect Robovoice" step can open the Voice page after
-  setup, or link any time with `infinibot robovoice login`. Docker is not
-  required.
+- **Voice**: set up inside the app (Setup › Voice). One **Start** button runs
+  the built-in voice engine on this computer (no Docker needed; the Docker GPU
+  engine is optional), or paste an OpenAI, Groq, Deepgram, ElevenLabs or
+  Cartesia key.
 
 ## Mobile gateway discovery
 

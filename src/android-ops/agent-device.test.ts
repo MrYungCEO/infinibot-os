@@ -1,7 +1,7 @@
 /**
  * Agent device control: screen parsing from uiautomator dumps in the real
  * on-device format, and agentControlDevice()'s agent actions driven through
- * the real AdbDeviceAdapter against a FAKE adb (extensions/droid-swarm/test/
+ * the real AdbDeviceAdapter against a FAKE adb (src/android-ops/test-fixtures/
  * fake-bin). No hardware is touched: the fake is first on PATH and the real
  * platform-tools directories are removed from PATH for the duration.
  */
@@ -29,8 +29,8 @@ import { NullStreamAdapter } from "./adapters/null-device.js";
 import { LocalStorageAdapter } from "./adapters/storage.js";
 import { resolveBin } from "../agents/coder-backend/bin-detect.js";
 
-const FAKE_BIN = resolve(import.meta.dirname, "../../extensions/droid-swarm/test/fake-bin");
-const FIXTURES = resolve(import.meta.dirname, "../../extensions/droid-swarm/test/fixtures");
+const FAKE_BIN = resolve(import.meta.dirname, "test-fixtures/fake-bin");
+const FIXTURES = resolve(import.meta.dirname, "test-fixtures/fixtures");
 const loginXml = readFileSync(join(FIXTURES, "ui-login.xml"), "utf8");
 const captchaXml = readFileSync(join(FIXTURES, "ui-captcha.xml"), "utf8");
 

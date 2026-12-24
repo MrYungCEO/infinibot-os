@@ -51,7 +51,8 @@ const getAutonomy = async () => {
   // Get Telegram config for notifications
   const { loadConfig } = await import("../../config/config.js");
   const config = loadConfig();
-  const chatIdRaw = config.channels?.telegram?.allowFrom?.[0];
+  const chatIdRaw =
+    config.channels?.telegram?.defaultChatId ?? config.channels?.telegram?.allowFrom?.[0];
   const telegramConfig =
     config.channels?.telegram?.botToken && chatIdRaw
       ? {
@@ -83,7 +84,8 @@ const resolveTelegramConfig = async (): Promise<
 > => {
   const { loadConfig } = await import("../../config/config.js");
   const config = loadConfig();
-  const chatIdRaw = config.channels?.telegram?.allowFrom?.[0];
+  const chatIdRaw =
+    config.channels?.telegram?.defaultChatId ?? config.channels?.telegram?.allowFrom?.[0];
   if (config.channels?.telegram?.botToken && chatIdRaw) {
     return { botToken: config.channels.telegram.botToken, chatId: String(chatIdRaw) };
   }

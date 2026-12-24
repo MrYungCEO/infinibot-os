@@ -38,6 +38,12 @@ extraResources:
       - "!**/__fixtures__/**"
   - from: "../../package.json"
     to: "app/package.json"
+  # Phone web app (pnpm mobile:web:build) served at /mobile-web/
+  - from: "../../mobile/dist"
+    to: "app/mobile-web"
+    filter:
+      - "**/*"
+      - "!**/*.map"
   - from: "../../docs/reference/templates"
     to: "app/docs/reference/templates"
   - from: "../../node_modules"

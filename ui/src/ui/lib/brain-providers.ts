@@ -141,11 +141,18 @@ type Rpc = <T = unknown>(method: string, params: Record<string, unknown>) => Pro
  * `voice.setup.brain`, and for runtime-less providers their endpoint via
  * `config.patch`. Returns the saved `provider/model` ref.
  */
-export async function saveBrainProvider(rpc: Rpc, p: BrainProvider, key: string, model: string): Promise<string> {
+export async function saveBrainProvider(
+  rpc: Rpc,
+  p: BrainProvider,
+  key: string,
+  model: string,
+  opts: { brainChoice?: boolean } = {},
+): Promise<string> {
   const m = (model || p.model).trim();
   await rpc("auth.profiles.upsert", { profileId: `${p.id}:default`, provider: p.id, type: "api_key", key: key.trim() });
   const ref = brainModelRef(p, m);
-  await rpc("voice.setup.brain", { provider: "cloud", modelId: ref });
+  // brainChoice (onboarding): the gateway records the pick and turns CLI routing off.
+  await rpc("voice.setup.brain", { provider: "cloud", modelId: ref, ...(opts.brainChoice ? { brainChoice: true } : {}) });
   if (p.runtime) {
     const snap = await rpc<{
       hash?: string;

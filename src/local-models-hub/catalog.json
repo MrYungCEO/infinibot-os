@@ -1,0 +1,758 @@
+{
+  "schema": 1,
+  "updated": "2026-12-15",
+  "refreshUrl": "https://raw.githubusercontent.com/MrYungCEO/infinibot-desktop-releases/main/local-models/catalog.json",
+  "sources": {
+    "unsloth-qwen4": {
+      "title": "Unsloth: Qwen4 docs",
+      "url": "https://unsloth.ai/docs/models/qwen4",
+      "date": "2026-12-08"
+    },
+    "mykola-strata": {
+      "title": "Strata vs llama.cpp on Qwen4 (Mykola Aleksandrov)",
+      "url": "https://www.mykolaaleksandrov.dev/posts/2026/12/strata-vs-llamacpp-qwen4/",
+      "date": "2026-12-05"
+    },
+    "redstapler-qwen4": {
+      "title": "Red Stapler: I ran Qwen 4 35B at 123 tok/s on 8GB VRAM",
+      "url": "https://www.youtube.com/watch?v=gujivR454ko",
+      "date": "2026-12-10"
+    },
+    "sudoingx-mtp": {
+      "title": "sudoingX/qwen38-mtp benchmarks",
+      "url": "https://github.com/sudoingX/qwen38-mtp",
+      "date": null
+    },
+    "basalt-qwen4": {
+      "title": "Basalt: Qwen4-35B-A3B model doc (v0.7.3)",
+      "url": "https://github.com/jesdga95/basalt/blob/v0.7.3/docs/models/qwen4-35b-a3b.md",
+      "date": "2026-12-10"
+    },
+    "qwen4-700tps": {
+      "title": "Qwen 4 35B at 700 Tokens a Second: As Good as the Big Models? (transcript)",
+      "url": "https://sozai.app/transcript/qwen-4-35b-700-tokens-second-big-models/",
+      "date": null
+    }
+  },
+  "models": [
+    {
+      "id": "qwen4-35b-a3b",
+      "name": "Qwen4 35B-A3B",
+      "family": "qwen4",
+      "maker": "Qwen (GGUF by Unsloth)",
+      "variant": "normal",
+      "moe": true,
+      "paramsB": 35,
+      "activeB": 3,
+      "contextMax": 262144,
+      "kvBytesPerToken": 20480,
+      "tags": ["chat", "coding", "agent", "vision"],
+      "quality": "Strongest all-rounder that runs locally: MoE with 3B active, so it is fast even when the experts spill into RAM.",
+      "qualityTier": 10,
+      "quants": [
+        {
+          "id": "UD-IQ3_S",
+          "label": "IQ3_S (small)",
+          "bytes": 29809193248,
+          "qualityTier": 7,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "path": "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "path": "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf"
+            }
+          ],
+          "gpuBytes": 18288935008
+        },
+        {
+          "id": "UD-Q4_K_XL",
+          "label": "Q4 (UD-Q4_K_XL)",
+          "bytes": 36239364384,
+          "qualityTier": 9,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+            }
+          ],
+          "gpuBytes": 24719106144
+        },
+        {
+          "id": "UD-Q8_K_XL",
+          "label": "Q8 (UD-Q8_K_XL)",
+          "bytes": 62290657568,
+          "qualityTier": 10,
+          "files": [
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "path": "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf"
+            },
+            {
+              "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+              "path": "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf"
+            }
+          ],
+          "gpuBytes": 50770399328
+        },
+        {
+          "id": "NVFP4",
+          "label": "NVFP4 (Basalt pack)",
+          "bytes": 34384266513,
+          "gpuBytes": 23622320128,
+          "qualityTier": 9,
+          "format": "basalt",
+          "files": [
+            {
+              "repo": "jesdga/Qwen4-35B-A3B-Basalt",
+              "path": "Qwen4-35B-A3B-NVFP4.basalt"
+            }
+          ]
+        }
+      ],
+      "engines": {
+        "llamacpp": {
+          "supported": true
+        },
+        "strata": {
+          "supported": true,
+          "family": "qwen4-35b-a3b",
+          "quants": ["UD-Q4_K_XL", "UD-IQ3_S", "UD-Q8_K_XL"],
+          "note": "Strata runs your Unsloth files as they are (strata scan: can start)."
+        },
+        "ollama": {
+          "supported": true,
+          "tag": "qwen4:35b-a3b",
+          "note": "Ollama picks its own quant for this tag."
+        },
+        "lmstudio": {
+          "supported": true
+        },
+        "basalt": {
+          "supported": true,
+          "quants": ["NVFP4"],
+          "requires": "blackwell",
+          "note": "Basalt pack (NVFP4 experts, DFlash 2 drafter). NVIDIA Blackwell only (RTX 50xx, sm_120/121); every expert stays on a 32 GB card."
+        }
+      },
+      "published": [
+        {
+          "engine": "basalt",
+          "gpu": "RTX 5090",
+          "vramGb": 32,
+          "quant": "NVFP4",
+          "tps": 700,
+          "kind": "avg",
+          "note": "Single request; about 5,600 tok/s total with 8 at once",
+          "source": "qwen4-700tps"
+        },
+        {
+          "engine": "llamacpp",
+          "gpu": "RTX 5090",
+          "vramGb": 32,
+          "quant": "UD-Q4_K_XL",
+          "tps": 174.9,
+          "tpsMax": 224.0,
+          "kind": "range",
+          "note": "No draft 174.9 (code); 224.0 with MTP n-max 1",
+          "source": "unsloth-qwen4"
+        },
+        {
+          "engine": "llamacpp",
+          "gpu": "RTX 5090",
+          "vramGb": 32,
+          "quant": "UD-Q4_K_XL",
+          "tps": 140,
+          "tpsMax": 182,
+          "kind": "range",
+          "note": "Decode burst at 32K context; 62.8 after 44K",
+          "source": "mykola-strata"
+        },
+        {
+          "engine": "strata",
+          "gpu": "RTX 5090",
+          "vramGb": 32,
+          "quant": "Ultra pack",
+          "tps": 157,
+          "kind": "avg",
+          "note": "44K context; ~133 at 176K",
+          "source": "mykola-strata"
+        },
+        {
+          "engine": "strata",
+          "gpu": "RTX 5060 Ti",
+          "vramGb": 16,
+          "quant": "UD-IQ3_S",
+          "tps": 150,
+          "kind": "avg",
+          "note": "About 150 tok/s",
+          "source": "redstapler-qwen4"
+        },
+        {
+          "engine": "strata",
+          "gpu": "RTX 4060",
+          "vramGb": 8,
+          "quant": "UD-IQ3_S",
+          "tps": 95,
+          "tpsMax": 123,
+          "kind": "range",
+          "note": "About 95 average, 123 peak",
+          "source": "redstapler-qwen4"
+        },
+        {
+          "engine": "unstated",
+          "gpu": "24 GB card",
+          "vramGb": 24,
+          "quant": null,
+          "tps": 69,
+          "tpsMax": 138,
+          "kind": "range",
+          "note": "69-72 normal; 131-138 with the MoE GPU cache",
+          "source": "unsloth-qwen4"
+        },
+        {
+          "engine": "unstated",
+          "gpu": "16 GB card",
+          "vramGb": 16,
+          "quant": null,
+          "tps": 70,
+          "tpsMax": 127,
+          "kind": "range",
+          "note": "70 normal; 127 with the MoE GPU cache",
+          "source": "unsloth-qwen4"
+        },
+        {
+          "engine": "unstated",
+          "gpu": "8 GB card",
+          "vramGb": 8,
+          "quant": null,
+          "tps": 53,
+          "tpsMax": 95,
+          "kind": "range",
+          "note": "53 normal; 95 with the MoE GPU cache",
+          "source": "unsloth-qwen4"
+        }
+      ],
+      "gpuNote": "Shard 2 (11.5 GB per-layer token embeddings, identical in every quant) stays in RAM on both engines; measured 26 GB resident at 64K on an RTX 5090 (2026-12-14)."
+    },
+    {
+      "id": "qwen4-35b-a3b-uncensored",
+      "name": "Qwen4 35B-A3B Uncensored",
+      "family": "qwen4",
+      "maker": "DeAlignAI",
+      "variant": "uncensored",
+      "warning": "Safety training removed. It will answer harmful requests; you are responsible for how it is used.",
+      "moe": true,
+      "paramsB": 35,
+      "activeB": 3,
+      "contextMax": 262144,
+      "kvBytesPerToken": 20480,
+      "tags": ["chat", "coding"],
+      "quality": "Same base as Qwen4 35B-A3B with refusals removed.",
+      "qualityTier": 8,
+      "quants": [
+        {
+          "id": "Q4_K_M",
+          "label": "Q4_K_M",
+          "bytes": 37449203072,
+          "qualityTier": 8,
+          "files": [
+            {
+              "repo": "dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF",
+              "path": "Qwen4-35B-A3B-Q4_K_M.gguf"
+            }
+          ],
+          "gpuBytes": 25928944832
+        },
+        {
+          "id": "IQ2_XXS",
+          "label": "IQ2_XXS (tiny)",
+          "bytes": 22406835648,
+          "qualityTier": 5,
+          "files": [
+            {
+              "repo": "dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF",
+              "path": "Qwen4-35B-A3B-IQ2_XXS.gguf"
+            }
+          ],
+          "gpuBytes": 10886577408
+        }
+      ],
+      "engines": {
+        "llamacpp": {
+          "supported": true
+        },
+        "strata": {
+          "supported": false,
+          "reason": "Strata rejects these files (strata scan: not a model size Strata knows). No Strata build is published in its signed feed."
+        },
+        "ollama": {
+          "supported": true,
+          "note": "Imported from the GGUF with a Modelfile."
+        },
+        "lmstudio": {
+          "supported": true
+        },
+        "basalt": {
+          "supported": false,
+          "reason": "No Basalt pack in InfiniBot's catalog for this model yet."
+        }
+      },
+      "published": [],
+      "gpuNote": "Shard 2 (11.5 GB per-layer token embeddings, identical in every quant) stays in RAM on both engines; measured 26 GB resident at 64K on an RTX 5090 (2026-12-14)."
+    },
+    {
+      "id": "qwen3.8-27b",
+      "name": "Qwen3.8 27B",
+      "family": "qwen3.8",
+      "maker": "Qwen (GGUF by Unsloth)",
+      "variant": "normal",
+      "moe": false,
+      "paramsB": 27,
+      "activeB": 27,
+      "contextMax": 262144,
+      "kvBytesPerToken": 65536,
+      "tags": ["chat", "coding", "reasoning"],
+      "quality": "Dense 27B: careful reasoning, slower than the MoE models without MTP drafting.",
+      "qualityTier": 9,
+      "quants": [
+        {
+          "id": "UD-Q4_K_XL",
+          "label": "Q4 (UD-Q4_K_XL)",
+          "bytes": 17659407264,
+          "qualityTier": 9,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3.8-27B-GGUF",
+              "path": "Qwen3.8-27B-UD-Q4_K_XL.gguf"
+            }
+          ]
+        },
+        {
+          "id": "UD-Q6_K",
+          "label": "Q6 (UD-Q6_K)",
+          "bytes": 21980441504,
+          "qualityTier": 10,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3.8-27B-GGUF",
+              "path": "Qwen3.8-27B-UD-Q6_K.gguf"
+            }
+          ]
+        }
+      ],
+      "engines": {
+        "llamacpp": {
+          "supported": true
+        },
+        "strata": {
+          "supported": false,
+          "reason": "Strata has no Qwen3.8 27B build (its families: Qwen4 35B-A3B, Qwen3.8-Flash-Next and others)."
+        },
+        "ollama": {
+          "supported": true,
+          "tag": "qwen3.8:27b"
+        },
+        "lmstudio": {
+          "supported": true
+        },
+        "basalt": {
+          "supported": false,
+          "reason": "No Basalt pack in InfiniBot's catalog for this model yet."
+        }
+      },
+      "published": [
+        {
+          "engine": "llamacpp",
+          "gpu": "RTX 5090",
+          "vramGb": 32,
+          "quant": "UD-Q4_K_XL",
+          "tps": 74.4,
+          "tpsMax": 182.0,
+          "kind": "range",
+          "note": "74.4 baseline, 182.0 with MTP n-max 4 (131K, q4_0 KV)",
+          "source": "sudoingx-mtp"
+        },
+        {
+          "engine": "llamacpp",
+          "gpu": "RTX 4090",
+          "vramGb": 24,
+          "quant": "UD-Q4_K_XL",
+          "tps": 36.1,
+          "tpsMax": 74.8,
+          "kind": "range",
+          "note": "36.1 baseline, 74.8 with MTP n-max 2",
+          "source": "sudoingx-mtp"
+        },
+        {
+          "engine": "llamacpp",
+          "gpu": "RTX 3090",
+          "vramGb": 24,
+          "quant": "UD-Q4_K_XL",
+          "tps": 43.9,
+          "tpsMax": 79.6,
+          "kind": "range",
+          "note": "Overclocked card; 79.6 with MTP n-max 2",
+          "source": "sudoingx-mtp"
+        }
+      ]
+    },
+    {
+      "id": "qwen3.5-9b",
+      "name": "Qwen3.5 9B",
+      "family": "qwen3.5",
+      "maker": "Qwen (GGUF by Unsloth)",
+      "variant": "normal",
+      "moe": false,
+      "paramsB": 9,
+      "activeB": 9,
+      "contextMax": 262144,
+      "kvBytesPerToken": 32768,
+      "tags": ["chat", "vision"],
+      "quality": "Good small all-rounder for 8-12 GB cards.",
+      "qualityTier": 6,
+      "quants": [
+        {
+          "id": "Q4_K_M",
+          "label": "Q4_K_M",
+          "bytes": 5680000000,
+          "qualityTier": 6,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3.5-9B-GGUF",
+              "path": "Qwen3.5-9B-Q4_K_M.gguf"
+            }
+          ]
+        },
+        {
+          "id": "Q8_0",
+          "label": "Q8_0",
+          "bytes": 9530000000,
+          "qualityTier": 7,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3.5-9B-GGUF",
+              "path": "Qwen3.5-9B-Q8_0.gguf"
+            }
+          ]
+        }
+      ],
+      "engines": {
+        "llamacpp": {
+          "supported": true
+        },
+        "strata": {
+          "supported": false,
+          "reason": "Strata has no Qwen3.5 build."
+        },
+        "ollama": {
+          "supported": true,
+          "tag": "qwen3.5:9b"
+        },
+        "lmstudio": {
+          "supported": true
+        },
+        "basalt": {
+          "supported": false,
+          "reason": "No Basalt pack in InfiniBot's catalog for this model yet."
+        }
+      },
+      "published": []
+    },
+    {
+      "id": "qwen3.5-9b-abliterated",
+      "name": "Qwen3.5 9B Abliterated",
+      "family": "qwen3.5",
+      "maker": "huihui-ai (GGUF by mradermacher)",
+      "variant": "uncensored",
+      "warning": "Refusals removed by abliteration. It will answer harmful requests; you are responsible for how it is used.",
+      "moe": false,
+      "paramsB": 9,
+      "activeB": 9,
+      "contextMax": 262144,
+      "kvBytesPerToken": 32768,
+      "tags": ["chat"],
+      "quality": "Qwen3.5 9B with refusals removed; slightly weaker than the original.",
+      "qualityTier": 5,
+      "quants": [
+        {
+          "id": "Q4_K_M",
+          "label": "Q4_K_M",
+          "bytes": 5627045248,
+          "qualityTier": 5,
+          "files": [
+            {
+              "repo": "mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF",
+              "path": "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf"
+            }
+          ]
+        },
+        {
+          "id": "Q8_0",
+          "label": "Q8_0",
+          "bytes": 9527502208,
+          "qualityTier": 6,
+          "files": [
+            {
+              "repo": "mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF",
+              "path": "Huihui-Qwen3.5-9B-abliterated.Q8_0.gguf"
+            }
+          ]
+        }
+      ],
+      "engines": {
+        "llamacpp": {
+          "supported": true
+        },
+        "strata": {
+          "supported": false,
+          "reason": "Strata has no Qwen3.5 build."
+        },
+        "ollama": {
+          "supported": true,
+          "note": "Imported from the GGUF with a Modelfile."
+        },
+        "lmstudio": {
+          "supported": true
+        },
+        "basalt": {
+          "supported": false,
+          "reason": "No Basalt pack in InfiniBot's catalog for this model yet."
+        }
+      },
+      "published": []
+    },
+    {
+      "id": "qwen3.5-4b",
+      "name": "Qwen3.5 4B",
+      "family": "qwen3.5",
+      "maker": "Qwen (GGUF by Unsloth)",
+      "variant": "normal",
+      "moe": false,
+      "paramsB": 4,
+      "activeB": 4,
+      "contextMax": 262144,
+      "kvBytesPerToken": 18432,
+      "tags": ["chat", "voice", "vision"],
+      "quality": "Tiny and very fast. Fine for voice, routing and short answers.",
+      "qualityTier": 4,
+      "quants": [
+        {
+          "id": "Q4_K_M",
+          "label": "Q4_K_M",
+          "bytes": 2740000000,
+          "qualityTier": 4,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3.5-4B-GGUF",
+              "path": "Qwen3.5-4B-Q4_K_M.gguf"
+            }
+          ]
+        },
+        {
+          "id": "Q8_0",
+          "label": "Q8_0",
+          "bytes": 4480000000,
+          "qualityTier": 5,
+          "files": [
+            {
+              "repo": "unsloth/Qwen3.5-4B-GGUF",
+              "path": "Qwen3.5-4B-Q8_0.gguf"
+            }
+          ]
+        }
+      ],
+      "engines": {
+        "llamacpp": {
+          "supported": true
+        },
+        "strata": {
+          "supported": false,
+          "reason": "Strata has no Qwen3.5 build."
+        },
+        "ollama": {
+          "supported": true,
+          "tag": "qwen3.5:4b"
+        },
+        "lmstudio": {
+          "supported": true
+        },
+        "basalt": {
+          "supported": false,
+          "reason": "No Basalt pack in InfiniBot's catalog for this model yet."
+        }
+      },
+      "published": []
+    },
+    {
+      "id": "qwen3.5-4b-abliterated",
+      "name": "Qwen3.5 4B Abliterated",
+      "family": "qwen3.5",
+      "maker": "huihui-ai (GGUF by mradermacher)",
+      "variant": "uncensored",
+      "warning": "Refusals removed by abliteration. It will answer harmful requests; you are responsible for how it is used.",
+      "moe": false,
+      "paramsB": 4,
+      "activeB": 4,
+      "contextMax": 262144,
+      "kvBytesPerToken": 18432,
+      "tags": ["chat"],
+      "quality": "Qwen3.5 4B with refusals removed.",
+      "qualityTier": 3,
+      "quants": [
+        {
+          "id": "Q4_K_M",
+          "label": "Q4_K_M",
+          "bytes": 2707514688,
+          "qualityTier": 3,
+          "files": [
+            {
+              "repo": "mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF",
+              "path": "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf"
+            }
+          ]
+        }
+      ],
+      "engines": {
+        "llamacpp": {
+          "supported": true
+        },
+        "strata": {
+          "supported": false,
+          "reason": "Strata has no Qwen3.5 build."
+        },
+        "ollama": {
+          "supported": true,
+          "note": "Imported from the GGUF with a Modelfile."
+        },
+        "lmstudio": {
+          "supported": true
+        },
+        "basalt": {
+          "supported": false,
+          "reason": "No Basalt pack in InfiniBot's catalog for this model yet."
+        }
+      },
+      "published": []
+    },
+    {
+      "id": "gemma-4-e4b",
+      "name": "Gemma 4 E4B",
+      "family": "gemma4",
+      "maker": "Google (GGUF by Unsloth)",
+      "variant": "normal",
+      "moe": false,
+      "paramsB": 8,
+      "activeB": 4,
+      "contextMax": 131072,
+      "kvBytesPerToken": 16384,
+      "tags": ["chat", "vision", "voice"],
+      "quality": "Efficient small Gemma; strong multilingual and picture reading for its size.",
+      "qualityTier": 5,
+      "quants": [
+        {
+          "id": "Q4_K_M",
+          "label": "Q4_K_M",
+          "bytes": 4980000000,
+          "qualityTier": 5,
+          "files": [
+            {
+              "repo": "unsloth/gemma-4-E4B-it-GGUF",
+              "path": "gemma-4-E4B-it-Q4_K_M.gguf"
+            }
+          ]
+        },
+        {
+          "id": "Q8_0",
+          "label": "Q8_0",
+          "bytes": 8190000000,
+          "qualityTier": 6,
+          "files": [
+            {
+              "repo": "unsloth/gemma-4-E4B-it-GGUF",
+              "path": "gemma-4-E4B-it-Q8_0.gguf"
+            }
+          ]
+        }
+      ],
+      "engines": {
+        "llamacpp": {
+          "supported": true
+        },
+        "strata": {
+          "supported": false,
+          "reason": "Strata has no Gemma build."
+        },
+        "ollama": {
+          "supported": true,
+          "tag": "gemma4:e4b"
+        },
+        "lmstudio": {
+          "supported": true
+        },
+        "basalt": {
+          "supported": false,
+          "reason": "No Basalt pack in InfiniBot's catalog for this model yet."
+        }
+      },
+      "published": []
+    },
+    {
+      "id": "gemma-4-e4b-abliterated",
+      "name": "Gemma 4 E4B Abliterated",
+      "family": "gemma4",
+      "maker": "huihui-ai (GGUF by mradermacher)",
+      "variant": "uncensored",
+      "warning": "Refusals removed by abliteration. It will answer harmful requests; you are responsible for how it is used.",
+      "moe": false,
+      "paramsB": 8,
+      "activeB": 4,
+      "contextMax": 131072,
+      "kvBytesPerToken": 16384,
+      "tags": ["chat"],
+      "quality": "Gemma 4 E4B with refusals removed.",
+      "qualityTier": 4,
+      "quants": [
+        {
+          "id": "Q4_K_M",
+          "label": "Q4_K_M",
+          "bytes": 5335286272,
+          "qualityTier": 4,
+          "files": [
+            {
+              "repo": "mradermacher/Huihui-gemma-4-E4B-it-abliterated-GGUF",
+              "path": "Huihui-gemma-4-E4B-it-abliterated.Q4_K_M.gguf"
+            }
+          ]
+        }
+      ],
+      "engines": {
+        "llamacpp": {
+          "supported": true
+        },
+        "strata": {
+          "supported": false,
+          "reason": "Strata has no Gemma build."
+        },
+        "ollama": {
+          "supported": true,
+          "note": "Imported from the GGUF with a Modelfile."
+        },
+        "lmstudio": {
+          "supported": true
+        },
+        "basalt": {
+          "supported": false,
+          "reason": "No Basalt pack in InfiniBot's catalog for this model yet."
+        }
+      },
+      "published": []
+    }
+  ]
+}

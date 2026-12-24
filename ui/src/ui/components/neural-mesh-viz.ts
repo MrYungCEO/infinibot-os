@@ -19,6 +19,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { Renderer, Program, Mesh, Triangle } from "ogl";
 import { createCanvasPause } from "../lib/canvas-pause";
 import { icons } from "../icons";
+import { renderBrandAvatar } from "../chat/brand-avatar";
 
 const AGENT_COLORS = [
   0xFFD700, // Gold
@@ -8627,14 +8628,14 @@ export class NeuralMeshViz extends LitElement {
               ` : this.focusChatMessages.filter(msg => msg.content && msg.content.trim().length > 0).map(msg => html`
                 <div class="chat-group ${msg.role}">
                   <div class="chat-avatar ${msg.role}">
-                    ${msg.role === 'user' ? icons.person : msg.role === 'assistant' ? html`<img src="/infinibot-logo.png" alt="AI" class="avatar-icon" />` : icons.settings}
+                    ${msg.role === 'user' ? icons.person : msg.role === 'assistant' ? renderBrandAvatar("avatar-icon", "Infini") : icons.settings}
                   </div>
                   <div class="chat-bubble">${msg.content}</div>
                 </div>
               `)}
             </div>
             <div class="focus-chat-input">
-              <input type="text" placeholder="Send message to session..." @keypress=${(e: KeyboardEvent) => this.handleChatInputKeypress(e)} />
+              <input type="text" data-ib-composer="mesh-session" placeholder="Send message to session..." @keypress=${(e: KeyboardEvent) => this.handleChatInputKeypress(e)} />
               <button class="send-btn" @click=${(e: Event) => this.handleChatInputSubmit(e)}>Send</button>
             </div>
           </div>

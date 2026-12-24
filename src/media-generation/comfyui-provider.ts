@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { withGpuLease } from "../infra/gpu-broker.js";
 
 import type { ImageGenerator } from "../storyboard/types.js";
 import type {
@@ -38,20 +39,28 @@ export class ComfyUiMediaProvider implements MediaGenerationProvider {
     const id = `comfyui-${randomUUID()}`;
     const createdAt = Date.now();
     const generator = await this.getGenerator();
-    const result = await generator.generate({
-      prompt: request.prompt,
-      model: request.model,
-      style: request.style,
-      aspectRatio: request.aspectRatio,
-      negativePrompt: request.negativePrompt,
-      seed: request.seed,
-      characterRefs: request.references?.map((ref, index) => ({
-        id: `${id}-ref-${index}`,
-        name: ref.description || `Reference ${index + 1}`,
-        description: ref.description || "",
-        referenceImageUrl: ref.url,
-      })),
-    });
+    // Local ComfyUI needs (almost) the whole card: go through the GPU broker so the resident
+    // LLM is evicted only when needed, batched across images, and always restored.
+    const result = await withGpuLease(
+      "comfyui-image",
+      "infinibot:media-generation",
+      () =>
+        generator.generate({
+          prompt: request.prompt,
+          model: request.model,
+          style: request.style,
+          aspectRatio: request.aspectRatio,
+          negativePrompt: request.negativePrompt,
+          seed: request.seed,
+          characterRefs: request.references?.map((ref, index) => ({
+            id: `${id}-ref-${index}`,
+            name: ref.description || `Reference ${index + 1}`,
+            description: ref.description || "",
+            referenceImageUrl: ref.url,
+          })),
+        }),
+      { priority: "owner", maxSec: 1800 },
+    );
     const job: MediaGenerationJob = {
       id,
       providerId: this.id,

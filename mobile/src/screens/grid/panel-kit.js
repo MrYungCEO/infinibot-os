@@ -12,6 +12,7 @@ import { Ionicons } from '@expo/vector-icons';
 
 import { EmptyState, Skeleton, SPACE, useUIKit } from '../../ui-kit';
 import { withAlpha } from '../../theme/color-utils';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function withTimeout(promise, ms = 15000, label = 'request') {
   let t;
@@ -141,10 +142,10 @@ export function ShareBar({ value, tone }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   pad: { padding: SPACE.md },
   open: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 44, paddingHorizontal: SPACE.md, borderTopWidth: StyleSheet.hairlineWidth },
   miniRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, marginTop: SPACE.md, marginBottom: SPACE.xs },
   track: { height: 4, borderRadius: 2, overflow: 'hidden' },
   fill: { height: 4, borderRadius: 2 },
-});
+}));

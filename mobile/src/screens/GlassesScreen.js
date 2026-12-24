@@ -7,8 +7,8 @@
  *   - Prompt + frame ship to /v1/chat/completions as multimodal content
  *   - The reply lands in the on-screen transcript
  *
- * The mic button opens the InfiniBot call page (local voice by default;
- * Cloud voice (Robovoice) is optional).
+ * The mic button opens the InfiniBot call page (local voice by default, or
+ * the user's own provider keys).
  */
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';

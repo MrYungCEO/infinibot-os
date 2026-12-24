@@ -37,8 +37,17 @@ import {
   projectTreemap,
   sparkline,
   stackedArea,
+  stackedColumns,
   stackedHours,
 } from "./charts";
+import {
+  cumulativeByDay,
+  entriesInRange,
+  lastHoursWindow,
+  sumTotals,
+  windowDays,
+  type TotalsRange,
+} from "../../../../../src/daily-review/totals";
 import { DAILY_REVIEW_CSS } from "./styles";
 import type { DayIndexEntry, DayRollup, DayRun, ReviewConfig } from "./types";
 
@@ -68,6 +77,10 @@ let _filterProject = "";
 let _filterBackend = "";
 let _histRange: HistRange = "90";
 let _histBucket: HistBucket = "day";
+let _totRange: TotalsRange = "day";
+type CumMetric = "totalHours" | "commits" | "deploys" | "verified" | "costUsd";
+let _cumMetric: CumMetric = "totalHours";
+const _windowLoading = new Set<string>();
 let _pollTimer: ReturnType<typeof setInterval> | null = null;
 
 function localDay(ts: number): string {
@@ -127,6 +140,29 @@ async function loadDay(date: string, opts: { refresh?: boolean } = {}): Promise<
     _error = e instanceof Error ? e.message : String(e);
   } finally {
     _loadingDay = null;
+    rerender();
+  }
+}
+
+/** Load a day for the "Last 8 hours" window without touching the page's loading state. */
+async function ensureWindowDay(date: string): Promise<void> {
+  if (!_client || _days.has(date) || _windowLoading.has(date) || _loadingDay === date) return;
+  _windowLoading.add(date);
+  try {
+    let day: DayRollup | null = null;
+    if (_source === "rpc") {
+      try {
+        const res = await _client.request<DayRollup>("daily_review.get", { date }, { timeoutMs: 200_000 });
+        day = res && !res.empty ? res : null;
+      } catch {
+        day = await readMirror<DayRollup>(`days/${date}.json`);
+      }
+    } else {
+      day = await readMirror<DayRollup>(`days/${date}.json`);
+    }
+    if (!_days.has(date)) _days.set(date, day);
+  } finally {
+    _windowLoading.delete(date);
     rerender();
   }
 }
@@ -521,6 +557,7 @@ function renderToday(day: DayRollup): TemplateResult {
   return html`
     <div class="dr-grid-2">${renderHero(day)}${renderBreakdownTable(day)}</div>
     ${renderKpis(day)}
+    ${renderTotals()}
     ${renderTimeline(day)}
     <div class="dr-grid-3">${renderShipped(day)}${renderInProgress(day)}${renderNeedsYou(day)}</div>
     ${renderSummary(day)}
@@ -634,6 +671,195 @@ function renderBreakdown(day: DayRollup): TemplateResult {
   `;
 }
 
+// ── Total hours ──────────────────────────────────────────────────────────────
+
+const TOT_COLORS: Record<string, string> = { Agent: "var(--dr-gold)", Active: "var(--dr-s1)" };
+const fmtH1 = (h: number) => `${h.toFixed(1)}`;
+const fmtHUnit = (h: number) => `${h >= 100 ? Math.round(h) : h.toFixed(h >= 10 ? 0 : 1)} h`;
+
+function totRangeLabel(r: TotalsRange, isToday: boolean): string {
+  return r === "8h" ? "Last 8 hours" : r === "day" ? (isToday ? "Today" : "Day") : r === "all" ? "All time" : r[0]!.toUpperCase() + r.slice(1);
+}
+
+function tickEvery(n: number, frac: number, px = 70): number {
+  return Math.max(1, Math.ceil(n / Math.max(3, Math.floor(vbw(frac) / px))));
+}
+
+function eqCell(icon: TemplateResult, label: string, hours: number, sub: string, total = false): TemplateResult {
+  return html`<div class="dr-eq-cell ${total ? "total" : ""}">
+    <div class="dr-eq-label">${icon}${label}</div>
+    <div class="dr-eq-value">${fmtH1(hours)}<small>h</small></div>
+    <div class="dr-eq-sub">${sub}</div>
+  </div>`;
+}
+
+function totStat(icon: TemplateResult, label: string, value: string): TemplateResult {
+  return html`<div class="dr-tot-stat"><span>${icon}${label}</span><b>${value}</b></div>`;
+}
+
+function renderTotals(): TemplateResult {
+  const now = Date.now();
+  const todayKey = localDay(now);
+  const isToday = _date === todayKey;
+  const ranges: TotalsRange[] = ["8h", "day", "week", "month", "quarter", "year", "all"];
+  let t: { agentHours: number; activeHours: number; totalHours: number; commits: number; deploys: number; costUsd: number };
+  let fourth: TemplateResult;
+  let sub: string;
+  let chart: TemplateResult | typeof nothing = nothing;
+  let chartCap = "";
+  if (_totRange === "8h") {
+    const keys = windowDays(now, 8);
+    for (const k of keys) void ensureWindowDay(k);
+    const w = lastHoursWindow(keys.map((k) => _days.get(k)).filter((d): d is DayRollup => !!d), now, 8);
+    t = w;
+    sub = `Last 8 hours · ${w.buckets[0]?.label ?? fmtTime(w.from)} to now${w.complete ? "" : " · loading"}`;
+    fourth = totStat(icons.bot, "Tasks started", String(w.runsStarted));
+    chartCap = "Per hour · gold = agent hours, blue = an active hour";
+    chart = stackedColumns(
+      w.buckets.map((b) => ({
+        label: `${b.label} to ${String((new Date(b.start).getHours() + 1) % 24).padStart(2, "0")}:00`,
+        tick: b.label,
+        parts: { Agent: b.agentMinutes / 60, Active: b.active ? 1 : 0 },
+        tip: `${b.commits} commits · ${b.deploys} deploys`,
+      })),
+      ["Agent", "Active"],
+      (k) => TOT_COLORS[k]!,
+      { unit: fmtHUnit, w: vbw(0.82), h: 150, ariaLabel: "Hours per hour in the last 8 hours" },
+    );
+  } else {
+    const end = _totRange === "day" ? _date : todayKey;
+    const list = entriesInRange(_index, _totRange, end);
+    const day = _totRange === "day" ? _days.get(_date) : null;
+    // The day rollup is fresher than the index for today.
+    const tt = day ? sumTotals([{ ...day.totals, date: day.date }]) : sumTotals(list);
+    t = tt;
+    fourth = totStat(icons.checkCircle, "Verified", tt.verified.toLocaleString());
+    if (_totRange === "day") {
+      sub = `${prettyDay(_date, { weekday: "short", month: "short", day: "numeric" })}${isToday ? " · so far" : ""}`;
+      if (day?.hours?.length) {
+        chartCap = "Hour of day · gold = agent hours, blue = an active hour";
+        chart = stackedColumns(
+          day.hours.map((h) => ({
+            label: `${String(h.h).padStart(2, "0")}:00`,
+            tick: h.h % 3 === 0 ? String(h.h).padStart(2, "0") : undefined,
+            parts: { Agent: h.agentMinutes / 60, Active: h.agentMinutes > 0.5 || h.messages > 0 || h.commits > 0 ? 1 : 0 },
+            tip: `${h.commits} commits`,
+          })),
+          ["Agent", "Active"],
+          (k) => TOT_COLORS[k]!,
+          { unit: fmtHUnit, w: vbw(0.82), h: 150, ariaLabel: "Hours per hour of the day" },
+        );
+      }
+    } else {
+      sub = list.length ? `${prettyDay(list[0]!.date, { month: "short", day: "numeric", year: "numeric" })} to ${prettyDay(end, { month: "short", day: "numeric", year: "numeric" })} · ${tt.activeDays} active days` : "No days in this range";
+      const sorted = [...list].sort((a, b) => (a.date < b.date ? -1 : 1));
+      const every = tickEvery(sorted.length, 0.82);
+      chartCap = "Per day · gold = agent hours, blue = active hours · click a day";
+      chart = sorted.length
+        ? stackedColumns(
+            sorted.map((e, i) => ({
+              label: prettyDay(e.date, { weekday: "short", month: "short", day: "numeric" }),
+              tick: i % every ? undefined : e.date.slice(5),
+              parts: { Agent: e.agentMinutes / 60, Active: e.activeHours },
+              tip: `${e.commits} commits · ${e.deploys} deploys · ${e.verified} verified`,
+            })),
+            ["Agent", "Active"],
+            (k) => TOT_COLORS[k]!,
+            { unit: fmtHUnit, w: vbw(0.82), h: 150, ariaLabel: "Total hours per day", onPick: (i) => { _view = "today"; _totRange = "day"; setDate(sorted[i]!.date); } },
+          )
+        : nothing;
+    }
+  }
+  const life = sumTotals(_index);
+  return html`<section class="dr-card dr-tot" aria-label="Total hours">
+    <div class="dr-tot-head">
+      <div><h3 class="dr-card-title">${icons.clock} Total hours</h3><div class="dr-card-sub">${sub}</div></div>
+      <div class="dr-chips" role="group" aria-label="Total hours range">
+        ${ranges.map((r) => html`<button class="dr-rchip" aria-pressed=${String(_totRange === r)} @click=${() => { _totRange = r; rerender(); }}>
+          ${r === "8h" ? icons.clockRotate : nothing}${totRangeLabel(r, isToday)}</button>`)}
+      </div>
+    </div>
+    <div class="dr-eq" aria-label=${`Total hours: ${fmtH1(t.agentHours)} h agent + ${fmtH1(t.activeHours)} h active = ${fmtH1(t.totalHours)} h`}>
+      ${eqCell(icons.bot, "Agent hours", t.agentHours, "agent run time")}
+      <span class="dr-eq-op" aria-hidden="true">+</span>
+      ${eqCell(icons.person, "Active hours", t.activeHours, "hours with owner or agent activity")}
+      <span class="dr-eq-op" aria-hidden="true">=</span>
+      ${eqCell(icons.clock, "Total hours", t.totalHours, totRangeLabel(_totRange, isToday).toLowerCase(), true)}
+    </div>
+    <div class="dr-tot-stats">
+      ${totStat(icons.fileCode, "Commits", t.commits.toLocaleString())}
+      ${totStat(icons.rocket, "Deploys", t.deploys.toLocaleString())}
+      ${fourth}
+      ${totStat(icons.dollarSign, "Spend", fmtMoney(t.costUsd))}
+    </div>
+    ${chartCap ? html`<div class="dr-tot-chart"><p class="dr-tot-cap">${chartCap}</p>${chart}</div>` : nothing}
+    ${_indexLoaded && _index.length
+      ? html`<div class="dr-life">
+          <span class="dr-life-title">${icons.crown} All time${life.from ? ` since ${prettyDay(life.from, { month: "short", day: "numeric", year: "numeric" })}` : ""}</span>
+          <span><b>${fmtH1(life.agentHours)} h</b> agent + <b>${fmtH1(life.activeHours)} h</b> active = <b>${fmtH1(life.totalHours)} h</b></span>
+          <span><b>${life.commits.toLocaleString()}</b> commits</span>
+          <span><b>${life.deploys.toLocaleString()}</b> deploys</span>
+          <span><b>${life.verified.toLocaleString()}</b> verified</span>
+          <span><b>${fmtMoney(life.costUsd)}</b> spend</span>
+          ${_view !== "history" ? html`<button class="dr-linkbtn" @click=${() => setView("history")}>Running totals ${icons.arrowRight}</button>` : nothing}
+        </div>`
+      : nothing}
+  </section>`;
+}
+
+const CUM_METRICS: Array<{ key: CumMetric; label: string; unit: (v: number) => string }> = [
+  { key: "totalHours", label: "Total hours", unit: fmtHUnit },
+  { key: "commits", label: "Commits", unit: fmtNum },
+  { key: "deploys", label: "Deploys", unit: fmtNum },
+  { key: "verified", label: "Verified tasks", unit: fmtNum },
+  { key: "costUsd", label: "Spend", unit: fmtMoney },
+];
+
+function renderCumulative(): TemplateResult | typeof nothing {
+  const points = cumulativeByDay(_index);
+  if (points.length < 2) return nothing;
+  const last = points[points.length - 1]!;
+  const life = sumTotals(_index);
+  const m = CUM_METRICS.find((c) => c.key === _cumMetric) ?? CUM_METRICS[0]!;
+  // Label month starts only (thinned so labels never crowd).
+  const months = new Set(points.map((p) => p.date.slice(0, 7))).size;
+  const mStep = Math.max(1, Math.ceil(months / Math.max(3, Math.floor(vbw(0.82) / 70))));
+  let mIdx = -1;
+  const ticks = points.map((p, i) => {
+    if (i > 0 && p.date.slice(0, 7) === points[i - 1]!.date.slice(0, 7)) return undefined;
+    mIdx++;
+    if (mIdx % mStep) return undefined;
+    return new Date(`${p.date.slice(0, 7)}-15T12:00:00`).toLocaleDateString([], { month: "short", year: "2-digit" });
+  });
+  return html`<section class="dr-card dr-tot" aria-label="All-time running totals">
+    <div class="dr-tot-head">
+      <div><h3 class="dr-card-title">${icons.activity} All-time running totals</h3>
+        <div class="dr-card-sub">Cumulative by day since ${prettyDay(points[0]!.date, { month: "short", day: "numeric", year: "numeric" })} · ${life.activeDays} active days</div></div>
+      <div class="dr-chips" role="group" aria-label="Running total metric">
+        ${CUM_METRICS.map((c) => html`<button class="dr-rchip" aria-pressed=${String(_cumMetric === c.key)} @click=${() => { _cumMetric = c.key; rerender(); }}>${c.label}</button>`)}
+      </div>
+    </div>
+    <div class="dr-kpis">
+      ${kpi(icons.clock, "Total hours", `${fmtH1(last.totalHours)} h`, `${fmtH1(last.agentHours)} agent + ${fmtH1(last.activeHours)} active`)}
+      ${kpi(icons.bot, "Agent hours", `${fmtH1(last.agentHours)} h`, "agent run time")}
+      ${kpi(icons.fileCode, "Commits", last.commits.toLocaleString(), "deduplicated")}
+      ${kpi(icons.rocket, "Deploys", last.deploys.toLocaleString(), "from run results")}
+      ${kpi(icons.checkCircle, "Verified", last.verified.toLocaleString(), "agent tasks")}
+      ${kpi(icons.dollarSign, "Spend", fmtMoney(last.costUsd), "list price")}
+    </div>
+    <div class="dr-tot-chart">
+      ${lineTrend(
+        points.map((p, i) => ({
+          label: `${prettyDay(p.date, { weekday: "short", month: "short", day: "numeric", year: "numeric" })} · running total`,
+          value: p[m.key],
+          tick: ticks[i],
+        })),
+        { unit: m.unit, w: vbw(0.82), onPick: (i) => { _view = "today"; setDate(points[i]!.date); } },
+      )}
+    </div>
+  </section>`;
+}
+
 // ── History ──────────────────────────────────────────────────────────────────
 
 function isoWeekStart(key: string): string {
@@ -718,6 +944,8 @@ function renderHistory(): TemplateResult {
   const sumAll = (f: (e: DayIndexEntry) => number) => days.reduce((a, e) => a + f(e), 0);
   const series = (f: (a: (typeof agg)[number]) => number) => agg.map((a, i) => ({ label: a.label, value: f(a), tick: tick(i) }));
   return html`
+    ${renderTotals()}
+    ${renderCumulative()}
     <div class="dr-kpis">
       ${kpi(icons.calendar, "Active days", String(active.length), `of ${days.length} tracked`)}
       ${kpi(icons.target, "Average score", String(active.length ? Math.round(active.reduce((a, e) => a + e.score, 0) / active.length) : 0), "active days")}

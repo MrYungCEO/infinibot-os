@@ -574,3 +574,163 @@ describe("runCliChatTurn spawn failures", () => {
     expect(res.error).toMatch(/^OpenCode isn't installed on this computer/);
   });
 });
+
+describe("runCliChatTurn — key-less brains (ChatGPT / Grok)", () => {
+  const plan = (
+    over: Partial<
+      ReturnType<typeof import("../../agents/cli-brains/codex-launch.js").planCodexTurn>
+    > = {},
+  ) =>
+    (() => ({
+      model: "gpt-5.6-terra",
+      modelNote: undefined,
+      configArgs: ["-c", 'developer_instructions="use image_gen"'],
+      image: { request: true, nativeAvailable: true },
+      account: { authMode: "chatgpt" as const, planType: "plus" },
+      models: [
+        { slug: "gpt-6-luna", label: "GPT-6-Luna", visibility: "list", priority: 3 },
+        { slug: "gpt-5.6-terra", label: "GPT-5.6-Terra", visibility: "list", priority: 4 },
+      ],
+      ...over,
+    })) as never;
+
+  it("codex: runs the account-valid model with the per-turn overrides before `exec`", async () => {
+    const calls: string[][] = [];
+    await runCliChatTurn({
+      backend: "codex",
+      prompt: "make a gold infinity logo on black",
+      cwd: process.cwd(),
+      model: "gpt-5.6-sol",
+      planCodex: plan(),
+      attachImages: async (p) => ({ text: p.text, images: [] }),
+      spawnImpl: fakeSpawn([{ lines: [{ type: "turn.completed" }], code: 0 }], calls),
+    }).result;
+    const args = calls[0]!;
+    expect(args.slice(0, 2)).toEqual(["-c", 'developer_instructions="use image_gen"']);
+    expect(args[args.indexOf("--model") + 1]).toBe("gpt-5.6-terra");
+    expect(args.indexOf("-c")).toBeLessThan(args.indexOf("exec"));
+  });
+
+  it("codex: a rejected model retries once on a listed one and says so", async () => {
+    const calls: string[][] = [];
+    const res = await runCliChatTurn({
+      backend: "codex",
+      prompt: "hi",
+      cwd: process.cwd(),
+      planCodex: plan({ model: null, configArgs: [] }),
+      attachImages: async (p) => ({ text: p.text, images: [] }),
+      spawnImpl: fakeSpawn(
+        [
+          {
+            lines: [
+              {
+                type: "error",
+                message:
+                  "The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account.",
+              },
+              { type: "turn.failed", error: { message: "model not supported" } },
+            ],
+            code: 1,
+          },
+          {
+            lines: [
+              { type: "thread.started", thread_id: "t2" },
+              { type: "item.completed", item: { id: "a", type: "agent_message", text: "hello" } },
+              { type: "turn.completed" },
+            ],
+            code: 0,
+          },
+        ],
+        calls,
+      ),
+    }).result;
+    expect(calls).toHaveLength(2);
+    expect(calls[1]![calls[1]!.indexOf("--model") + 1]).toBe("gpt-6-luna");
+    expect(res.error).toBeNull();
+    expect(res.text).toMatch(
+      /^_Codex refused its default model on this account, so this reply used GPT-6-Luna/,
+    );
+    expect(res.text).toMatch(/hello$/);
+    expect(res.model).toBe("gpt-6-luna");
+  });
+
+  it("codex: a plain error when no other model works", async () => {
+    const res = await runCliChatTurn({
+      backend: "codex",
+      prompt: "hi",
+      cwd: process.cwd(),
+      planCodex: plan({ model: "gpt-6-luna", configArgs: [], models: [] }),
+      attachImages: async (p) => ({ text: p.text, images: [] }),
+      spawnImpl: fakeSpawn(
+        [
+          {
+            lines: [
+              {
+                type: "turn.failed",
+                error: {
+                  message:
+                    '{"detail":"The \'gpt-6-luna\' model is not supported when using Codex with a ChatGPT account."}',
+                },
+              },
+            ],
+            code: 1,
+          },
+        ],
+        [],
+      ),
+    }).result;
+    expect(res.error).toMatch(
+      /^Codex refused "gpt-6-luna": it isn't available on your ChatGPT plus plan\./,
+    );
+    expect(res.errorKind).toBe("plan_required");
+  });
+
+  it("grok: the generated image is attached to the reply as a MEDIA line", async () => {
+    const calls: string[][] = [];
+    const seenSources: string[] = [];
+    const res = await runCliChatTurn({
+      backend: "grok",
+      prompt: "make a gold infinity logo on black",
+      cwd: process.cwd(),
+      grokGuidance: () => "use your own image_gen",
+      attachImages: async (p) => {
+        seenSources.push(...p.streamPaths);
+        return {
+          text: `${p.text}\n\nMEDIA: /state/media/cli-images/logo.jpg`,
+          images: [{ source: p.streamPaths[0]!, path: "/state/media/cli-images/logo.jpg" }],
+        };
+      },
+      spawnImpl: fakeSpawn(
+        [
+          {
+            lines: [
+              {
+                type: "tool_call",
+                toolCallId: "c1",
+                toolName: "image_gen",
+                rawInput: { prompt: "logo" },
+              },
+              {
+                type: "tool_call_update",
+                toolCallId: "c1",
+                status: "completed",
+                rawOutput: { type: "ImageGen", path: "/home/u/.grok/sessions/x/s1/images/1.jpg" },
+              },
+              { type: "text", data: "Here is your gold infinity logo." },
+              { type: "end", sessionId: "s1" },
+            ],
+            code: 0,
+          },
+        ],
+        calls,
+      ),
+    }).result;
+    expect(seenSources).toEqual(["/home/u/.grok/sessions/x/s1/images/1.jpg"]);
+    expect(res.images).toEqual(["/state/media/cli-images/logo.jpg"]);
+    expect(res.text).toBe(
+      "Here is your gold infinity logo.\n\nMEDIA: /state/media/cli-images/logo.jpg",
+    );
+    const p = calls[0]![calls[0]!.indexOf("-p") + 1]!;
+    expect(p).toContain("[InfiniBot note for this turn: use your own image_gen]");
+  });
+});

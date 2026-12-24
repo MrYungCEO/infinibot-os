@@ -2,7 +2,7 @@
   "expo": {
     "name": "Infinibot",
     "slug": "moltbot-mobile",
-    "version": "1.0.3",
+    "version": "1.1.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -10,24 +10,148 @@
       "supportsTablet": true,
       "requireFullScreen": true,
       "bundleIdentifier": "com.example.infinibot",
-      "buildNumber": "2",
+      "buildNumber": "8",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "UIBackgroundModes": [
-          "audio",
-          "voip",
           "remote-notification"
         ],
-        "NSCameraUsageDescription": "Infinibot Glasses needs the camera to send what you're looking at to your InfiniBot agent.",
-        "NSMicrophoneUsageDescription": "Infinibot needs the microphone for voice calls with your AI agent.",
-        "NSBluetoothAlwaysUsageDescription": "Infinibot uses Bluetooth for audio routing during voice calls."
+        "NSCameraUsageDescription": "InfiniBot uses the camera to scan your gateway's pairing QR code, take photos you choose to send to your agent, and, in Glasses mode, share what you're looking at with your agent.",
+        "NSMicrophoneUsageDescription": "InfiniBot uses the microphone for voice chats and calls with your AI agent and to dictate messages and notes.",
+        "NSBluetoothAlwaysUsageDescription": "InfiniBot uses Bluetooth to route call audio to your headphones or car during voice calls with your agent.",
+        "NSPhotoLibraryUsageDescription": "InfiniBot lets you pick photos and videos to send to your agent in chat.",
+        "NSPhotoLibraryAddUsageDescription": "InfiniBot saves images you choose to keep to your photo library.",
+        "NSFaceIDUsageDescription": "InfiniBot uses Face ID to unlock Secure Mode and your secure files.",
+        "NSLocalNetworkUsageDescription": "InfiniBot connects to your own InfiniBot gateway on your local network when you use a self-hosted setup.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true,
+          "NSExceptionDomains": {
+            "ts.net": { "NSExceptionAllowsInsecureHTTPLoads": true, "NSIncludesSubdomains": true },
+            "100.64.0.0/10": { "NSExceptionAllowsInsecureHTTPLoads": true },
+            "fd7a:115c:a1e0::/48": { "NSExceptionAllowsInsecureHTTPLoads": true },
+            "10.0.0.0/8": { "NSExceptionAllowsInsecureHTTPLoads": true },
+            "172.16.0.0/12": { "NSExceptionAllowsInsecureHTTPLoads": true },
+            "192.168.0.0/16": { "NSExceptionAllowsInsecureHTTPLoads": true },
+            "169.254.0.0/16": { "NSExceptionAllowsInsecureHTTPLoads": true }
+          }
+        }
       },
       "associatedDomains": [
+        "applinks:cloud.infinibotos.com",
         "applinks:infinibot-cloud.netlify.app"
-      ]
+      ],
+      "icon": "./assets/icon-ios.png",
+      "privacyManifests": {
+        "NSPrivacyTracking": false,
+        "NSPrivacyTrackingDomains": [],
+        "NSPrivacyAccessedAPITypes": [
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "CA92.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "C617.1",
+              "0A2A.1",
+              "3B52.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategorySystemBootTime",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "35F9.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryDiskSpace",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "E174.1",
+              "85F4.1"
+            ]
+          }
+        ],
+        "NSPrivacyCollectedDataTypes": [
+          {
+            "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeEmailAddress",
+            "NSPrivacyCollectedDataTypeLinked": true,
+            "NSPrivacyCollectedDataTypeTracking": false,
+            "NSPrivacyCollectedDataTypePurposes": [
+              "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+            ]
+          },
+          {
+            "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeName",
+            "NSPrivacyCollectedDataTypeLinked": true,
+            "NSPrivacyCollectedDataTypeTracking": false,
+            "NSPrivacyCollectedDataTypePurposes": [
+              "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+            ]
+          },
+          {
+            "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeUserID",
+            "NSPrivacyCollectedDataTypeLinked": true,
+            "NSPrivacyCollectedDataTypeTracking": false,
+            "NSPrivacyCollectedDataTypePurposes": [
+              "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+            ]
+          },
+          {
+            "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeOtherUserContent",
+            "NSPrivacyCollectedDataTypeLinked": true,
+            "NSPrivacyCollectedDataTypeTracking": false,
+            "NSPrivacyCollectedDataTypePurposes": [
+              "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+            ]
+          },
+          {
+            "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypePhotosorVideos",
+            "NSPrivacyCollectedDataTypeLinked": true,
+            "NSPrivacyCollectedDataTypeTracking": false,
+            "NSPrivacyCollectedDataTypePurposes": [
+              "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+            ]
+          },
+          {
+            "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeAudioData",
+            "NSPrivacyCollectedDataTypeLinked": true,
+            "NSPrivacyCollectedDataTypeTracking": false,
+            "NSPrivacyCollectedDataTypePurposes": [
+              "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+            ]
+          },
+          {
+            "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeProductInteraction",
+            "NSPrivacyCollectedDataTypeLinked": true,
+            "NSPrivacyCollectedDataTypeTracking": false,
+            "NSPrivacyCollectedDataTypePurposes": [
+              "NSPrivacyCollectedDataTypePurposeAnalytics",
+              "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+            ]
+          },
+          {
+            "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeCrashData",
+            "NSPrivacyCollectedDataTypeLinked": true,
+            "NSPrivacyCollectedDataTypeTracking": false,
+            "NSPrivacyCollectedDataTypePurposes": [
+              "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+            ]
+          },
+          {
+            "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeDeviceID",
+            "NSPrivacyCollectedDataTypeLinked": true,
+            "NSPrivacyCollectedDataTypeTracking": false,
+            "NSPrivacyCollectedDataTypePurposes": [
+              "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+            ]
+          }
+        ]
+      }
     },
     "android": {
-      "versionCode": 4,
+      "versionCode": 8,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#050505"
@@ -69,7 +193,7 @@
           "data": [
             {
               "scheme": "https",
-              "host": "infinibot-cloud.netlify.app",
+              "host": "cloud.infinibotos.com",
               "pathPrefix": "/m/"
             }
           ]
@@ -94,20 +218,22 @@
       [
         "expo-screen-orientation",
         {
-          "initialOrientation": "PORTRAIT_UP"
+          "initialOrientation": "DEFAULT"
         }
       ],
       [
         "expo-audio",
         {
-          "microphonePermission": "InfiniBot needs the microphone so you can talk to it and capture notes, ideas and tasks by voice."
+          "microphonePermission": "InfiniBot uses the microphone for voice chats and calls with your AI agent and to dictate messages and notes.",
+          "enableBackgroundPlayback": false,
+          "enableBackgroundRecording": false
         }
       ],
       [
         "expo-camera",
         {
-          "cameraPermission": "Infinibot Glasses needs the camera to send what you're looking at to your InfiniBot agent.",
-          "microphonePermission": "Infinibot needs the microphone for voice calls with your AI agent.",
+          "cameraPermission": "InfiniBot uses the camera to scan your gateway's pairing QR code, take photos you choose to send to your agent, and, in Glasses mode, share what you're looking at with your agent.",
+          "microphonePermission": "InfiniBot uses the microphone for voice chats and calls with your AI agent and to dictate messages and notes.",
           "recordAudioAndroid": true
         }
       ],
@@ -118,6 +244,28 @@
           "resizeMode": "contain",
           "backgroundColor": "#050505",
           "imageWidth": 200
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "InfiniBot lets you pick photos and videos to send to your agent in chat.",
+          "cameraPermission": "InfiniBot uses the camera to scan your gateway's pairing QR code, take photos you choose to send to your agent, and, in Glasses mode, share what you're looking at with your agent.",
+          "microphonePermission": "InfiniBot uses the microphone for voice chats and calls with your AI agent and to dictate messages and notes."
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "InfiniBot uses Face ID to unlock Secure Mode and your secure files."
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "InfiniBot lets you pick photos and videos to send to your agent in chat.",
+          "savePhotosPermission": "InfiniBot saves images you choose to keep to your photo library.",
+          "isAccessMediaLocationEnabled": false
         }
       ]
     ],

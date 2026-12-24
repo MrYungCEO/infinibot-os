@@ -980,7 +980,7 @@ export class SystemsGraph {
 
 export const MOCK_NODES: SystemNode[] = [
   { id: "kk-studio", name: "KK Studio", type: "business", description: "Main creative agency" },
-  { id: "kingly-vault", name: "Kingly Vault", type: "project", description: "Premium membership community" },
+  { id: "kingly-vault", name: "InfiniBot Courses", type: "project", description: "Premium membership community" },
   { id: "infinibot", name: "InfiniBot", type: "project", description: "AI Agent Infrastructure" },
   { id: "founder", name: "Founder", type: "person", description: "Founder & Lead" },
   { id: "servers", name: "GPU Servers", type: "asset", description: "RTX 4090 compute cluster" },

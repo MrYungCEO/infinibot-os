@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  View, Text, StyleSheet, TouchableOpacity, TextInput, ScrollView,
+  View, Text, TouchableOpacity, TextInput, ScrollView,
   ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 function PersonBadge({ person, onRemove, disabled }) {
   const initial = (person.name || person.email || 'U')[0].toUpperCase();
@@ -211,7 +212,7 @@ export function PeopleEditor({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     maxHeight: 400,
   },
@@ -221,7 +222,7 @@ const styles = StyleSheet.create({
   selectedSection: {
     marginBottom: SPACING.md,
     padding: SPACING.sm,
-    backgroundColor: COLORS.surface + '88',
+    backgroundColor: COLORS.glassPanel,
     borderRadius: 8,
   },
   selectedHeader: {
@@ -246,7 +247,7 @@ const styles = StyleSheet.create({
   personBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
     paddingLeft: 4,
     paddingRight: 8,
     paddingVertical: 4,
@@ -264,7 +265,7 @@ const styles = StyleSheet.create({
   personInitial: {
     fontSize: 12,
     fontWeight: '600',
-    color: '#FFFFFF',
+    color: COLORS.text,
   },
   personName: {
     fontSize: 13,
@@ -277,7 +278,7 @@ const styles = StyleSheet.create({
   searchWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassPanel,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: COLORS.border,
@@ -323,7 +324,7 @@ const styles = StyleSheet.create({
   personInitialSmall: {
     fontSize: 14,
     fontWeight: '600',
-    color: '#FFFFFF',
+    color: COLORS.text,
   },
   personInfo: {
     flex: 1,
@@ -364,4 +365,4 @@ const styles = StyleSheet.create({
     marginTop: 4,
     opacity: 0.7,
   },
-});
+}));

@@ -13,7 +13,8 @@
  *               "Start chatting" opens the first chat (onboarding/first-chat.ts).
  *   03 Channels Telegram (guided), WhatsApp (QR or phone pairing code), Discord
  *   04 Voice    one-click local voice (<ib-local-voice-setup>: Docker + Speaches
- *               + Kokoro, installed and tested for you) or cloud (Robovoice), mic test
+ *               + Kokoro, installed and tested for you) or cloud voices on your own
+ *               API keys (Setup › Voice), mic test
  *   05 Phone    "Reach InfiniBot from anywhere" (Tailscale + MagicDNS private
  *               link, <ib-remote-access-setup>), then Android or iPhone: install
  *               path, pairing QR and Add to Home Screen (<ib-phone-app-setup>)
@@ -25,27 +26,28 @@
  * you go (localStorage + the gateway's onboarding.profile) so a reload or a
  * gateway restart resumes on the same step.
  */
+import { renderOnboardingLearnStep } from "../learn-content/free-nudge-view";
+import { navigateTo } from "../../learn/guided/engine";
+import { LAYOUT_RECOVER_EVENT, scrollIntoNearestScroller } from "../layout-recovery";
 import { LitElement, html, nothing, type TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
+import "../i18n/language-picker.js";
 import { keyed } from "lit/directives/keyed.js";
 import type { GatewayBrowserClient } from "../gateway";
-import "../components/kv-connect.js";
+import "../components/plan-card.js";
 import { icon, type IconName } from "../icons";
-import { isTabAvailable } from "../plugin-host.js";
 import { renderTerminalGround, terminalAmbientStyles } from "../saas-terminal-ambient";
-import { BRAND_DEFAULT_LOGO } from "./branding-modal";
+import { renderInfiniFace } from "../chat/brand-avatar";
 import { g8GlassStyles } from "./glass-g8.js";
 import { onboardingStyles } from "./saas-onboarding";
 import { setupStyles } from "./saas-onboarding-setup";
 import "../components/telegram-setup";
-import "../components/robovoice-link.js";
 import "../components/local-voice-setup.js";
 import "../components/pair-invite-panel.js";
 import "../components/remote-access-setup.js";
 import "../components/phone-app-setup.js";
 import "../components/browser-connect-setup.js";
 import "../components/mcp-clients-setup.js";
-import "../components/kv-connect-card.js";
 import "../components/provider-logo.js";
 import { USE_CASES, FIRST_COURSE, planFor, type OnboardingPlan, type UseCaseId } from "../onboarding/use-cases";
 import {
@@ -66,8 +68,7 @@ import type { TelegramSetupBackend } from "../components/telegram-setup-backend"
 import { availableTracks, loadGuidedCatalog } from "../../learn/guided/catalog-store";
 import { startTrack } from "../../learn/guided/engine";
 import { createPath, currentPath, startPath, type PathItem } from "../../learn/guided/learning-path";
-import { markFirstRunItem, setFirstRunStatus } from "../controllers/first-run";
-import { CLOUD_VOICE_PROVIDER_ID, selectVoiceProvider, switchToLocalVoice } from "../controllers/voice-provider";
+import { isFirstRunItemDone, markFirstRunItem, setFirstRunStatus } from "../controllers/first-run";
 import {
   BRAIN_PROVIDERS,
   getBrainProvider,
@@ -77,18 +78,80 @@ import {
   type BrainProvider,
 } from "../lib/brain-providers";
 import { onboardingFlowStyles } from "./onboarding-flow.styles";
+import { onboardingSubscriptionCards } from "../onboarding/brain-choices";
+import { brainCardLightStyles, renderBrainChoiceCard } from "../components/brain-choice-card";
 import { CliRoutingModel, copyText, type CliRoutingStatus } from "../controllers/cli-routing";
 import {
-  BEGINNER_CARDS,
   CliSetupRunner,
   GOOGLE_ID,
-  cardSubtitle,
   cliDemoState,
   demoStatus,
   type CliSetupView,
   type CliStepState,
 } from "../onboarding/cli-setup";
-import { firstChatDone, prepareFirstChat } from "../onboarding/first-chat";
+import { firstChatDone, prepareFirstChat, startersFor } from "../onboarding/first-chat";
+import {
+  STORY_HEADLINE,
+  chapterById,
+  courseRoute,
+  courseToStart,
+  getLearningPref,
+  goalPick,
+  ladderPlan,
+  parseEntitlements,
+  setLearningPref,
+  trackFunnel,
+  type ChapterId,
+  type PlanIntent,
+  type PlanKey,
+} from "../onboarding/story";
+import {
+  renderChapterRail,
+  renderChapterStrip,
+  renderFirstWin,
+  renderGoalPreview,
+  renderLearningChoice,
+  renderPlanPicker,
+  renderStoryWelcome,
+  storyStyles,
+} from "../onboarding/story-views";
+import { openPlanCheckout } from "../onboarding/plan-checkout";
+import { enterSetupScreen } from "../cloud/upsell-guard";
+import {
+  CHAT_SETUP_CHANGED_EVENT,
+  CHAT_SETUP_FOCUS_BRAIN_EVENT,
+  clearChatSetupRequest,
+  heldFirstMessage,
+  requestChatSetup,
+  setChatSetupLater,
+} from "../onboarding/chat-setup";
+import { renderOnboardingChat, onboardingChatStyles, type ChatTurn } from "./onboarding-chat";
+import { BRAIN_CONNECTED_EVENT } from "../components/brain-connect-sheet";
+import { brainFixFocus, clearBrainFix, loadBrainFix, markBrainFixed, type BrainFixStash } from "../chat/brain-issue";
+
+/** API provider (from a chat error) → the subscription card that covers it. */
+const CLI_CARD_FOR: Record<string, string> = {
+  anthropic: "claude-cli",
+  openai: "codex-cli",
+  xai: "grok-cli",
+  google: "gemini-cli",
+};
+
+/** Back to the chat the "Fix in AI Brain setup" card came from (same SPA, no reload). */
+function returnToChat(stash: BrainFixStash): void {
+  try {
+    window.history.pushState({}, "", stash.returnTo);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  } catch {
+    window.location.assign(stash.returnTo);
+  }
+}
+
+/** The brain step is done: a message typed before it was connected can go out now. */
+export const ONBOARDING_BRAIN_READY_EVENT = "ib:onboarding-brain-ready";
+function brainReady(): void {
+  window.dispatchEvent(new CustomEvent(ONBOARDING_BRAIN_READY_EVENT));
+}
 import { renderSetupGuideButton } from "../setup-guide-video";
 import { isCloudBuild } from "../cloud/cloud-env";
 import {
@@ -108,23 +171,51 @@ interface StepDef {
   id: StepId;
   label: string;
   hint: string;
+  /** Which of the five story chapters (onboarding/story.ts) this step belongs to. */
+  chapter: ChapterId;
+  /** Optional extra inside its chapter (shown as "Extras · …"). */
+  extra?: boolean;
 }
 
+/**
+ * The one story: 1 Welcome · 2 AI brain · 3 Your goal · 4 First win · 5 Your
+ * plan. Every step the wizard had before is still here (channels, voice,
+ * phone, browser, AI apps, privacy as optional extras of the first win). The
+ * old "Your account" link step is gone: one product, one plan, nothing to link.
+ */
 export const ONBOARDING_STEPS: readonly StepDef[] = [
-  { id: "usecases", label: "Your goals", hint: "What it's for" },
-  { id: "model", label: "AI brain", hint: "Your AI account" },
-  { id: "channels", label: "Channels", hint: "Where you chat" },
-  { id: "voice", label: "Voice", hint: "Talk out loud" },
-  { id: "phone", label: "Phone", hint: "Phone and remote access" },
-  { id: "browser", label: "Browser", hint: "Connect your Chrome" },
-  { id: "aiapps", label: "AI apps", hint: "Claude, Cursor, Codex…" },
-  { id: "kinglyvault", label: "KinglyVault", hint: "Optional · courses + KV agent" },
-  { id: "privacy", label: "Privacy", hint: "Secure Mode" },
-  { id: "recommend", label: "Your plan", hint: "Plugins and courses" },
-  { id: "finish", label: "Finish", hint: "Review and go" },
+  { id: "welcome", label: "Welcome", hint: "Meet your AI team", chapter: "welcome" },
+  { id: "model", label: "AI brain", hint: "Use your AI login", chapter: "brain" },
+  { id: "usecases", label: "Your goal", hint: "What it's for", chapter: "goal" },
+  { id: "recommend", label: "Course + plugins", hint: "Made for your goal", chapter: "goal" },
+  { id: "win", label: "First win", hint: "Done in 5 minutes", chapter: "win" },
+  { id: "channels", label: "Channels", hint: "Where you chat", chapter: "win", extra: true },
+  { id: "voice", label: "Voice", hint: "Talk out loud", chapter: "win", extra: true },
+  { id: "phone", label: "Phone", hint: "Phone and remote access", chapter: "win", extra: true },
+  { id: "browser", label: "Browser", hint: "Connect your Chrome", chapter: "win", extra: true },
+  { id: "aiapps", label: "AI apps", hint: "Claude, Cursor, Codex…", chapter: "win", extra: true },
+  { id: "privacy", label: "Privacy", hint: "Secure Mode", chapter: "win", extra: true },
+  { id: "finish", label: "Finish", hint: "Review and go", chapter: "plan" },
 ];
 
 const STEP_IDS = ONBOARDING_STEPS.map((s) => s.id);
+
+/** How each step is asked in the chat layout (past turns show this + the answer). */
+const CHAT_QUESTIONS: Partial<Record<StepId, string>> = {
+  welcome: "Want a quick tour of what I do?",
+  usecases: "What's your goal?",
+  win: "Want a quick first win?",
+  planpick: "Which plan fits you?",
+  model: "Which AI brain should I run on?",
+  channels: "Where else do you want to chat with me?",
+  voice: "Want to talk to me out loud?",
+  phone: "Reach me from your phone?",
+  browser: "Connect your Chrome?",
+  aiapps: "Connect your other AI apps?",
+  privacy: "Keep private chats on this computer?",
+  recommend: "Here's the course and plugins I picked for you.",
+  finish: "Ready to finish?",
+};
 
 type ChannelId = "web" | "telegram" | "whatsapp" | "discord";
 
@@ -224,9 +315,23 @@ export class OnboardingFlow extends LitElement {
    * current config, then back to the summary (never step 1 or the next step).
    */
   @property({ attribute: false }) editStep: EditableStep | null = null;
+  /**
+   * "chat": the same steps as a conversation inside /webchat (chat-first
+   * onboarding, onboarding/chat-setup.ts) instead of the full-screen console.
+   */
+  @property() layout: "console" | "chat" = "console";
 
   // ── progress ──
-  @state() private step: StepId = "usecases";
+  @state() private step: StepId = "welcome";
+  // ── story (goal mode, first win, plan) ──
+  /** "Just set it up for me": the system, no lessons (learning: "light"). */
+  @state() private systemOnly = getLearningPref() === "light";
+  @state() private winIdx = 0;
+  @state() private planIntent: PlanIntent = getLearningPref() === "light" ? "system" : "learn";
+  @state() private planBusy: PlanKey | null = null;
+  @state() private planErr: string | null = null;
+  /** Plan from the signed-in account (Free until /api/me/entitlements answers). */
+  @state() private currentPlan: PlanKey = "free";
   @state() private done = new Set<StepId>();
   @state() private skipped = new Set<StepId>();
   @state() private picked = new Set<UseCaseId>();
@@ -251,6 +356,8 @@ export class OnboardingFlow extends LitElement {
   @state() private keyChecked = false;
   @state() private brainBusy: string | null = null;
   @state() private brainMsg: { ok: boolean; text: string } | null = null;
+  /** Chat: Continue was pressed on the brain step with a held message and no brain. */
+  @state() private brainNeeded = false;
   /** "My subscription": CLI routing status (null = loading / unavailable). */
   /** ?onbCliDemo=<state>: fake data, no RPC calls (visual checks). */
   private readonly cliDemo = cliDemoState();
@@ -333,8 +440,83 @@ export class OnboardingFlow extends LitElement {
     return this;
   }
 
+  /** Opened from a chat error card: what failed, for which provider (chat/brain-issue.ts). */
+  @state() private brainFix: { provider?: string; issue?: string; stash: BrainFixStash | null } | null = null;
+  private brainFixFocused = false;
+
+  private onBrainFixed = () => {
+    const stash = loadBrainFix();
+    if (!stash || !this.brainFix) return;
+    markBrainFixed();
+    // Give the success line a moment on screen, then back to the same chat.
+    setTimeout(() => returnToChat(stash), 900);
+  };
+
+  private onEditDoneForFix = (ev: Event) => {
+    const d = (ev as CustomEvent<{ step?: string; saved?: boolean }>).detail;
+    if (d?.step === "model" && d.saved) this.onBrainFixed();
+  };
+
+  /** Focus the failing provider: its subscription card, or its API-key panel. */
+  private applyBrainFixFocus(): void {
+    const id = this.brainFix?.provider;
+    if (!id || this.brainFixFocused) return;
+    const cardId = id.endsWith("-cli") ? id : CLI_CARD_FOR[id];
+    const api = BRAIN_PROVIDERS.find((p) => p.id === id);
+    if (api && !id.endsWith("-cli") && (this.brainFix?.issue === "bad_key" || this.brainFix?.issue === "billing" || this.brainFix?.issue === "no_brain" || !cardId)) {
+      this.brainFixFocused = true;
+      this.brainMore = true;
+      this.brainMode = "cloud";
+      this.provider = api.id;
+      this.cloudModel = api.model;
+      this.keyChecked = false;
+      void this.updateComplete.then(() =>
+        scrollIntoNearestScroller(this.querySelector('[data-testid="onb-api-key"]'), { block: "center", behavior: "smooth" }),
+      );
+      return;
+    }
+    if (!cardId) return;
+    void this.updateComplete.then(() => {
+      const el = this.querySelector<HTMLElement>(`[data-testid="onb-brain-card-${cardId}"]`);
+      if (!el) return;
+      this.brainFixFocused = true;
+      el.classList.add("is-fix-focus");
+      el.setAttribute("data-fix-focus", "true");
+      scrollIntoNearestScroller(el, { block: "center", behavior: "smooth" });
+      el.focus({ preventScroll: true });
+    });
+  }
+
+  private renderBrainFixBanner(): TemplateResult | typeof nothing {
+    const f = this.brainFix;
+    if (!f?.stash) return nothing;
+    const label = f.provider ? (BRAIN_PROVIDERS.find((p) => p.id === f.provider)?.label ?? f.provider) : null;
+    return html`<div class="iob-fix" role="status" data-testid="onb-brain-fix" data-provider=${f.provider ?? nothing}>
+      <div class="iob-fix__head">${icon("alertCircle")}<strong>Fixing your chat${label ? html` · <span data-testid="onb-brain-fix-provider">${label}</span>` : nothing}</strong></div>
+      ${f.stash.reason ? html`<p class="iob-fix__why">${f.stash.reason}</p>` : nothing}
+      <p class="iob-fix__hint">Fix it below — you'll go straight back to your chat with your message ready to resend.</p>
+      <button type="button" class="sob-btn sob-btn--ghost iob-fix__back" data-testid="onb-brain-fix-back" @click=${() => {
+        const stash = loadBrainFix();
+        if (stash) returnToChat(stash);
+        else clearBrainFix();
+      }}>Back to my chat</button>
+    </div>`;
+  }
+
+  private releaseSetupScreen: (() => void) | null = null;
+
   connectedCallback(): void {
     super.connectedCallback();
+    // Upsell guard: no popup by itself, none for a paying member, while onboarding is up.
+    this.releaseSetupScreen ??= enterSetupScreen();
+    {
+      const stash = loadBrainFix();
+      const focus = brainFixFocus();
+      if (stash || focus.issue) this.brainFix = { ...focus, stash };
+      window.addEventListener(BRAIN_CONNECTED_EVENT, this.onBrainFixed);
+      window.addEventListener(ONBOARDING_BRAIN_READY_EVENT, this.onBrainFixed);
+      window.addEventListener(SETUP_EDIT_DONE_EVENT, this.onEditDoneForFix);
+    }
     if (this.cliDemo) {
       // Demo: the brain step with fake data, nothing loaded or saved.
       this.step = "model";
@@ -409,16 +591,56 @@ export class OnboardingFlow extends LitElement {
       this.topObserver = new ResizeObserver(apply);
       this.topObserver.observe(bar);
     }
+    // A ResizeObserver misses MOVES of the bar (the shell's slide-in after a
+    // reconnect, the desktop title-bar inset changing): re-measure on those.
+    this.remeasureTop = apply;
+    window.addEventListener(LAYOUT_RECOVER_EVENT, apply);
+    window.addEventListener("resize", apply);
+    bar?.closest(".shell")?.addEventListener("animationend", apply);
   }
 
+  private remeasureTop: (() => void) | null = null;
+
+  /** Chat: a message was typed before a brain existed — go to the brain step. */
+  private onFocusBrain = () => {
+    if (this.layout !== "chat" || this.editStep) return;
+    if (this.step !== "model") this.go("model");
+    else this.requestUpdate();
+  };
+  private onSetupChanged = () => {
+    if (this.layout === "chat") this.requestUpdate();
+  };
+
   firstUpdated(): void {
-    this.trackTopbar();
+    if (this.layout === "chat") {
+      window.addEventListener(CHAT_SETUP_FOCUS_BRAIN_EVENT, this.onFocusBrain);
+      window.addEventListener(CHAT_SETUP_CHANGED_EVENT, this.onSetupChanged);
+      // Mounted because a message was held: open on the brain step straight away.
+      if (heldFirstMessage() && this.step !== "model" && !this.finishedAt) this.go("model");
+      // Resuming mid-setup: show the current question, not the top of the history.
+      else if (this.index() > 0) {
+        void this.updateComplete.then(() => scrollIntoNearestScroller(this.querySelector<HTMLElement>(".ocs-msg--step"), { block: "start" }));
+      }
+    }
+    if (this.layout !== "chat") this.trackTopbar();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.releaseSetupScreen?.();
+    this.releaseSetupScreen = null;
+    window.removeEventListener(BRAIN_CONNECTED_EVENT, this.onBrainFixed);
+    window.removeEventListener(ONBOARDING_BRAIN_READY_EVENT, this.onBrainFixed);
+    window.removeEventListener(SETUP_EDIT_DONE_EVENT, this.onEditDoneForFix);
+    window.removeEventListener(CHAT_SETUP_FOCUS_BRAIN_EVENT, this.onFocusBrain);
+    window.removeEventListener(CHAT_SETUP_CHANGED_EVENT, this.onSetupChanged);
     this.topObserver?.disconnect();
     this.topObserver = null;
+    if (this.remeasureTop) {
+      window.removeEventListener(LAYOUT_RECOVER_EVENT, this.remeasureTop);
+      window.removeEventListener("resize", this.remeasureTop);
+      this.remeasureTop = null;
+    }
     this.mt?.stop();
     this.mt = null;
     if (this.countdownTimer) clearInterval(this.countdownTimer);
@@ -427,6 +649,10 @@ export class OnboardingFlow extends LitElement {
   private applyProfile(p: UseCaseProfile) {
     if (p.useCases.length) this.picked = new Set(p.useCases);
     if (p.voice) this.voiceChoice = p.voice;
+    if (p.learning) {
+      this.systemOnly = p.learning === "light";
+      this.planIntent = this.systemOnly ? "system" : "learn";
+    }
   }
 
   // ── navigation / persistence ───────────────────────────────────────────
@@ -454,6 +680,7 @@ export class OnboardingFlow extends LitElement {
       localModels: this.brainMode === "local" && Boolean(this.localModel),
       secureMode: this.secure?.enabled ?? prev?.secureMode,
       voice: this.voiceChoice,
+      learning: this.systemOnly ? "light" : "on",
       updatedAt: Date.now(),
       completedAt: prev?.completedAt ?? null,
       ...extra,
@@ -473,17 +700,30 @@ export class OnboardingFlow extends LitElement {
     } else if (mark === "skipped") {
       this.skipped = new Set(this.skipped).add(this.step);
     }
-    if (this.step === "voice") {
-      this.mt?.stop();
-      void this.commitVoiceChoice();
-    }
+    if (this.step === "voice") this.mt?.stop();
     if (this.step === "usecases") void persistProfile(this.client, this.draftProfile());
+    // Only release a held first message when a brain really works: Continue
+    // without connecting one would send it into a turn that can only fail.
+    if (this.step === "model" && mark === "done" && this.brainWorks()) brainReady();
+    this.brainNeeded = false;
+    if (this.step === "usecases" && mark) trackFunnel("ib.onboarding.goal_pick", { goal: [...this.picked][0] ?? "exploring", mode: this.systemOnly ? "system" : "learn", from: "desktop" });
+    if (this.step === "win" && mark === "done") trackFunnel("ib.onboarding.first_win", { starter: this.winStarters()[this.winIdx]?.title ?? null, from: "desktop" });
     this.step = next;
     this.persist();
     this.enterStep(next);
+    trackFunnel("ib.onboarding.step_view", { step: next, chapter: this.chapterOf(next), from: "desktop" });
     void this.updateComplete.then(() => {
+      if (this.layout === "chat") {
+        // Chat: bring the new question into view; the composer keeps focus.
+        // Only the chat scroller moves: scrollIntoView would also scroll the
+        // overflow:hidden app shell and leave the whole UI offset.
+        scrollIntoNearestScroller(this.querySelector<HTMLElement>(".ocs-msg--step"), { block: "start", behavior: "smooth" });
+        return;
+      }
       const h = this.querySelector<HTMLElement>(".sob-panel h2");
-      h?.focus({ preventScroll: false });
+      // Focus without the browser's ancestor scrolling (it shifts the shell).
+      h?.focus({ preventScroll: true });
+      scrollIntoNearestScroller(h, { block: "nearest" });
     });
   }
 
@@ -508,6 +748,7 @@ export class OnboardingFlow extends LitElement {
     if (id === "voice") void this.loadVoice();
     if (id === "privacy") void this.loadSecure();
     if (id === "recommend" || id === "finish") void this.loadPlan();
+    if (id === "planpick" || id === "usecases" || id === "recommend") void this.loadEntitlements();
   }
 
   /** Start over from step 1 (answers stay pre-filled from the saved profile). */
@@ -520,9 +761,9 @@ export class OnboardingFlow extends LitElement {
     this.done = new Set();
     this.skipped = new Set();
     this.loadedFor.clear();
-    this.step = "usecases";
+    this.step = "welcome";
     this.persist();
-    this.enterStep("usecases");
+    this.enterStep("welcome");
   }
 
   private openAdvanced() {
@@ -535,6 +776,7 @@ export class OnboardingFlow extends LitElement {
   /** Leave the console for the Setup overview (progress is kept; Get started resumes it). */
   private exit() {
     if (this.editStep) return this.endEdit(false);
+    if (this.layout === "chat") return this.foldIntoChat();
     this.persist();
     this.close();
     window.dispatchEvent(new CustomEvent("infinibot:setup-section", { detail: { section: "overview" } }));
@@ -560,6 +802,8 @@ export class OnboardingFlow extends LitElement {
     this.cancelCountdown();
     this.persist();
     if (!this.cliDemo) void persistProfile(this.client, this.draftProfile());
+    // Already in the chat: "Start chatting" just folds the conversation away.
+    if (this.layout === "chat" && tab === "webchat") return this.foldIntoChat();
     this.close();
     this.host?.setTab?.(tab as never);
     this.host?.requestUpdate?.();
@@ -617,15 +861,8 @@ export class OnboardingFlow extends LitElement {
   private async saveVoiceEdit(): Promise<string> {
     const before = this.editInitial?.voice;
     await persistProfile(this.client, this.draftProfile());
-    if (this.voiceChoice === "cloud") {
-      if (!isTabAvailable("robovoice")) return "Saved. Cloud voice needs the Robovoice plugin: turn it on under Plan · plugins.";
-      await selectVoiceProvider(this.client!, CLOUD_VOICE_PROVIDER_ID);
-      return "Cloud voice (Robovoice) is on. Applied live, no restart needed.";
-    }
-    if (before === "cloud" && this.client) {
-      await switchToLocalVoice(this.client);
-      return "Back on local voice. Applied live, no restart needed.";
-    }
+    if (this.voiceChoice === "cloud") return "Saved. Add your provider key in Setup › Voice to use cloud voices.";
+    if (before === "cloud") return "Local voice saved. Pick local speech in Setup › Voice if a cloud key is still selected.";
     return this.voiceChoice === "later" ? "Saved. Voice stays off until you set it up." : "Local voice saved. Applied live, no restart needed.";
   }
 
@@ -703,8 +940,30 @@ export class OnboardingFlow extends LitElement {
     return this.currentPrimary;
   }
 
+  /**
+   * A brain is connected and answers: a key that passed its test turn, a local
+   * model saved, or a subscription account linked (first-run "provider" check).
+   */
+  private brainWorks(): boolean {
+    return isFirstRunItemDone("provider");
+  }
+
+  /**
+   * Continue in the chat layout. On the brain step with a message waiting and
+   * no brain yet, stay here and say so (the message isn't sent into a turn that
+   * can't be answered); every other case moves on as usual.
+   */
+  private continueChat() {
+    if (this.step === "model" && heldFirstMessage() && !this.brainWorks()) {
+      this.brainNeeded = true;
+      return;
+    }
+    this.go(this.nextStep(), "done");
+  }
+
   /** "Start chatting": straight into the first chat; the rest of setup waits on the Setup page. */
   private startFirstChat() {
+    if (this.brainWorks()) brainReady();
     const b = this.cliSetup.view().backend;
     this.done = new Set(this.done).add("model");
     if (this.step === "model") this.step = this.nextStep();
@@ -727,8 +986,9 @@ export class OnboardingFlow extends LitElement {
     this.brainBusy = "save";
     this.brainMsg = null;
     try {
-      if (model.startsWith("vllm/")) await this.rpc("voice.setup.brain", { provider: "cloud", modelId: model });
-      else await this.rpc("voice.setup.brain", { provider: "ollama", modelId: model });
+      // brainChoice: record the pick so chat + coders follow it (CLI routing off).
+      if (model.startsWith("vllm/")) await this.rpc("voice.setup.brain", { provider: "cloud", modelId: model, brainChoice: true });
+      else await this.rpc("voice.setup.brain", { provider: "ollama", modelId: model, brainChoice: true });
       this.currentPrimary = model.startsWith("vllm/") ? model : `ollama/${model}`;
       this.brainMsg = { ok: true, text: `Saved. Your assistant now thinks with ${model} on this computer.` };
       markFirstRunItem("provider");
@@ -796,7 +1056,7 @@ export class OnboardingFlow extends LitElement {
       });
       if (!test?.ok) throw new Error(`${model} didn't answer: ${test?.error ?? "unknown error"}`);
       this.brainBusy = "save";
-      const ref = await saveBrainProvider(this.rpc.bind(this), p, key, model);
+      const ref = await saveBrainProvider(this.rpc.bind(this), p, key, model, { brainChoice: true });
       this.currentPrimary = ref;
       this.apiKey = "";
       this.brainMsg = {
@@ -1061,25 +1321,64 @@ export class OnboardingFlow extends LitElement {
         }
     }
 
-    // Personal learning path: guided lessons picked from the answers above.
-    lines.push({ label: "Your learning path", status: "pending" });
-    this.applied = [...lines];
-    try {
-      this.pathItems = await createPath(plan.courses, [...this.picked]);
-      const mins = this.pathItems.reduce((n, i) => n + i.estMinutes, 0);
-      set(lines.length - 1, "ok", `${this.pathItems.length} lessons, about ${mins} minutes`);
-    } catch (err) {
-      set(lines.length - 1, "fail", errText(err));
+    // Personal learning path: guided lessons picked from the answers above
+    // (none for "Just set it up for me": the system, not lessons).
+    if (this.systemOnly) {
+      lines.push({ label: "Lessons", status: "skip", detail: "Off. You picked the system. Courses are one tap away." });
+      this.applied = [...lines];
+    } else {
+      lines.push({ label: "Your learning path", status: "pending" });
+      this.applied = [...lines];
+      try {
+        this.pathItems = await createPath(plan.courses, [...this.picked]);
+        const mins = this.pathItems.reduce((n, i) => n + i.estMinutes, 0);
+        set(lines.length - 1, "ok", `${this.pathItems.length} lessons, about ${mins} minutes`);
+      } catch (err) {
+        set(lines.length - 1, "fail", errText(err));
+      }
     }
+    setLearningPref(this.systemOnly ? "light" : "on");
+    trackFunnel("ib.onboarding.complete", { goal: [...this.picked][0] ?? "exploring", mode: this.systemOnly ? "system" : "learn", plan: this.currentPlan, from: "desktop" });
 
     markFirstRunItem("learn");
     setFirstRunStatus("complete");
     this.finishedAt = now;
     this.done = new Set(this.done).add("finish");
     this.persist();
-    writeResult({ applied: lines, pendingCourse: plan.courses[0] ?? FIRST_COURSE, at: now });
+    writeResult({ applied: lines, pendingCourse: this.systemOnly ? null : (plan.courses[0] ?? FIRST_COURSE), at: now });
     this.applying = false;
-    this.startCountdown();
+    // Chat: keep the "all set" message up until the user starts chatting (no
+    // auto-navigation countdown: the thread already is the chat).
+    if (this.layout === "chat") requestChatSetup();
+    else if (!this.systemOnly) this.startCountdown();
+  }
+
+  /** Open the goal's course in Courses (/learn/:slug) and record it as started. */
+  private openGoalCourse(slug: string) {
+    trackFunnel("ib.onboarding.course_start", { course: slug, goal: [...this.picked][0] ?? "exploring", from: "desktop" });
+    this.cancelCountdown();
+    this.persist();
+    this.close();
+    try {
+      window.history.pushState({}, "", courseRoute(slug));
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    } catch {
+      window.location.assign(courseRoute(slug));
+    }
+    this.host?.requestUpdate?.();
+  }
+
+  private renderCourseCard(): TemplateResult | typeof nothing {
+    if (this.systemOnly) return nothing;
+    const { start } = courseToStart([...this.picked][0] ?? "exploring", this.currentPlan);
+    const pick = goalPick([...this.picked][0] ?? "exploring");
+    return html`<div class="ibs-done-course" data-testid="onb-done-course" data-slug=${start.slug}>
+      ${renderGoalPreview({ goals: [...this.picked], plan: this.currentPlan, systemOnly: false })}
+      <button type="button" class="sob-btn sob-btn--ghost" data-testid="onb-open-course" @click=${() => this.openGoalCourse(start.slug)}>
+        ${icon("book")}Open ${start.title}
+      </button>
+      ${pick.plugin ? html`<button type="button" class="sob-btn sob-btn--ghost" data-testid="onb-open-plugin" @click=${() => this.leave("plugins")}>${icon("puzzle")}See ${pick.pluginName}</button>` : nothing}
+    </div>`;
   }
 
   private startCountdown() {
@@ -1108,10 +1407,18 @@ export class OnboardingFlow extends LitElement {
     this.cancelCountdown();
     // First message first: the learning path starts after InfiniBot's first reply (webchat).
     if (!firstChatDone()) {
-      prepareFirstChat({ account: this.cli?.enabled ? (this.cli.backends.find((b) => b.id === this.cli?.active)?.account ?? null) : null, useCases: [...this.picked], courses: this.plan().courses, pendingPath: true });
+      prepareFirstChat({
+        account: this.cli?.enabled ? (this.cli.backends.find((b) => b.id === this.cli?.active)?.account ?? null) : null,
+        useCases: [...this.picked],
+        courses: this.systemOnly ? [] : this.plan().courses,
+        pendingPath: !this.systemOnly,
+        first: this.winStarters()[this.winIdx] ?? null,
+      });
       this.leave("webchat");
       return;
     }
+    // "Just set it up for me": no lessons pushed. Courses stay one tap away.
+    if (this.systemOnly) return this.leave("webchat");
     const first = this.plan().courses[0] ?? FIRST_COURSE;
     // Close first and land on Chat: a lesson whose first step has no route
     // (e.g. "Tour the app") runs on the page it starts on, and that must never
@@ -1129,9 +1436,9 @@ export class OnboardingFlow extends LitElement {
     const i = this.index();
     return html`
       <div class="sob-eyebrow">
-        <span class="sob-eyebrow__code">${this.editStep ? "Edit" : `Step ${String(i + 1).padStart(2, "0")}`}</span>
+        <span class="sob-eyebrow__code">${this.editStep ? "Edit" : `Step ${chapterById(this.chapterOf()).n} of 5`}</span>
         <span class="sob-eyebrow__rule"></span>
-        <span>${ONBOARDING_STEPS[i]?.label}</span>
+        <span>${ONBOARDING_STEPS[i]?.extra ? `Extras · ${ONBOARDING_STEPS[i]?.label}` : ONBOARDING_STEPS[i]?.label}</span>
       </div>
       <h2 class="sob-title" tabindex="-1">${title}</h2>
       <p class="sob-sub">${sub}</p>
@@ -1143,6 +1450,90 @@ export class OnboardingFlow extends LitElement {
     return html`<div class="iob-msg ${m.ok ? "is-ok" : "is-bad"}" role=${m.ok ? "status" : "alert"}>
       ${icon(m.ok ? "checkCircle" : "alertCircle")}<span>${m.text}</span>
     </div>`;
+  }
+
+  // ── story steps (welcome · first win · plan) ───────────────────────────
+
+  private doneChapters(): Set<ChapterId> {
+    return new Set<ChapterId>(
+      (["welcome", "brain", "goal", "win", "plan"] as ChapterId[]).filter((c) =>
+        ONBOARDING_STEPS.filter((x) => x.chapter === c && !x.extra).every((x) => this.done.has(x.id) || this.skipped.has(x.id)),
+      ),
+    );
+  }
+
+    private chapterOf(id: StepId = this.step): ChapterId {
+    return ONBOARDING_STEPS.find((s) => s.id === id)?.chapter ?? "welcome";
+  }
+
+  private winStarters() {
+    return startersFor([...this.picked], 3);
+  }
+
+  private entLoaded = false;
+  private async loadEntitlements() {
+    if (this.entLoaded || this.cliDemo) return;
+    this.entLoaded = true;
+    const { loadEntitlements } = await import("../onboarding/plan-checkout");
+    const ent = await loadEntitlements(this.client).catch(() => parseEntitlements(null));
+    this.currentPlan = ladderPlan(ent.plan);
+  }
+
+  private setSystemOnly(on: boolean) {
+    this.systemOnly = on;
+    this.planIntent = on ? "system" : "learn";
+    setLearningPref(on ? "light" : "on");
+    trackFunnel("ib.onboarding.learning_pref", { learning: on ? "light" : "on", from: "desktop" });
+    void persistProfile(this.client, this.draftProfile());
+  }
+
+  private renderWelcome(): TemplateResult {
+    return html`
+      <div class="ob-lang-row" style="display:flex;justify-content:flex-end;margin-bottom:6px;"><ib-language-picker></ib-language-picker></div>
+      ${renderStoryWelcome({
+        cloud: false,
+        header: this.header(STORY_HEADLINE, "Here is how it works. Five short steps. Each one has a picture, and you can skip any of them."),
+      })}
+    `;
+  }
+
+  private renderWin(): TemplateResult {
+    const starters = this.winStarters();
+    const extras = ONBOARDING_STEPS.filter((s) => s.extra && s.chapter === "win");
+    return renderFirstWin({
+      header: this.header("Get your first win", "Pick one small job. InfiniBot does it for you in under 5 minutes."),
+      starters,
+      chosen: Math.min(this.winIdx, Math.max(0, starters.length - 1)),
+      onChoose: (i) => (this.winIdx = i),
+      extras: html`<section class="iob-section ibs-extras" aria-labelledby="ibs-extras-h">
+        <h3 id="ibs-extras-h" class="iob-h3">${icon("plug")}More ways to use it (optional)</h3>
+        <p class="sob-hint">Next come a few extras: chat apps, voice, your phone, your browser and privacy. Skip any you don't need.</p>
+        <div class="ibs-extra-row">
+          ${extras.map((x) => html`<button type="button" class="sob-tag ibs-extra" data-testid=${`onb-extra-${x.id}`} @click=${() => this.go(x.id)}>${x.label}</button>`)}
+        </div>
+      </section>`,
+    });
+  }
+
+  private renderPlanPick(): TemplateResult {
+    return renderPlanPicker({
+      header: this.header("Pick your plan", "Start free on this computer. Upgrade when you want more. You can change it any time."),
+      cloud: false,
+      current: this.currentPlan,
+      intent: this.planIntent,
+      onIntent: (i) => (this.planIntent = i),
+      busy: this.planBusy,
+      error: this.planErr,
+      onPick: (plan) => {
+        this.planErr = null;
+        if (plan === "free") return this.go(this.nextStep(), "done");
+        this.planBusy = plan;
+        void openPlanCheckout(plan, "onboarding-desktop").then((r) => {
+          this.planBusy = null;
+          if (!r.ok) this.planErr = r.error;
+        });
+      },
+    });
   }
 
   private renderUseCases(): TemplateResult {
@@ -1160,9 +1551,14 @@ export class OnboardingFlow extends LitElement {
     };
     return html`
       ${this.header(
-        "What are you using InfiniBot for?",
-        "Pick as many as you like. We'll suggest the right courses, plugins and a starter setup. You can change this any time.",
+        "What's your goal?",
+        this.systemOnly
+          ? "Pick what you want done. We set up the right AI team and plugin for it. No lessons."
+          : "Pick what you want done. We start the course that teaches it and turn on the plugin that does it.",
       )}
+      ${renderLearningChoice({ systemOnly: this.systemOnly, onChange: (on) => this.setSystemOnly(on) })}
+      ${renderGoalPreview({ goals: [...this.picked], plan: this.currentPlan, systemOnly: this.systemOnly })}
+      <h3 class="iob-h3 ibs-goal-h">${icon("target")}Pick your goal</h3>
       <div class="iob-usecases" role="group" aria-label="What you use InfiniBot for" data-learn-id="onboarding-usecases">
         ${USE_CASES.map(
           (u) => html`<button
@@ -1181,7 +1577,7 @@ export class OnboardingFlow extends LitElement {
         )}
       </div>
       <p class="sob-hint iob-count" aria-live="polite">
-        ${this.picked.size === 0 ? "Nothing picked yet. Skip to keep everything general." : `${this.picked.size} picked.`}
+        ${this.picked.size === 0 ? "Nothing picked yet. Skip to keep everything general." : `${this.picked.size} picked. The first one leads.`}
       </p>
     `;
   }
@@ -1414,6 +1810,11 @@ export class OnboardingFlow extends LitElement {
   }
 
   private renderModel(): TemplateResult {
+    if (this.brainFix) this.applyBrainFixFocus();
+    return html`${this.renderBrainFixBanner()}${this.renderModelBody()}`;
+  }
+
+  private renderModelBody(): TemplateResult {
     const summary = this.brainSummary();
     const current = summary
       ? html`<div class="iob-current">${icon("checkCircle")}<span>Currently using <code>${summary}</code></span></div>`
@@ -1441,23 +1842,12 @@ export class OnboardingFlow extends LitElement {
       ${current}
       <div class="iob-have" role="list" data-learn-id="setup-providers">
         ${c
-          ? BEGINNER_CARDS.map(({ id }) => {
-              const b = c.backends.find((x) => x.id === id);
-              if (!b) return nothing;
-              const inUse = c.enabled && c.active === b.id;
-              return html`<button
-                type="button"
-                role="listitem"
-                class="sob-opt iob-have__card ${b.recommended ? "is-recommended" : ""} ${inUse ? "is-selected" : ""}"
-                data-testid=${`onb-brain-card-${b.id}`}
-                @click=${() => void this.cliSetup.start(b.id)}
-              >
-                <span class="sob-opt__icon sob-opt__icon--logo"><ib-provider-logo provider=${b.id} label=${b.account}></ib-provider-logo></span>
-                <span class="sob-opt__title">${b.account}${b.free ? html`<span class="iob-chip is-free">Free</span>` : nothing}</span>
-                <span class="sob-opt__desc">${inUse ? "Connected. Click to check it again." : cardSubtitle(b)}</span>
-                <span class="iob-have__go" aria-hidden="true">${icon("arrowRight")}</span>
-              </button>`;
-            })
+          ? onboardingSubscriptionCards(c).map((card) =>
+              renderBrainChoiceCard(card, {
+                testid: `onb-brain-card-${card.id}`,
+                onPick: () => void this.cliSetup.startFromClick(card.id),
+              }),
+            )
           : [0, 1, 2, 3].map(() => html`<div class="sob-opt iob-have__card is-skeleton" aria-hidden="true"></div>`)}
         ${c ? this.renderOllamaCloudCard() : nothing}
       </div>
@@ -1498,7 +1888,7 @@ export class OnboardingFlow extends LitElement {
         this.keyChecked = false;
         this.brainMsg = null;
         void this.updateComplete.then(() =>
-          this.querySelector('[data-testid="onb-api-key"]')?.scrollIntoView({ block: "center", behavior: "smooth" }),
+          scrollIntoNearestScroller(this.querySelector('[data-testid="onb-api-key"]'), { block: "center", behavior: "smooth" }),
         );
       }}
     >
@@ -1813,20 +2203,6 @@ export class OnboardingFlow extends LitElement {
     `;
   }
 
-  /**
-   * Leaving the Voice step: cloud voice is used only because the user picked it
-   * here (voice.backend = "robovoice"). Local / later never switch anything —
-   * local voice is already the default.
-   */
-  private async commitVoiceChoice(): Promise<void> {
-    if (this.voiceChoice !== "cloud" || !this.client || !isTabAvailable("robovoice")) return;
-    try {
-      await selectVoiceProvider(this.client, CLOUD_VOICE_PROVIDER_ID);
-    } catch {
-      // Not linked yet: the Voice page keeps offering Connect; local voice stays on.
-    }
-  }
-
   private renderVoice(): TemplateResult {
     const opt = (id: "local" | "cloud" | "later", glyph: IconName, title: string, desc: string) => html`<button
       type="button"
@@ -1842,15 +2218,14 @@ export class OnboardingFlow extends LitElement {
       <span class="sob-opt__radio"></span>
     </button>`;
     const eng = this.engines;
-    const robovoice = isTabAvailable("robovoice");
     return html`
       ${this.header(
         html`Talk to your assistant <span class="sob-tag">Recommended</span>`,
-        "Local voice runs on this computer: private, free and works offline. Cloud voice works on any device.",
+        "Local voice runs on this computer: private, free and works offline. Cloud voices use your own API key and work on any device.",
       )}
       <div class="sob-options" role="radiogroup" aria-label="Voice">
         ${opt("local", "server", "Local voice", "Talk and listen right on this computer. We set it up for you.")}
-        ${opt("cloud", "globe", "Cloud voice (Robovoice)", "Optional and free: studio voices from Robovoice's cloud. Switch back to local any time.")}
+        ${opt("cloud", "globe", "Cloud voices (your API key)", "OpenAI, Groq, Deepgram, ElevenLabs or Cartesia, with your own key. Mix with local any time.")}
         ${opt("later", "volumeMute", "Set up later", "Type for now. Turn voice on any time from the Voice page.")}
       </div>
       ${this.voiceChoice === "local"
@@ -1872,9 +2247,8 @@ export class OnboardingFlow extends LitElement {
         : nothing}
       ${this.voiceChoice === "cloud"
         ? html`<div class="iob-panel">
-            ${robovoice
-              ? html`<robovoice-link variant="compact"></robovoice-link>`
-              : html`<p class="sob-hint">Cloud voice comes with the Robovoice plugin. Turn it on in the next steps, or from the Plugins page.</p>`}
+            <p class="sob-hint">Paste a key for OpenAI (listen + speak), Groq or Deepgram (listen), or ElevenLabs or Cartesia (speak) in
+              <b>Setup › Voice</b>. Keys are tested before they're saved and stay on this install.</p>
           </div>`
         : nothing}
       ${this.alert(this.voiceMsg)} ${this.renderMicTest()}
@@ -1894,7 +2268,7 @@ export class OnboardingFlow extends LitElement {
         : "This InfiniBot runs while this computer is on.";
     return html`<div class="iob-note iob-cloud" data-testid="onb-cloud-always-on">
       ${icon("globe")}
-      <span>${lead} <b>Want it always on?</b> InfiniBot Cloud runs your agents 24/7 on a private machine (Pro, $49/mo; Free plan to try, no card).
+      <span>${lead} <b>Want it always on?</b> InfiniBot Cloud runs your agents 24/7 on a private machine (Pro, $49/mo).
         <a href="https://cloud.infinibotos.com/pricing" target="_blank" rel="noopener">See InfiniBot Cloud</a></span>
     </div>`;
   }
@@ -1966,22 +2340,6 @@ export class OnboardingFlow extends LitElement {
     `;
   }
 
-  // Optional: link KinglyVault (kinglyvault-relay plugin, on by default and
-  // idle until paired). Its own step so the brain / browser / MCP steps stay
-  // untouched. Skip in the footer always works; Connect can happen later from
-  // Plugins or Setup › Connect KinglyVault.
-  private renderKinglyVault(): TemplateResult {
-    return html`
-      ${this.header(
-        "Sign in with KinglyVault (optional)",
-        "Have a KinglyVault account? Sign in once on kinglyvault.com and this page updates by itself. Signing in again on this computer reuses the same link. Skip if you don't use KinglyVault.",
-      )}
-      <div class="iob-panel" data-testid="onb-kinglyvault">
-        <kv-connect-card mode="onboarding" .client=${this.client}></kv-connect-card>
-      </div>
-    `;
-  }
-
   private renderPrivacy(): TemplateResult {
     const s = this.secure;
     const local = Boolean(this.currentPrimary?.startsWith("ollama/") || this.currentPrimary?.startsWith("vllm/") || this.ollama?.models.length);
@@ -2038,11 +2396,17 @@ export class OnboardingFlow extends LitElement {
     };
     return html`
       ${this.header(
-        "Your plan",
+        this.systemOnly ? "Your ready-made setup" : "Your course and plugins",
         this.picked.size
-          ? "Based on your goals. Untick anything you don't want. Paid plugins are never bought for you."
-          : "A general starting point. Go back to step 1 to tailor it.",
+          ? "Based on your goal. Untick anything you don't want. Paid plugins are never bought for you."
+          : "A general starting point. Go back to pick a goal to tailor it.",
       )}
+      ${/* Free builds promote Starter (free-to-starter-1128): "Learn the basics" for Free, Skip honored 7 days. */
+        this.editStep ? nothing : renderOnboardingLearnStep({
+          ent: { plan: this.currentPlan, courses: false, resources: false, plugins: [], source: "onboarding" },
+          onDone: () => this.requestUpdate(),
+          go: (route) => navigateTo(route),
+        })}
       <section class="iob-section" aria-labelledby="iob-plugins-h" data-learn-id="onboarding-plugins">
         <h3 id="iob-plugins-h" class="iob-h3">${icon("puzzle")}Plugins</h3>
         ${!this.pluginsLoaded
@@ -2080,12 +2444,12 @@ export class OnboardingFlow extends LitElement {
                   </div>`;
                 })}
               </div>`}
-        <div class="iob-kv" data-testid="onb-kv-connect">
-          <p class="sob-hint">Bought plugins on KinglyVault, or on the CEO plan? Connect your account and they unlock here.</p>
-          <ib-kv-connect .client=${this.client} variant="compact" @kv-changed=${() => void this.loadPlan()}></ib-kv-connect>
+        <div class="iob-kv" data-testid="onb-plan-card">
+          <p class="sob-hint">Pro plugins come with the Pro plan. Already on Pro? They unlock here by themselves.</p>
+          <ib-plan-card .client=${this.client} variant="compact" from="onboarding-recommend" @plan-changed=${() => void this.loadPlan()}></ib-plan-card>
         </div>
       </section>
-      <section class="iob-section" aria-labelledby="iob-courses-h" data-learn-id="onboarding-courses">
+      ${this.systemOnly ? nothing : html`<section class="iob-section" aria-labelledby="iob-courses-h" data-learn-id="onboarding-courses">
         <h3 id="iob-courses-h" class="iob-h3">${icon("book")}Courses</h3>
         <ol class="iob-courses">
           ${plan.courses.map(
@@ -2096,7 +2460,7 @@ export class OnboardingFlow extends LitElement {
             </li>`,
           )}
         </ol>
-      </section>
+      </section>`}
       <section class="iob-section" aria-labelledby="iob-defaults-h">
         <h3 id="iob-defaults-h" class="iob-h3">${icon("layoutGrid")}Starter setup</h3>
         <label class="iob-check-row">
@@ -2119,9 +2483,11 @@ export class OnboardingFlow extends LitElement {
           <div class="sob-eyebrow sob-eyebrow--center"><span class="sob-eyebrow__rule"></span><span>Setup complete</span><span class="sob-eyebrow__rule"></span></div>
           <h2 class="sob-title sob-title--hero" tabindex="-1">You're all set</h2>
           <ul class="iob-applied">${this.applied.map((l) => this.applyLine(l))}</ul>
-          ${this.renderPathPreview()}
+          ${this.renderPathPreview()} ${this.renderCourseCard()}
           <p class="sob-sub" aria-live="polite" data-testid="onb-course-countdown">
-            ${!firstChatDone()
+            ${this.systemOnly
+              ? html`Your AI team is ready. Open the chat and send your first job.`
+              : !firstChatDone()
               ? this.countdown > 0
                 ? html`Opening your first chat in ${this.countdown}… Your learning path starts after InfiniBot's first reply.`
                 : html`Say hello to InfiniBot first. Your learning path starts after its first reply.`
@@ -2131,7 +2497,7 @@ export class OnboardingFlow extends LitElement {
           </p>
           <div class="iob-actions iob-actions--center">
             <button type="button" class="sob-btn sob-btn--primary sob-btn--xl" data-testid="onb-start-course" @click=${() => void this.startFirstCourse()}>
-              ${firstChatDone() ? html`${icon("play")}${this.pathItems.length ? "Start my learning path" : "Start the first course"}` : html`${icon("messageSquare")}Start chatting`}
+              ${firstChatDone() && !this.systemOnly ? html`${icon("play")}${this.pathItems.length ? "Start my learning path" : "Start the first course"}` : html`${icon("messageSquare")}${this.systemOnly ? "Send my first job" : "Start chatting"}`}
             </button>
             ${this.countdown > 0
               ? html`<button type="button" class="sob-btn sob-btn--ghost" @click=${() => this.cancelCountdown()}>Not now</button>`
@@ -2148,13 +2514,17 @@ export class OnboardingFlow extends LitElement {
     return html`
       ${this.header("Review and finish", "Here's what happens when you finish. Skipped steps stay available from Setup any time.")}
       <dl class="sob-manifest">
+        ${row("Plan", this.currentPlan === "free" ? "Free" : this.currentPlan[0]!.toUpperCase() + this.currentPlan.slice(1))}
         ${row("Goals", this.picked.size ? [...this.picked].map((id) => USE_CASES.find((u) => u.id === id)?.title ?? id).join(", ") : "General")}
         ${row("AI brain", this.brainSummary() ?? status("model"))}
         ${row("Channels", this.telegramConnected ? "Telegram connected" : this.wa.linked ? "WhatsApp linked" : status("channels"))}
-        ${row("Voice", this.voiceChoice === "local" ? "Local voice" : this.voiceChoice === "cloud" ? "Cloud voice (Robovoice)" : "Later")}
+        ${row("Voice", this.voiceChoice === "local" ? "Local voice" : this.voiceChoice === "cloud" ? "Cloud voices (your API key)" : "Later")}
         ${row("Secure Mode", this.secure ? (this.secure.enabled ? "On" : "Off") : status("privacy"))}
         ${row("Plugins to turn on", this.enable.size ? [...this.enable].map((id) => this.decisions.find((d) => d.id === id)?.name ?? id).join(", ") : "None")}
-        ${row("Learning path", plan.courses.slice(0, 4).map((c) => this.courseTitle(c)).join(" → ") || this.courseTitle(FIRST_COURSE))}
+        ${row("How you start", this.systemOnly ? "Just set it up for me (no lessons)" : "Teach me as I go")}
+        ${row("First win", this.winStarters()[this.winIdx]?.title ?? "Say hello")}
+        ${this.systemOnly ? nothing : row("Course", courseToStart([...this.picked][0] ?? "exploring", this.currentPlan).start.title)}
+        ${this.systemOnly ? nothing : row("Learning path", plan.courses.slice(0, 4).map((c) => this.courseTitle(c)).join(" → ") || this.courseTitle(FIRST_COURSE))}
       </dl>
       ${this.applied ? html`<ul class="iob-applied">${this.applied.map((l) => this.applyLine(l))}</ul>` : nothing}
     `;
@@ -2189,6 +2559,12 @@ export class OnboardingFlow extends LitElement {
 
   private body(): TemplateResult {
     switch (this.step) {
+      case "welcome":
+        return this.renderWelcome();
+      case "win":
+        return this.renderWin();
+      case "planpick":
+        return this.renderPlanPick();
       case "usecases":
         return this.renderUseCases();
       case "model":
@@ -2203,8 +2579,6 @@ export class OnboardingFlow extends LitElement {
         return this.renderBrowser();
       case "aiapps":
         return this.renderAiApps();
-      case "kinglyvault":
-        return this.renderKinglyVault();
       case "privacy":
         return this.renderPrivacy();
       case "recommend":
@@ -2219,7 +2593,7 @@ export class OnboardingFlow extends LitElement {
     const area = areaFor(this.step);
     const commits = this.step === "usecases" || this.step === "voice" || this.step === "recommend";
     return html`
-      ${terminalAmbientStyles()} ${onboardingStyles()} ${setupStyles()} ${g8GlassStyles} ${onboardingFlowStyles}
+      ${terminalAmbientStyles()} ${onboardingStyles()} ${setupStyles()} ${g8GlassStyles} ${onboardingFlowStyles} ${brainCardLightStyles} ${storyStyles}
       <div class="sob-screen g8-page is-long iob-screen iob-edit" data-testid="onboarding-flow" data-edit-step=${this.step}>
         ${renderTerminalGround()}
         <main class="sob-stage">
@@ -2229,7 +2603,7 @@ export class OnboardingFlow extends LitElement {
             <div class="sob-console__inner">
               <div class="sob-bar">
                 <div class="sob-bar__brand">
-                  <img src=${BRAND_DEFAULT_LOGO} alt="" />
+                  ${renderInfiniFace("sob-bar__face", { size: 22, live: true })}
                   <span class="sob-bar__name">InfiniBot</span>
                   <span class="sob-bar__path">/ setup / ${area?.label ?? this.step}</span>
                 </div>
@@ -2265,71 +2639,153 @@ export class OnboardingFlow extends LitElement {
     `;
   }
 
+  /** Fold the conversation into the composer's "Finish setup" chip (progress kept). */
+  private foldIntoChat() {
+    this.cancelCountdown();
+    this.persist();
+    this.mt?.stop();
+    if (this.finishedAt) {
+      // Finished: the conversation is done for good (Setup › Get started reopens it).
+      clearChatSetupRequest();
+      setChatSetupLater(false);
+    } else {
+      setChatSetupLater(true);
+    }
+    this.dispatchEvent(new CustomEvent("onboarding-later", { bubbles: true, composed: true }));
+  }
+
+  /** One-line answer for a step that's behind us, shown as the user's reply. */
+  private answerFor(id: StepId): string {
+    if (this.skipped.has(id) && !this.done.has(id)) return "Skip for now";
+    switch (id) {
+      case "usecases":
+        return this.picked.size ? [...this.picked].map((u) => USE_CASES.find((x) => x.id === u)?.title ?? u).join(", ") : "Keep it general";
+      case "model":
+        return this.brainSummary() ? `Use ${this.brainSummary()}` : "Done";
+      case "channels":
+        return this.telegramConnected ? "Telegram connected" : this.wa.linked ? "WhatsApp linked" : this.discordSaved ? "Discord connected" : "Just this chat";
+      case "voice":
+        return this.voiceChoice === "local" ? "Local voice" : this.voiceChoice === "cloud" ? "Cloud voice" : "Later";
+      case "privacy":
+        return this.secure ? (this.secure.enabled ? "Secure Mode on" : "Secure Mode off") : "Done";
+      case "welcome":
+        return "Show me";
+      case "recommend":
+        return this.systemOnly ? "Use this setup" : "Start this course";
+      case "win":
+        return this.winStarters()[this.winIdx]?.title ?? "Say hello";
+      case "planpick":
+        return this.currentPlan === "free" ? "Keep Free for now" : `Plan: ${this.currentPlan}`;
+      default:
+        return "Done";
+    }
+  }
+
+  private renderChatLayout(): TemplateResult {
+    const i = this.index();
+    const total = ONBOARDING_STEPS.length;
+    const finished = Boolean(this.finishedAt && this.applied);
+    const isLast = this.step === "finish";
+    const past: ChatTurn[] = finished
+      ? []
+      : ONBOARDING_STEPS.slice(0, i)
+          .filter((s) => this.done.has(s.id) || this.skipped.has(s.id))
+          .map((s) => ({ id: s.id, question: CHAT_QUESTIONS[s.id] ?? s.label, answer: this.answerFor(s.id), onEdit: () => this.go(s.id) }));
+    const cliOwnsActions = this.step === "model" && this.cliOffered() && this.cliSetup.view().phase !== "pick";
+    return renderOnboardingChat({
+      testid: "onboarding-chat",
+      intro: html`Hi, I'm <strong>InfiniBot</strong>, your AI team. Learn me, then I do the work. Let's set me up right here in the chat. Five short steps, all optional, and you can type a message any time.`,
+      progress: finished ? "Setup complete" : `Step ${chapterById(this.chapterOf()).n} of 5 · ${ONBOARDING_STEPS[i]!.extra ? `Extras · ${ONBOARDING_STEPS[i]!.label}` : ONBOARDING_STEPS[i]!.label}`,
+      past,
+      stepKey: finished ? "done" : this.step,
+      body: html`${finished ? nothing : renderChapterStrip({ active: this.chapterOf(), done: this.doneChapters(), onJump: (c) => this.go(ONBOARDING_STEPS.find((x) => x.chapter === c)!.id) })}${this.body()}`,
+      held: finished ? null : heldFirstMessage(),
+      heldReply: !finished && heldFirstMessage() && this.step === "model" ? "I'll answer that as soon as I have a brain. Pick one below:" : null,
+      note:
+        !finished && this.brainNeeded && this.step === "model" && heldFirstMessage() && !this.brainWorks()
+          ? html`<span data-testid="onb-brain-needed">I still need a brain before I can answer your message. Connect one above and I'll reply right away, or pick <strong>Set up later</strong> and I'll put your message back in the box.</span>`
+          : null,
+      actions: finished
+        ? nothing
+        : html`${isLast
+            ? html`<button type="button" class="sob-btn sob-btn--primary ocs-chip" data-testid="onb-finish" aria-busy=${this.applying ? "true" : "false"} ?disabled=${this.applying} @click=${() => void this.apply()}>
+                ${this.applying ? html`<span class="sob-spinner"></span>Setting things up…` : html`Finish setup${icon("arrowRight")}`}
+              </button>`
+            : cliOwnsActions
+              ? nothing
+              : html`<button
+                    type="button"
+                    class="sob-btn ${this.step === "model" && this.cliOffered() && !this.done.has("model") ? "sob-btn--ghost" : "sob-btn--primary"} ocs-chip"
+                    data-testid="onb-next"
+                    @click=${() => this.continueChat()}
+                  >Continue${icon("arrowRight")}</button>
+                  <button type="button" class="sob-btn sob-btn--ghost ocs-chip" data-testid="onb-skip" @click=${() => this.go(this.nextStep(), "skipped")}>Skip</button>`}
+            <span class="ocs-actions__spacer"></span>
+            <button type="button" class="ocs-link" data-testid="onb-advanced" @click=${() => this.openAdvanced()} title="Federation, coding agents, Notion and more">Advanced</button>
+            <button type="button" class="ocs-link" data-testid="onb-later" @click=${() => this.foldIntoChat()}>Set up later</button>`,
+    });
+  }
+
   render() {
     if (this.editStep) return this.renderEdit();
+    if (this.layout === "chat") {
+      return html`${terminalAmbientStyles()} ${onboardingStyles()} ${setupStyles()} ${onboardingFlowStyles} ${brainCardLightStyles} ${onboardingChatStyles()} ${storyStyles} ${this.renderChatLayout()}`;
+    }
     const i = this.index();
     const total = ONBOARDING_STEPS.length;
     const isLast = this.step === "finish";
     const finished = Boolean(this.finishedAt && this.applied);
-    const progress = finished ? 1 : i / (total - 1);
     const current = ONBOARDING_STEPS[i]!;
+    const chap = chapterById(current.chapter);
+    const progress = finished ? 1 : (chap.n - 1) / 4;
+    // A chapter is done once every non-extra step in it is done or skipped.
+    const doneChapters = new Set<ChapterId>(
+      finished
+        ? ["welcome", "brain", "goal", "win", "plan"]
+        : (["welcome", "brain", "goal", "win", "plan"] as ChapterId[]).filter((c) =>
+            ONBOARDING_STEPS.filter((x) => x.chapter === c && !x.extra).every((x) => this.done.has(x.id) || this.skipped.has(x.id)),
+          ),
+    );
     return html`
-      ${terminalAmbientStyles()} ${onboardingStyles()} ${setupStyles()} ${g8GlassStyles} ${onboardingFlowStyles}
-      <div class="sob-screen g8-page is-long iob-screen" data-testid="onboarding-flow">
+      ${terminalAmbientStyles()} ${onboardingStyles()} ${setupStyles()} ${g8GlassStyles} ${onboardingFlowStyles} ${brainCardLightStyles} ${storyStyles}
+      <div class="sob-screen g8-page is-long iob-screen" data-testid="onboarding-flow" data-step=${this.step} data-chapter=${chap.id}>
         ${renderTerminalGround()}
         <main class="sob-stage">
           <header class="sob-hero">
             <div class="sob-hero__eyebrow"><span class="sob-led is-on"></span>Welcome</div>
             <h1 class="sob-hero__title">Let's set up InfiniBot</h1>
-            <p class="sob-hero__sub">Ten short steps, all optional. Your progress is saved, so you can stop and come back any time.</p>
+            <p class="sob-hero__sub">Five short steps, all optional. Your progress is saved, so you can stop and come back any time.</p>
             <div class="sob-hero__guide">${renderSetupGuideButton()}</div>
           </header>
-          <div class="sob-console" style="--sob-progress:${progress};--sob-steps:${total}">
+          <div class="sob-console" style="--sob-progress:${progress};--sob-steps:5">
             <span class="sob-corner sob-corner--tl"></span><span class="sob-corner sob-corner--tr"></span>
             <span class="sob-corner sob-corner--bl"></span><span class="sob-corner sob-corner--br"></span>
             <span class="sob-console__trace"></span>
             <div class="sob-console__inner">
               <div class="sob-bar">
                 <div class="sob-bar__brand">
-                  <img src=${BRAND_DEFAULT_LOGO} alt="" />
+                  ${renderInfiniFace("sob-bar__face", { size: 22, live: true })}
                   <span class="sob-bar__name">InfiniBot</span>
                   <span class="sob-bar__path">/ setup</span>
                 </div>
                 <div class="sob-bar__status">
                   <button type="button" class="iob-exit" data-testid="onb-advanced" @click=${() => this.openAdvanced()} title="Federation, coding agents, Notion and more">Advanced</button>
                   <button type="button" class="iob-exit" data-testid="onb-exit" @click=${() => this.exit()}>Save and exit</button>
-                  <span class="sob-bar__count">${finished ? "Done" : `${String(i + 1).padStart(2, "0")} / ${String(total).padStart(2, "0")}`}</span>
+                  <span class="sob-bar__count">${finished ? "Done" : `${String(chap.n).padStart(2, "0")} / 05`}</span>
                 </div>
               </div>
               <div class="sob-body">
-                <nav class="sob-rail is-long" aria-label="Setup progress">
-                  <span class="sob-rail__track"><span class="sob-rail__fill"></span></span>
-                  ${ONBOARDING_STEPS.map((s, n) => {
-                    const done = this.done.has(s.id) || finished;
-                    const skipped = this.skipped.has(s.id) && !done;
-                    const active = n === i && !finished;
-                    return html`<button
-                      type="button"
-                      class="sob-node ${active ? "is-active" : ""} ${done ? "is-done" : ""} ${skipped ? "is-skipped" : ""}"
-                      aria-current=${active ? "step" : "false"}
-                      aria-label=${`Step ${n + 1}: ${s.label}${done ? " (done)" : skipped ? " (skipped)" : ""}`}
-                      data-learn-id=${`onboarding-step-${s.id}`}
-                      ?disabled=${this.applying}
-                      @click=${() => this.go(s.id)}
-                    >
-                      <span class="sob-node__dot">${done ? icon("check") : html`<span class="sob-node__num">${n + 1}</span>`}</span>
-                      <span class="sob-node__text">
-                        <span class="sob-node__code">${String(n + 1).padStart(2, "0")}</span>
-                        <span class="sob-node__label">${s.label}</span>
-                        <span class="sob-node__hint">${skipped ? "Skipped" : s.hint}</span>
-                      </span>
-                    </button>`;
-                  })}
-                </nav>
+                ${renderChapterRail({
+                  active: finished ? null : chap.id,
+                  done: doneChapters,
+                  disabled: this.applying,
+                  activeSub: current.extra ? `Extras · ${current.label}` : current.id === "recommend" || current.id === "finish" ? current.label : null,
+                  onJump: (c) => this.go(ONBOARDING_STEPS.find((x) => x.chapter === c)!.id),
+                })}
                 ${finished
                   ? nothing
                   : html`<div class="sob-rail__now" aria-hidden="true">
-                      <span class="sob-rail__now-code">${String(i + 1).padStart(2, "0")}</span>${current.label}<span class="sob-dot"></span><span class="sob-rail__now-hint">${current.hint}</span>
+                      <span class="sob-rail__now-code">${String(chap.n).padStart(2, "0")}</span>${chap.label}<span class="sob-dot"></span><span class="sob-rail__now-hint">${current.extra ? `Extras · ${current.label}` : current.label === chap.label ? chap.hint : current.label}</span>
                     </div>`}
                 <section class="sob-panel" aria-live="off">${keyed(this.step, html`<div class="sob-panel__step">${this.body()}</div>`)}</section>
               </div>

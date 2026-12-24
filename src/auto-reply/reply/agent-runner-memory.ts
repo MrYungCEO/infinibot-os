@@ -1,3 +1,4 @@
+import { localContextOverride } from "../../local-runtimes/runtime.js";
 import crypto from "node:crypto";
 import { isSecureSessionKey } from "../../secure-mode/session-key.js";
 import { resolveAgentModelFallbacksOverride } from "../../agents/agent-scope.js";
@@ -77,7 +78,13 @@ export async function runMemoryFlushIfNeeded(params: {
         modelId: params.followupRun.run.model ?? params.defaultModel,
         agentCfgContextTokens: params.agentCfgContextTokens,
       }),
-      reserveTokensFloor: memoryFlushSettings.reserveTokensFloor,
+      reserveTokensFloor: localContextOverride(
+        params.cfg,
+        params.followupRun.run.provider,
+        params.followupRun.run.model ?? params.defaultModel,
+      )
+        ? Math.min(memoryFlushSettings.reserveTokensFloor, 4096)
+        : memoryFlushSettings.reserveTokensFloor,
       softThresholdTokens: memoryFlushSettings.softThresholdTokens,
     });
 

@@ -1,5 +1,7 @@
 # Voice › Pipeline = Robovoice's location Pipeline page
 
+> **Note (2026-11):** the Robovoice plugin was removed from InfiniBot. Sections comparing against Robovoice are historical. Current setup: [LOCAL-DEFAULT.md](LOCAL-DEFAULT.md).
+
 The Pipeline tab on InfiniBot's Voice page (`<rv-pipeline-editor>`, `ui/src/ui/views/robovoice/pipeline-editor.ts` + `pipeline-styles.ts`) is a port, in function and in look, of Robovoice's own location Pipeline page:
 
 - **Robovoice route:** `robovoice.io/l/<slug>/pipeline`.

@@ -39,6 +39,12 @@ import {
   resolveGalacticTheme,
   ACCENT_PRESETS,
 } from './iso/galactic-theme';
+import { customAgentTexture } from './mesh-custom-layers';
+import { MeshCustomization as MeshCustomizationController } from './mesh-customization-engine';
+import { meshCustomizationStore, characterResolver } from './mesh-customization-client';
+import { NO_CHARACTER, hexInt, type ResolvedCharacter } from './cli-characters';
+import { resolveMeshTheme, MESH_THEMES } from './mesh-customization';
+import { setSectorOverrides } from './mesh-custom-layers';
 import { getGalacticTextures, getAgentSpriteTextures, loadAgentSprites, resetGalacticTextures, drawDashedLine, drawDashedArc, type GalacticTextures } from './iso/galactic-assets';
 // Per-agent sprite variants (Phase 1 §1): a stable per-sessionKey hue + accent so
 // five same-backend coders read as five distinct characters instead of one clone.
@@ -449,8 +455,22 @@ export interface MeshNode {
   capabilities?: string[];
   mcpConnections?: string[];
   messageRate?: number;
+  /** Federation device summary (federation.capabilities.registry). */
+  fed?: MeshNodeFed;
   x?: number;
   y?: number;
+}
+
+export interface MeshNodeFed {
+  cpuPct?: number;
+  ramPct?: number;
+  diskFreeGB?: number;
+  gpu?: string;
+  ready: string[];
+  needsSetup: number;
+  runningTasks: number;
+  stale: boolean;
+  lastSeen: number;
 }
 
 export interface MeshAgent {
@@ -872,6 +892,9 @@ function robotPatternFor(agent: MeshAgent): number[][] {
   return ROBOT_PATTERNS.ninja_default;
 }
 
+/** Shoulder/head anchor offsets (world px) on the ~64px standing sprite. */
+const CHAR_HEAD_Y = -38;
+
 // ════════════════════════════════════════════════════════════════
 // AGENT ROOM CLASS — One room per agent
 // ════════════════════════════════════════════════════════════════
@@ -910,10 +933,17 @@ class AgentRoom {
   /** Galactic-mode baked sprite (per-backend robot ninja). Lazily created on
    *  first draw; null in flat theme or until its texture has loaded. */
   private agentSprite: PIXI.Sprite | null = null;
+  /** Mesh map customization: user/FlyPic image (portrait ring or sprite cut-out). */
+  private customView: PIXI.Container | null = null;
+  private customSprite: PIXI.Sprite | null = null;
+  private customRing: PIXI.Graphics | null = null;
   /** Sprite slot currently bound to agentSprite's texture, to detect changes. */
   private agentSpriteSlot: string | null = null;
   /** Whether agentSprite is currently white-tinted by the work flash. */
   private agentSpriteFlashing = false;
+  /** Configured CLI character (cli-characters.ts) — resolved on data / customization change, never per frame. */
+  private char: ResolvedCharacter = NO_CHARACTER;
+  private charVersion = -1;
   /** Per-agent variant tint (Phase 1 §1) — a stable pastel wash derived from the
    *  sessionKey so same-backend siblings are visually distinct. Multiplied onto
    *  the base sprite; the work flash temporarily overrides it. 0xffffff = none. */
@@ -998,6 +1028,7 @@ class AgentRoom {
     this.skipOfficeFurniture = skipOfficeFurniture;
     this.seed = hashString(agent.sessionKey || agent.agentId);
     this.rngState = this.seed || 1;
+    this.resolveCharacter();
     this.computeVariant();
     this.container = new PIXI.Container();
     this.container.sortableChildren = true;
@@ -1113,7 +1144,7 @@ class AgentRoom {
   }
 
   private labelName(): string {
-    const raw = this.data.label || this.data.agentId || 'AGENT';
+    const raw = this.char.displayName || this.data.label || this.data.agentId || 'AGENT';
     const maxChars = this.restingFinished ? LABEL_RESTING_MAX_CHARS : LABEL_MAX_CHARS;
     return (raw.length > maxChars ? raw.slice(0, maxChars - 1) + '…' : raw).toUpperCase();
   }
@@ -1440,8 +1471,11 @@ class AgentRoom {
   }
 
   private visualPosition(): { x: number; y: number; shadowY: number } {
-    const runningBob = isWorkingStatus(this.data.status)
-      ? Math.sin((this.elapsedSeconds * AGENT_WORK_BOB_HZ + (this.seed % 997) / 997) * Math.PI * 2) * AGENT_WORK_BOB_PX
+    const working = isWorkingStatus(this.data.status);
+    const bounce = working ? this.char.workAnim === 'bounce' : this.char.idleAnim === 'bounce';
+    const amp = working ? AGENT_WORK_BOB_PX * (bounce ? 2.4 : 1) : bounce ? AGENT_WORK_BOB_PX * 1.6 : 0;
+    const runningBob = amp
+      ? Math.sin((this.elapsedSeconds * AGENT_WORK_BOB_HZ * (bounce ? 1.4 : 1) + (this.seed % 997) / 997) * Math.PI * 2) * amp
       : 0;
     return { x: this.localX + this.sepX, y: this.localY + this.sepY + runningBob, shadowY: this.localY + this.sepY };
   }
@@ -1522,6 +1556,13 @@ class AgentRoom {
     // off by default (USE_GENERATED_SPRITES) — the hand-drawn pixel ninja
     // patterns below are the house style. Falls through to the pixel pattern
     // when its texture isn't loaded yet.
+    if (galactic && this.tryDrawCustomImage(pos)) {
+      g.beginFill(COLORS.shadow, 0.24);
+      g.drawEllipse(pos.x, pos.shadowY + 12, 14, 4.5);
+      g.endFill();
+      this.updateHitArea();
+      return;
+    }
     if (galactic && USE_GENERATED_SPRITES && this.tryDrawAgentSprite(pos)) {
       // Soft contact shadow under the sprite's feet.
       g.beginFill(COLORS.shadow, 0.22);
@@ -1534,6 +1575,7 @@ class AgentRoom {
     // doesn't double-render over the pixel pattern (e.g. theme/backend switch).
     if (this.agentSprite) this.agentSprite.visible = false;
     if (this.variantPip) this.variantPip.visible = false;
+    if (this.customView) this.customView.visible = false;
 
     const pattern = galactic
       ? robotPatternFor(this.data)
@@ -1565,6 +1607,90 @@ class AgentRoom {
 
   /** Sprite stands 64px tall in world space (before viewport zoom). */
   private static readonly SPRITE_HEIGHT_PX = 64;
+  /** Custom portrait diameter in world px. */
+  private static readonly PORTRAIT_PX = 40;
+
+  /** Re-draw now (a custom agent image was set, swapped or cleared). */
+  refreshCustomImage(): void {
+    if (this.resolveCharacter()) this.computeVariant();
+    this.drawAllAgentLayers();
+  }
+
+  /** Re-resolve the configured character; true when the look changed. */
+  private resolveCharacter(): boolean {
+    const d = this.data;
+    const next = characterResolver.resolve({ runId: d.runId, sessionKey: d.sessionKey, label: d.label, agentId: d.agentId, coderBackend: d.coderBackend, isBuild: d.isBuild });
+    this.charVersion = characterResolver.version;
+    if (next.sig === this.char.sig) { this.char = next; return false; }
+    this.char = next;
+    return true;
+  }
+
+  /** The resolved character (editor previews, hover card, spread home zone). */
+  get character(): ResolvedCharacter {
+    return this.char;
+  }
+
+  /** Configured home sector, if any (the spread planner ignores unknown ids). */
+  get homeZone(): string | null {
+    return this.char.homeZone ?? null;
+  }
+
+  /**
+   * Mesh map customization: draw the agent's uploaded / FlyPic image. Opaque art
+   * becomes a circle-masked portrait with an accent ring; art with a transparent
+   * surround stands on the floor like the baked sprites. Same position, bob and
+   * work flash as the default character. False → caller draws the default.
+   */
+  private tryDrawCustomImage(pos: { x: number; y: number; shadowY?: number }): boolean {
+    const custom = customAgentTexture(this.data, this.char.imageUrl);
+    if (!custom) {
+      if (this.customView) this.customView.visible = false;
+      return false;
+    }
+    if (this.agentSprite) this.agentSprite.visible = false;
+    if (!this.customView) {
+      this.customView = new PIXI.Container();
+      this.customView.zIndex = 50;
+      this.customRing = new PIXI.Graphics();
+      this.customSprite = new PIXI.Sprite(custom.texture);
+      this.customView.addChild(this.customRing, this.customSprite);
+      this.container.addChild(this.customView);
+    }
+    const view = this.customView;
+    const sprite = this.customSprite!;
+    const ring = this.customRing!;
+    if (sprite.texture !== custom.texture) sprite.texture = custom.texture;
+    view.visible = true;
+    view.alpha = this.agentGraphics.alpha;
+    const flashing = this.flashFrames > 0;
+    ring.clear();
+    if (custom.mode === 'portrait') {
+      const d = AgentRoom.PORTRAIT_PX;
+      const cy = pos.y - 8;
+      sprite.anchor.set(0.5, 0.5);
+      sprite.width = d;
+      sprite.height = d;
+      sprite.position.set(pos.x, cy);
+      sprite.tint = 0xffffff;
+      // Dark keyline + accent ring (flashes warm gold while working).
+      ring.beginFill(0x0b0d14, 0.92);
+      ring.drawCircle(pos.x, cy, d / 2 + 3.2);
+      ring.endFill();
+      ring.lineStyle(2, flashing ? this.flashTint : this.variantAccent, 1);
+      ring.drawCircle(pos.x, cy, d / 2 + 1.4);
+      ring.lineStyle(0);
+      this.drawVariantPip(pos, true);
+    } else {
+      const scale = AgentRoom.SPRITE_HEIGHT_PX / custom.texture.height;
+      sprite.anchor.set(0.5, 1);
+      sprite.scale.set(scale);
+      sprite.position.set(pos.x, pos.y + 16);
+      sprite.tint = flashing ? this.flashTint : 0xffffff;
+      this.drawVariantPip(pos);
+    }
+    return true;
+  }
 
   /**
    * Galactic-mode sprite render. Lazily creates a PIXI.Sprite, swaps its texture
@@ -1572,8 +1698,8 @@ class AgentRoom {
    * work-flash tint. Returns false (and draws nothing) when the resolved
    * backend's texture hasn't loaded — caller then renders the pixel fallback.
    */
-  private tryDrawAgentSprite(pos: { x: number; y: number }): boolean {
-    const slot = resolveAgentSpriteSlot(this.data);
+  private tryDrawAgentSprite(pos: { x: number; y: number; shadowY?: number }): boolean {
+    const slot = this.char.sprite ?? resolveAgentSpriteSlot(this.data);
     const textures = getAgentSpriteTextures();
     const texture = textures[slot];
     if (!texture || !texture.valid) return false;
@@ -1601,8 +1727,9 @@ class AgentRoom {
     // pops to warm gold. Re-applied whenever the flash state OR variant changes.
     const flashing = this.flashFrames > 0;
     const restTint = this.variantTint;
-    if (flashing !== this.agentSpriteFlashing || sprite.tint !== (flashing ? 0xfff0c0 : restTint)) {
-      sprite.tint = flashing ? 0xfff0c0 : restTint;
+    const flashTint = this.flashTint;
+    if (flashing !== this.agentSpriteFlashing || sprite.tint !== (flashing ? flashTint : restTint)) {
+      sprite.tint = flashing ? flashTint : restTint;
       this.agentSpriteFlashing = flashing;
     }
     this.drawVariantPip(pos);
@@ -1619,12 +1746,23 @@ class AgentRoom {
     this.variantBadge = (v.index % 8) + 1;
     this.variantAccent = hexToInt(accentForVariant(kind, key));
     this.variantTint = lightenInt(this.variantAccent, 0.62);
+    // Configured character: body colour drives the sprite wash, tag colour the accent.
+    const body = hexInt(this.char.bodyColor);
+    if (body !== null) this.variantTint = lightenInt(body, 0.38);
+    const tag = hexInt(this.char.tagColor) ?? hexInt(this.char.glowColor);
+    if (tag !== null) this.variantAccent = tag;
+  }
+
+  /** Work-flash colour: the character's glow, else the house warm gold. */
+  private get flashTint(): number {
+    const g = hexInt(this.char.glowColor);
+    return g === null ? 0xfff0c0 : lightenInt(g, 0.45);
   }
 
   /** A small saturated accent pip at the agent's shoulder — the cheap "accessory"
    *  marker that makes same-tint agents distinguishable at a glance. Reuses one
    *  Graphics per agent; redrawn in place (no per-frame allocation). */
-  private drawVariantPip(pos: { x: number; y: number }): void {
+  private drawVariantPip(pos: { x: number; y: number; shadowY?: number }, portrait = false): void {
     if (!this.variantPip) {
       this.variantPip = new PIXI.Graphics();
       this.variantPip.zIndex = 58; // above the sprite (50), below status (60)
@@ -1632,6 +1770,8 @@ class AgentRoom {
     }
     const g = this.variantPip;
     g.clear();
+    this.drawCharacterDetails(g, pos, portrait);
+    if (portrait) { g.visible = true; return; }
     // Position at the upper-right "shoulder" of the ~64px sprite.
     const px = pos.x + 9;
     const py = pos.y - 30;
@@ -1642,6 +1782,105 @@ class AgentRoom {
     g.visible = true;
   }
   
+  /**
+   * Configured character overlays on the standing sprite: glow halo (pulses while
+   * working with workAnim "pulse"), outfit marker and accessory. Cheap vector
+   * strokes into the agent's one reused Graphics — no allocation per frame.
+   */
+  private drawCharacterDetails(g: PIXI.Graphics, pos: { x: number; y: number; shadowY?: number }, portrait: boolean): void {
+    const c = this.char;
+    if (!c.sig) return;
+    const footY = pos.shadowY ?? pos.y;
+    const working = isWorkingStatus(this.data.status);
+    const glow = hexInt(c.glowColor);
+    if (glow !== null) {
+      const pulse = working && c.workAnim === 'pulse' ? 0.5 + 0.5 * Math.sin(this.elapsedSeconds * 5) : working ? 0.75 : 0.4;
+      g.beginFill(glow, 0.14 + 0.2 * pulse);
+      g.drawEllipse(pos.x, footY + 13, 17 + 4 * pulse, 5.5 + 1.5 * pulse);
+      g.endFill();
+      g.lineStyle(1.2, glow, 0.35 + 0.45 * pulse);
+      g.drawEllipse(pos.x, footY + 13, 18 + 4 * pulse, 6 + 1.5 * pulse);
+      g.lineStyle(0);
+    }
+    if (portrait) return; // round portraits carry their own frame
+    const hy = pos.y + CHAR_HEAD_Y;
+    const body = hexInt(c.bodyColor) ?? this.variantAccent;
+    const hair = hexInt(c.hair) ?? 0x2a2a33;
+    switch (c.outfit) {
+      case 'hoodie': // hood rim around the head
+        g.lineStyle(3, body, 0.95);
+        g.arc(pos.x, hy + 2, 10.5, Math.PI * 0.95, Math.PI * 2.05);
+        g.lineStyle(0);
+        break;
+      case 'suit': // tie
+        g.beginFill(hexInt(c.tagColor) ?? 0x8f2f3a, 1);
+        g.drawPolygon([pos.x - 1.6, hy + 12, pos.x + 1.6, hy + 12, pos.x + 2.2, hy + 21, pos.x, hy + 23.5, pos.x - 2.2, hy + 21]);
+        g.endFill();
+        break;
+      case 'lab': // coat lapels
+        g.lineStyle(2.2, 0xf4f6fa, 0.95);
+        g.moveTo(pos.x - 7, hy + 11); g.lineTo(pos.x - 2, hy + 24);
+        g.moveTo(pos.x + 7, hy + 11); g.lineTo(pos.x + 2, hy + 24);
+        g.lineStyle(0);
+        break;
+      case 'robe': // sash
+        g.lineStyle(3, body, 0.95);
+        g.moveTo(pos.x - 8, hy + 12); g.lineTo(pos.x + 8, hy + 27);
+        g.lineStyle(0);
+        break;
+      case 'streetwear': // chest stripe
+        g.beginFill(body, 0.95);
+        g.drawRect(pos.x - 8, hy + 17, 16, 3);
+        g.endFill();
+        break;
+      default:
+        break;
+    }
+    switch (c.accessory) {
+      case 'glasses':
+        g.lineStyle(1.4, 0x0b0d14, 1);
+        g.beginFill(glow ?? 0x9fd8ff, 0.55);
+        g.drawRoundedRect(pos.x - 7.5, hy - 2, 6, 4, 1.5);
+        g.drawRoundedRect(pos.x + 1.5, hy - 2, 6, 4, 1.5);
+        g.endFill();
+        g.moveTo(pos.x - 1.5, hy); g.lineTo(pos.x + 1.5, hy);
+        g.lineStyle(0);
+        break;
+      case 'headset':
+        g.lineStyle(2, 0x14161a, 1);
+        g.arc(pos.x, hy, 10, Math.PI * 1.05, Math.PI * 1.95);
+        g.lineStyle(0);
+        g.beginFill(glow ?? 0x14161a, 1);
+        g.drawRoundedRect(pos.x - 11.5, hy - 2, 3.5, 6, 1.5);
+        g.drawRoundedRect(pos.x + 8, hy - 2, 3.5, 6, 1.5);
+        g.endFill();
+        break;
+      case 'cap':
+        g.beginFill(hexInt(c.tagColor) ?? body, 1);
+        g.drawRoundedRect(pos.x - 8.5, hy - 12, 17, 6, 3);
+        g.drawRect(pos.x - 2, hy - 7.5, 12, 2.5);
+        g.endFill();
+        break;
+      case 'chain':
+        g.lineStyle(1.6, 0xe6c45a, 1);
+        g.arc(pos.x, hy + 10, 6.5, Math.PI * 0.1, Math.PI * 0.9);
+        g.lineStyle(0);
+        g.beginFill(0xe6c45a, 1); g.drawCircle(pos.x, hy + 16.5, 1.8); g.endFill();
+        break;
+      case 'watch':
+        g.beginFill(0xe6c45a, 1); g.drawRect(pos.x - 13, hy + 22, 3.4, 2.6); g.endFill();
+        break;
+      default:
+        break;
+    }
+    // Hair tuft (only when a hair colour is set and no cap / hood covers it).
+    if (c.hair && c.accessory !== 'cap' && c.outfit !== 'hoodie') {
+      g.beginFill(hair, 1);
+      g.drawEllipse(pos.x, hy - 9, 7.5, 2.6);
+      g.endFill();
+    }
+  }
+
   private drawStatusIndicator(): void {
     const g = this.statusIndicator;
     g.clear();
@@ -1772,7 +2011,8 @@ class AgentRoom {
   }
   
   update(data: Partial<MeshAgent>): void {
-    if (data.label !== undefined) { this.data.label = data.label; this.drawNameLabel(); }
+    if (data.label !== undefined) { this.data.label = data.label; if (this.resolveCharacter()) { this.computeVariant(); this._wasAnimating = true; } this.drawNameLabel(); }
+    if (data.runId !== undefined && data.runId !== this.data.runId) { this.data.runId = data.runId; if (this.resolveCharacter()) { this.computeVariant(); this._wasAnimating = true; } }
     if (data.nodeId !== undefined) this.data.nodeId = data.nodeId;
     if (data.status !== undefined) {
       this.data.status = data.status;
@@ -1792,7 +2032,7 @@ class AgentRoom {
     if (data.currentTask !== undefined) this.data.currentTask = data.currentTask;
     if (data.parent !== undefined) this.data.parent = data.parent;
     if (data.children !== undefined) this.data.children = data.children;
-    if (data.coderBackend !== undefined) { this.data.coderBackend = data.coderBackend; this.computeVariant(); this.drawBackendBadge(); }
+    if (data.coderBackend !== undefined) { this.data.coderBackend = data.coderBackend; this.resolveCharacter(); this.computeVariant(); this.drawBackendBadge(); }
   }
 
   setLabelsVisible(visible: boolean): void {
@@ -1896,6 +2136,7 @@ class AgentRoom {
 
   private updateIdleTarget(dt: number): void {
     if (!isIdleStatus(this.data.status) || this.walkPath.length > 0 || this.huddleTarget || this.toolDetour || this.returning) return;
+    if (this.char.idleAnim === 'still') return;
     this.idleCountdown -= dt;
     if (this.idleCountdown > 0) return;
 
@@ -1970,6 +2211,7 @@ class AgentRoom {
   private setBodyAlpha(a: number): void {
     this.agentGraphics.alpha = a;
     if (this.agentSprite) this.agentSprite.alpha = a;
+    if (this.customView) this.customView.alpha = a;
   }
 
   /**
@@ -2083,18 +2325,24 @@ class AgentRoom {
       scale: resting ? s * 0.8 : s,
       viewZoom: this.viewZoom,
     });
+    badge.view.visible = this.char.badge !== false;
   }
 
   /** Patch the backend logo at runtime (bridge learns the CLI mid-run). */
   setCoderBackend(backend: MeshAgent['coderBackend']): void {
     if (this.data.coderBackend === backend) return;
     this.data.coderBackend = backend;
+    this.resolveCharacter();
     this.computeVariant();
     this.drawBackendBadge();
   }
   
   animate(dt: number): void {
     this.elapsedSeconds += dt;
+    if (this.charVersion !== characterResolver.version && this.resolveCharacter()) {
+      this.computeVariant();
+      this._wasAnimating = true;
+    }
     this.decaySeparation(dt);
     this.updateIdleTarget(dt);
     this.updateActiveDrift(dt);
@@ -2123,7 +2371,7 @@ class AgentRoom {
     // animating state forces the redraw, so visuals are unchanged.
     this.syncRestingDepth();
     const animating =
-      isWorkingStatus(this.data.status) || this.flashFrames > 0 || this.resting;
+      isWorkingStatus(this.data.status) || this.flashFrames > 0 || this.resting || this.char.idleAnim === 'bounce';
     const moved =
       !(Math.abs(this.localX - this._lastDrawX) < 0.05 &&
         Math.abs(this.localY - this._lastDrawY) < 0.05);
@@ -2163,6 +2411,7 @@ class AgentRoom {
     this.container.children.forEach(child => {
       if (child !== this.agentGraphics &&
           child !== this.agentSprite &&
+          child !== this.customView &&
           child !== this.statusIndicator &&
           child !== this.progressBar &&
           child !== this.nameLabel &&
@@ -2188,6 +2437,7 @@ class AgentRoom {
     // Re-add the graphics at the right z-index
     this.container.addChild(this.agentGraphics);
     if (this.agentSprite) this.container.addChild(this.agentSprite);
+    if (this.customView) this.container.addChild(this.customView);
     this.container.addChild(this.statusIndicator);
     // Overlay adornments stay in the shared label layer once mounted. Before
     // mount (constructor-only path), keep the legacy parent until mountOverlay.
@@ -2855,6 +3105,13 @@ class NodeArea {
       `ROLE: ${this.data.role.toUpperCase()}`,
       `STATUS: ${this.data.status.toUpperCase()}`,
       `AGENTS: ${this.rooms.size}`,
+      ...(this.data.fed
+        ? [
+            `LOAD: CPU ${this.data.fed.cpuPct ?? '—'}% · RAM ${this.data.fed.ramPct ?? '—'}%`,
+            `TASKS: ${this.data.fed.runningTasks}`,
+            `CAN: ${this.data.fed.ready.slice(0, 5).join(', ').toUpperCase() || '—'}`,
+          ]
+        : []),
     ];
   }
   
@@ -3312,6 +3569,8 @@ export class ActivityMap {
   private tooltip: Tooltip;
   private starfield: Starfield | null = null;
   private themePicker: ThemePicker | null = null;
+  /** Mesh map customization (theme / backdrop / agent images / rooms / decorations). */
+  private customization: MeshCustomizationController | null = null;
 
   // Galactic station state
   private station: StationComplex | null = null;
@@ -3378,7 +3637,7 @@ export class ActivityMap {
     isParked: key => this.agentBed.has(key) || this.agentToolSector.has(key),
     slotsFor: id => this.station?.sectorWorkSlots?.[id] ?? this.district?.workSlots(id),
     sectorCenter: id => this.sectorCenter(id),
-    roomFor: (a, tool) => this.pluginRoomFor(a, tool),
+    roomFor: (a, tool) => this.pluginRoomFor(a, tool) ?? this.roomOf(a.key)?.room.homeZone ?? null,
     routeTo: (key, world, fresh) => {
       const found = this.roomOf(key);
       if (!found) return;
@@ -3642,6 +3901,24 @@ export class ActivityMap {
       this.tooltipLayer,
     );
 
+    if (isGalactic()) {
+      try {
+        this.customization = new MeshCustomizationController({
+          stage: this.app.stage,
+          viewport: this.viewport,
+          backgroundLayer: this.backgroundLayer,
+          forEachAgentRoom: (fn) => this.nodes.forEach((n) => n.rooms.forEach((r) => fn(r))),
+          rebuildWorld: () => this.rebuildGalacticWorld(),
+          setAccent: (color) => this.setAccent(color),
+          worldCenter: { x: 800, y: 600 },
+        });
+        this.customization.resize(width, height);
+      } catch (err) {
+        console.warn('[activity-map] mesh customization unavailable', err);
+        this.customization = null;
+      }
+    }
+
     // UI
     this.buildChrome();
     this.app.stage.addChild(this.uiLayer);
@@ -3876,7 +4153,14 @@ export class ActivityMap {
     this.uiLayer.addChild(this.minimap.container);
 
     if (isGalactic()) {
-      this.themePicker = new ThemePicker(ACCENT_PRESETS, GALACTIC.gold, color => this.setAccent(color));
+      this.themePicker = new ThemePicker(ACCENT_PRESETS, GALACTIC.gold, color => {
+        // Keep a Customize-panel theme in step with the in-canvas swatches.
+        if (this.customization?.accentOverride() != null) {
+          const t = MESH_THEMES.find(m => m.accent === color);
+          void meshCustomizationStore.save({ themeId: t?.id ?? null }).catch(() => {});
+        }
+        this.setAccent(color);
+      });
       this.themePicker.container.position.set(width - 150, 122);
       this.themePicker.container.visible = !this.topRightChromeHidden;
       this.uiLayer.addChild(this.themePicker.container);
@@ -4912,6 +5196,7 @@ export class ActivityMap {
     this.app.renderer.resize(nextWidth, nextHeight);
     this.viewport.resize(nextWidth, nextHeight, WORLD_WIDTH, WORLD_HEIGHT);
     this.starfield?.resize(nextWidth, nextHeight);
+    this.customization?.resize(nextWidth, nextHeight);
     this.cinematic?.resize(nextWidth, nextHeight);
     this.hud?.resize(nextWidth, nextHeight);
 
@@ -5473,6 +5758,20 @@ export class ActivityMap {
     return this.district?.list().map((r) => r.spec) ?? [];
   }
 
+  /** Overlay hook for plugin islands drawn around a district room (the
+   *  Infinitrade mansion island, views/infinitrade-mansion/mesh-island.ts). */
+  islandOverlayHost() {
+    if (!this.district) return null;
+    return {
+      district: this.district,
+      background: this.backgroundLayer,
+      fx: this.effectsLayer,
+      canvas: this.canvas,
+      ticker: this.app.ticker,
+      toWorld: (x: number, y: number) => { const w = this.viewport.toWorld(x, y); return { x: w.x, y: w.y }; },
+    };
+  }
+
   /** Session keys currently working in a plugin room. */
   pluginRoomOccupants(roomId: string): string[] {
     const out = new Set<string>();
@@ -5932,6 +6231,14 @@ export class ActivityMap {
    *  first world bake so the saved theme is baked in, not flashed in after. */
   private restorePersistedAccent(): void {
     if (!isGalactic()) return;
+    // Mesh map customization is baked in on the first build too.
+    const custom = meshCustomizationStore.get();
+    setSectorOverrides(custom.roomOverrides);
+    const customTheme = resolveMeshTheme(custom.themeId);
+    if (customTheme) {
+      if (customTheme.accent !== GALACTIC.gold) setGalacticAccent(customTheme.accent);
+      return;
+    }
     try {
       const raw = localStorage?.getItem("infinibot-world-accent");
       if (!raw) return;
@@ -5951,6 +6258,9 @@ export class ActivityMap {
   applyThemeFromCss(): void {
     if (!isGalactic()) return;
     const theme = resolveGalacticTheme();
+    // A map theme chosen in Customize (or by an agent) beats the app accent.
+    const override = this.customization?.accentOverride();
+    if (override != null) theme.accent = override;
     const accentChanged = theme.accent !== GALACTIC.gold;
     setGalacticTheme(theme.accent, theme.accent2, theme.bg);
     if (accentChanged) {
@@ -6733,6 +7043,8 @@ export class ActivityMap {
   destroy(): void {
     this.destroyed = true;
     this.frameListeners.clear();
+    this.customization?.destroy();
+    this.customization = null;
     this.overlayLayers = [];
     // Plugin District first: its sign-bob / build tweens must stop before the
     // stage is torn down (a live tween on a destroyed Pixi object throws

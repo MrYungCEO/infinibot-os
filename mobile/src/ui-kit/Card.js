@@ -1,24 +1,18 @@
 /**
- * Card — the canonical glass surface. Consolidates GlassCard + GlassSurface.
+ * Card — the canonical glass panel. Consolidates GlassCard + GlassSurface.
  *
- * Layer stack (outer → inner), unchanged from the pre-kit recipe so existing
- * screens look identical:
- *   shadow wrapper        carries elevation, never clips children
- *     clip wrapper        overflow hidden + radius
- *       BlurView          backdrop blur of the AnimatedBackground behind
- *       tint gradient     tint@0.10 → tint@0.02 → black@0.35
- *       inner-top light   white edge "lift"
- *       hairline border   1px tint @ 0.18
- *     children
+ * The material (blur, clear fill, bright top edge) is <GlassLayer>; Card adds
+ * depth, press feedback and the enter animation. A Card inside a Card turns
+ * into a thin inset by itself, so panels never blur twice or stack up grey.
  *
- * Gold rule: the tint gradient tops out at 10% alpha and the border is a
- * hairline. Gold is an edge and a wash, never a fill.
+ * Colour rule: the glass is neutral. A status `tint` colours the edge, never
+ * the fill.
  *
  * Props
  *   tint         'primary' | 'neutral' | 'success' | 'warning' | 'danger'
  *   depth        0 | 1 | 2 | 3           elevation tier (default 1)
  *   radius       number                  default RADIUS.lg (16)
- *   intensity    number                  blur override; defaults per depth
+ *   intensity    number                  kept for old callers; 0 = no live blur
  *   glow         boolean                 outer tint-colored glow ring
  *   cornerAccents boolean                4 corner ticks (HUD flavour)
  *   padded       boolean | number        inner padding; true → SPACE.lg
@@ -30,14 +24,11 @@
 
 import React, { useEffect, useRef } from 'react';
 import { View, Animated, StyleSheet, Pressable } from 'react-native';
-import { BlurView } from 'expo-blur';
-import { LinearGradient } from 'expo-linear-gradient';
 
-import { useUIKit, SPACE, RADIUS, ELEVATION, MOTION, blurFor } from './tokens';
+import { useUIKit, SPACE, RADIUS, ELEVATION, MOTION } from './tokens';
 import { useReducedMotion, a11yPress } from './a11y';
-import { withAlpha, glassGradient, innerTopHighlight } from '../theme/color-utils';
-
-const DEPTH_BLUR = { 0: 24, 1: 40, 2: 55, 3: 70 };
+import { GlassLayer, InsideGlass, useInsideGlass } from './Glass';
+import { withAlpha } from '../theme/color-utils';
 
 export function resolveTint(tint, colors) {
   switch (tint) {
@@ -97,47 +88,22 @@ export function Card({
     return () => anim.stop();
   }, [shouldAnimate, delay, fade, rise]);
 
-  const shadow = glow
-    ? {
-        shadowColor: tintColor,
-        shadowOffset: { width: 0, height: 0 },
-        shadowOpacity: 0.22,
-        shadowRadius: 18,
-        elevation: (ELEVATION[depth]?.elevation || 5) + 5,
-      }
-    : ELEVATION[depth] || ELEVATION[1];
+  const inside = useInsideGlass();
+  const shadow = inside
+    ? null
+    : glow
+      ? { boxShadow: `0px 0px 22px -4px ${withAlpha(tintColor, 0.45)}` }
+      : ELEVATION[depth] || ELEVATION[1];
 
   const pad = padded === true ? SPACE.lg : typeof padded === 'number' ? padded : 0;
 
   const glass = (
-    <View
-      style={[StyleSheet.absoluteFill, { borderRadius: radius, overflow: 'hidden' }]}
-      pointerEvents="none"
-    >
-      <BlurView
-        intensity={blurFor(intensity !== undefined ? intensity : DEPTH_BLUR[depth] ?? 40)}
-        tint="dark"
-        style={StyleSheet.absoluteFill}
-      />
-      <LinearGradient
-        colors={glassGradient(tintColor)}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 0, y: 1 }}
-        style={StyleSheet.absoluteFill}
-      />
-      <LinearGradient
-        colors={innerTopHighlight}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 0, y: 0.55 }}
-        style={StyleSheet.absoluteFill}
-      />
-      <View
-        style={[
-          StyleSheet.absoluteFill,
-          { borderRadius: radius, borderWidth: 1, borderColor: withAlpha(tintColor, 0.18) },
-        ]}
-      />
-    </View>
+    <GlassLayer
+      tier={inside ? 'thin' : depth >= 3 ? 'thick' : 'regular'}
+      radius={radius}
+      tone={tint === 'primary' || tint === 'neutral' ? undefined : tintColor}
+      blur={intensity !== 0}
+    />
   );
 
   const corners = cornerAccents ? (
@@ -150,11 +116,11 @@ export function Card({
   ) : null;
 
   const inner = (
-    <>
+    <InsideGlass.Provider value>
       {glass}
       {pad ? <View style={{ padding: pad }}>{children}</View> : children}
       {corners}
-    </>
+    </InsideGlass.Provider>
   );
 
   const boxStyle = [{ borderRadius: radius, position: 'relative' }, shadow, style];

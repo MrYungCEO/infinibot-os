@@ -6,6 +6,7 @@ import { loadSessionEntryReadonly } from "./session-utils.js";
 import { humanizeChatError } from "./chat-error-humanize.js";
 import { formatForLog } from "./ws-log.js";
 import { emitNotification } from "../notifications/emit.js";
+import { noteLiveTurnEvent } from "./chat-live-turns.js";
 
 /** Finished runs whose agent seq counter is kept (late events stay gap-free). */
 export const MAX_FINISHED_SEQ_RUNS = 1000;
@@ -129,6 +130,50 @@ export type AgentEventHandlerOptions = {
   resolveSessionKeyForRun: (runId: string) => string | undefined;
   clearAgentRunContext: (runId: string) => void;
 };
+
+/**
+ * The few display-safe arguments a name-only `tool_status` ping may carry so a
+ * UI can say what a tool is doing ("Saving your niche…") and show it happening
+ * (jet-live-actions-1222). Whitelisted tools, top-level strings / short string
+ * lists only, secret-looking keys dropped, everything clipped.
+ */
+const TOOL_STATUS_ARG_TOOLS =
+  /^(?:mcp__[\w-]+__)?(?:content_pages|video_editor|notes|workflows|ui_navigate|ui_do|ui_find|ui_locate|flypic_generate_image|flypic_generate_video|web_search|research|agents_list)$/;
+const SECRET_KEY = /key|token|secret|password|passwd|auth|cookie|credential/i;
+
+function sanitizeToolArgs(args: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!args || typeof args !== "object" || Array.isArray(args)) return out;
+  for (const [k, v] of Object.entries(args as Record<string, unknown>)) {
+    if (SECRET_KEY.test(k)) continue;
+    if (typeof v === "string") out[k] = v.slice(0, 400);
+    else if (typeof v === "number" || typeof v === "boolean") out[k] = v;
+    else if (Array.isArray(v) && v.length <= 12 && v.every((x) => typeof x === "string"))
+      out[k] = (v as string[]).map((x) => x.slice(0, 240));
+  }
+  return out;
+}
+
+export function safeToolStatusArgs(
+  name: unknown,
+  args: unknown,
+): { args?: Record<string, unknown> } {
+  if (typeof name !== "string") return {};
+  // Local brains reach deferred tools through `more_tools {name, args}`: describe the inner call.
+  if (/^(?:mcp__[\w-]+__)?more_tools$/.test(name)) {
+    const o =
+      args && typeof args === "object" && !Array.isArray(args)
+        ? (args as Record<string, unknown>)
+        : {};
+    const inner = typeof o.name === "string" ? o.name : "";
+    if (!TOOL_STATUS_ARG_TOOLS.test(inner)) return {};
+    const innerArgs = sanitizeToolArgs(o.args);
+    return { args: { name: inner, ...(Object.keys(innerArgs).length ? { args: innerArgs } : {}) } };
+  }
+  if (!TOOL_STATUS_ARG_TOOLS.test(name)) return {};
+  const out = sanitizeToolArgs(args);
+  return Object.keys(out).length ? { args: out } : {};
+}
 
 export function createAgentEventHandler({
   broadcast,
@@ -259,6 +304,23 @@ export function createAgentEventHandler({
     const clientRunId = chatLink?.clientRunId ?? evt.runId;
     const isAborted =
       chatRunState.abortedRuns.has(clientRunId) || chatRunState.abortedRuns.has(evt.runId);
+    // In-flight turn snapshot (chat.turn.snapshot): a chat opened mid-turn
+    // paints what has streamed so far. Sub-runs that never surface as chat
+    // (pre-compaction memory flush) are not the user's turn.
+    if (sessionKey && (chatLink || !getAgentRunContext(evt.runId)?.suppressChatBroadcast)) {
+      try {
+        noteLiveTurnEvent({
+          sessionKey,
+          runId: clientRunId,
+          agentRunId: evt.runId,
+          stream: evt.stream,
+          ts: evt.ts,
+          data: evt.data,
+        });
+      } catch {
+        /* never let the snapshot break event delivery */
+      }
+    }
     // Include sessionKey so Control UI can filter tool streams per session.
     const agentPayload = sessionKey ? { ...evt, sessionKey } : evt;
     const last = agentRunSeq.get(evt.runId) ?? 0;
@@ -279,6 +341,7 @@ export function createAgentEventHandler({
             phase,
             name: typeof evt.data?.name === "string" ? evt.data.name : "tool",
             toolCallId: typeof evt.data?.toolCallId === "string" ? evt.data.toolCallId : undefined,
+            ...(phase === "start" ? safeToolStatusArgs(evt.data?.name, evt.data?.args) : {}),
             ...(phase === "result" ? { isError: evt.data?.isError === true } : {}),
           },
         });

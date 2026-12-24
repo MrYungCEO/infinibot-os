@@ -1,13 +1,13 @@
 import React, { useRef, useEffect } from 'react';
 import {
-  View, Text, StyleSheet, TouchableOpacity, Animated, Pressable,
+  View, Text, TouchableOpacity, Animated, Pressable,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { BlurView } from 'expo-blur';
 import { COLORS, FONTS, SPACING } from '../../constants/theme';
 import {
   CATEGORY_COLORS, CATEGORY_LABELS, minsToHHMM, humanDuration,
 } from '../../hooks/useDiscipline';
+import { themedStyles } from '../../theme/themed-styles';
 
 const STATUS_COLORS = {
   'upcoming': COLORS.primaryLight,
@@ -159,11 +159,11 @@ function ActiveProgressBar({ block, status, accentColor }) {
   );
 }
 
-const progressStyles = StyleSheet.create({
+const progressStyles = themedStyles(() => ({
   track: {
     height: 4,
     width: '100%',
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 3,
     overflow: 'hidden',
     marginTop: 2,
@@ -173,7 +173,7 @@ const progressStyles = StyleSheet.create({
     borderRadius: 3,
     shadowOffset: { width: 0, height: 0 },
   },
-});
+}));
 
 function PulseRing({ active }) {
   const anim = useRef(new Animated.Value(0.8)).current;
@@ -395,7 +395,7 @@ export function BlockCard({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   card: {
     borderRadius: 14,
     borderWidth: 1,
@@ -462,7 +462,7 @@ const styles = StyleSheet.create({
     paddingLeft: 8,
     paddingVertical: 4,
     gap: 5,
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 4,
   },
   insightElapsed: { ...FONTS.tiny, color: '#10B981', fontWeight: '700', fontSize: 10 },
@@ -479,14 +479,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 99,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: COLORS.glassThin,
   },
   insightRefText: { ...FONTS.tiny, color: COLORS.textMuted, fontSize: 10, maxWidth: 120 },
   routineRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   progressTrack: {
     flex: 1,
     height: 3,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 2,
     overflow: 'hidden',
   },
@@ -510,4 +510,4 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
   },
   nnText: { ...FONTS.tiny, color: '#EF4444', fontSize: 9 },
-});
+}));

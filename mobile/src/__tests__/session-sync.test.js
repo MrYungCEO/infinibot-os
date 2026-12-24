@@ -188,8 +188,8 @@ describe('paging', () => {
     const p3 = await fetchSessionsPage(sendReq, { offset: 120, limit: 60, caps });
     expect(caps.sessionsOffset).toBe(true);
     // page one never carries an offset (no probe needed to show the list)
-    expect(calls[0]).toEqual({ sessionPrefixes: ['webchat-', 'groupchat-'], includeDerivedTitles: true, limit: 60 });
-    expect(calls[1]).toEqual({ sessionPrefixes: ['webchat-', 'groupchat-'], includeDerivedTitles: true, limit: 60, offset: 60 });
+    expect(calls[0]).toEqual({ sessionPrefixes: ['webchat-', 'groupchat-'], includeDerivedTitles: true, limit: 60, pinnedFirst: true });
+    expect(calls[1]).toEqual({ sessionPrefixes: ['webchat-', 'groupchat-'], includeDerivedTitles: true, limit: 60, offset: 60, pinnedFirst: true });
     expect([p1.rows.length, p2.rows.length, p3.rows.length]).toEqual([60, 60, 30]);
     expect([p1.hasMore, p2.hasMore, p3.hasMore]).toEqual([true, true, false]);
     expect(p1.total).toBe(150);
@@ -242,7 +242,7 @@ describe('paging', () => {
     await fetchSessionsPage(sendReq, { offset: 0, limit: 60, caps });
     expect(caps.sessionPrefixes).toBe(false);
     expect(calls.filter((c) => 'sessionPrefixes' in c)).toHaveLength(1);
-    expect(calls[1]).toEqual({ search: 'webchat-', includeDerivedTitles: true, limit: 60 });
+    expect(calls[1]).toEqual({ search: 'webchat-', includeDerivedTitles: true, limit: 60, pinnedFirst: true });
     expect(p1.rows).toHaveLength(60);
   });
 
@@ -250,6 +250,46 @@ describe('paging', () => {
     const sendReq = async () => ({ sessions: [row('a'), { key: 'agent:main:groupchat-abc1', updatedAt: NOW }, { key: 'agent:qa:gcmember-abc1' }] });
     const page = await fetchSessionsPage(sendReq, { limit: 60 });
     expect(page.rows.map((r) => r.key)).toEqual(['agent:main:webchat-a', 'agent:main:groupchat-abc1']);
+  });
+
+  test('pinned chats are anchored to page one, even when they are the oldest', async () => {
+    // Two stale pinned chats sit far past the first page in newest-first order.
+    const pinnedStore = store.map((r, i) => (i === 100 || i === 140 ? { ...r, pinned: true } : r));
+    const sendReq = async (method, params) => {
+      const ordered = params.pinnedFirst
+        ? [...pinnedStore.filter((r) => r.pinned), ...pinnedStore.filter((r) => !r.pinned)]
+        : pinnedStore;
+      const off = params.offset || 0;
+      return { sessions: ordered.slice(off, off + params.limit), total: ordered.length, hasMore: off + params.limit < ordered.length };
+    };
+    const caps = makePagingCaps();
+    const p1 = await fetchSessionsPage(sendReq, { offset: 0, limit: 60, caps });
+    expect(caps.pinnedFirst).toBe(true);
+    const groups = groupSessions(p1.rows, { now: new Date(NOW) });
+    expect(groups[0].title).toBe('Pinned');
+    expect(groups[0].rows.map((r) => r.key)).toEqual(['agent:main:webchat-s100', 'agent:main:webchat-s140']);
+    // page two holds no pinned rows (no duplicates, nothing skipped)
+    const p2 = await fetchSessionsPage(sendReq, { offset: 60, limit: 60, caps });
+    expect(p2.rows.some((r) => r.pinned)).toBe(false);
+    expect(p2.rows[0].key).toBe('agent:main:webchat-s58');
+  });
+
+  test('gateway without pinnedFirst: one rejected call, then plain paging', async () => {
+    const calls = [];
+    const sendReq = async (method, params) => {
+      calls.push(params);
+      if ('pinnedFirst' in params) throw new Error("invalid sessions.list params: at root: unexpected property 'pinnedFirst'");
+      const off = params.offset || 0;
+      return { sessions: store.slice(off, off + params.limit), total: store.length, hasMore: off + params.limit < store.length };
+    };
+    const caps = makePagingCaps();
+    const p1 = await fetchSessionsPage(sendReq, { offset: 0, limit: 60, caps });
+    const p2 = await fetchSessionsPage(sendReq, { offset: 60, limit: 60, caps });
+    expect(caps.pinnedFirst).toBe(false);
+    expect(caps.sessionPrefixes).toBe(true);
+    expect(calls.filter((c) => 'pinnedFirst' in c)).toHaveLength(1);
+    expect(p1.rows[0].key).toBe('agent:main:webchat-s0');
+    expect(p2.rows[0].key).toBe('agent:main:webchat-s60');
   });
 
   test('other errors are not swallowed', async () => {
@@ -470,7 +510,7 @@ describe('live chat events (web ⇄ mobile sync)', () => {
   test('tool stream: start → update → result builds one live tool card', () => {
     let live = { ...emptyLive(), runId: 'r1' };
     live = reduceToolEvent(live, { runId: 'r1', sessionKey: KEY, stream: 'tool', data: { phase: 'start', toolCallId: 't1', name: 'exec', args: { cmd: 'ls' } } }, KEY);
-    expect(live.tools).toEqual([{ id: 't1', name: 'exec', args: { cmd: 'ls' }, result: undefined, pending: true }]);
+    expect(live.tools).toEqual([{ id: 't1', name: 'exec', args: { cmd: 'ls' }, result: undefined, pending: true, startedAt: expect.any(Number) }]);
     live = reduceToolEvent(live, { runId: 'r1', stream: 'tool', data: { phase: 'update', toolCallId: 't1', name: 'exec', partialResult: 'a.txt' } }, KEY);
     expect(live.tools[0]).toMatchObject({ result: 'a.txt', pending: true, args: { cmd: 'ls' } });
     live = reduceToolEvent(live, { runId: 'r1', stream: 'tool', data: { phase: 'result', toolCallId: 't1', name: 'exec', result: { content: [{ type: 'text', text: 'a.txt\nb.txt' }] } } }, KEY);

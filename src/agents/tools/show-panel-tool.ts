@@ -58,7 +58,7 @@ const showPanelSchema = (kinds: string[]) =>
         {
           additionalProperties: true,
           description:
-            "Params for the kind (see each kind above). e.g. project {name:'Robovoice'}, task {id}, " +
+            "Params for the kind (see each kind above). e.g. project {name:'FlyPic'}, task {id}, " +
             "agent {runId} or {label}, clients {status:'active'}, table {columns:[..], rows:[[..]]}.",
         },
       ),
@@ -83,7 +83,7 @@ const showPanelSchema = (kinds: string[]) =>
 export const SHOW_PANEL_TOOL_DESCRIPTION =
   "Answer with a LIVE, INTERACTIVE UI PANEL in the InfiniBot chat instead of a text dump. " +
   "Use it whenever the user asks to SEE / SHOW / PULL UP / OPEN something, or asks the status of a " +
-  "project, task, agent, or the business — e.g. 'show me the agent mesh', 'pull up the Robovoice project', " +
+  "project, task, agent, or the business — e.g. 'show me the agent mesh', 'pull up the FlyPic project', " +
   "'what's the status of task X', 'how is the claude coder run doing', 'what agents are running', " +
   "'how's the business', 'show my active clients', 'show the pipeline'. For anything else tabular, " +
   "pass your own rows with kind 'table'. The panel re-queries live data and has a button to the full page. " +

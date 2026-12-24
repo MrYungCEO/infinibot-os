@@ -51,6 +51,13 @@ import {
 } from "../commands/status.update.js";
 import { syncPluginsForUpdateChannel, updateNpmInstalledPlugins } from "../plugins/update.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import {
+  describeBackupAbort,
+  ensureBackupBeforeUpdate,
+  formatBytes as formatBackupBytes,
+  type UpdateBackupSummary,
+} from "../infra/update-backup.js";
+import { manualBackupSteps } from "../infra/manual-backup.js";
 
 export type UpdateCommandOptions = {
   json?: boolean;
@@ -59,7 +66,31 @@ export type UpdateCommandOptions = {
   tag?: string;
   timeout?: string;
   yes?: boolean;
+  /** Skip the automatic backup. Always asks in a terminal; --yes does not answer it. */
+  withoutBackup?: boolean;
 };
+
+/**
+ * Only a person at a terminal can say "I've made a copy": not --yes, not --json,
+ * not a pipe, and not a coder agent that happens to have a terminal.
+ */
+function canConfirmManualBackup(opts: UpdateCommandOptions): boolean {
+  return Boolean(process.stdin.isTTY) && !opts.json && !process.env.INFINIBOT_SUBAGENT_RUN_ID;
+}
+
+async function confirmManualBackup(): Promise<boolean> {
+  defaultRuntime.log("");
+  defaultRuntime.log(theme.heading("Back up manually"));
+  for (const line of manualBackupSteps()) defaultRuntime.log(`  ${line}`);
+  defaultRuntime.log("");
+  const ok = await confirm({
+    message: stylePromptMessage("Have you made a copy, and do you want to update now?"),
+    active: "I've made a copy, update now",
+    inactive: "Cancel",
+    initialValue: false,
+  });
+  return ok === true;
+}
 export type UpdateStatusOptions = {
   json?: boolean;
   timeout?: string;
@@ -564,6 +595,15 @@ function printResult(result: UpdateRunResult, opts: PrintResultOptions) {
 }
 
 export async function updateCommand(opts: UpdateCommandOptions): Promise<void> {
+  if (opts.withoutBackup && !canConfirmManualBackup(opts)) {
+    const message =
+      "--without-backup needs your own confirmation: run it yourself in a terminal, without --json. Nothing was changed.";
+    if (opts.json)
+      defaultRuntime.log(JSON.stringify({ status: "error", reason: "confirm-required", message }));
+    else defaultRuntime.error(theme.error(message));
+    defaultRuntime.exit(1);
+    return;
+  }
   process.noDeprecation = true;
   process.env.NODE_NO_WARNINGS = "1";
   const timeoutMs = opts.timeout ? Number.parseInt(opts.timeout, 10) * 1000 : undefined;
@@ -694,6 +734,56 @@ export async function updateCommand(opts: UpdateCommandOptions): Promise<void> {
   const startedAt = Date.now();
   let result: UpdateRunResult;
 
+  // Verified backup of ~/.infinibot before ANY update path below; no backup, no update,
+  // unless the user says in this terminal that they copied it themselves.
+  let backupDone: UpdateBackupSummary | undefined;
+  let manualBackupConfirmed = false;
+  if (opts.withoutBackup) {
+    manualBackupConfirmed = await confirmManualBackup();
+    if (!manualBackupConfirmed) {
+      stop();
+      defaultRuntime.log(theme.muted("Update cancelled."));
+      defaultRuntime.exit(0);
+      return;
+    }
+  }
+  try {
+    if (!opts.json && !manualBackupConfirmed)
+      defaultRuntime.log(theme.muted("Backing up your data before updating..."));
+    if (!manualBackupConfirmed)
+      backupDone = await ensureBackupBeforeUpdate({ reason: "cli-update" });
+    if (!opts.json && backupDone) {
+      defaultRuntime.log(
+        theme.muted(
+          `Backup verified: ${backupDone.id} (${backupDone.fileCount} files, ${formatBackupBytes(backupDone.archive.bytes)}).`,
+        ),
+      );
+    }
+  } catch (err) {
+    const message = describeBackupAbort(err);
+    if (opts.json) {
+      defaultRuntime.log(
+        JSON.stringify({ status: "error", reason: "backup-failed", message }, null, 2),
+      );
+    } else {
+      defaultRuntime.error(theme.error(message));
+    }
+    if (!opts.yes && canConfirmManualBackup(opts)) {
+      manualBackupConfirmed = await confirmManualBackup();
+    } else if (!opts.json) {
+      defaultRuntime.log(
+        theme.muted(
+          `To copy your data yourself and update anyway, run ${formatCliCommand("infinibot update --without-backup")} in a terminal.`,
+        ),
+      );
+    }
+    if (!manualBackupConfirmed) {
+      stop();
+      defaultRuntime.exit(1);
+      return;
+    }
+  }
+
   if (switchToPackage) {
     const manager = await resolveGlobalManager({
       root,
@@ -765,6 +855,8 @@ export async function updateCommand(opts: UpdateCommandOptions): Promise<void> {
       return;
     }
     const updateResult = await runGatewayUpdate({
+      backupDone,
+      manualBackupConfirmed,
       cwd: updateRoot,
       argv1: switchToGit ? undefined : process.argv[1],
       timeoutMs,
@@ -861,6 +953,8 @@ export async function updateCommand(opts: UpdateCommandOptions): Promise<void> {
     const npmResult = await updateNpmInstalledPlugins({
       config: pluginConfig,
       skipIds: new Set(syncResult.summary.switchedToNpm),
+      // Same update, same yes: don't fail the plugins on the backup the user just stood in for.
+      ...(manualBackupConfirmed ? { backup: async () => undefined } : {}),
       logger: pluginLogger,
     });
     pluginConfig = npmResult.config;
@@ -1118,6 +1212,11 @@ export function registerUpdateCli(program: Command) {
     .option("--tag <dist-tag|version>", "Override npm dist-tag or version for this update")
     .option("--timeout <seconds>", "Timeout for each update step in seconds (default: 1200)")
     .option("--yes", "Skip confirmation prompts (non-interactive)", false)
+    .option(
+      "--without-backup",
+      "Skip the automatic backup after you copied your data yourself (always asks in a terminal)",
+      false,
+    )
     .addHelpText("after", () => {
       const examples = [
         ["infinibot update", "Update a source checkout (git)"],
@@ -1154,6 +1253,8 @@ ${theme.heading("Notes:")}
   - Switch channels with --channel stable|beta|dev
   - For global installs: auto-updates via detected package manager when possible (see docs/install/updating.md)
   - Downgrades require confirmation (can break configuration)
+  - Your data is backed up first; if that fails, the update stops. --without-backup lets you
+    copy the data folder yourself and update anyway. It always asks; --yes doesn't answer it.
   - Skips update if the working directory has uncommitted changes
 
 ${theme.muted("Docs:")} ${formatDocsLink("/cli/update")}`;
@@ -1167,6 +1268,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update")}`;
           tag: opts.tag as string | undefined,
           timeout: opts.timeout as string | undefined,
           yes: Boolean(opts.yes),
+          withoutBackup: Boolean(opts.withoutBackup),
         });
       } catch (err) {
         defaultRuntime.error(String(err));

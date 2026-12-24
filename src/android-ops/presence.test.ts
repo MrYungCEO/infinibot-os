@@ -8,10 +8,10 @@ const device = (over: Partial<PhoneDevice> = {}): PhoneDevice =>
   ({
     id: "dev-01",
     label: "Phone 01",
-    serial: "100.111.16.100:5555",
+    serial: "100.64.0.1:5555",
     androidId: null,
     model: "vivo 1901",
-    tailscaleIp: "100.111.16.100",
+    tailscaleIp: "100.64.0.1",
     status: "online",
     adbState: "device",
     lastHeartbeatAt: Date.UTC(2026, 9, 3, 13, 19),
@@ -27,14 +27,14 @@ describe("presence", () => {
     expect(p).toMatchObject({ online: false, connection: "not_connected", adbState: "absent" });
     expect(p.summary).toBe("Not connected — last seen 4 days ago");
     expect(p.fix.join("\n")).toMatch(
-      /Tailscale is connected on the phone \(this computer dials 100\.111\.16\.100:5555\)/,
+      /Tailscale is connected on the phone \(this computer dials 100\.64\.0\.1:5555\)/,
     );
     expect(p.fix.join("\n")).toMatch(/adb tcpip 5555/);
   });
 
   it("matches a re-paired wireless phone by its tailnet IP", () => {
     const live = {
-      serial: "100.111.16.100:41235",
+      serial: "100.64.0.1:41235",
       state: "device" as const,
       model: "vivo_1901",
       transport: "tcp" as const,

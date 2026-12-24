@@ -20,6 +20,7 @@ import {
   emitDiscordCommunityEvent,
   hasDiscordCommunityListeners,
   onDiscordCommunityEvent,
+  registerDiscordCommunityInstantModal,
   snowflakeToMs,
 } from "./community-events.js";
 import { resolveDiscordPrivilegedIntentsFromFlags } from "./probe.js";
@@ -27,6 +28,8 @@ import { normalizeDiscordToken } from "./token.js";
 
 export const discordCommunity = {
   onEvent: onDiscordCommunityEvent,
+  /** Static form opened at once on a button press (checks run on submit). */
+  instantModal: registerDiscordCommunityInstantModal,
   emit: emitDiscordCommunityEvent,
   hasListeners: hasDiscordCommunityListeners,
   snowflakeToMs,
@@ -58,9 +61,14 @@ export const discordCommunity = {
     deleteMessage: vaultDiscord.deleteMessage,
     createPrivateThread: vaultDiscord.createPrivateThread,
     addThreadMember: vaultDiscord.addThreadMember,
+    archiveThread: vaultDiscord.archiveThread,
     timeoutMember: vaultDiscord.timeoutMember,
     kickMember: vaultDiscord.kickMember,
     banMember: vaultDiscord.banMember,
+    unbanMember: vaultDiscord.unbanMember,
+    removeTimeout: vaultDiscord.removeTimeout,
+    createChannel: vaultDiscord.createChannel,
+    createRole: vaultDiscord.createRole,
     formatModLogEmbed: vaultDiscord.formatModLogEmbed,
   },
 };

@@ -31,6 +31,7 @@ import { resolveStateDir } from "../../config/paths.js";
 
 import { invokeUIControlAction } from "../../gateway/server-methods/ui-control.js";
 import { GUIDE_ACTIONS } from "../../gateway/ui-guide.js";
+import { isKgPageTarget, isKgViewName } from "../../knowledge-graph/kg-view.js";
 import { stringEnum } from "../schema/typebox.js";
 import { type AnyAgentTool, imageResult, jsonResult } from "./common.js";
 import { OVERLAY_ACTIONS, handleOverlayAction, isOverlayAction } from "./ui-control-overlay.js";
@@ -43,6 +44,8 @@ const UIControlSchema = Type.Object({
     "list_tabs",
     "set_label",
     "focus_tab",
+    "click_text",
+    "open_by_name",
     "get_state",
     "dispatch",
     "list_nodes",
@@ -164,7 +167,7 @@ const UIControlSchema = Type.Object({
   tab: Type.Optional(
     Type.String({
       description:
-        "Voice-friendly tab handle. Accepts NATO phonetic codenames like 'Alpha', 'Bravo', or with disambiguation 'Alpha-2'. Listed in ui.list_clients output and visible in each window's title bar (e.g. '[Alpha] InfiniBot — Master Terminal'). Easier to use than raw instanceId in voice flows.",
+        "Voice-friendly window handle: a codename like 'Alpha', 'Romeo-2' (unique per window, shown as '[Alpha] InfiniBot — …' in its title bar), a custom tab label, or 'monitor:<name>' for the window on that monitor (list_tabs shows each tab's monitor).",
     }),
   ),
   label: Type.Optional(
@@ -186,6 +189,12 @@ export function createUIControlTool(opts: { agentSessionKey?: string } = {}): An
     name: "ui_control",
     description: [
       "Drive the InfiniBot browser UI in real time. The browser registers per-view controllers on a UIControlBus; this tool sends RPC over the gateway and returns structured responses.",
+      "SIMPLEST: action='click_text' { query:'New document', tab? } clicks any visible control by its label on any page (doc rows, graph labels, project tabs like 'Spec'). action='open_by_name' { query:'Clothing Brand AI OS: Project Spec', tab:'Romeo', args:{ kind:'document'|'project'|'workflow', section?:'spec' } } opens the item in that window and brings that exact window to the front. The answer's routingNote names the window (connId + [Codename] + title) — if two windows show the same name, the one the owner is looking at wins.",
+      "FIRST CHOICE — CLICK / OPEN ANYTHING ON SCREEN (works on every page, no per-view knowledge needed; NEVER use screenshots + pixel clicks or hyprland_input for the InfiniBot UI):",
+      "  • Click by label: { action:'dispatch', view:'page', op:'click', args:{ text:'New document' } } — buttons, links, tabs, tree/list rows (a document title in the Documents list), menu items, icon buttons by aria-label/title, inside shadow DOM. Also op:'double_click', 'hover', 'scroll_into_view', 'press' {key:'Escape'|'Enter'|'Ctrl+K'}, 'type' {text:'Search', value:'…', submit?}, 'select' {text:'Model', option:'…'} or {text:'Enabled', checked:true}.",
+      "  • Not sure what is on screen? op:'get_visible_text' → compact accessible tree with a [ref] per control (cheaper and more exact than a screenshot); op:'find_elements' {text?, role?} → matches with refs. Then op:'click' {ref:'e12'}.",
+      "  • code AMBIGUOUS → pick from `candidates` and retry with {ref} (or index / role / within:'<dialog or panel title>'). code HUMAN_ONLY → payments, deletes, secrets/password fields and live-trade confirms are the user's to click: tell them what to press. code NOT_FOUND → get_visible_text, or navigate first.",
+      "  • Open a document: { view:'notes', op:'open_document', args:{ title:'Q4 plan' } } (or {id} from create_doc / doc_search, or {path:'Folder / Doc'}) — one call switches to Documents and opens it, including docs created seconds ago. Open a project tab: { view:'kanban', op:'open_project_page', args:{ projectId, tab:'spec'|'notes'|'tasks'|'files' } }. Links that open items: /notes?doc=<id>, /projects?project=<id>&tab=spec.",
       "Workflow:",
       "  1. action='list_views' AT THE START OF EVERY TASK. The action set evolves — older list_views answers from earlier in this conversation are stale and missing newer verbs (open_by_name, find_*, run_by_name, spawn_session, etc.). Do NOT rely on memory; re-list_views before deciding what a view can do.",
       "  2. action='get_state' { view } to read what the user is currently looking at (selected items, open modals, loaded data).",
@@ -200,12 +209,14 @@ export function createUIControlTool(opts: { agentSessionKey?: string } = {}): An
       "  • action='mirror' { node, tab, source:{ node, tab } } shows source's screen live inside node/tab (e.g. show the master's Research page on the laptop's Foxtrot window).",
       "  • code NODE_UPDATE_REQUIRED → that node runs an older build; tell the user and offer `update` (federation.node.update) — never run it without their go-ahead. NODE_UNREACHABLE → the node is offline.",
       "MULTI-MONITOR TARGETING (in priority order):",
-      "  • tab='Alpha' — voice-friendly handle. Every connected InfiniBot tab is auto-assigned a NATO phonetic codename (Alpha, Bravo, Charlie...) visible in its window title bar and in ui.list_clients. Best for natural language: user says \"open notes on Bravo\" → pass tab='Bravo'. Collisions get suffixes: 'Alpha-2', 'Alpha-3'.",
+      "  • tab='Alpha' — voice-friendly handle. Every connected InfiniBot tab is auto-assigned a NATO phonetic codename (Alpha, Bravo, Charlie...) visible in its window title bar and in list_tabs. Codenames are unique per window and never change while it stays open; a second window that would collide gets 'Alpha-2'. User says \"open notes on Bravo\" → tab='Bravo'.",
+      "  • tab='monitor:DP-1' — the InfiniBot window on that monitor (list_tabs shows `monitor` per tab when the desktop can tell). A tab's custom label (set_label) also works as tab.",
       '  • routing=\'active\' (the default) — target the tab bound to this chat session, then the focused/most-recently-used tab. Best when the user implies "this screen" / "the page I\'m looking at" without naming a tab.',
       "  • instanceId='<uuid>' — explicit raw UUID from list_clients. Use when you've already resolved the target programmatically.",
       "  • with none of the above, exactly one active tab is selected. Ordinary dispatches such as nav.switch_tab and nav.open_page never mirror across tabs unless scope='all' is explicit.",
       "If no browser is connected, the tool returns ok=false with a clear message — open the InfiniBot web UI to enable agent-driven UI control.",
       'Grid panels: dispatch { view: "grid", op: "list_panels"|"refresh_panel"|"scroll_panel"|"focus_panel"|"add_panel"|"remove_panel"|"edit_in_panel"|"get_panel_state"|"list_voice_panels"|"set_voice_injection_mode" } — run list_views first to see the full per-op args.',
+      "KNOWLEDGE GRAPH (view 'knowledge-graph', alias 'knowledge_graph'; page Memory › Knowledge graph). Nodes are plain names or ids. One call from any page (the gateway opens the graph if needed): { action:'dispatch', view:'knowledge-graph', op:'highlight_node', args:{ node:'InfiniBot', hops?:1-3 } } → animated glow + connected edges. Also: focus/zoom_to {node}, select, clear_highlight, search {query}, filter {kinds|hide|show}, group {mode}, toggle_hulls {on?}, expand/collapse {node}, show_path {from,to}, add_node {kind,label,linkTo?}, edit_node {node,label?,kind?,tags?,notes?}, delete_node {node,confirm?}, link/edit_edge/unlink {from,to,label?}, layout_reset, fit, screenshot. get_state { view:'knowledge-graph' } → nodes, edges, selected, highlight, filters, groups, zoom. highlight_text { args:{ query:'InfiniBot' } } on the graph page glows that node (pass args.view:'knowledge-graph' to force it). If the page isn't mounted list_views reports it under onDemandViews.",
       "",
       "SHOWING THE USER WHERE THINGS ARE (use these instead of describing click-paths from memory — never invent menus like 'gear → Settings'):",
       "  • action='find_targets' { query:'where do I add an API key' } → ranked UI targets (id, title, route, available). action='list_targets' { args:{ kind?, plugin?, prefix? } } lists the registry.",
@@ -235,6 +246,12 @@ export function createUIControlTool(opts: { agentSessionKey?: string } = {}): An
             overlayCleared: overlay.ok === true,
           });
         }
+        // highlight_text on the knowledge graph: graph nodes are canvas-drawn,
+        // so DOM text search can't find them — glow the node instead.
+        if (params.action === "highlight_text") {
+          const kg = await highlightOnKnowledgeGraph(params, opts.agentSessionKey);
+          if (kg) return jsonResult(kg);
+        }
         // Overlay verbs (spawn_overlay, highlight_text, …) run against the
         // in-process overlay router rather than the browser UIControlBus.
         if (isOverlayAction(params.action)) {
@@ -242,6 +259,8 @@ export function createUIControlTool(opts: { agentSessionKey?: string } = {}): An
         }
         const result = await invokeUIControlAction({ ...params, sessionKey: opts.agentSessionKey });
         if (params.action === "screenshot") return await screenshotResult(result);
+        if (params.action === "dispatch" && isKgViewName(params.view) && params.op === "screenshot")
+          return await screenshotResult(result);
         return jsonResult(result);
       } catch (err: unknown) {
         const e = err as { code?: string; message?: string };
@@ -260,6 +279,62 @@ export function createUIControlTool(opts: { agentSessionKey?: string } = {}): An
  * Screenshots come back as a data URL; save them under the state dir and hand
  * the model the image (plus the path) instead of a megabyte of base64 text.
  */
+/**
+ * `highlight_text {query}` → knowledge-graph node glow when the user's tab is
+ * on the graph page (or args.view / args.target names it). Returns null to
+ * fall through to the DOM text highlighter.
+ */
+export async function highlightOnKnowledgeGraph(
+  params: Record<string, unknown>,
+  sessionKey: string | undefined,
+  invoke: (p: Record<string, unknown>) => Promise<Record<string, unknown>> = (p) =>
+    invokeUIControlAction(p as never),
+): Promise<Record<string, unknown> | null> {
+  const args = (params.args && typeof params.args === "object" ? params.args : {}) as Record<
+    string,
+    unknown
+  >;
+  const query = typeof args.query === "string" ? args.query.trim() : "";
+  if (!query) return null;
+  const explicit =
+    isKgViewName(args.view ?? params.view) || isKgPageTarget(args.target ?? params.target);
+  const route = {
+    connId: params.connId,
+    instanceId: params.instanceId,
+    tab: params.tab,
+    node: params.node,
+    routing: params.routing,
+    sessionKey,
+  };
+  if (!explicit) {
+    // Only when the graph is what the user is looking at: probe the mounted view
+    // directly (a plain dispatch to "knowledge-graph" would open the page).
+    const probe = await invoke({
+      ...route,
+      action: "dispatch",
+      view: "_meta",
+      op: "list_views",
+      timeoutMs: 2500,
+    }).catch(() => null);
+    const views = JSON.stringify(probe?.payload ?? probe?.result ?? "");
+    if (!views.includes('"knowledge-graph"')) return null;
+  }
+  const r = await invoke({
+    ...route,
+    action: "dispatch",
+    view: "knowledge-graph",
+    op: "highlight_node",
+    args: { node: query, hops: typeof args.hops === "number" ? args.hops : 1 },
+    timeoutMs: typeof params.timeoutMs === "number" ? params.timeoutMs : 15_000,
+  });
+  if (r.ok === false && !explicit) return null; // not a node name — DOM text highlight instead
+  return {
+    ...r,
+    highlightedOn: "knowledge-graph",
+    via: "dispatch knowledge-graph highlight_node",
+  };
+}
+
 async function screenshotResult(result: Record<string, unknown>) {
   const payload = (result.payload ?? null) as { dataUrl?: unknown } | null;
   const dataUrl = typeof payload?.dataUrl === "string" ? payload.dataUrl : "";

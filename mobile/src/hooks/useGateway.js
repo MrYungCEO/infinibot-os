@@ -34,7 +34,9 @@ import {
   getActiveProfile,
   activeConnectAuth,
   ensureCloudGatewayUrl,
+  promoteGatewayUrl,
 } from '../connection/profile-store';
+import { classifyReachFailure, describeReachFailure, reconnectUrl } from '../connection/gateway-candidates';
 import { describeAuthFailure, classifyConnectFailure } from '../connection/connection-logic';
 import {
   initialReconnectState,
@@ -535,7 +537,12 @@ export function useGateway() {
       if (profile?.kind === 'cloud') {
         await ensureCloudGatewayUrl({ force: reconnectAttemptRef.current >= 3 });
       }
-      const url = await getGatewayUrl();
+      const savedUrl = await getGatewayUrl();
+      // A gateway known by several addresses (Tailscale Serve, the direct
+      // port): after two failures on the saved one, try the others.
+      const url = profile?.altUrls?.length && savedUrl
+        ? reconnectUrl(savedUrl, profile.altUrls, reconnectAttemptRef.current)
+        : savedUrl;
       if (!url) {
         isConnectingRef.current = false;
         setLastError('No gateway address saved for this connection.');
@@ -624,6 +631,8 @@ export function useGateway() {
             reconnectAttemptRef.current = 0; // Reset on success
             setAuthFailure(null);
             setStatus('connected');
+            // Keep the address that works; the web pages and voice use it too.
+            if (url !== savedUrl) promoteGatewayUrl(url).catch(() => {});
 
             if (result.auth?.deviceToken) {
               await setDeviceToken(result.auth.deviceToken);
@@ -699,7 +708,7 @@ export function useGateway() {
       ws.onerror = (err) => {
         console.log('WebSocket error:', err?.message || 'unknown');
         if (reconnectStateRef.current.halted) return; // keep the auth message
-        setLastError(`Can't reach the gateway at ${url}`);
+        setLastError(describeReachFailure([{ url, reason: classifyReachFailure(err?.message) }]));
         isConnectingRef.current = false;
         handshakeCompleteRef.current = false;
         setStatus('error');

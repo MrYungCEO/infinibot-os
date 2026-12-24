@@ -94,6 +94,15 @@ async function calendarApiRequest(endpoint: string, options: RequestInit = {}): 
   return response.json();
 }
 
+/**
+ * Authenticated Google Calendar REST call for in-process callers (the
+ * scheduler's free/busy checks and Meet-enabled event writes). Throws
+ * "Calendar not configured" when no OAuth credentials are wired.
+ */
+export function googleCalendarRequest(endpoint: string, options: RequestInit = {}): Promise<any> {
+  return calendarApiRequest(endpoint, options);
+}
+
 // ============================================================
 // Tool Configuration
 // ============================================================

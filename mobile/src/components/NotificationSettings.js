@@ -1,9 +1,11 @@
 import React from 'react';
-import { View, Text, Switch, StyleSheet, TouchableOpacity, Alert, Linking, Platform } from 'react-native';
+import { View, Text, TouchableOpacity, Alert, Linking, Platform } from 'react-native';
+import { Switch } from '../ui-kit/Switch';
 import { Ionicons } from '@expo/vector-icons';
 import * as Notifications from 'expo-notifications';
 import { GlassCard } from './GlassCard';
 import { COLORS, SPACING, TYPOGRAPHY } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
 
 export function NotificationSettings({ 
   settings, 
@@ -73,7 +75,7 @@ export function NotificationSettings({
             <Text style={styles.tokenValue} numberOfLines={1}>
               {pushToken.slice(0, 20)}...
             </Text>
-            <Ionicons name="copy-outline" size={16} color={COLORS.muted} />
+            <Ionicons name="copy-outline" size={16} color={COLORS.textMuted} />
           </TouchableOpacity>
         )}
       </GlassCard>
@@ -163,7 +165,7 @@ export function NotificationSettings({
       {/* Test Button */}
       {settings.enabled && hasPermission && (
         <TouchableOpacity style={styles.testButton} onPress={testNotification}>
-          <Ionicons name="paper-plane" size={18} color={COLORS.black} />
+          <Ionicons name="paper-plane" size={18} color={COLORS.onPrimary} />
           <Text style={styles.testButtonText}>Send Test Notification</Text>
         </TouchableOpacity>
       )}
@@ -175,7 +177,7 @@ function SettingRow({ icon, label, description, value, onToggle }) {
   return (
     <View style={styles.settingRow}>
       <View style={styles.settingIcon}>
-        <Ionicons name={icon} size={18} color={COLORS.muted} />
+        <Ionicons name={icon} size={18} color={COLORS.textMuted} />
       </View>
       <View style={styles.settingContent}>
         <Text style={styles.settingLabel}>{label}</Text>
@@ -186,15 +188,15 @@ function SettingRow({ icon, label, description, value, onToggle }) {
       <Switch
         value={value}
         onValueChange={onToggle}
-        trackColor={{ false: COLORS.border, true: COLORS.goldDim }}
-        thumbColor={value ? COLORS.gold : COLORS.muted}
+        trackColor={{ false: COLORS.border, true: COLORS.primaryStrong }}
+        thumbColor={value ? COLORS.gold : COLORS.textMuted}
         ios_backgroundColor={COLORS.border}
       />
     </View>
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     gap: SPACING.md,
   },
@@ -266,7 +268,7 @@ const styles = StyleSheet.create({
     borderTopColor: COLORS.border,
   },
   tokenLabel: {
-    color: COLORS.muted,
+    color: COLORS.textMuted,
     fontSize: 12,
   },
   tokenValue: {
@@ -285,7 +287,7 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 8,
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassPanel,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -299,7 +301,7 @@ const styles = StyleSheet.create({
   },
   settingDescription: {
     fontSize: 12,
-    color: COLORS.muted,
+    color: COLORS.textMuted,
     marginTop: 2,
   },
   divider: {
@@ -317,10 +319,10 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   testButtonText: {
-    color: COLORS.black,
+    color: COLORS.onPrimary,
     fontSize: 15,
     fontWeight: '600',
   },
-});
+}));
 
 export default NotificationSettings;

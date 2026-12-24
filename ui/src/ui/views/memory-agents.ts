@@ -720,7 +720,7 @@ export class MemoryAgentsView extends LitElement {
     .ma .note { color: var(--gt-dim); font-size: 12px; }
     .ma .tag {
       display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px;
-      font: 600 9.5px/1 var(--glass-font-mono, var(--mono)); letter-spacing: .08em; text-transform: uppercase;
+      font: 650 11px/1 var(--glass-font, var(--font-ui, "Inter", system-ui, sans-serif)); letter-spacing: .06em; text-transform: uppercase;
       color: var(--gt-gold-ink); border: 1px solid var(--ma-line-gold); background: var(--gt-gold-faint);
     }
     .ma .gt-hero { padding-bottom: 6px; }
@@ -728,7 +728,12 @@ export class MemoryAgentsView extends LitElement {
     .ma .gt-stat-value { display: inline-flex; align-items: center; gap: 8px; }
     .ma .stat.live .gt-stat-value { color: var(--ma-ok); }
     .ma .stat.warn .gt-stat-value { color: var(--ma-warn); }
-    .ma .ga-section-head .count { font-variant-numeric: tabular-nums; color: var(--gt-faint); letter-spacing: .08em; }
+    .ma .ga-section-head .count { font-variant-numeric: tabular-nums; color: var(--gt-dim); letter-spacing: .08em; }
+
+    /* Body text is Inter; mono stays for ids, paths and telemetry only. */
+    .ma .gt-stat-label, .ma .gt-eyebrow, .ma .ga-section-head { font-family: var(--glass-font, var(--font-ui, "Inter", system-ui, sans-serif)); }
+    .ma .gt-stat-label { font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--gt-dim); }
+    .ma .gt-eyebrow, .ma .ga-section-head { font-size: 11px; font-weight: 700; letter-spacing: .14em; }
 
     /* Toolbar */
     .ma-bar { gap: 10px; }
@@ -783,10 +788,10 @@ export class MemoryAgentsView extends LitElement {
       box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gt-gold) 28%, transparent);
     }
     .agent__name { font-weight: 620; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
-    .agent__model { font-family: var(--glass-font-mono, var(--mono, monospace)); font-size: 11px; color: var(--gt-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .agent__model { font-family: var(--glass-font, var(--font-ui, "Inter", system-ui, sans-serif)); font-size: 12px; color: var(--gt-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .agent__badges { display: flex; flex-wrap: wrap; gap: 3px 9px; font-size: 11px; color: var(--gt-dim); }
     .agent__badges b { color: var(--gt-fg); font-weight: 620; font-variant-numeric: tabular-nums; }
-    .agent__foot { margin-top: auto; font-size: 11px; color: var(--gt-faint); }
+    .agent__foot { margin-top: auto; font-size: 11.5px; color: var(--gt-dim); }
     .live-txt { color: var(--ma-ok); }
 
     /* Profile */
@@ -808,7 +813,7 @@ export class MemoryAgentsView extends LitElement {
     .profile__kpis { display: flex; gap: 4px; }
     .kpi { text-align: right; padding: 4px 14px; border-left: 1px solid var(--gt-line); }
     .kpi b { display: block; font-size: 22px; font-weight: 650; letter-spacing: -.02em; color: var(--gt-fg); font-variant-numeric: tabular-nums; }
-    .kpi span { font: 500 10px/1 var(--glass-font-mono, var(--mono)); color: var(--gt-faint); text-transform: uppercase; letter-spacing: .12em; }
+    .kpi span { font: 600 11px/1.2 var(--glass-font, var(--font-ui, "Inter", system-ui, sans-serif)); color: var(--gt-dim); text-transform: uppercase; letter-spacing: .08em; }
     .ma .errors { font-size: 12px; color: var(--ma-warn); }
     .ma .errors summary { cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
     .ma .errors ul { margin: 6px 0 0; padding-left: 18px; color: var(--gt-dim); font-family: var(--glass-font-mono, var(--mono)); font-size: 11px; }
@@ -817,16 +822,16 @@ export class MemoryAgentsView extends LitElement {
     .ma .card { min-width: 0; }
     .card.wide { grid-column: 1 / -1; }
     .card > header { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--gt-line); flex-wrap: wrap; }
-    .card h4 { font: 600 10.5px/1 var(--glass-font-mono, var(--mono)); letter-spacing: .2em; text-transform: uppercase; color: var(--gt-gold-ink); }
+    .card h4 { font: 700 11px/1 var(--glass-font, var(--font-ui, "Inter", system-ui, sans-serif)); letter-spacing: .16em; text-transform: uppercase; color: var(--gt-gold-ink); }
     .card__sub { font-size: 12px; color: var(--gt-dim); }
-    .ma h5 { font: 600 10px/1.3 var(--glass-font-mono, var(--mono)); letter-spacing: .14em; text-transform: uppercase; color: var(--gt-gold-ink); margin: 14px 0 8px; }
-    .ma h5 small, .mem__label small { font-family: var(--glass-font, inherit); text-transform: none; letter-spacing: 0; color: var(--gt-faint); font-weight: 400; margin-left: 4px; }
+    .ma h5 { font: 700 11px/1.3 var(--glass-font, var(--font-ui, "Inter", system-ui, sans-serif)); letter-spacing: .12em; text-transform: uppercase; color: var(--gt-gold-ink); margin: 14px 0 8px; }
+    .ma h5 small, .mem__label small { font-family: var(--glass-font, inherit); font-size: 11.5px; text-transform: none; letter-spacing: 0; color: var(--gt-dim); font-weight: 400; margin-left: 4px; }
 
     .kv { display: flex; gap: 10px; align-items: baseline; padding: 4px 0; min-width: 0; flex-wrap: wrap; }
     .kv > span:first-child { color: var(--gt-dim); min-width: 96px; font-size: 12px; }
     .kv b { font-weight: 600; overflow-wrap: anywhere; }
     .path { color: var(--gt-gold-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; display: inline-block; vertical-align: bottom; }
-    .path.small { font-size: 10.5px; color: var(--gt-faint); margin: 2px 0 6px; }
+    .path.small { font-size: 11px; color: var(--gt-dim); margin: 2px 0 6px; }
     .blurb { color: var(--gt-dim); font-size: 12px; margin: 4px 0 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .chips { display: inline-flex; gap: 4px; flex-wrap: wrap; }
     .chips code { padding: 2px 7px; border-radius: 7px; background: var(--ma-well); border: 1px solid var(--gt-line); }
@@ -851,7 +856,7 @@ export class MemoryAgentsView extends LitElement {
     .reach span { overflow-wrap: anywhere; }
     .pill {
       display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px;
-      font: 600 9.5px/1 var(--glass-font-mono, var(--mono)); text-transform: uppercase; letter-spacing: .1em;
+      font: 650 11px/1 var(--glass-font, var(--font-ui, "Inter", system-ui, sans-serif)); text-transform: uppercase; letter-spacing: .06em;
       border: 1px solid var(--gt-line); color: var(--gt-dim); background: var(--ma-well);
     }
     .pill.ok { color: var(--ma-ok); border-color: color-mix(in srgb, var(--ma-ok) 32%, transparent); background: color-mix(in srgb, var(--ma-ok) 9%, transparent); }
@@ -875,7 +880,7 @@ export class MemoryAgentsView extends LitElement {
     .sources { display: grid; gap: 2px; }
     .src { display: grid; grid-template-columns: minmax(150px, 1.3fr) minmax(140px, 1.4fr) 92px minmax(120px, 1fr) 30px; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px; transition: background 180ms ease; }
     .src:not(.src--head):hover { background: var(--gt-gold-faint); }
-    .src--head { font: 500 10px/1 var(--glass-font-mono, var(--mono)); text-transform: uppercase; letter-spacing: .14em; color: var(--gt-faint); padding-bottom: 6px; }
+    .src--head { font: 600 11px/1 var(--glass-font, var(--font-ui, "Inter", system-ui, sans-serif)); text-transform: uppercase; letter-spacing: .1em; color: var(--gt-dim); padding-bottom: 6px; }
     .src.off .src__name b, .src.off .src__count b { color: var(--gt-faint); }
     .src__name { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
     .src__name b { font-weight: 600; }
@@ -938,7 +943,7 @@ export class MemoryAgentsView extends LitElement {
     table.matrix { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 12px; }
     .matrix thead th { position: sticky; top: 0; z-index: 2; background: var(--gt-surface-solid); height: 118px; vertical-align: bottom; padding: 6px 4px; border-bottom: 1px solid var(--ma-line-gold); font-weight: 500; color: var(--gt-dim); }
     .matrix thead th span { writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; font-size: 11px; letter-spacing: .03em; }
-    .matrix thead th.sticky { left: 0; z-index: 3; text-align: left; vertical-align: bottom; font: 500 10px/1 var(--glass-font-mono, var(--mono)); text-transform: uppercase; letter-spacing: .14em; padding: 0 12px 8px; }
+    .matrix thead th.sticky { left: 0; z-index: 3; text-align: left; vertical-align: bottom; font: 600 11px/1 var(--glass-font, var(--font-ui, "Inter", system-ui, sans-serif)); text-transform: uppercase; letter-spacing: .14em; padding: 0 12px 8px; }
     .matrix tbody th { position: sticky; left: 0; z-index: 1; background: var(--gt-surface-solid); text-align: left; font-weight: 550; padding: 6px 12px; white-space: nowrap; border-right: 1px solid var(--gt-line); display: flex; gap: 8px; align-items: center; min-height: 34px; }
     .m-emoji { font-size: 12px; }
     .matrix tbody tr { cursor: pointer; }
@@ -976,12 +981,12 @@ export class MemoryAgentsView extends LitElement {
     @container (max-width: 520px) {
       .ma .gt-title { font-size: 28px; }
       .ma .gt-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-      .ma .gt-stat-label { font-size: 9px; letter-spacing: .08em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .ma .gt-stat-label { font-size: 11px; letter-spacing: .04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .roster { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
       .ma .agent { min-height: 100px; padding: 10px; }
       .agent__top { flex-wrap: wrap; row-gap: 4px; }
       .agent__name { flex: 1 1 72px; }
-      .agent__badges { gap: 2px 6px; font-size: 10.5px; }
+      .agent__badges { gap: 2px 6px; font-size: 11px; }
       .ma .profile__head { grid-template-columns: auto 1fr; padding: 14px; gap: 12px; }
       .profile__kpis { grid-column: 1 / -1; justify-content: space-between; }
       .kpi { text-align: left; border-left: 0; padding: 0; }

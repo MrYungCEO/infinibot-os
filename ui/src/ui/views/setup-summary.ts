@@ -8,10 +8,11 @@
  */
 import { LitElement, html, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
-import "../components/kv-connect.js";
+import "../components/plan-card.js";
 import type { GatewayBrowserClient } from "../gateway";
 import { icon, type IconName } from "../icons";
-import { loadLocalProfile, syncProfile } from "../onboarding/profile";
+import { loadLocalProfile, persistProfile, syncProfile } from "../onboarding/profile";
+import { getLearningPref, setLearningPref, trackFunnel, type LearningPref } from "../onboarding/story";
 import { SETUP_AREAS, summarizeSetup, type AreaSummary, type EditableStep, type SetupSnapshot } from "../onboarding/setup-areas";
 
 @customElement("ib-setup-summary")
@@ -21,6 +22,7 @@ export class SetupSummary extends LitElement {
   @property({ attribute: false }) flash: { ok: boolean; text: string } | null = null;
   @state() private rows: AreaSummary[] | null = null;
   @state() private loading = false;
+  @state() private learning: LearningPref = getLearningPref();
 
   protected createRenderRoot() {
     return this;
@@ -43,20 +45,17 @@ export class SetupSummary extends LitElement {
   /** Read every area live (each one independently: one failing RPC never blanks the rest). */
   async refresh(): Promise<void> {
     this.loading = true;
-    const kvOn = !this.client || typeof this.client.supports !== "function" || this.client.supports("kvconnect.status");
-    const [profile, brain, cli, channels, voiceRt, voiceProv, phone, secure, plugins, browser, aiapps, kv] = await Promise.all([
+    const [profile, brain, cli, channels, voiceRt, phone, secure, plugins, browser, aiapps] = await Promise.all([
       syncProfile(this.client).catch(() => loadLocalProfile()),
       this.req<{ primary?: string | null }>("voice.setup.brainGet"),
       this.req<{ enabled?: boolean; active?: string | null; backends?: Array<{ id: string; account?: string }> }>("cliRouting.status"),
       this.req<{ channels?: SetupSnapshot["channels"]; channelLabels?: Record<string, string> }>("channels.status"),
-      this.req<{ stt?: { reachable?: boolean }; tts?: { reachable?: boolean } }>("voice.runtime.status"),
-      this.req<{ backend?: string }>("voice.providers.list"),
+      this.req<{ stt?: { reachable?: boolean; kind?: string }; tts?: { reachable?: boolean; kind?: string } }>("voice.runtime.status"),
       this.req<{ installed?: boolean; loggedIn?: boolean; savedUrl?: string | null; gatewayMapping?: { url?: string } | null }>("network.tailscale.remote.status"),
       this.req<{ enabled?: boolean }>("secure.status"),
       this.req<{ plugins?: Array<{ id: string; name?: string; enabled?: boolean; channels?: unknown[] }> }>("plugins.list"),
       this.req<{ profiles?: Array<{ name: string; connected: boolean }> }>("browser.extension.status"),
       this.req<{ clients?: Array<{ name: string; current: boolean }> }>("mcp.clients.detect"),
-      kvOn ? this.req<{ connected?: boolean; link?: { account?: string } | null }>("kvconnect.status") : Promise.resolve(null),
     ]);
     const account = cli?.enabled ? (cli.backends?.find((b) => b.id === cli.active)?.account ?? null) : null;
     // Channel plugins (Telegram, Discord…) show under Channels, not Plan.
@@ -67,8 +66,13 @@ export class SetupSummary extends LitElement {
       channels: channels?.channels ?? null,
       channelLabels: channels?.channelLabels ?? null,
       voice:
-        voiceRt || voiceProv
-          ? { backend: voiceProv?.backend ?? null, ttsReachable: voiceRt?.tts?.reachable, sttReachable: voiceRt?.stt?.reachable, choice: profile?.voice ?? null }
+        voiceRt
+          ? {
+              cloud: voiceRt.stt?.kind === "cloud" || voiceRt.tts?.kind === "cloud",
+              ttsReachable: voiceRt.tts?.reachable,
+              sttReachable: voiceRt.stt?.reachable,
+              choice: profile?.voice ?? null,
+            }
           : null,
       phone: phone ? { url: phone.gatewayMapping?.url ?? phone.savedUrl ?? null, tailscale: phone.installed, loggedIn: phone.loggedIn } : null,
       secure: secure ? { enabled: Boolean(secure.enabled), available: true } : null,
@@ -80,13 +84,42 @@ export class SetupSummary extends LitElement {
           }
         : null,
       aiapps: aiapps ? { added: (aiapps.clients ?? []).filter((c) => c.current).map((c) => c.name) } : null,
-      kinglyvault: !kvOn ? { connected: false, off: true } : kv ? { connected: Boolean(kv.connected), account: kv.link?.account ?? null } : null,
       plugins: plugins
         ? { enabled: pluginRows.filter((p) => p.enabled).map((p) => p.id), names: Object.fromEntries(pluginRows.map((p) => [p.id, p.name ?? p.id])) }
         : null,
     };
     this.rows = summarizeSetup(snapshot);
     this.loading = false;
+  }
+
+  /** Courses on, or "the system, not lessons" (learning: "light"). */
+  private setLearning(pref: LearningPref) {
+    this.learning = pref;
+    setLearningPref(pref);
+    trackFunnel("ib.onboarding.learning_pref", { learning: pref, from: "settings" });
+    const prev = loadLocalProfile();
+    if (prev) void persistProfile(this.client, { ...prev, learning: pref, updatedAt: Date.now() });
+  }
+
+  private renderLearning() {
+    const opt = (pref: LearningPref, title: string, text: string) => html`<button
+      type="button"
+      role="radio"
+      aria-checked=${this.learning === pref ? "true" : "false"}
+      class="ssum__opt ${this.learning === pref ? "is-on" : ""}"
+      data-testid=${`setup-learning-${pref}`}
+      @click=${() => this.setLearning(pref)}
+    ><strong>${title}</strong><span>${text}</span></button>`;
+    return html`<article class="ssum__card ssum__card--wide" data-testid="setup-area-learning" aria-labelledby="ssum-learning">
+      <div class="ssum__head">
+        <span class="ssum__icon">${icon("book")}</span>
+        <span class="ssum__label" id="ssum-learning">Learning</span>
+      </div>
+      <div class="ssum__opts" role="radiogroup" aria-labelledby="ssum-learning">
+        ${opt("on", "Teach me as I go", "Courses and lesson tips show in the app.")}
+        ${opt("light", "Just the system", "Courses fold into one Learn entry. No lesson tips on the home screen.")}
+      </div>
+    </article>`;
   }
 
   private edit(step: EditableStep) {
@@ -121,6 +154,13 @@ export class SetupSummary extends LitElement {
           border: 1px solid #3ecf8e55; background: #3ecf8e14; }
         .ssum__flash.is-bad { border-color: #f0606055; background: #f0606014; }
         .ssum__flash svg { width: 16px; height: 16px; flex: none; }
+        .ssum__card--wide { grid-column: 1 / -1; }
+        .ssum__opts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .ssum__opt { appearance: none; text-align: left; cursor: pointer; display: grid; gap: 3px; padding: 12px 14px; border-radius: 12px; font: inherit; color: inherit;
+          border: 1px solid color-mix(in srgb, var(--g-primary, #d4a73a) 18%, transparent); background: transparent; }
+        .ssum__opt span { color: var(--c-text-3, #888); font-size: 12.5px; }
+        .ssum__opt.is-on { border-color: var(--g-primary, #d4a73a); background: color-mix(in srgb, var(--g-primary, #d4a73a) 9%, transparent); }
+        @media (max-width: 640px) { .ssum__opts { grid-template-columns: 1fr; } }
         .ssum__skeleton { height: 128px; border-radius: 14px; background: color-mix(in srgb, var(--g-primary, #d4a73a) 5%, transparent); }
       </style>
       <div class="ssum" data-testid="setup-summary">
@@ -141,8 +181,8 @@ export class SetupSummary extends LitElement {
                   </div>
                   <div class="ssum__value" data-testid=${`setup-area-value-${a.id}`}>${r?.value ?? "…"}</div>
                   ${a.id === "recommend"
-                    ? html`<ib-kv-connect class="ssum__kv" data-testid="setup-kv-connect" .client=${this.client} variant="compact"
-                        @kv-changed=${() => void this.refresh()}></ib-kv-connect>`
+                    ? html`<ib-plan-card class="ssum__kv" data-testid="setup-plan-card" .client=${this.client} variant="compact" from="setup-summary"
+                        @plan-changed=${() => void this.refresh()}></ib-plan-card>`
                     : nothing}
                   <div class="ssum__foot">
                     <span class="ssum__applies">${a.applies}</span>
@@ -156,6 +196,7 @@ export class SetupSummary extends LitElement {
                 </article>`;
               })
             : SETUP_AREAS.map(() => html`<div class="ssum__skeleton" aria-hidden="true"></div>`)}
+          ${this.renderLearning()}
         </div>
       </div>
     `;

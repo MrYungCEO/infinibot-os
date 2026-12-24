@@ -5,7 +5,7 @@ describe("auth failure log limiter", () => {
   it("logs the first failure per client, then one line per window with the suppressed count", () => {
     let t = 0;
     const lim = createAuthFailureLogLimiter({ windowMs: 60_000, now: () => t });
-    const key = authFailureLogKey("100.118.96.70", "webchat");
+    const key = authFailureLogKey("100.64.0.2", "webchat");
     expect(lim.hit(key)).toEqual({ emit: true, suppressed: 0 });
     // The app's old ~1/s retry loop for 59 seconds.
     for (let i = 1; i < 60; i++) {

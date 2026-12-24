@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026.11.11
+
+### Changes
+- Version alignment with core InfiniBot release numbers.
+
+## 2026.11.9
+
+### Changes
+- Version alignment with core InfiniBot release numbers.
+
+## 2026.11.8
+
+### Changes
+- Version alignment with core InfiniBot release numbers.
+
 ## 2026.10.30
 
 ### Changes

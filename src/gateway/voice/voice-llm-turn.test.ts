@@ -152,6 +152,7 @@ describe("CLI backends", () => {
     expect(r1.firstTokenMs).not.toBeNull();
     const r2 = await runVoiceLlmTurn(base({ backend: "claude-code", message: "again" }), {
       cli: { env, cwd: tmp },
+      persona: null, // exact CLI echo (personas: persona.test.ts)
     });
     expect(r2.text).toBe("You said: again (resumed)");
     const argv = fs
@@ -206,8 +207,24 @@ describe("CLI backends", () => {
       "t1",
       "--json",
       "--skip-git-repo-check",
+      "-c",
+      'sandbox_mode="workspace-write"',
+      "-c",
+      "sandbox_workspace_write.network_access=true",
       "hi",
     ]);
+    // Owner turns get network inside the sandbox; callers stay offline.
+    expect(buildCliInvocation("codex", { ...p, trusted: true }).args).toEqual([
+      "exec",
+      "--json",
+      "--skip-git-repo-check",
+      "-c",
+      'sandbox_mode="workspace-write"',
+      "-c",
+      "sandbox_workspace_write.network_access=true",
+      "SYS\n\nCaller said: hi",
+    ]);
+    expect(buildCliInvocation("codex", p).args.join(" ")).not.toContain("network_access");
     expect(buildCliInvocation("gemini", p).args).toContain("--approval-mode");
     expect(buildCliInvocation("opencode", { ...p, resume: "s1" }).args).toEqual([
       "run",
@@ -240,5 +257,70 @@ describe("CLI backends", () => {
       error: "quota",
     });
     expect(parseCliStreamLine("not json")).toBeNull();
+  });
+});
+
+describe("pinned voice brain (Voice page picker)", () => {
+  const gatewayDeps = (impl: (o: Record<string, unknown>) => Promise<unknown>) => {
+    const seen: Array<Record<string, unknown>> = [];
+    const deps: GatewayTurnDeps = {
+      onAgentEvent: () => () => {},
+      runAgent: async (o) => {
+        seen.push(o);
+        return impl(o);
+      },
+    };
+    return { deps, seen };
+  };
+
+  it("the owner's picked CLI brain runs the agent turn strictly (no fallback)", async () => {
+    const { deps, seen } = gatewayDeps(async () => ({ payloads: [{ text: "Grok here." }] }));
+    const r = await runVoiceLlmTurn(base({ callerIsOwner: true, mode: "auto" }), {
+      voiceModel: "grok-cli/default",
+      cliRoute: null,
+      routesToCli: true,
+      gateway: deps,
+    });
+    expect(seen[0]).toMatchObject({ primaryModel: "grok-cli/default", strictModel: true });
+    expect(r.text).toBe("Grok here.");
+    expect(r.timings?.model).toBe("grok-cli/default");
+  });
+
+  it("when the picked brain fails, the caller hears why and no other model answers", async () => {
+    const { deps, seen } = gatewayDeps(async () => {
+      throw Object.assign(new Error("You've reached your free Grok Build usage limit for now."), {
+        reason: "rate_limit",
+      });
+    });
+    const deltas: string[] = [];
+    const r = await runVoiceLlmTurn(
+      base({ callerIsOwner: true, mode: "auto", onDelta: (t) => deltas.push(t) }),
+      { voiceModel: "grok-cli/default", cliRoute: null, routesToCli: true, gateway: deps },
+    );
+    expect(seen).toHaveLength(1);
+    expect(r.text).toMatch(/^Grok couldn't answer: it has hit its usage limit/);
+    expect(deltas.join("")).toMatch(/didn't switch to another brain/);
+    expect(r.timings).toMatchObject({ routeReason: "pinned brain failed" });
+    expect(r.timings?.brainError).toMatch(/usage limit/);
+  });
+
+  it("guests never get the owner's brain (agent default, not strict)", async () => {
+    const { deps, seen } = gatewayDeps(async () => ({ payloads: [{ text: "Hi." }] }));
+    await runVoiceLlmTurn(base({ callerIsOwner: false }), {
+      voiceModel: "grok-cli/default",
+      cliRoute: null,
+      gateway: deps,
+    });
+    expect(seen[0].primaryModel).toBeUndefined();
+    expect(seen[0].strictModel).toBeUndefined();
+  });
+
+  it("an unpinned run still throws its error (callers keep their handling)", async () => {
+    const { deps } = gatewayDeps(async () => {
+      throw new Error("boom");
+    });
+    await expect(
+      runGatewayVoiceTurn(base({ primaryModel: "openai/gpt-5.5" }), deps),
+    ).rejects.toThrow("boom");
   });
 });

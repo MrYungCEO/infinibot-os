@@ -18,6 +18,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { AgentActivity } from "../../views/agent-ops/mesh-world-model";
 import { rbox } from "./world-geometry";
+import { hexInt, type CliCharacterProfile } from "../../views/agent-ops/cli-characters";
 
 export interface AvatarPose {
   hipY: number;
@@ -221,14 +222,98 @@ export function avatarGeometries() {
       at(new THREE.CylinderGeometry(0.055, 0.055, 0.02, 16), 0, 0.36, 0.155, Math.PI / 2),
       at(new THREE.BoxGeometry(0.3, 0.025, 0.02), 0, 0.13, 0.128),
     ]),
+    // Character accessories / outfit pieces (configurable CLI characters).
+    // Head pieces live in the head pivot space, torso pieces in torso space.
+    accCap: merge([
+      at(new THREE.SphereGeometry(0.29, 18, 8, 0, Math.PI * 2, 0, Math.PI * 0.42), 0, 0.33, 0, 0, 0, 0, [1.02, 0.95, 1.02]),
+      at(rbox(0.3, 0.035, 0.2, 0.015), 0, 0.42, 0.22),
+    ]),
+    accGlasses: merge([
+      at(rbox(0.13, 0.08, 0.025, 0.02), -0.085, 0.29, 0.27),
+      at(rbox(0.13, 0.08, 0.025, 0.02), 0.085, 0.29, 0.27),
+      at(new THREE.BoxGeometry(0.05, 0.015, 0.02), 0, 0.3, 0.27),
+    ]),
+    accHeadset: merge([
+      at(new THREE.TorusGeometry(0.3, 0.022, 6, 22, Math.PI), 0, 0.29, 0, 0, 0, 0),
+      at(new THREE.CylinderGeometry(0.08, 0.08, 0.07, 14), -0.3, 0.27, 0, 0, 0, Math.PI / 2),
+      at(new THREE.CylinderGeometry(0.08, 0.08, 0.07, 14), 0.3, 0.27, 0, 0, 0, Math.PI / 2),
+      at(new THREE.CylinderGeometry(0.012, 0.012, 0.2, 5), -0.27, 0.19, 0.1, 1.1, 0, 0),
+    ]),
+    accHood: merge([
+      at(new THREE.SphereGeometry(0.33, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.62), 0, 0.25, -0.04, 0, 0, 0, [1, 1.02, 1.05]),
+    ]),
+    accChain: merge([
+      at(new THREE.TorusGeometry(0.15, 0.018, 6, 20), 0, 0.42, 0.11, 1.25, 0, 0),
+      at(new THREE.SphereGeometry(0.04, 8, 6), 0, 0.3, 0.17),
+    ]),
+    accTie: merge([
+      at(new THREE.BoxGeometry(0.07, 0.26, 0.02), 0, 0.33, 0.16),
+    ]),
+    accCoat: merge([
+      at(rbox(0.48, 0.5, 0.33, 0.1, 2), 0, 0.27, 0, 0, 0, 0, [1, 1, 1]),
+    ]),
     // Picking volume (feet at 0).
     hit: at(new THREE.BoxGeometry(0.85, 1.6, 0.8), 0, 0.8, 0),
   };
 }
 
-type PartName = "leg" | "torso" | "arm" | "headSession" | "headBot" | "visorSession" | "visorBot" | "badge";
-const PARTS: PartName[] = ["leg", "torso", "arm", "headSession", "headBot", "visorSession", "visorBot", "badge"];
-const PER_AGENT: Record<PartName, number> = { leg: 2, torso: 1, arm: 2, headSession: 1, headBot: 1, visorSession: 1, visorBot: 1, badge: 1 };
+type PartName =
+  | "leg" | "torso" | "arm" | "headSession" | "headBot" | "visorSession" | "visorBot" | "badge"
+  | "accCap" | "accGlasses" | "accHeadset" | "accHood" | "accChain" | "accTie" | "accCoat";
+const PARTS: PartName[] = ["leg", "torso", "arm", "headSession", "headBot", "visorSession", "visorBot", "badge", "accCap", "accGlasses", "accHeadset", "accHood", "accChain", "accTie", "accCoat"];
+const PER_AGENT: Record<PartName, number> = {
+  leg: 2, torso: 1, arm: 2, headSession: 1, headBot: 1, visorSession: 1, visorBot: 1, badge: 1,
+  accCap: 1, accGlasses: 1, accHeadset: 1, accHood: 1, accChain: 1, accTie: 1, accCoat: 1,
+};
+
+/** Character pieces per agent (configured CLI characters). Bit flags, no allocation. */
+export const ACC = { cap: 1, glasses: 2, headset: 4, hood: 8, chain: 16, tie: 32, coat: 64 } as const;
+const HEAD_ACC: Array<[number, PartName]> = [[ACC.hood, "accHood"], [ACC.cap, "accCap"], [ACC.glasses, "accGlasses"], [ACC.headset, "accHeadset"]];
+const TORSO_ACC: Array<[number, PartName]> = [[ACC.coat, "accCoat"], [ACC.chain, "accChain"], [ACC.tie, "accTie"]];
+
+/**
+ * Apply a configured character's colours to an avatar's palette in place
+ * (shared by the 3D world and the character editor's live preview).
+ * bodyColor → suit, hair → shell, outfit → limbs / hood / coat, tag / glow → pieces.
+ */
+export function applyCharacterLook(
+  cols: AvatarColors,
+  ch: Pick<CliCharacterProfile, "bodyColor" | "hair" | "outfit" | "accessory" | "tagColor">,
+  avatarBody: number,
+  glow: number | null,
+  tmp: THREE.Color,
+): void {
+  const body = hexInt(ch.bodyColor);
+  if (body !== null) cols.body.setHex(body).lerp(tmp.setHex(avatarBody), 0.15);
+  const hair = hexInt(ch.hair);
+  if (hair !== null) cols.shell.lerp(tmp.setHex(hair), 0.65);
+  const acc = (cols.acc ??= new THREE.Color());
+  const cloth = (cols.cloth ??= new THREE.Color());
+  cloth.copy(cols.body);
+  switch (ch.outfit) {
+    case "hoodie": cols.limb.copy(cols.body).multiplyScalar(0.7); break;
+    case "lab": cloth.setHex(0xeef1f6); cols.limb.setHex(0xd9dde4); break;
+    case "robe": cloth.copy(cols.body).multiplyScalar(0.85); cols.limb.copy(cols.body).multiplyScalar(0.8); break;
+    case "streetwear": cols.limb.setHex(0x23262c); break;
+    case "casual": cols.limb.setHex(0x3a4a6a); break;
+    default: break;
+  }
+  const tag = hexInt(ch.tagColor);
+  acc.setHex(ch.accessory === "chain" || ch.accessory === "watch" ? 0xe6c45a : ch.outfit === "suit" ? tag ?? 0x8f2f3a : tag ?? glow ?? 0x14161a);
+}
+
+/** Accessory + outfit → piece flags. */
+export function accessoryFlags(accessory: string | undefined, outfit: string | undefined): number {
+  let f = 0;
+  if (accessory === "cap") f |= ACC.cap;
+  else if (accessory === "glasses") f |= ACC.glasses;
+  else if (accessory === "headset") f |= ACC.headset;
+  else if (accessory === "chain") f |= ACC.chain;
+  if (outfit === "hoodie" && !(f & ACC.cap)) f |= ACC.hood;
+  if (outfit === "suit") f |= ACC.tie;
+  if (outfit === "lab" || outfit === "robe") f |= ACC.coat;
+  return f;
+}
 const GLOW_PARTS = new Set<PartName>(["visorSession", "visorBot", "badge"]);
 
 export interface AvatarColors {
@@ -237,6 +322,10 @@ export interface AvatarColors {
   shell: THREE.Color;
   visor: THREE.Color;
   badge: THREE.Color;
+  /** Accessory / outfit piece colour. */
+  acc?: THREE.Color;
+  /** Hood / coat colour (outfit). */
+  cloth?: THREE.Color;
 }
 
 /** Instanced avatar renderer (+ outline pass for hover / selection). */
@@ -372,7 +461,7 @@ export class AvatarRig {
    * scale). `bot` picks the coder head. `outline` (hover / selected) draws the
    * inverted hull in that colour.
    */
-  push(key: string, root: THREE.Matrix4, pose: AvatarPose, bot: boolean, c: AvatarColors, outline: THREE.Color | null, hitScale: number, hitPos: THREE.Vector3): void {
+  push(key: string, root: THREE.Matrix4, pose: AvatarPose, bot: boolean, c: AvatarColors, outline: THREE.Color | null, hitScale: number, hitPos: THREE.Vector3, acc = 0): void {
     if (this.hitN >= this.cap) return;
     const mr = this.mRoot.copy(root);
     if (pose.bob) mr.multiply(this.local(0, pose.bob, 0, 0, 0, 0));
@@ -387,6 +476,11 @@ export class AvatarRig {
     this.mPart.multiplyMatrices(mt, this.local(0, 0, 0, 0, 0, 0, pose.breathe));
     this.put("torso", this.mPart, c.body, outline);
     this.put("badge", this.mPart, c.badge, null);
+    if (acc) {
+      for (const [bit, part] of TORSO_ACC) {
+        if (acc & bit) this.put(part, this.mPart, part === "accCoat" ? c.cloth ?? c.body : c.acc ?? c.badge, null);
+      }
+    }
     // Arms.
     const sh = 0.48 * pose.breathe;
     for (const side of [-1, 1]) {
@@ -399,6 +493,11 @@ export class AvatarRig {
     this.mPart.multiplyMatrices(mt, this.local(0, 0.56 * pose.breathe, 0, pose.headPitch, pose.headYaw, pose.headRoll));
     this.put(bot ? "headBot" : "headSession", this.mPart, c.shell, outline);
     this.put(bot ? "visorBot" : "visorSession", this.mPart, c.visor, null);
+    if (acc) {
+      for (const [bit, part] of HEAD_ACC) {
+        if (acc & bit) this.put(part, this.mPart, part === "accHood" ? c.cloth ?? c.body : part === "accGlasses" ? c.visor : c.acc ?? c.shell, null);
+      }
+    }
     // Hit box (upright, unaffected by pose).
     this.mPart.compose(hitPos, this.q.identity(), this.s.setScalar(hitScale));
     this.hit.setMatrixAt(this.hitN, this.mPart);

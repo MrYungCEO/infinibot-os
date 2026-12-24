@@ -1,0 +1,25 @@
+{
+ "accounts": [
+  {
+   "id": "sample id 21",
+   "accNum": "sample accNum 1",
+   "name": "sample name 7",
+   "currency": "USD",
+   "balance": 1070,
+   "equity": 1060,
+   "environment": "sample environment 1"
+  },
+  {
+   "id": "sample id 22",
+   "accNum": "sample accNum 2",
+   "name": "sample name 7",
+   "currency": "USD",
+   "balance": 1070,
+   "equity": 1060,
+   "environment": "sample environment 1"
+  }
+ ],
+ "source": "live",
+ "connected": true,
+ "live": true
+}

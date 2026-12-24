@@ -15,6 +15,7 @@
  *  from the product's calver so a product release doesn't imply an API break. */
 export const PLUGIN_API_VERSION = "2.0.0";
 
+import { parsePluginUiContribution, type ParsedPluginUi } from "../ui-actions/manifest.js";
 import type { PluginLearnContribution } from "../learn/guided/types.js";
 import { parseLearnContribution } from "../learn/guided/validate.js";
 import {
@@ -146,6 +147,8 @@ export type PluginContributes = {
   /** The plugin's room on the agent mesh map (default for plugins with pages;
    *  absent when the manifest opts out with `"mapRoom": false`). */
   mapRoom?: PluginMapRoomContribution;
+  /** AI-first registry: addressable UI targets + actions (src/ui-actions/manifest.ts). */
+  ui?: ParsedPluginUi;
 };
 
 /**
@@ -524,6 +527,11 @@ export function parseManifestV2(
   const clockSections = parseClockSections(c.clockSections);
   if (typeof clockSections === "string") return { ok: false, error: clockSections };
 
+  // AI-first registry (src/ui-actions/manifest.ts): addressable targets +
+  // actions. Linted against the declared rpc / tools / pages.
+  const ui = parsePluginUiContribution(c.ui, { pluginId: id, rpc, rpcAliases, tools, pages });
+  if (typeof ui === "string") return { ok: false, error: ui };
+
   let learn: PluginLearnContribution | undefined;
   // A file reference ("learn.json" / { file }) is resolved and validated by
   // loadPluginManifest (manifest.ts) before this parser runs; parsing the raw
@@ -591,6 +599,7 @@ export function parseManifestV2(
         ...(learn ? { learn } : {}),
         ...(setupChecks.length ? { setupChecks } : {}),
         ...(mapRoom ? { mapRoom } : {}),
+        ...(ui.targets.length || ui.actions.length ? { ui } : {}),
       },
       permissions,
       publisher: str(raw.publisher),

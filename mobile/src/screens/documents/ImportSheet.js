@@ -8,7 +8,7 @@
 // app does not ship (no expo-document-picker) — they point to the desktop.
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { BottomSheet, Button, Chip, EmptyState, ListRow, ProgressBar, SectionTitle, Tabs, SPACE, RADIUS, useUIKit } from '../../ui-kit';
@@ -30,6 +30,7 @@ import {
   pickedAlreadyImported,
   relTime,
 } from './documents-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 const TABS = [
   { key: 'notion', label: 'Notion' },
@@ -408,9 +409,9 @@ export function ImportSheet({ visible, onClose, sendReq, nodes, parentId, target
   );
 }
 
-const s = StyleSheet.create({
+const s = themedStyles(() => ({
   row: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   input: { borderWidth: 1, borderRadius: RADIUS.md, paddingHorizontal: SPACE.md, paddingVertical: SPACE.sm, minHeight: 44 },
   job: { borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.md, marginVertical: SPACE.sm },
   linkHit: { minHeight: 44, justifyContent: 'center', paddingVertical: SPACE.xs },
-});
+}));

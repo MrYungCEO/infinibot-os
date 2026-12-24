@@ -124,10 +124,26 @@ describe("deriveSessionTitle", () => {
       sessionId: "abc123",
       updatedAt: Date.now(),
     } as SessionEntry;
-    expect(deriveSessionTitle(entry, "Hello, how are you?")).toBe("Hello, how are you?");
+    expect(deriveSessionTitle(entry, "Hello, can you deploy the docs site?")).toBe(
+      "Deploy the docs site",
+    );
   });
 
-  test("truncates long first user message to 60 chars with ellipsis", () => {
+  test("prefers a stored auto-title for the same session", () => {
+    const entry = {
+      sessionId: "abc123",
+      updatedAt: Date.now(),
+      autoTitle: "Debug nightly backup",
+      autoTitleSessionId: "abc123",
+    } as SessionEntry;
+    expect(deriveSessionTitle(entry, "whatever")).toBe("Debug nightly backup");
+    // A reset session (new sessionId) ignores the old title.
+    expect(deriveSessionTitle({ ...entry, sessionId: "new" }, "plan the launch")).toBe(
+      "Plan the launch",
+    );
+  });
+
+  test("summarises a long first user message to at most 6 words", () => {
     const entry = {
       sessionId: "abc123",
       updatedAt: Date.now(),
@@ -135,39 +151,27 @@ describe("deriveSessionTitle", () => {
     const longMsg =
       "This is a very long message that exceeds sixty characters and should be truncated appropriately";
     const result = deriveSessionTitle(entry, longMsg);
-    expect(result).toBeDefined();
-    expect(result!.length).toBeLessThanOrEqual(60);
-    expect(result!.endsWith("…")).toBe(true);
+    expect(result).toBe("This is a very long message");
   });
 
-  test("truncates at word boundary when possible", () => {
+  test("cuts at a word boundary", () => {
     const entry = {
       sessionId: "abc123",
       updatedAt: Date.now(),
     } as SessionEntry;
     const longMsg = "This message has many words and should be truncated at a word boundary nicely";
     const result = deriveSessionTitle(entry, longMsg);
-    expect(result).toBeDefined();
-    expect(result!.endsWith("…")).toBe(true);
+    expect(result).toBe("This message has many words");
     expect(result!.includes("  ")).toBe(false);
   });
 
-  test("falls back to sessionId prefix with date", () => {
+  test("never falls back to a raw session id or date", () => {
     const entry = {
       sessionId: "abcd1234-5678-90ef-ghij-klmnopqrstuv",
       updatedAt: new Date("2024-03-15T10:30:00Z").getTime(),
     } as SessionEntry;
-    const result = deriveSessionTitle(entry);
-    expect(result).toBe("abcd1234 (2024-03-15)");
-  });
-
-  test("falls back to sessionId prefix without date when updatedAt missing", () => {
-    const entry = {
-      sessionId: "abcd1234-5678-90ef-ghij-klmnopqrstuv",
-      updatedAt: 0,
-    } as SessionEntry;
-    const result = deriveSessionTitle(entry);
-    expect(result).toBe("abcd1234");
+    expect(deriveSessionTitle(entry)).toBeUndefined();
+    expect(deriveSessionTitle({ ...entry, updatedAt: 0 } as SessionEntry)).toBeUndefined();
   });
 
   test("trims whitespace from displayName", () => {

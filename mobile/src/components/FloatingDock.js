@@ -4,66 +4,64 @@
  * Drop this in as the `tabBar` prop of Tab.Navigator:
  *   <Tab.Navigator tabBar={(props) => <FloatingDock {...props} />}>
  *
- * The dock is absolutely positioned so it floats above content.
- * Import DOCK_BOTTOM_SPACE and add it as scrollView contentContainerStyle
- * paddingBottom on screens whose content would otherwise hide behind the dock.
+ * The dock is absolutely positioned so it floats above content. On a phone on
+ * its side it turns into a slim rail down the left edge, so it never takes
+ * height; the navigator insets every tab scene past it (lib/layout).
+ *
+ * Screens add useDockSpace().bottom (+ insets.bottom) under scrolling content:
+ * the pill's height in portrait, a small gap next to the rail.
  *
  * Design:
  *  - Pill shape, 24px gap from all 3 screen edges
- *  - BlurView + dark tint + top-highlight gradient + asymmetric border
- *  - Outer gold glow ring (low opacity)
- *  - Each tab icon in a circular button; active → gold ring + scale-up (Reanimated spring)
- *  - Android: blur capped at 65; glow reduced
+ *  - The shared clear glass (ui-kit/Glass, tier "chrome")
+ *  - Icon + label per tab; the active one sits in a lighter frosted pill
  */
 
 import { CHAT_TABLET_MIN, CHAT_SIDE_WIDTH } from '../chat/layout';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View,
-  TouchableOpacity,
+  Text,
   StyleSheet,
-  Platform,
+  TouchableOpacity,
   useWindowDimensions,
   Vibration,
 } from 'react-native';
-import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { COLORS } from '../constants/theme';
 import { useTheme } from '../theme/ThemeProvider';
+import { GlassLayer } from '../ui-kit/Glass';
 import { DockCustomizeModal, tabLabel } from './DockCustomizeModal';
 import { launchpadStore } from '../services/launchpadStore';
 import { InfinityGlyph } from '../infini/icons';
+import { themedStyles } from '../theme/themed-styles';
+import { DOCK_PILL_SPACE, useDockSpace } from '../lib/layout/use-layout';
+import { RAIL_WIDTH, usesRail } from '../lib/layout/layout';
 
 // ─── persistence ────────────────────────────────────────────────────────────
 // Ordered array of route names that should appear in the dock. `null` (or
-// missing) means "fall back to the default order — every registered route".
-export const DOCK_SELECTION_STORAGE_KEY = '@infinibot/dock/quickNavItems';
+// missing) means DOCK_DEFAULT.
+// `.v2`: layouts saved before the app was reduced to its core pages are ignored.
+export const DOCK_SELECTION_STORAGE_KEY = '@infinibot/dock/quickNavItems.v2';
 const DOCK_MAX_ITEMS = 5;
+/** The tab bar out of the box. More holds the rest of the core pages. */
+export const DOCK_DEFAULT = ['Chat', 'Agents', 'VoiceCall', 'Board', 'More'];
 
-// ── rgba helper ─────────────────────────────────────────────────────────────
-// Theme colors arrive as `#rrggbb` (most palettes), but a few tokens come
-// through as `rgb(...)` / `rgba(...)`. Both must be alpha-able here so the
-// dock tint follows the live palette without crashing on edge formats.
-function withAlpha(color, alpha) {
-  if (!color) return `rgba(255,255,255,${alpha})`;
-  if (color.startsWith('#')) {
-    let hex = color.slice(1);
-    if (hex.length === 3) hex = hex.split('').map((c) => c + c).join('');
-    const num = parseInt(hex, 16);
-    const r = (num >> 16) & 0xff;
-    const g = (num >> 8) & 0xff;
-    const b = num & 0xff;
-    return `rgba(${r},${g},${b},${alpha})`;
-  }
-  const rgbMatch = color.match(/^rgba?\(([^)]+)\)$/);
-  if (rgbMatch) {
-    const [r, g, b] = rgbMatch[1].split(',').map((p) => p.trim());
-    return `rgba(${r},${g},${b},${alpha})`;
-  }
-  return color;
+/**
+ * The routes to show. More is always there: it is the only way to the pages
+ * that are not in the dock.
+ */
+export function dockRoutes(routes, selection) {
+  const byName = new Map(routes.map((r) => [r.name, r]));
+  const pick = (names) => names.map((n) => byName.get(n)).filter(Boolean);
+  let out = selection?.length ? pick(selection) : [];
+  if (!out.some((r) => r.name !== 'More')) out = pick(DOCK_DEFAULT);
+  const more = byName.get('More');
+  if (more && !out.includes(more)) out = [...out.slice(0, DOCK_MAX_ITEMS - 1), more];
+  return out;
 }
 
 // ─── sizing constants (exported so screens can add scroll padding) ──────────
@@ -74,22 +72,23 @@ export const DOCK_RADIUS         = 34;   // pill shape
 
 // Total bottom space a scrollable screen should pad by
 // (actual safe-area insets are added at render time, so this is the fixed part)
-export const DOCK_BOTTOM_SPACE = DOCK_HEIGHT + DOCK_V_MARGIN_BASE + 12;
+// with the dock at the bottom (portrait). Orientation-aware: useDockSpace().
+export const DOCK_BOTTOM_SPACE = DOCK_PILL_SPACE; // DOCK_HEIGHT + DOCK_V_MARGIN_BASE + 12
+export { useDockSpace };
 
 // ─── icon map ────────────────────────────────────────────────────────────────
 // Exported so DockCustomizeModal can render the same icons for each route.
 export const TAB_ICONS = {
-  Chat:      { lib: 'ion', active: 'chatbubble-ellipses',         inactive: 'chatbubble-ellipses-outline' },
-  Board:     { lib: 'mci', active: 'view-column',                 inactive: 'view-column-outline' },
-  Dashboard: { lib: 'ion', active: 'grid',                        inactive: 'grid-outline' },
-  Business:  { lib: 'ion', active: 'briefcase',                   inactive: 'briefcase-outline' },
-  VoiceCall: { lib: 'ion', active: 'mic',                         inactive: 'mic-outline' }, // InfiniBot call page (drawn as the gold ∞ orb)
-  Knowledge: { lib: 'ion', active: 'library',                     inactive: 'library-outline' },
-  More:      { lib: 'ion', active: 'apps',                        inactive: 'apps-outline' },
+  Chat:      { lib: 'ion', active: 'chatbubble-ellipses', inactive: 'chatbubble-ellipses-outline' },
+  Agents:    { lib: 'ion', active: 'people-circle',       inactive: 'people-circle-outline' },
+  Board:     { lib: 'ion', active: 'checkbox',            inactive: 'checkbox-outline' },
+  Business:  { lib: 'ion', active: 'briefcase',           inactive: 'briefcase-outline' },
+  VoiceCall: { lib: 'ion', active: 'mic',                 inactive: 'mic-outline' }, // InfiniBot call page (drawn as the gold ∞ orb)
+  More:      { lib: 'ion', active: 'apps',                inactive: 'apps-outline' },
 };
 
 // ─── single tab button ───────────────────────────────────────────────────────
-function DockTab({ route, isFocused, onPress, onLongPress, primary }) {
+function DockTab({ route, isFocused, onPress, onLongPress, primary, rail }) {
   // The call button is the app's front door to InfiniBot: a gold ∞ orb.
   if (route.name === 'VoiceCall') {
     return (
@@ -97,19 +96,19 @@ function DockTab({ route, isFocused, onPress, onLongPress, primary }) {
         onPress={onPress}
         onLongPress={onLongPress}
         activeOpacity={0.72}
-        style={styles.tabTouch}
+        style={[styles.tabTouch, rail && styles.railTouch]}
         accessibilityRole="button"
         accessibilityLabel="Talk to InfiniBot"
         testID="dock-infinibot"
       >
-        <View style={styles.tabInner}>
+        <View style={[styles.tabInner, rail && styles.railInner]}>
           <LinearGradient
             colors={['#fbe6a2', '#e9b949', '#a8762c']}
             start={{ x: 0.2, y: 0 }}
             end={{ x: 0.8, y: 1 }}
-            style={styles.infiniOrb}
+            style={[styles.infiniOrb, rail && styles.railOrb]}
           >
-            <InfinityGlyph size={24} color="#1a1206" strokeWidth={2.4} />
+            <InfinityGlyph size={rail ? 22 : 24} color="#1a1206" strokeWidth={2.4} />
           </LinearGradient>
         </View>
       </TouchableOpacity>
@@ -119,70 +118,24 @@ function DockTab({ route, isFocused, onPress, onLongPress, primary }) {
 
   const IconLib = cfg.lib === 'mci' ? MaterialCommunityIcons : Ionicons;
   const iconName = isFocused ? cfg.active : cfg.inactive;
-  const iconColor = isFocused ? primary : 'rgba(255,255,255,0.38)';
+  const iconColor = isFocused ? primary : COLORS.textSecondary;
 
   return (
     <TouchableOpacity
       onPress={onPress}
       onLongPress={onLongPress}
       activeOpacity={0.72}
-      style={styles.tabTouch}
+      style={[styles.tabTouch, rail && styles.railTouch]}
       accessibilityRole="tab"
       accessibilityState={{ selected: isFocused }}
       accessibilityLabel={tabLabel(route.name)}
     >
-      <View style={styles.tabInner}>
-        {isFocused && (
-          <View style={styles.activeRing}>
-            <LinearGradient
-              colors={[
-                withAlpha(primary, 0.32),
-                withAlpha(primary, 0.10),
-              ]}
-              start={{ x: 0.5, y: 0 }}
-              end={{ x: 0.5, y: 1 }}
-              style={StyleSheet.absoluteFill}
-            />
-            <View style={[styles.activeRingBorder, { borderColor: withAlpha(primary, 0.65) }]} />
-          </View>
-        )}
-
-        <View style={isFocused ? styles.iconFocused : null}>
-          <IconLib name={iconName} size={22} color={iconColor} />
-        </View>
+      <View style={[styles.pill, rail && styles.railPill, isFocused && { backgroundColor: COLORS.isLight ? 'rgba(255,255,255,0.8)' : 'rgba(255,255,255,0.13)', borderColor: COLORS.borderStrong }]}>
+        <IconLib name={iconName} size={22} color={iconColor} />
       </View>
-    </TouchableOpacity>
-  );
-}
-
-// ─── launcher button ─────────────────────────────────────────────────────────
-/**
- * Opens the Launchpad (the search-centric page switcher). It sits in the dock
- * pill but OUTSIDE the tab row, behind a hairline divider, because it is an
- * ACTION and not a destination — the dock's <=5 destination cap
- * (design-system/MASTER.md sec 8) counts tabs, and burning one of them on a
- * launcher would cost the user a real screen.
- */
-function DockLauncher({ primary, onPress }) {
-  return (
-    <TouchableOpacity
-      onPress={onPress}
-      activeOpacity={0.72}
-      style={styles.launcherTouch}
-      accessibilityRole="button"
-      accessibilityLabel="Open launcher"
-      accessibilityHint="Search every screen in the app and jump to one"
-    >
-      <View style={[styles.launcherDivider, { backgroundColor: withAlpha(primary, 0.22) }]} />
-      <View style={[styles.launcherInner, { borderColor: withAlpha(primary, 0.45) }]}>
-        <LinearGradient
-          colors={[withAlpha(primary, 0.26), withAlpha(primary, 0.06)]}
-          start={{ x: 0.5, y: 0 }}
-          end={{ x: 0.5, y: 1 }}
-          style={StyleSheet.absoluteFill}
-        />
-        <Ionicons name="search" size={19} color={primary} />
-      </View>
+      <Text style={[styles.tabLabel, { color: iconColor }]} numberOfLines={1} maxFontSizeMultiplier={1.2}>
+        {tabLabel(route.name)}
+      </Text>
     </TouchableOpacity>
   );
 }
@@ -190,7 +143,6 @@ function DockLauncher({ primary, onPress }) {
 // ─── dock container ──────────────────────────────────────────────────────────
 export function FloatingDock({ state, descriptors, navigation }) {
   const insets = useSafeAreaInsets();
-  const blurIntensity = Platform.OS === 'android' ? 62 : 82;
   // Live theme primary — re-renders when the palette swaps via branding.update.
   const { colors } = useTheme();
   const primary = colors?.primary || COLORS.primary;
@@ -199,7 +151,8 @@ export function FloatingDock({ state, descriptors, navigation }) {
   const dockBottom = Math.max(insets.bottom, 8) + DOCK_V_MARGIN_BASE;
   // Width follows the window (rotation, split view, tablets) instead of the
   // size the screen had at launch.
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const rail = usesRail(windowWidth, windowHeight);
   // On tablets the Chat tab docks its chats list on the left; centre the dock
   // in the conversation pane so it never covers that list.
   const sideInset =
@@ -234,12 +187,7 @@ export function FloatingDock({ state, descriptors, navigation }) {
   // Routes actually rendered in the dock: filter + reorder by `selection`.
   // Any saved name that's no longer a registered route is dropped silently
   // so removing a Tab.Screen doesn't leave a phantom slot.
-  const visibleRoutes = useMemo(() => {
-    if (!selection || selection.length === 0) return state.routes;
-    const byName = new Map(state.routes.map((r) => [r.name, r]));
-    const filtered = selection.map((n) => byName.get(n)).filter(Boolean);
-    return filtered.length > 0 ? filtered : state.routes;
-  }, [state.routes, selection]);
+  const visibleRoutes = useMemo(() => dockRoutes(state.routes, selection), [state.routes, selection]);
 
   // What the modal treats as "currently selected" — derived so it reflects
   // any future renames of the underlying routes.
@@ -268,10 +216,19 @@ export function FloatingDock({ state, descriptors, navigation }) {
     setModalVisible(true);
   }, []);
 
+  const openLauncher = useCallback(() => {
+    try { Vibration.vibrate(12); } catch (_) {}
+    launchpadStore.open();
+  }, []);
+
   const iconForRoute = useCallback((routeName) => TAB_ICONS[routeName] || null, []);
 
   // Track the focused route by key so filtering doesn't desync the highlight.
   const focusedRouteKey = state.routes[state.index]?.key;
+  // A page that is not in the dock (Business) was opened from More.
+  const highlightKey = visibleRoutes.some((r) => r.key === focusedRouteKey)
+    ? focusedRouteKey
+    : visibleRoutes.find((r) => r.name === 'More')?.key;
 
   // A screen can go immersive (React Navigation convention): the focused tab
   // sets tabBarStyle.display = 'none' — e.g. the Knowledge Graph in landscape.
@@ -281,61 +238,30 @@ export function FloatingDock({ state, descriptors, navigation }) {
     // pointerEvents="box-none" lets taps on the transparent surroundings
     // fall through to the screen content behind the dock.
     <View
-      style={[styles.positioner, { bottom: dockBottom, width: dockWidth, left: dockLeft }]}
+      style={[
+        styles.positioner,
+        rail
+          ? { top: 0, bottom: 0, left: 0, width: insets.left + RAIL_WIDTH }
+          : { bottom: dockBottom, width: dockWidth, left: dockLeft },
+      ]}
+      testID={rail ? 'dock-rail' : 'dock-pill'}
       pointerEvents="box-none"
     >
-      {/* Outer glow ring — tinted by the active palette */}
-      <View
-        style={[styles.outerGlow, { shadowColor: primary }]}
-        pointerEvents="none"
-      />
-
       {/* Shadow wrapper: has iOS shadow + elevation but NO overflow clip */}
-      <View style={styles.shadowWrap}>
+      <View style={rail ? styles.railWrap : styles.shadowWrap}>
         {/* Clip wrapper: rounded pill, clips the BlurView blur effect */}
-        <View style={styles.clipWrap}>
-          <BlurView intensity={blurIntensity} tint="dark" style={StyleSheet.absoluteFill} />
-
-          {/* Dark tint overlay */}
-          <View style={[StyleSheet.absoluteFill, styles.tintOverlay]} />
-
-          {/* Theme-primary fill gradient — top-down wash that re-tints with the
-              active palette. Sits behind the highlight + inner shadow so the
-              glass effect stays intact. */}
-          <LinearGradient
-            colors={[
-              withAlpha(primary, 0.18),
-              withAlpha(primary, 0.04),
-              'rgba(0,0,0,0.6)',
-            ]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 0, y: 1 }}
-            style={StyleSheet.absoluteFill}
-          />
-
-          {/* Top-edge highlight gradient — creates glass "lift" */}
-          <LinearGradient
-            colors={['rgba(255,255,255,0.09)', 'rgba(255,255,255,0.00)']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 0, y: 0.6 }}
-            style={StyleSheet.absoluteFill}
-          />
-
-          {/* Bottom inner shadow for depth */}
-          <LinearGradient
-            colors={['rgba(0,0,0,0.00)', 'rgba(0,0,0,0.30)']}
-            start={{ x: 0, y: 0.5 }}
-            end={{ x: 0, y: 1 }}
-            style={StyleSheet.absoluteFill}
-          />
-
-          {/* Asymmetric border */}
-          <View style={[StyleSheet.absoluteFill, styles.border]} />
+        <View style={[styles.clipWrap, rail && styles.railClip]}>
+          <GlassLayer tier="chrome" radius={rail ? 0 : DOCK_RADIUS} flush={rail} />
+          {rail ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.railBorder]} /> : null}
 
           {/* Tab row */}
-          <View style={styles.tabRow}>
+          <View
+            style={rail
+              ? [styles.railColumn, { paddingLeft: insets.left, paddingTop: Math.max(insets.top, 6), paddingBottom: Math.max(insets.bottom, 6) }]
+              : styles.tabRow}
+          >
             {visibleRoutes.map((route) => {
-              const isFocused = focusedRouteKey === route.key;
+              const isFocused = highlightKey === route.key;
 
               const onPress = () => {
                 const event = navigation.emit({
@@ -343,28 +269,25 @@ export function FloatingDock({ state, descriptors, navigation }) {
                   target: route.key,
                   canPreventDefault: true,
                 });
-                if (!isFocused && !event.defaultPrevented) {
+                if (focusedRouteKey !== route.key && !event.defaultPrevented) {
                   navigation.navigate({ name: route.name, merge: true });
                 }
               };
 
-              // Long-press on any tab opens the customize modal. The original
-              // `tabLongPress` emit had no listeners, so repurposing it here
-              // is safe.
+              // Long-press: More opens the Launchpad (search every page from
+              // anywhere), any other tab opens the customize sheet.
               return (
                 <DockTab
                   key={route.key}
                   route={route}
                   isFocused={isFocused}
                   onPress={onPress}
-                  onLongPress={openCustomize}
+                  onLongPress={route.name === 'More' ? openLauncher : openCustomize}
                   primary={primary}
+                  rail={rail}
                 />
               );
             })}
-
-            {/* Page launcher — an action, not a destination (see DockLauncher). */}
-            <DockLauncher primary={primary} onPress={() => launchpadStore.open()} />
           </View>
         </View>
       </View>
@@ -383,10 +306,10 @@ export function FloatingDock({ state, descriptors, navigation }) {
   );
 }
 
-// Widest the dock grows on tablets / landscape; it stays centred.
+// Widest the dock grows on tablets; it stays centred.
 export const DOCK_MAX_WIDTH = 560;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   infiniOrb: {
     width: 42,
     height: 42,
@@ -403,48 +326,15 @@ const styles = StyleSheet.create({
     position: 'absolute',
   },
 
-  outerGlow: {
-    position: 'absolute',
-    top:    -6,
-    left:   -6,
-    right:  -6,
-    bottom: -6,
-    borderRadius: DOCK_RADIUS + 6,
-    // A very soft gold ring using shadow on iOS; not visible on Android.
-    shadowColor:   COLORS.primary,
-    shadowOffset:  { width: 0, height: 0 },
-    shadowOpacity: Platform.OS === 'ios' ? 0.18 : 0,
-    shadowRadius:  12,
-  },
-
   shadowWrap: {
     borderRadius: DOCK_RADIUS,
-    shadowColor:   '#000',
-    shadowOffset:  { width: 0, height: 14 },
-    shadowOpacity: 0.55,
-    shadowRadius:  28,
-    elevation:     22,
+    boxShadow:    '0px 16px 36px -12px rgba(0,0,0,0.55)',
   },
 
   clipWrap: {
     height:       DOCK_HEIGHT,
     borderRadius: DOCK_RADIUS,
     overflow:     'hidden',
-    // Android fallback background (shown when BlurView renders dimly)
-    backgroundColor: Platform.OS === 'android' ? 'rgba(10,10,16,0.88)' : 'transparent',
-  },
-
-  tintOverlay: {
-    backgroundColor: 'rgba(10,10,18,0.52)',
-  },
-
-  border: {
-    borderWidth:        1,
-    borderTopColor:     'rgba(255,255,255,0.14)',
-    borderLeftColor:    'rgba(255,255,255,0.05)',
-    borderRightColor:   'rgba(255,255,255,0.05)',
-    borderBottomColor:  'rgba(255,255,255,0.03)',
-    borderRadius:       DOCK_RADIUS,
   },
 
   tabRow: {
@@ -461,6 +351,16 @@ const styles = StyleSheet.create({
     height: DOCK_HEIGHT,
   },
 
+  // Side rail (landscape phones): the same glass, full height, flush with the edge.
+  railWrap: { flex: 1 },
+  railClip: { flex: 1, height: undefined, borderRadius: 0 },
+  railBorder: { borderRightWidth: 1, borderRightColor: COLORS.border },
+  railColumn: { flex: 1, flexDirection: 'column', alignItems: 'stretch' },
+  railTouch: { height: undefined, minHeight: 40 },
+  railInner: { width: 44, height: 44 },
+  railOrb: { width: 38, height: 38, borderRadius: 19 },
+  railPill: { width: 46, height: 28, borderRadius: 14 },
+
   tabInner: {
     width:  48,
     height: 48,
@@ -469,50 +369,16 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
 
-  activeRing: {
-    position:     'absolute',
-    width:  48,
-    height: 48,
-    borderRadius: 24,
-    overflow:     'hidden',
-  },
-
-  iconFocused: {
-    transform: [{ scale: 1.18 }],
-  },
-
-  // ── Launcher (trailing action) ──
-  launcherTouch: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    // Fixed width (not flex) so adding the launcher never squeezes the tabs.
+  pill: {
     width: 52,
-    height: DOCK_HEIGHT,
-    paddingLeft: 4,
-  },
-  launcherDivider: {
-    width: 1,
-    height: 24,
-    marginRight: 8,
-    borderRadius: 1,
-  },
-  launcherInner: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    height: 32,
+    borderRadius: 16,
     borderWidth: 1,
+    borderColor: 'transparent',
     alignItems: 'center',
     justifyContent: 'center',
-    overflow: 'hidden',
   },
-
-  activeRingBorder: {
-    ...StyleSheet.absoluteFillObject,
-    borderWidth: 1.5,
-    borderColor: COLORS.primaryStrong,
-    borderRadius: 24,
-  },
-});
+  tabLabel: { fontSize: 12, lineHeight: 14, fontWeight: '600', marginTop: 2 },
+}));
 
 export default FloatingDock;

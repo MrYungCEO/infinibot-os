@@ -1,13 +1,11 @@
 /**
- * <voice-live-pipeline> — live STT → LLM → TTS stage indicators for a Robovoice
- * call. A style port of Robovoice's call-page HUD
- * (frontend/components/app/live-pipeline-hud.tsx): same glass card, stage
- * colours, pulsing ring on the running stage, check on finished stages,
+ * <voice-live-pipeline> — live STT → LLM → TTS stage indicators for a voice
+ * call: glass card, stage colours, pulsing ring on the running stage, check on finished stages,
  * flowing connector with the per-segment latency, total response time tiered
  * by colour, tool chip on the LLM stage, rolling average.
  *
  * It only renders: the model comes from livePipelineModel() (live-state.ts),
- * which is fed by the LiveKit room (agent state attribute + data topics).
+ * which is fed by the call session.
  *
  * Holographic Voice Terminal look (REDESIGN_BRIEF.md): dark navy glass with an
  * ultra-thin gold edge, stages as <pipeline-node>s on a thin luminous signal
@@ -100,7 +98,7 @@ export class VoiceLivePipeline extends LitElement {
     }
     :host([variant="hud"]) {
       position: fixed;
-      /* Robovoice docks it left-centre; the HUD's insight panels live there, so it docks right-centre. */
+      /* The HUD's insight panels live left-centre, so it docks right-centre. */
       top: 50%;
       right: 20px;
       transform: translateY(-50%);

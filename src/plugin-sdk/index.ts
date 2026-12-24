@@ -92,6 +92,12 @@ export type {
 } from "../chat-panels/types.js";
 // Content Studio backend seam (first-party content-studio plugin).
 export { contentStudio, type ContentStudioSeam } from "../content-studio/index.js";
+// Member BYOK key store (auth profiles / tenant store) — FlyPic engine keys.ts.
+export {
+  memberProviderKeys,
+  type MemberProviderKeys,
+  type MemberKey,
+} from "../plugins/member-provider-keys.js";
 // Discord community seam (first-party community-manager plugin).
 export {
   discordCommunity,
@@ -522,3 +528,31 @@ export {
   isBlockedHostname,
   isPrivateIpAddress,
 } from "../infra/net/ssrf.js";
+
+// ── AI-first registry (contributes.ui) ─────────────────────────────────────
+// Declare every tab / panel / per-item place and every setting / primary
+// button of a plugin page so agents can open (ui_navigate), find (ui_find),
+// change (ui_do) and read (ui_state) it. `lintUiContribution` is the same
+// check the plugin loader runs; `uiTargetAttr` marks the element in markup;
+// listen for `infinibot:ui-sync` (window event) to reload after an agent change.
+export type {
+  PluginUiContribution,
+  UiActionSpec,
+  UiEntitySpec,
+  UiParamSchema,
+  UiScreenContext,
+  UiSyncPayload,
+} from "../ui-actions/types.js";
+export { parsePluginUiContribution as lintUiContribution } from "../ui-actions/manifest.js";
+
+/** `data-ib-target` attribute value helper: `<button data-ib-target=${uiTargetAttr("plugin:x/tab/y")}>`. */
+export function uiTargetAttr(id: string): string {
+  return id;
+}
+
+/** Type-checked helper for a manifest's `contributes.ui` block (JSON-compatible). */
+export function defineUiContribution<
+  T extends import("../ui-actions/types.js").PluginUiContribution,
+>(ui: T): T {
+  return ui;
+}

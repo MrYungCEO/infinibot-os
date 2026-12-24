@@ -1,45 +1,53 @@
 /**
- * Offer routing — the owner's positioning rule in code (no LLM, no I/O):
+ * Offer routing — pure, no LLM, no I/O. The rule:
  *
- *   "make sure everyone is directed somewhere, there should never be no offer"
+ *   everyone is directed somewhere: there is never "no next step".
  *
- *   InfiniBot   = the main AI operating system (primary for AI / automation / business-with-AI).
- *   KinglyVault = where people learn (free + paid courses) and buy InfiniBot plugins; free tier is
- *                 the universal fallback.
- *   Gold Desk   = trading, only for qualified members (18+, allowed region, $100 funded broker).
- *                 Trading-interested members who don't qualify get KinglyVault free trading education.
+ * Offers are the community's own (Settings.offers): a product, a course, a role, a channel.
+ * An intake answer can name an offer (`IntakeOption.offer`). An offer can be gated
+ * (age / region / eligibility); members who fail a gate go to the offer's fallback.
+ * Members with no clear interest get the default route (Settings.routing).
  *
- * Every lead gets a primary AND a secondary offer and a concrete next step. There is no "none" route.
- * The control UI imports this file, so it stays free of Node imports.
+ * Every lead gets a primary AND a secondary offer (the same one when the community has a
+ * single offer) and a concrete next step. The control UI imports this file, so it stays
+ * free of Node imports.
  */
 
-import type { ChannelPurpose, IntakeQuestion, Offer, RoutedOffer, Settings } from "./contract.js";
+import {
+  NO_OFFER,
+  type GateKind,
+  type IntakeQuestion,
+  type Offer,
+  type OfferDef,
+  type RoutedOffer,
+  type RoutingSettings,
+  type Settings,
+} from "./contract.js";
 
-export type GateKind = "age" | "region" | "capital";
+export type { GateKind } from "./contract.js";
 export type GateState = "pass" | "fail" | "unknown";
 
-export type RouteReason =
-  | "ai-interest"
-  | "learn-interest"
-  | "plugins-interest"
-  | "trading-qualified"
-  | "trading-under-18"
-  | "trading-age-unknown"
-  | "trading-region-blocked"
-  | "trading-not-funded"
-  | "default";
+/**
+ * interest          — went where their answer pointed
+ * gate-<kind>-fail  — wanted a gated offer, failed that gate → the offer's fallback
+ * gate-<kind>-unknown — wanted a gated offer, gate not answered → the offer's fallback
+ * default           — no clear interest / incomplete intake → the default route
+ * (Leads saved by older versions may carry other reason strings; labels fall back to the raw text.)
+ */
+export type RouteReason = string;
 
-export const ROUTE_REASON_LABELS: Record<RouteReason, string> = {
-  "ai-interest": "AI / automation interest",
-  "learn-interest": "Learning / skills interest",
-  "plugins-interest": "Plugins / tools interest",
-  "trading-qualified": "Trading · qualified (18+, region, funded)",
-  "trading-under-18": "Trading · under 18 → free education",
-  "trading-age-unknown": "Trading · age not confirmed → free education",
-  "trading-region-blocked": "Trading · region not allowed → free education",
-  "trading-not-funded": "Trading · no funded account yet → free education",
-  default: "No clear interest / incomplete → free default route",
-};
+export function routeReasonLabel(reason: string, offers?: OfferDef[] | null): string {
+  if (reason === "interest") return "Stated interest";
+  if (reason === "gate-qualified") return "Gated offer · every gate passed";
+  if (reason === "default") return "No clear interest / incomplete → default route";
+  const m = /^gate-(age|region|capital)-(fail|unknown)$/.exec(reason);
+  if (m) {
+    const what = m[1] === "age" ? "age" : m[1] === "region" ? "region" : "eligibility";
+    return m[2] === "fail" ? `Gated offer · ${what} not met → fallback` : `Gated offer · ${what} not confirmed → fallback`;
+  }
+  void offers;
+  return reason;
+}
 
 export type OfferRoute = {
   primaryOffer: RoutedOffer;
@@ -47,32 +55,87 @@ export type OfferRoute = {
   /** What the member is told to do next (never empty). */
   cta: string;
   reason: RouteReason;
-  /** Gold Desk qualification gates as answered (unknown = not answered / not asked). */
+  /** Qualification gates as answered (unknown = not answered / not asked). */
   gates: Record<GateKind, GateState>;
 };
 
-/** Where each offer's next step points when the owner hasn't mapped a channel or link. */
-export const OFFER_CHANNEL_PURPOSE: Record<RoutedOffer, ChannelPurpose> = {
-  infinibot: "offer-infinibot",
-  kinglyvault: "offer-kinglyvault",
-  "kinglyvault-plugins": "offer-kinglyvault",
-  pulse: "offer-golddesk",
-};
-export const OFFER_CHANNEL_FALLBACK: Record<RoutedOffer, string> = {
-  infinibot: "#infinibot-start-here",
-  kinglyvault: "#vault-start-here",
-  "kinglyvault-plugins": "#vault-start-here",
-  pulse: "#gold-desk-start-here",
-};
-
-/** The default route for unknown / low-score / incomplete members. */
-export const DEFAULT_ROUTE: Pick<OfferRoute, "primaryOffer" | "secondaryOffer" | "reason"> = {
-  primaryOffer: "infinibot",
-  secondaryOffer: "kinglyvault",
-  reason: "default",
-};
+type RouteSettings = Partial<Pick<Settings, "channelMap" | "offerLinks" | "compliance" | "offers" | "routing">> | null | undefined;
 
 const norm = (s: unknown) => String(s ?? "").toLowerCase();
+
+/** A safe offer id from any label ("My Course!" → "my-course"). */
+export function offerIdFrom(label: string): string {
+  const id = norm(label).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  return id || "offer";
+}
+
+/** The neutral offer every community falls back to when none is configured. */
+export function startOffer(): OfferDef {
+  return {
+    id: "get-started",
+    label: "Get started",
+    step: "Read the rules and say hi in {where}",
+    channelId: null,
+    link: null,
+    roleKey: null,
+    gates: [],
+    fallback: null,
+    secondary: null,
+    keywords: [],
+    checklist: ["Welcome them", "Point them to the rules", "Ask what brought them here"],
+  };
+}
+
+/** The community's offers, cleaned (never empty: an empty list becomes the neutral "Get started"). */
+export function offersOf(s: RouteSettings): OfferDef[] {
+  const raw = Array.isArray(s?.offers) ? s!.offers : [];
+  const seen = new Set<string>();
+  const out: OfferDef[] = [];
+  for (const o of raw) {
+    if (!o || typeof o !== "object" || typeof o.id !== "string" || !o.id.trim() || o.id === NO_OFFER || seen.has(o.id)) continue;
+    seen.add(o.id);
+    out.push({
+      ...startOffer(),
+      ...o,
+      label: String(o.label || o.id),
+      step: typeof o.step === "string" ? o.step : "",
+      gates: Array.isArray(o.gates) ? o.gates.filter((g): g is GateKind => g === "age" || g === "region" || g === "capital") : [],
+      keywords: Array.isArray(o.keywords) ? o.keywords.filter((k) => typeof k === "string" && k.trim()) : [],
+      checklist: Array.isArray(o.checklist) ? o.checklist.filter((k) => typeof k === "string" && k.trim()) : [],
+    });
+  }
+  return out.length ? out : [startOffer()];
+}
+
+export function offerById(s: RouteSettings, id: string | null | undefined): OfferDef | null {
+  if (!id) return null;
+  return offersOf(s).find((o) => o.id === id) ?? null;
+}
+
+/** id → label for every offer (unknown ids, e.g. from deleted offers, read as their id). */
+export function offerLabels(s: RouteSettings): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const o of offersOf(s)) out[o.id] = o.label;
+  return new Proxy(out, { get: (t, k) => (typeof k === "string" ? (t[k] ?? k) : undefined) });
+}
+
+export function offerLabel(s: RouteSettings, id: string): string {
+  return offerById(s, id)?.label ?? id;
+}
+
+/** The default route, resolved against the offers that exist. */
+export function defaultRoute(s: RouteSettings): { primaryOffer: RoutedOffer; secondaryOffer: RoutedOffer } {
+  const offers = offersOf(s);
+  const ids = offers.map((o) => o.id);
+  const r: Partial<RoutingSettings> = s?.routing ?? {};
+  const open = offers.filter((o) => !o.gates.length);
+  const primary = r.defaultPrimary && ids.includes(r.defaultPrimary) ? r.defaultPrimary : (open[0] ?? offers[0]!).id;
+  const secondary =
+    r.defaultSecondary && ids.includes(r.defaultSecondary) && r.defaultSecondary !== primary
+      ? r.defaultSecondary
+      : (open.find((o) => o.id !== primary) ?? offers.find((o) => o.id !== primary) ?? offers[0]!).id;
+  return { primaryOffer: primary, secondaryOffer: secondary };
+}
 
 /** Which qualification gate a question is (explicit `gate`, else inferred from id/label). */
 export function gateOf(q: IntakeQuestion): GateKind | null {
@@ -81,7 +144,7 @@ export function gateOf(q: IntakeQuestion): GateKind | null {
   const label = norm(q.label);
   if (id === "age" || /\b18\b|\bhow old\b|\bage\b/.test(label)) return "age";
   if (id === "region" || id === "country" || /\b(region|country|where do you live)\b/.test(label)) return "region";
-  if (id === "capital" || id === "funded" || id === "broker" || id === "trading" || /\b(funded|broker|\$100|capital)\b/.test(label)) {
+  if (["capital", "funded", "eligibility", "broker", "trading"].includes(id) || /\b(funded|broker|capital|eligib\w*)\b|\$\s?\d+/.test(label)) {
     return "capital";
   }
   return null;
@@ -92,18 +155,17 @@ export function optionPasses(gate: GateKind, opt: { value: string; label: string
   if (typeof opt.pass === "boolean") return opt.pass;
   const text = `${norm(opt.value)} ${norm(opt.label)}`;
   if (gate === "age") {
-    if (/\bunder\b|<\s*18|\bminor\b|\bno\b|\bnot\b|n't\b/.test(text)) return false;
-    return /\byes\b|18\s*\+|\bover 18\b|\badult\b|\b18 or older\b/.test(text);
+    if (/\bunder\b|<\s*\d|\bminor\b|\bno\b|\bnot\b|n't\b/.test(text)) return false;
+    return /\byes\b|\d+\s*\+|\bover \d+\b|\badult\b|\bor older\b/.test(text);
   }
   if (gate === "region") {
     const blocked = blockedRegions.map(norm);
     if (blocked.includes(norm(opt.value)) || blocked.includes(norm(opt.label))) return false;
     return !/\bblocked\b|\bnot\b|\bno\b|n't\b|\bunsure\b/.test(text);
   }
-  // capital: needs a funded / fundable $100+ broker account
-  // Any negation or doubt fails closed ("not ready to fund $100", "may not be supported / not sure").
+  // eligibility: any negation or doubt fails closed.
   if (/\bno\b|\bnot\b|n't\b|\bnever\b|\bnone\b|\bunsure\b/.test(text)) return false;
-  return /\$\s?100|\bcapital\b|\bactive\b|\bfunded\b|\byes\b/.test(text);
+  return /\$\s?\d+|\bcapital\b|\bactive\b|\bfunded\b|\byes\b|\beligible\b|\bready\b/.test(text);
 }
 
 function gateStates(questions: IntakeQuestion[], answers: Record<string, string>, blockedRegions: string[]): Record<GateKind, GateState> {
@@ -119,173 +181,164 @@ function gateStates(questions: IntakeQuestion[], answers: Record<string, string>
     // Any failing answer for a gate wins (fail closed).
     if (gates[g] !== "fail") gates[g] = ok ? "pass" : "fail";
   }
-  // No region question configured: the onboarder confirms the region in the Gold Desk checklist,
-  // so it doesn't block routing (age + funding still must be answered and pass).
+  // No region question configured: staff confirm the region by hand, so it doesn't block routing.
   if (!regionAsked && gates.region === "unknown") gates.region = "pass";
   return gates;
 }
 
-/** The interest the member stated: first answered option that names an offer. */
-export function statedInterest(questions: IntakeQuestion[], answers: Record<string, string>): Offer {
+/** The interest the member stated: first answered option that names an existing offer. */
+export function statedInterest(questions: IntakeQuestion[], answers: Record<string, string>, s?: RouteSettings): Offer {
+  const ids = new Set(offersOf(s).map((o) => o.id));
   for (const q of questions) {
     const opt = q.options.find((o) => o.value === answers[q.id]);
-    if (opt?.offer) return opt.offer;
+    if (opt?.offer && (!s || ids.has(opt.offer))) return opt.offer;
   }
-  return "none";
+  return NO_OFFER;
 }
+
+/** Interest role key of an offer ("interest-<id>" unless the owner picked another key). */
+export const roleKeyOf = (o: OfferDef): string => o.roleKey || `interest-${o.id}`;
 
 /**
  * The route for a member. Total over every input: any questions, any (or no) answers,
- * any compliance settings → a primary + secondary offer + a CTA.
+ * any settings → a primary + secondary offer + a CTA.
  */
 export function routeOffer(
   questions: IntakeQuestion[] | null | undefined,
   answers: Record<string, string> | null | undefined,
-  settings?: Pick<Settings, "channelMap" | "offerLinks" | "compliance"> | null,
+  settings?: RouteSettings,
 ): OfferRoute {
   const qs = Array.isArray(questions) ? questions.filter((q) => q && Array.isArray(q.options)) : [];
   const ans = answers && typeof answers === "object" ? answers : {};
+  const offers = offersOf(settings);
   const gates = gateStates(qs, ans, settings?.compliance?.blockedRegions ?? []);
-  let interest = statedInterest(qs, ans);
-  // Any trading signal (a Pulse-tagged answer or the Pulse interest role) makes this a trading lead
-  // when the stated interest is only "learn" or nothing: the gates then decide Gold Desk vs free education.
-  const tradingSignal = qs.some((q) => {
-    const o = q.options.find((x) => x.value === ans[q.id]);
-    return o?.offer === "pulse" || o?.role === "interest-pulse";
-  });
-  if (tradingSignal && (interest === "kinglyvault" || interest === "none")) interest = "pulse";
-
-  let base: Pick<OfferRoute, "primaryOffer" | "secondaryOffer" | "reason">;
-  switch (interest) {
-    case "infinibot":
-      base = { primaryOffer: "infinibot", secondaryOffer: "kinglyvault-plugins", reason: "ai-interest" };
-      break;
-    case "kinglyvault":
-      base = { primaryOffer: "kinglyvault", secondaryOffer: "infinibot", reason: "learn-interest" };
-      break;
-    case "kinglyvault-plugins":
-      base = { primaryOffer: "kinglyvault-plugins", secondaryOffer: "infinibot", reason: "plugins-interest" };
-      break;
-    case "pulse": {
-      // Hard age gate: under 18 or age not confirmed is never routed to Gold Desk / Pulse.
-      const reason: RouteReason | null =
-        gates.age === "fail"
-          ? "trading-under-18"
-          : gates.age === "unknown"
-            ? "trading-age-unknown"
-            : gates.region !== "pass"
-              ? "trading-region-blocked"
-              : gates.capital !== "pass"
-                ? "trading-not-funded"
-                : null;
-      base = reason
-        ? { primaryOffer: "kinglyvault", secondaryOffer: "infinibot", reason }
-        : { primaryOffer: "pulse", secondaryOffer: "kinglyvault", reason: "trading-qualified" };
+  const fallback = defaultRoute(settings);
+  let interest = statedInterest(qs, ans, settings);
+  // A signal for a gated offer (an answer tagged with it, or granting its interest role) wins over a
+  // stated interest that is only that offer's fallback (or nothing): the gates then decide.
+  const gated = offers.filter((o) => o.gates.length);
+  for (const g of gated) {
+    const signal = qs.some((q) => {
+      const o = q.options.find((x) => x.value === ans[q.id]);
+      return o?.offer === g.id || (o?.role != null && o.role === roleKeyOf(g));
+    });
+    if (signal && (interest === NO_OFFER || interest === (g.fallback ?? fallback.primaryOffer))) {
+      interest = g.id;
       break;
     }
-    default:
-      base = { ...DEFAULT_ROUTE };
   }
-  const trading = base.reason.startsWith("trading-") && base.reason !== "trading-qualified";
-  return { ...base, gates, cta: buildCta(base.primaryOffer, base.secondaryOffer, settings, trading) };
+  const target = offers.find((o) => o.id === interest) ?? null;
+  let primary: string;
+  let secondary: string | null = null;
+  let reason: RouteReason;
+  if (!target) {
+    primary = fallback.primaryOffer;
+    secondary = fallback.secondaryOffer;
+    reason = "default";
+  } else if (target.gates.length) {
+    const failed = target.gates.find((g) => gates[g] !== "pass");
+    if (failed) {
+      primary = offers.some((o) => o.id === target.fallback) ? target.fallback! : fallback.primaryOffer;
+      if (primary === target.id) primary = fallback.primaryOffer;
+      reason = `gate-${failed}-${gates[failed] === "fail" ? "fail" : "unknown"}`;
+    } else {
+      primary = target.id;
+      secondary = target.secondary ?? target.fallback;
+      reason = "gate-qualified";
+    }
+  } else {
+    primary = target.id;
+    secondary = target.secondary;
+    reason = "interest";
+  }
+  const primaryDef = offers.find((o) => o.id === primary);
+  const pick = (id: string | null | undefined) => {
+    const o = offers.find((x) => x.id === id && x.id !== primary);
+    // Never suggest a gated offer as "also for you" unless its gates passed.
+    return o && (!o.gates.length || o.gates.every((g) => gates[g] === "pass")) ? o.id : null;
+  };
+  const secondaryId =
+    pick(secondary) ??
+    pick(primaryDef?.secondary) ??
+    pick(fallback.primaryOffer) ??
+    pick(fallback.secondaryOffer) ??
+    offers.find((o) => o.id !== primary && !o.gates.length)?.id ??
+    primary;
+  return { primaryOffer: primary, secondaryOffer: secondaryId, reason, gates, cta: buildCta(primary, secondaryId, settings) };
 }
 
-/** True when the member may get the Pulse / trading interest role (18+ confirmed). */
-export function mayGetTradingRole(route: OfferRoute): boolean {
-  return route.gates.age === "pass";
+/** True when the member may get the interest role of this gated offer (age gate confirmed when required). */
+export function mayGetGatedRole(route: OfferRoute, offer: OfferDef): boolean {
+  return !offer.gates.includes("age") || route.gates.age === "pass";
 }
 
-function where(offer: RoutedOffer, settings?: Pick<Settings, "channelMap" | "offerLinks"> | null): string {
-  const link = settings?.offerLinks?.[offer]?.trim();
-  const channelId = settings?.channelMap?.[OFFER_CHANNEL_PURPOSE[offer]];
-  const channel = channelId ? `<#${channelId}>` : OFFER_CHANNEL_FALLBACK[offer];
-  return link ? `${channel} · ${link}` : channel;
+function where(offer: OfferDef, settings?: RouteSettings): string {
+  const link = (offer.link ?? settings?.offerLinks?.[offer.id] ?? "").trim();
+  const channel = offer.channelId ? `<#${offer.channelId}>` : settings?.channelMap?.["start-here"] ? `<#${settings.channelMap["start-here"]}>` : "";
+  if (channel && link) return `${channel} · ${link}`;
+  return channel || link || "#start-here";
 }
 
-/** One-line next step per offer (no prices, no invented links: links come from settings only). */
-export function offerStep(
-  offer: RoutedOffer,
-  settings?: Pick<Settings, "channelMap" | "offerLinks"> | null,
-  opts: { trading?: boolean } = {},
-): string {
+/** One-line next step for an offer (the owner's own copy; links come from settings only). */
+export function offerStep(offerId: RoutedOffer, settings?: RouteSettings): string {
+  const offer = offerById(settings, offerId) ?? { ...startOffer(), id: offerId, label: offerId };
   const at = where(offer, settings);
-  switch (offer) {
-    case "infinibot":
-      return `Start free with InfiniBot, the AI operating system: ${at}`;
-    case "kinglyvault":
-      return opts.trading
-        ? `Free trading education on KinglyVault: ${at}`
-        : `Learn free on KinglyVault (free + paid courses): ${at}`;
-    case "kinglyvault-plugins":
-      return `Get InfiniBot plugins on KinglyVault: ${at}`;
-    case "pulse":
-      return `Kingly Gold Desk: read the risk disclosure in ${at}, then an onboarder confirms 18+, region and broker funding`;
-  }
+  const tpl = offer.step?.trim() || `${offer.label}: {where}`;
+  return tpl.includes("{where}") ? tpl.replace(/\{where\}/g, at) : `${tpl}: ${at}`;
 }
 
-export function buildCta(
-  primary: RoutedOffer,
-  secondary: RoutedOffer,
-  settings?: Pick<Settings, "channelMap" | "offerLinks"> | null,
-  trading = false,
-): string {
-  return `${offerStep(primary, settings, { trading })}\nAlso for you: ${offerStep(secondary, settings)}`;
+export function buildCta(primary: RoutedOffer, secondary: RoutedOffer, settings?: RouteSettings): string {
+  const first = offerStep(primary, settings);
+  return secondary && secondary !== primary ? `${first}\nAlso for you: ${offerStep(secondary, settings)}` : first;
 }
 
 /** Footer appended to the welcome DM so even members who never finish intake have a route. */
-export function defaultRouteFooter(settings?: Pick<Settings, "channelMap" | "offerLinks"> | null): string {
-  return `Not sure where to start? ${offerStep("infinibot", settings)}\nAnd ${offerStep("kinglyvault", settings).replace(/^L/, "l")}`;
+export function defaultRouteFooter(settings?: RouteSettings): string {
+  const r = defaultRoute(settings);
+  const first = `Not sure where to start? ${offerStep(r.primaryOffer, settings)}`;
+  return r.secondaryOffer !== r.primaryOffer ? `${first}\nAnd: ${offerStep(r.secondaryOffer, settings)}` : first;
 }
 
 /**
- * Welcome DM text: `{offers}` places the default route; a template that already names both
- * InfiniBot and KinglyVault is left alone; anything else gets the default route appended.
+ * Welcome DM text: `{offers}` places the default route, `{name}` and `{server}` are filled in.
+ * Anything without `{offers}` gets the default route appended, unless it already names every
+ * default offer's label.
  */
-export function renderWelcomeDm(
-  template: string,
-  name: string,
-  settings?: Pick<Settings, "channelMap" | "offerLinks"> | null,
-): string {
+export function renderWelcomeDm(template: string, name: string, settings?: (RouteSettings & { guildName?: string | null }) | null): string {
   const footer = defaultRouteFooter(settings);
-  const body = (template || "").replace(/\{name\}/g, name);
+  const body = (template || "").replace(/\{name\}/g, name).replace(/\{server\}/g, settings?.guildName || "the server");
   if (body.includes("{offers}")) return body.replace(/\{offers\}/g, footer);
-  // The owner's own copy already routes to both InfiniBot and KinglyVault: don't repeat it.
-  if (/infinibot/i.test(body) && /kingly\s*vault/i.test(body)) return body;
+  const r = defaultRoute(settings);
+  const labels = [r.primaryOffer, r.secondaryOffer].map((id) => offerLabel(settings, id).toLowerCase());
+  if (labels.every((l) => body.toLowerCase().includes(l))) return body;
   return `${body.trim()}\n\n${footer}`;
 }
 
 /** The member-facing intake completion message (always names an offer + next step). */
 export function intakeCompleteMessage(route: Pick<OfferRoute, "primaryOffer" | "cta">, hot: boolean, labels: Record<RoutedOffer, string>): string {
-  const head = hot
-    ? `You're all set! An onboarder will reach out shortly about ${labels[route.primaryOffer]}.`
-    : `You're all set! Your best next step is ${labels[route.primaryOffer]}.`;
+  const label = labels[route.primaryOffer] ?? route.primaryOffer;
+  const head = hot ? `You're all set! Someone from the team will reach out shortly about ${label}.` : `You're all set! Your best next step is ${label}.`;
   return `${head}\n${route.cta}`;
 }
 
 export type MatrixRow = { id: string; who: string; route: OfferRoute };
 
 /**
- * "Who goes where" for the current questionnaire: synthetic members per segment, run through
- * the real router. Used by the wizard preview and the tests; the last row is the fallback.
+ * "Who goes where" for the current questionnaire: synthetic members per offer (and, for gated
+ * offers, per failed gate), run through the real router. The last row is the fallback.
  */
-export function routingMatrix(
-  questions: IntakeQuestion[],
-  settings?: Pick<Settings, "channelMap" | "offerLinks" | "compliance"> | null,
-): MatrixRow[] {
+export function routingMatrix(questions: IntakeQuestion[], settings?: RouteSettings): MatrixRow[] {
   const blocked = settings?.compliance?.blockedRegions ?? [];
-  const interestAnswer = (offer: Offer): Record<string, string> | null => {
-    // Prefer a plain interest question over a gate question carrying the tag.
+  const offers = offersOf(settings);
+  const interestAnswer = (offer: OfferDef): Record<string, string> | null => {
     const ordered = [...questions.filter((q) => !gateOf(q)), ...questions.filter((q) => gateOf(q))];
     for (const q of ordered) {
-      const o = q.options.find((x) => x.offer === offer);
+      const o = q.options.find((x) => x.offer === offer.id);
       if (o) return { [q.id]: o.value };
     }
-    if (offer === "pulse") {
-      // Trading interest carried by the role only (e.g. goal "Trading" with no offer tag).
-      for (const q of ordered) {
-        const o = q.options.find((x) => x.role === "interest-pulse");
-        if (o) return { [q.id]: o.value };
-      }
+    for (const q of ordered) {
+      const o = q.options.find((x) => x.role === roleKeyOf(offer));
+      if (o) return { [q.id]: o.value };
     }
     return null;
   };
@@ -299,28 +352,26 @@ export function routingMatrix(
     }
     return out;
   };
-  const rows: Array<[string, string, Offer, Partial<Record<GateKind, boolean>>]> = [
-    ["ai", "AI / automation / business with AI", "infinibot", {}],
-    ["learn", "Learning / skills / digital products", "kinglyvault", {}],
-    ["plugins", "Plugins / tools for InfiniBot", "kinglyvault-plugins", {}],
-    ["trade-ok", "Trading · 18+, allowed region, $100 funded", "pulse", { age: true, region: true, capital: true }],
-    ["trade-minor", "Trading · under 18", "pulse", { age: false, region: true, capital: true }],
-    ["trade-unfunded", "Trading · 18+ but not funded / unknown", "pulse", { age: true, region: true, capital: false }],
-  ];
   const out: MatrixRow[] = [];
-  for (const [id, who, offer, gates] of rows) {
+  for (const offer of offers) {
     const interest = interestAnswer(offer);
     if (!interest) continue;
-    if (offer === "pulse") {
-      for (const q of questions) {
-        const o = !gateOf(q) && !(q.id in interest) ? q.options.find((x) => x.role === "interest-pulse") : undefined;
-        if (o) interest[q.id] = o.value;
-      }
+    if (!offer.gates.length) {
+      out.push({ id: offer.id, who: `Interested in ${offer.label}`, route: routeOffer(questions, interest, settings) });
+      continue;
     }
-    // Gate answers win when the interest tag sits on a gate question (e.g. "Ready to fund $100+" → Pulse),
-    // so each row shows what a member with exactly that profile really gets.
-    out.push({ id, who, route: routeOffer(questions, { ...interest, ...gateAnswers(gates) }, settings) });
+    const all = Object.fromEntries(offer.gates.map((g) => [g, true])) as Partial<Record<GateKind, boolean>>;
+    out.push({ id: `${offer.id}:ok`, who: `${offer.label} · every gate passed`, route: routeOffer(questions, { ...interest, ...gateAnswers(all) }, settings) });
+    const asked = new Set(questions.map(gateOf).filter(Boolean));
+    for (const g of offer.gates) {
+      if (!asked.has(g)) continue;
+      out.push({
+        id: `${offer.id}:${g}`,
+        who: `${offer.label} · ${g === "capital" ? "eligibility" : g} not met`,
+        route: routeOffer(questions, { ...interest, ...gateAnswers({ ...all, [g]: false }) }, settings),
+      });
+    }
   }
-  out.push({ id: "fallback", who: "Fallback · unknown, low score, networking or incomplete intake", route: routeOffer(questions, {}, settings) });
+  out.push({ id: "fallback", who: "Fallback · unknown, low score or incomplete intake", route: routeOffer(questions, {}, settings) });
   return out;
 }

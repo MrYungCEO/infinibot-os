@@ -18,9 +18,17 @@ import { isAllowedPackageUrl, PACKAGE_ID_RE, PACKAGE_LIMITS } from "./format.js"
 import { isValidSemver } from "./semver.js";
 import { normalizeSha256, PackageError } from "./zip-read.js";
 import { toText } from "../../utils/to-text.js";
+import { FLEET_TENANT_HEADER } from "../../saas/fleet-registry-auth.js";
 
 /** Production site origin (site/lib/layout.mjs SITE.origin). */
 export const DEFAULT_PLUGIN_REGISTRY_URL = "https://cloud.infinibotos.com";
+/**
+ * Request header carrying the install's KinglyVault plugin entitlement (an
+ * RS256 JWT, see entitlements/store.ts) to the platform registry, so a member
+ * whose plan includes a paid first-party plugin can download its updates.
+ */
+export const ENTITLEMENT_HEADER = "x-infinibot-entitlement";
+export { FLEET_TENANT_HEADER };
 export const REGISTRY_URL_ENV = "INFINIBOT_PLUGIN_REGISTRY_URL";
 export const REGISTRY_SCHEMA_VERSION = 1;
 
@@ -319,10 +327,47 @@ function parsePermissions(raw: unknown): RegistryPermissions | undefined {
   };
 }
 
+/**
+ * What this install knew about its own KinglyVault access when the registry
+ * answered 402 — so the UI can tell "no access on this device" apart from
+ * "you have the plan, but the store refused it" (an expired/invalid token or
+ * a registry problem), instead of telling a paying member their plan lacks it.
+ */
+export type PaymentEntitlementContext = {
+  /** An entitlement header was sent with the download. */
+  sent: boolean;
+  /** The local token's state for this plugin (entitlements/store.ts). */
+  state: "none" | "valid" | "grace" | "expired" | "invalid";
+  /** e.g. "plan:ceo" or "purchase" when the local token covers the plugin. */
+  source?: string | null;
+  /** ISO end of the plan/purchase (null = no end), when known. */
+  until?: string | null;
+  /** ISO expiry of the signed token itself, when known. */
+  tokenExpiresAt?: string | null;
+  /** A Cloud (fleet) tenant Machine sent its workspace auth (fleet-registry-auth.ts). */
+  cloud?: boolean;
+};
+
+/** What the registry found for a Cloud workspace that asked (402 body `workspace`). */
+export type RegistryWorkspace = {
+  /** The workspace's hosted plan id, e.g. "starter". */
+  plan: string | null;
+  /** The workspace holds the CEO all-access bundle (KinglyVault CEO / VIP or Cloud CEO). */
+  ceo: boolean;
+  /** "KinglyVault CEO" etc., from the Cloud's KinglyVault mirror, when known. */
+  label: string | null;
+};
+
 export class PaymentRequiredError extends PackageError {
+  /** Set by the caller that knows the install's entitlement (updates.ts). */
+  entitlement?: PaymentEntitlementContext;
+  /** Set when the registry recognised this Cloud workspace (it says what plan it found). */
+  workspace?: RegistryWorkspace;
   constructor(
     readonly pluginId: string,
     readonly purchaseUrl: string | null,
+    /** The registry's own error string, e.g. "payment_required" / "invalid_token". */
+    readonly serverError: string | null = null,
   ) {
     super(
       purchaseUrl
@@ -452,7 +497,14 @@ export function createRegistryClient(opts: RegistryClientOptions) {
      */
     async download(
       id: string,
-      params: { version?: string; token?: string } = {},
+      params: {
+        version?: string;
+        token?: string;
+        entitlement?: string;
+        /** Fleet tenant auth (src/saas/fleet-registry-auth.ts), sent only to the registry's origin. */
+        fleetTenantAuth?: string;
+        onProgress?: (received: number, total: number | null) => void;
+      } = {},
     ): Promise<DownloadedPackage> {
       if (!PACKAGE_ID_RE.test(id)) throw new PackageError(`invalid plugin id "${id}"`, "manifest");
       const first = new URL(
@@ -464,6 +516,13 @@ export function createRegistryClient(opts: RegistryClientOptions) {
         fetchImpl,
         pluginId: id,
         userAgent: headers["user-agent"],
+        onProgress: params.onProgress,
+        // Only ever sent to the registry's own origin, never to a redirect target.
+        ...(params.entitlement ? { entitlement: params.entitlement } : {}),
+        ...(params.fleetTenantAuth ? { fleetTenantAuth: params.fleetTenantAuth } : {}),
+        ...(params.entitlement || params.fleetTenantAuth
+          ? { entitlementOrigin: new URL(registryUrl).origin }
+          : {}),
       });
     },
   };
@@ -479,6 +538,13 @@ export async function fetchPackage(
     pluginId?: string;
     userAgent?: string;
     maxBytes?: number;
+    /** KinglyVault entitlement token (paid first-party plugins), sent only to `entitlementOrigin`. */
+    entitlement?: string;
+    /** Fleet tenant auth header value, sent only to `entitlementOrigin`. */
+    fleetTenantAuth?: string;
+    entitlementOrigin?: string;
+    /** Bytes received so far (and the declared size), for a progress bar. */
+    onProgress?: (received: number, total: number | null) => void;
   } = {},
 ): Promise<DownloadedPackage> {
   const fetchImpl = opts.fetchImpl ?? fetch;
@@ -497,6 +563,12 @@ export async function fetchPackage(
         headers: {
           "user-agent": opts.userAgent ?? "infinibot-plugins",
           accept: "application/zip, application/octet-stream, application/json",
+          ...(opts.entitlementOrigin && new URL(url).origin === opts.entitlementOrigin
+            ? {
+                ...(opts.entitlement ? { [ENTITLEMENT_HEADER]: opts.entitlement } : {}),
+                ...(opts.fleetTenantAuth ? { [FLEET_TENANT_HEADER]: opts.fleetTenantAuth } : {}),
+              }
+            : {}),
         },
         redirect: "manual",
         signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
@@ -512,13 +584,34 @@ export async function fetchPackage(
     }
     if (res.status === 402) {
       let purchaseUrl: string | null = null;
+      let serverError: string | null = null;
+      let workspace: RegistryWorkspace | undefined;
       try {
-        const body = (await res.json()) as { purchaseUrl?: unknown };
+        const body = (await res.json()) as {
+          purchaseUrl?: unknown;
+          error?: unknown;
+          workspace?: { plan?: unknown; ceo?: unknown; label?: unknown };
+        };
         purchaseUrl = webUrl(body.purchaseUrl);
+        serverError = typeof body.error === "string" ? body.error.slice(0, 80) : null;
+        if (body.workspace && typeof body.workspace === "object") {
+          const w = body.workspace;
+          workspace = {
+            plan: typeof w.plan === "string" ? w.plan.slice(0, 40) : null,
+            ceo: w.ceo === true,
+            label: typeof w.label === "string" ? w.label.slice(0, 60) : null,
+          };
+        }
       } catch {
         /* no body */
       }
-      throw new PaymentRequiredError(opts.pluginId ?? "this plugin", purchaseUrl);
+      const perr = new PaymentRequiredError(
+        opts.pluginId ?? "this plugin",
+        purchaseUrl,
+        serverError,
+      );
+      if (workspace) perr.workspace = workspace;
+      throw perr;
     }
     if (res.status === 404 || res.status === 409) {
       let error = "";
@@ -548,6 +641,8 @@ export async function fetchPackage(
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
+      opts.onProgress?.(total, Number.isFinite(declared) && declared > 0 ? declared : null);
+      opts.onProgress?.(total, Number.isFinite(declared) && declared > 0 ? declared : null);
       if (total > maxBytes) {
         await reader.cancel().catch(() => undefined);
         throw new PackageError(`package is larger than ${maxBytes} bytes`, "too-large");

@@ -25,6 +25,7 @@ import {
 } from './oversight-model';
 import { ReviewThread } from './ReviewThread';
 import { ConfirmModal, AuthImage } from './ui';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function VerdictCard({ completion: c, runId, gateway, http, busy, onDecide }) {
   const { colors, type } = useUIKit();
@@ -195,7 +196,7 @@ export function ShotViewer({ path, http, onClose }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   head: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: SPACE.sm },
   shots: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   shot: { borderRadius: RADIUS.sm, overflow: 'hidden', borderWidth: 1 },
@@ -204,6 +205,6 @@ const styles = StyleSheet.create({
   evHead: { flexDirection: 'row', gap: SPACE.sm, alignItems: 'flex-start' },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   viewerBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: SPACE.lg, paddingTop: SPACE.xxl, gap: SPACE.sm },
-});
+}));
 
 export default VerdictCard;

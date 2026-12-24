@@ -6,6 +6,16 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import { join, dirname } from "path";
 import { GatewayRequestHandlers } from "./types.js";
+import {
+  NOTION_KEY_INVALID_CODE,
+  NOTION_NOT_CONNECTED_CODE,
+  NotionKeyError,
+  isNotionAuthStatus,
+  noteNotionAuthFailure,
+  notionConnectionStatus,
+  notionRpcError,
+} from "../../databases/notion-key-check.js";
+import { getNotionApiKeyForImport } from "../../databases/notion-config.js";
 import { applySatelliteProxy } from "../../federation/satellite-context.js";
 import {
   ensureBusinessRoleDatabase,
@@ -621,13 +631,14 @@ function parseVCards(text: string): Array<Record<string, any>> {
 const NOTION_API_URL = "https://api.notion.com/v1";
 const NOTION_VERSION = "2022-06-28";
 
+/** The one Notion key resolver (src/databases/notion-config.ts resolveNotionApiKey). */
 function getNotionApiKey(): string | null {
-  return process.env.NOTION_API_KEY || null;
+  return getNotionApiKeyForImport();
 }
 
 async function notionFetch(path: string, opts: RequestInit = {}): Promise<any> {
   const apiKey = getNotionApiKey();
-  if (!apiKey) throw new Error("NOTION_API_KEY not set");
+  if (!apiKey) throw new NotionKeyError(NOTION_NOT_CONNECTED_CODE);
   const url = `${NOTION_API_URL}${path}`;
   const res = await fetch(url, {
     ...opts,
@@ -641,6 +652,10 @@ async function notionFetch(path: string, opts: RequestInit = {}): Promise<any> {
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
+    if (isNotionAuthStatus(res.status)) {
+      noteNotionAuthFailure(apiKey);
+      throw new NotionKeyError(NOTION_KEY_INVALID_CODE);
+    }
     throw new Error(`Notion API ${res.status}: ${body}`);
   }
   return res.json();
@@ -1575,7 +1590,7 @@ const _rawBusinessHandlers: GatewayRequestHandlers = {
   "business.notion.fetchPage": async ({ params, respond }) => {
     try {
       if (!getNotionApiKey()) {
-        respond(false, undefined, { code: "INTERNAL_ERROR", message: "NOTION_API_KEY not set" });
+        respond(false, undefined, notionRpcError(new NotionKeyError(NOTION_NOT_CONNECTED_CODE)));
         return;
       }
       const url = typeof params?.url === "string" ? params.url : "";
@@ -1602,7 +1617,7 @@ const _rawBusinessHandlers: GatewayRequestHandlers = {
 
       respond(true, { title, content, fetchedAt: Date.now() });
     } catch (e) {
-      respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
+      respond(false, undefined, notionRpcError(e));
     }
   },
 
@@ -1610,7 +1625,8 @@ const _rawBusinessHandlers: GatewayRequestHandlers = {
   "business.notion.databases": async ({ respond }) => {
     try {
       if (!getNotionApiKey()) {
-        respond(true, { databases: [], error: "NOTION_API_KEY not configured" });
+        const e = new NotionKeyError(NOTION_NOT_CONNECTED_CODE);
+        respond(true, { databases: [], error: e.message, code: e.code });
         return;
       }
       const result = await notionFetch("/search", {
@@ -1630,7 +1646,7 @@ const _rawBusinessHandlers: GatewayRequestHandlers = {
       }));
       respond(true, { databases });
     } catch (e) {
-      respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
+      respond(false, undefined, notionRpcError(e));
     }
   },
 
@@ -1638,7 +1654,7 @@ const _rawBusinessHandlers: GatewayRequestHandlers = {
   "business.notion.create": async ({ params, respond }) => {
     try {
       if (!getNotionApiKey()) {
-        respond(false, undefined, { code: "INTERNAL_ERROR", message: "NOTION_API_KEY not set" });
+        respond(false, undefined, notionRpcError(new NotionKeyError(NOTION_NOT_CONNECTED_CODE)));
         return;
       }
       const parentPageId =
@@ -1702,7 +1718,7 @@ const _rawBusinessHandlers: GatewayRequestHandlers = {
 
       respond(true, { database: { id: db.id, title: dbName, url: db.url || "" }, profile: biz });
     } catch (e) {
-      respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
+      respond(false, undefined, notionRpcError(e));
     }
   },
 
@@ -1766,7 +1782,7 @@ const _rawBusinessHandlers: GatewayRequestHandlers = {
       saveState(state);
       respond(true, { profile: biz });
     } catch (e) {
-      respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
+      respond(false, undefined, notionRpcError(e));
     }
   },
 
@@ -1785,7 +1801,7 @@ const _rawBusinessHandlers: GatewayRequestHandlers = {
         return;
       }
       if (!getNotionApiKey()) {
-        respond(false, undefined, { code: "INTERNAL_ERROR", message: "NOTION_API_KEY not set" });
+        respond(false, undefined, notionRpcError(new NotionKeyError(NOTION_NOT_CONNECTED_CODE)));
         return;
       }
 
@@ -1836,7 +1852,7 @@ const _rawBusinessHandlers: GatewayRequestHandlers = {
       const state = loadState();
       state.notionSyncError = String(e);
       saveState(state);
-      respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
+      respond(false, undefined, notionRpcError(e));
     }
   },
 
@@ -1851,10 +1867,18 @@ const _rawBusinessHandlers: GatewayRequestHandlers = {
         databaseName: biz?.notionDatabaseName ?? null,
         lastSync: state.lastNotionSync,
         syncError: state.notionSyncError,
-        notionConfigured: !!getNotionApiKey(),
+        // Live (cached) check: a revoked key is not "configured".
+        ...(await (async () => {
+          const st = await notionConnectionStatus();
+          return {
+            notionConfigured: st.connected,
+            notionNeedsReconnect: st.needsReconnect && st.configured,
+            ...(st.code && st.configured ? { notionKeyError: st.message } : {}),
+          };
+        })()),
       });
     } catch (e) {
-      respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
+      respond(false, undefined, notionRpcError(e));
     }
   },
 

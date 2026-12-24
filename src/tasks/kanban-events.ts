@@ -17,6 +17,7 @@
  */
 import { join } from "node:path";
 import { resolveStateDir } from "../config/paths.js";
+import { emitWorkflowAppEvent } from "../workflows/triggers/app-events.js";
 import { createWriteLedger, type LedgerEntry, type WriteLedger } from "./kanban-write-ledger.js";
 
 type BroadcastFn = (event: string, payload: unknown, opts?: { dropIfSlow?: boolean }) => void;
@@ -143,6 +144,16 @@ export function noteKanbanTaskWrite(
       ...(meta.source ? { source: meta.source } : {}),
       syncPending: entry.pushedVersion !== entry.version,
       ...(meta.projectId !== undefined ? { projectId: meta.projectId } : {}),
+    });
+  }
+  if (typeof fields.status === "string") {
+    emitWorkflowAppEvent("kanban.task.status_changed", {
+      taskId: id,
+      status: fields.status,
+      done: fields.status === "done" || fields.done === true,
+      title: meta.title ?? (typeof fields.title === "string" ? fields.title : undefined),
+      projectId: meta.projectId ?? null,
+      source: meta.source,
     });
   }
   // List reads are merged through the ledger, so cached lists stay correct

@@ -50,12 +50,10 @@ describe("buildPairingReply", () => {
     it(`formats pairing reply for ${testCase.channel}`, () => {
       const text = buildPairingReply(testCase);
       expect(text).toContain(testCase.idLine);
-      expect(text).toContain(`Pairing code: ${testCase.code}`);
-      // CLI commands should respect INFINIBOT_PROFILE when set (most tests run with isolated profile)
-      const commandRe = new RegExp(
-        `(?:infinibot|infinibot) --profile isolated pairing approve ${testCase.channel} <code>`,
-      );
-      expect(text).toMatch(commandRe);
+      expect(text).toContain(`Request code: ${testCase.code}`);
+      expect(text).toContain("Waiting for the owner to approve you");
+      // The requester can't run the owner's CLI: never tell them to.
+      expect(text).not.toMatch(/pairing approve|infinibot /);
     });
   }
 });

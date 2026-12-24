@@ -47,7 +47,7 @@ import {
 // @ts-ignore: plain ESM module shared with the standalone relay link.
 import { CliSessionManager, CliSessionStore } from "./cli-sessions.mjs";
 // @ts-ignore: plain ESM module shared with the relay link.
-import { COMMAND_OPS, PANEL_KINDS, uiHub } from "./kv-ui.mjs";
+import { COMMAND_OPS, KV_ROUTE_FAMILIES, PANEL_KINDS, uiHub } from "./kv-ui.mjs";
 
 type Claim = { code: string; account: string; requested: string[]; kvOrigin: string };
 type Pending = { id: string; code: string; source: string; claim: Claim | null; createdAt: number; expiresAt: number };
@@ -142,8 +142,8 @@ function fail(respond: Respond, e: unknown, code = "INVALID_REQUEST") {
 
 const plugin = {
   id: "kinglyvault-relay",
-  name: "KinglyVault Connect",
-  description: "Outbound relay link to KinglyVault: scoped, audited, revocable.",
+  name: "InfiniBot Learn Relay",
+  description: "Outbound relay to InfiniBot Learn: scoped, audited, revocable.",
   register(api: InfiniBotPluginApi) {
     const cfg = (api.pluginConfig ?? {}) as { autoStart?: boolean; relayUrl?: string };
     const relayUrl = cfg.relayUrl || process.env.KV_RELAY_URL || DEFAULT_RELAY_URL;
@@ -441,7 +441,7 @@ const plugin = {
       async execute(_id: string, params: { action: string; tool?: string; args?: Record<string, unknown>; query?: string }) {
         // Fresh on every call, so an Upgrade access token applies with no restart.
         const state = loadState();
-        if (!state?.kvMcp) throw new Error("KinglyVault Connect is not paired with kv.read on this InfiniBot.");
+        if (!state?.kvMcp) throw new Error("The Learn relay is not paired with kv.read on this InfiniBot.");
         if (params.action === "tools") {
           const tools = await kvMcpTools(state, params.query);
           return { content: [{ type: "text", text: JSON.stringify(tools).slice(0, 60_000) }], details: { count: tools.length } };
@@ -462,12 +462,18 @@ const plugin = {
         "Drive the KinglyVault page the member has open, in front of them (needs the ui.control permission and an open KV tab; action=status checks). " +
         "read_state first: it returns the route, headings, tabs, form fields, selection and the page's controls. " +
         "Target controls with name (accessible name or visible text), testid (data-testid) or tour (data-tour). " +
-        "navigate {route:'/courses'} opens a KV page (/courses, /learning-path, /library, /projects, /ai-chat, /community, /course/<id>; an unknown path is refused with the list). highlight {name, text} draws a ring and caption. click, type {name, value}, scroll {name | to:'top'|'bottom'}, select_tab {name}, open_modal {name}, close_modal. say {text} posts to the side panel. clear removes highlights. " +
+        "list_routes {group?, query?} returns every KinglyVault page the member can open (id, path, title, params); admin pages only for admins. " +
+        "navigate {route, params?, tab?} opens any of them: route is a path ('/library/abc', '/course/12/lesson/34', '/admin?section=users') or a route id from list_routes with params filling its :names ({route:'lesson', params:{courseId:12, lessonId:34}}); tab / category / channel are selected after it opens. Route families: " + KV_ROUTE_FAMILIES + ". An unknown path is refused; call list_routes. " +
+        "highlight {name, text} draws a ring and caption. click, type {name, value}, scroll {name | to:'top'|'bottom'}, select_tab {name}, open_modal {name}, close_modal. say {text} posts to the side panel. clear removes highlights. " +
         "show_panel {kind, title, ...} renders in KV's side panel: markdown {markdown}, table {columns, rows}, chart {chartType:'bar'|'line', labels, series:[{name, values}]}, form {fields:[{name,label,type,required,options}], submitLabel} (the answer arrives as the member's next message), html {html} (sandboxed), image {url, caption}, output {outputId}. close_panel {id}. " +
         "Payment, checkout, plan, delete, sign-out, connect and approve controls, and password or card fields, are human-only: the result has humanRequired:true and the member sees a 'Your turn' highlight. Tell them, never try to work around it. If the result says stopped, the member pressed Stop: stop acting on the page.",
       parameters: Type.Object({
         action: Type.Union(["status", ...COMMAND_OPS, "show_panel", "close_panel"].map((a) => Type.Literal(a as string))),
-        route: Type.Optional(Type.String({ description: "navigate: a KV path like /courses" })),
+        route: Type.Optional(Type.String({ description: "navigate: a KV path like /courses, or a route id from list_routes" })),
+        params: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "navigate: values for the route's params (courseId, slug, tab, category, channel, section…)" })),
+        tab: Type.Optional(Type.String({ description: "navigate: tab to select once the page opens" })),
+        group: Type.Optional(Type.String({ description: "list_routes: only one group (home, learn, library, infinibot, create, community, account, shop, trading, public, admin)" })),
+        query: Type.Optional(Type.String({ description: "list_routes: filter by words in the id, path or title" })),
         name: Type.Optional(Type.String({ description: "Accessible name or visible text of the control" })),
         testid: Type.Optional(Type.String()),
         tour: Type.Optional(Type.String()),
@@ -493,7 +499,7 @@ const plugin = {
       }),
       async execute(_id: string, params: Record<string, unknown>) {
         const state = loadState();
-        if (!state) throw new Error("KinglyVault Connect is not linked on this InfiniBot.");
+        if (!state) throw new Error("The Learn relay is not paired on this InfiniBot.");
         if (!(state.grantedScopes ?? []).includes("ui.control")) {
           throw new Error("This link has no page control yet. Ask the member to reconnect KinglyVault and allow it.");
         }

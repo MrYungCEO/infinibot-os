@@ -135,8 +135,8 @@ export const USE_CASES: readonly UseCase[] = [
     title: "Talking to it by voice",
     blurb: "Speak instead of typing, hands-free, on your computer or phone.",
     icon: "mic",
-    courses: ["voice", "robovoice"],
-    plugins: ["robovoice"],
+    courses: ["voice"],
+    plugins: [],
     agents: ["main"],
     dashboard: "hyperfocus",
     tasks: [

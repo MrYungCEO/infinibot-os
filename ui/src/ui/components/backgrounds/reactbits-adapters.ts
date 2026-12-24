@@ -17,7 +17,10 @@ type ReactbitsNamespace = Record<string, React.ComponentType<any>>;
 let reactbitsPromise: Promise<ReactbitsNamespace> | null = null;
 function loadReactbits(): Promise<ReactbitsNamespace> {
   if (!reactbitsPromise) {
-    reactbitsPromise = import("@appletosolutions/reactbits") as Promise<ReactbitsNamespace>;
+    reactbitsPromise = (import("@appletosolutions/reactbits") as Promise<ReactbitsNamespace>).catch((err) => {
+      reactbitsPromise = null; // failed chunk: retry on the next mount
+      throw err;
+    });
   }
   return reactbitsPromise;
 }

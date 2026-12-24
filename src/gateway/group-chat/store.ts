@@ -20,6 +20,7 @@ import { mergeSessionEntry, type SessionEntry } from "../../config/sessions/type
 import { listAgentsForGateway, loadSessionEntry } from "../session-utils.js";
 import { readSessionMessages } from "../session-utils.fs.js";
 import type { GroupMember } from "../../shared/group-chat/planner.js";
+import { cliMemberSpec } from "../../shared/group-chat/cli-members.js";
 import type {
   GroupChatMeta,
   GroupImageBlock,
@@ -161,6 +162,8 @@ export function createSessionGroupChatStore(): GroupChatStore {
     resolveMembers(ids) {
       const { agents } = listAgentsForGateway(loadConfig());
       return ids.map((id) => {
+        const cli = cliMemberSpec(id);
+        if (cli) return { id, name: cli.name };
         const row = agents.find((a) => a.id === id);
         return { id, name: row?.identity?.name || row?.name || id };
       });

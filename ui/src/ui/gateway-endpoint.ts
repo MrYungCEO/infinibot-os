@@ -100,10 +100,13 @@ const GATEWAY_PATH_PREFIXES = [
  */
 const STATIC_HOST_PATHS = [
   "/api/health",
+  // Reliability A1: browser telemetry beacon (netlify/functions/ops-beacon.mts).
+  "/api/ops/",
   "/api/me",
   "/api/profile",
   "/api/business",
   "/api/onboarding/",
+  "/api/kv-directory",
   "/api/hooks/",
   "/api/chat/",
   // Marketplace registry, purchases and affiliate storefront are Netlify
@@ -111,6 +114,21 @@ const STATIC_HOST_PATHS = [
   "/api/marketplace/",
   "/api/affiliate/",
   "/api/whop-checkout",
+  "/api/locks/",
+  // Retention (welcome, checklist, value card, cancel screen, Owner Console › Retention),
+  // engagement + journeys Functions: re-pointed at the tenant gateway they 404 inside a workspace.
+  "/api/retention/",
+  "/api/engagement",
+  "/api/engagement/",
+  "/api/journeys",
+  "/api/journeys/",
+  // Unified Admin hub (admin/unified-1128: KPIs, Whop, alerts).
+  "/api/admin-hub",
+  "/api/admin-hub/",
+  // Workspace storage meter + add-on checkout (netlify/functions/storage.mts).
+  "/api/storage",
+  "/api/storage/",
+  "/api/whop-reconcile",
   "/api/whop-webhook",
   // Commercial licenses (tiers, checkout, receipt, owner admin): Netlify Functions.
   "/api/licenses/",
@@ -120,6 +138,22 @@ const STATIC_HOST_PATHS = [
   "/api/usage",
   "/api/usage/",
   "/api/voice/",
+  // Upsell funnel events + the owner's funnel report (docs/saas/UPSELL_FUNNEL.md).
+  "/api/funnel/",
+  // Free builds promote Starter: the admin-tunable nudge caps + report (netlify/functions/nudges.mts).
+  "/api/nudges/",
+  // One product (unify 2026-11-27): the course/resource catalog, the ONE
+  // entitlement contract + instance token and the public plan ladder.
+  "/api/content",
+  "/api/content/",
+  "/api/me/",
+  "/api/plans",
+  // Owner Console (affiliate + legal admin) and the click-wrap legal gate.
+  "/api/affiliate-admin",
+  "/api/affiliate-admin/",
+  "/api/legal/",
+  // Paid activation concierge card dismiss (netlify/functions/activation.mts).
+  "/api/activation/",
 ];
 
 /** A same-origin path served by the static host's Functions, never the tenant gateway. */

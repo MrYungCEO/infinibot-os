@@ -50,6 +50,16 @@ function openDb(): DatabaseSync | null {
     const file = dbPath();
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const db = new DatabaseSync(file);
+    // WAL + NORMAL: a commit is one append, not journal create/fsync/delete.
+    // The ingest runs on the gateway's main thread every minute; with the
+    // default rollback journal each commit fsync'd and stalled the event loop.
+    try {
+      db.exec("PRAGMA journal_mode = WAL;");
+      db.exec("PRAGMA synchronous = NORMAL;");
+      db.exec("PRAGMA busy_timeout = 2000;");
+    } catch {
+      // keep defaults (read-only FS etc.)
+    }
     db.exec(`
       CREATE TABLE IF NOT EXISTS session_files (
         path TEXT PRIMARY KEY,
@@ -132,6 +142,51 @@ export function ingestSessions(opts?: { agentId?: string }): IngestStats {
      VALUES (?, ?, ?, ?, ?, ?);`,
   );
 
+  // One transaction per pass: a single commit instead of one per row.
+  let inTx = false;
+  try {
+    db.exec("BEGIN");
+    inTx = true;
+  } catch {
+    // another writer holds it — fall back to autocommit
+  }
+  try {
+    ingestAgents(db, agentsRoot, agentIds, stats, { selectFile, upsertFile, insertMsg });
+    if (inTx) db.exec("COMMIT");
+  } catch (err) {
+    if (inTx) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // ignore
+      }
+    }
+    throw err;
+  }
+  return stats;
+}
+
+/** True when the indexed row still matches the file on disk. */
+export function isUnchanged(
+  stat: { mtimeMs: number; size: number },
+  prior: { mtime: number; size: number },
+): boolean {
+  return Math.floor(stat.mtimeMs) === prior.mtime && stat.size === prior.size;
+}
+
+type IngestStatements = {
+  selectFile: ReturnType<DatabaseSync["prepare"]>;
+  upsertFile: ReturnType<DatabaseSync["prepare"]>;
+  insertMsg: ReturnType<DatabaseSync["prepare"]>;
+};
+
+function ingestAgents(
+  _db: DatabaseSync,
+  agentsRoot: string,
+  agentIds: string[],
+  stats: IngestStats,
+  { selectFile, upsertFile, insertMsg }: IngestStatements,
+): void {
   for (const agentId of agentIds) {
     const sessionsDir = path.join(agentsRoot, agentId, "sessions");
     if (!fs.existsSync(sessionsDir)) continue;
@@ -153,7 +208,10 @@ export function ingestSessions(opts?: { agentId?: string }): IngestStats {
 
       // If the file shrank (was truncated/rotated) start over.
       const startOffset = prior && stat.size >= prior.last_offset ? prior.last_offset : 0;
-      if (prior && stat.mtimeMs === prior.mtime && stat.size === prior.size) {
+      // `mtime` is stored floored (INTEGER column) — compare floored, or the
+      // fractional ext4 mtime never matches and every file is rewritten on
+      // every tick (10k+ commits/min, ~13-25 s of main-thread fsync).
+      if (prior && isUnchanged(stat, prior)) {
         continue;
       }
 
@@ -231,7 +289,6 @@ export function ingestSessions(opts?: { agentId?: string }): IngestStats {
       }
     }
   }
-  return stats;
 }
 
 interface ExtractedMessage {

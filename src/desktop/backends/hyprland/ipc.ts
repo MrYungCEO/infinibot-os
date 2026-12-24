@@ -18,6 +18,8 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { EventEmitter } from "node:events";
 
+import { HyprSessionError, hyprSessionEnv, resolveHyprInstance } from "./instance.js";
+
 export interface HyprMonitor {
   id: number;
   name: string;
@@ -100,6 +102,9 @@ export function hyprEventSocketPath(): string {
 /**
  * Run `hyprctl <args>` and return parsed stdout. If `json` is true we add `-j`
  * and JSON.parse. Times out at `timeoutMs` (default 5s).
+ *
+ * Unless an explicit instance is given, rediscover the live session on every
+ * call so a stale startup environment is never trusted blindly.
  */
 export async function hyprctl<T = unknown>(
   args: string[],
@@ -109,9 +114,10 @@ export async function hyprctl<T = unknown>(
   const finalArgs = [...args];
   if (json) finalArgs.unshift("-j");
   if (instance) finalArgs.unshift("-i", instance);
+  const env = instance ? process.env : hyprSessionEnv(await resolveHyprInstance());
 
   return new Promise((resolve, reject) => {
-    const child = spawn("hyprctl", finalArgs, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("hyprctl", finalArgs, { stdio: ["ignore", "pipe", "pipe"], env });
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {
@@ -187,7 +193,8 @@ export async function getActiveWindow(): Promise<HyprWindow | null> {
     const w = await hyprctl<HyprWindow>(["activewindow"], { json: true });
     if (!w || typeof w !== "object" || !("address" in w)) return null;
     return w;
-  } catch {
+  } catch (err) {
+    if (err instanceof HyprSessionError) throw err;
     return null;
   }
 }
@@ -197,7 +204,8 @@ export async function getActiveWorkspace(): Promise<HyprWorkspace | null> {
     const ws = await hyprctl<HyprWorkspace>(["activeworkspace"], { json: true });
     if (!ws || typeof ws !== "object" || !("id" in ws)) return null;
     return ws;
-  } catch {
+  } catch (err) {
+    if (err instanceof HyprSessionError) throw err;
     return null;
   }
 }
@@ -271,9 +279,14 @@ export class HyprEventStream extends EventEmitter {
   private buffer = "";
   private closing = false;
 
-  async connect(): Promise<void> {
+  async connect(socketPath?: string): Promise<void> {
+    let target = socketPath;
+    if (!target) {
+      const inst = await resolveHyprInstance();
+      target = path.join(inst.runtimeDir, "hypr", inst.signature, ".socket2.sock");
+    }
     return new Promise((resolve, reject) => {
-      const sock = net.createConnection(hyprEventSocketPath(), () => {
+      const sock = net.createConnection(target, () => {
         this.socket = sock;
         sock.setEncoding("utf-8");
         sock.on("data", (chunk: string | Buffer) => this.onData(chunk.toString()));

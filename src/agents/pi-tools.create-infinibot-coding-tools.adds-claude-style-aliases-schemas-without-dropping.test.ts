@@ -258,6 +258,19 @@ describe("createInfiniBotCodingTools", () => {
       "hyprland_window:properties.workspace.anyOf",
       "hyprland_workspace:properties.workspace.anyOf",
       "hyprland_launch:properties.workspace.anyOf",
+      // monitor/screen selectors accept an index or a name.
+      "hyprland_capture:properties.screen.anyOf",
+      "hyprland_highlight:properties.target.properties.screen.anyOf",
+      "hyprland_launch:properties.screen.anyOf",
+      "hyprland_window:properties.screen.anyOf",
+      "hyprland_workspace:properties.screen.anyOf",
+      // string-or-list answer defaults / option shapes and step id-or-index.
+      // Nested unions are accepted by every provider; only TOP-level
+      // combinators break Anthropic (see schema/anthropic-tool-schema.ts).
+      "ask_user:properties.default.anyOf",
+      "ask_user:properties.options.items.anyOf",
+      "guide_advance:properties.step.anyOf",
+      "guide_start:properties.step.anyOf",
     ];
     expect(offenders.map((o) => `${o.name}:${o.path}`).sort()).toEqual(
       [...knownNestedUnions].sort(),
@@ -326,10 +339,10 @@ describe("createInfiniBotCodingTools", () => {
       sessionKey: "agent:main:subagent:test",
     });
     const names = new Set(tools.map((tool) => tool.name));
-    expect(names.has("sessions_list")).toBe(false);
+    // Sub-agents may orchestrate (spawn-limits.ts caps depth); other
+    // conversations' transcripts stay with the parent.
     expect(names.has("sessions_history")).toBe(false);
-    expect(names.has("sessions_send")).toBe(false);
-    expect(names.has("sessions_spawn")).toBe(false);
+    expect(names.has("sessions_spawn")).toBe(true);
 
     expect(names.has("read")).toBe(true);
     expect(names.has("exec")).toBe(true);
@@ -370,7 +383,8 @@ describe("createInfiniBotCodingTools", () => {
     const names = new Set(tools.map((tool) => tool.name));
     expect(names.has("message")).toBe(true);
     expect(names.has("sessions_send")).toBe(true);
-    expect(names.has("sessions_spawn")).toBe(false);
+    // Orchestration is granted to every agent by default.
+    expect(names.has("sessions_spawn")).toBe(true);
     expect(names.has("exec")).toBe(false);
     expect(names.has("browser")).toBe(false);
   });

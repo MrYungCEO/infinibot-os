@@ -12,6 +12,18 @@ export type DmConfig = {
 
 export type QueueConfig = {
   mode?: QueueMode;
+  /**
+   * Chat surfaces (web control UI, mobile, voice): what a message sent while
+   * the agent is mid-turn does — "queue" (wait, default), "steer" (inject at
+   * the next tool boundary) or "interrupt" (abort the turn). When unset,
+   * `mode` maps over (interrupt → interrupt, steer* → steer, else queue).
+   */
+  chatMode?: "queue" | "steer" | "interrupt";
+  /**
+   * Voice: user speech during an agent turn stops that turn (barge-in).
+   * Default false — the utterance queues and runs after the turn.
+   */
+  voiceBargeIn?: boolean;
   byChannel?: QueueModeByProvider;
   debounceMs?: number;
   /** Per-channel debounce overrides (ms). */

@@ -1,9 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import {
-  View, Text, StyleSheet, TouchableOpacity, TextInput, ScrollView, FlatList,
+  View, Text, TouchableOpacity, TextInput, ScrollView, FlatList,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 const NOTION_COLORS = {
   default: { bg: COLORS.surface, text: COLORS.text },
@@ -163,7 +164,7 @@ export function SelectEditor({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     maxHeight: 300,
   },
@@ -173,7 +174,7 @@ const styles = StyleSheet.create({
   searchWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassPanel,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: COLORS.border,
@@ -276,4 +277,4 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     marginTop: SPACING.sm,
   },
-});
+}));

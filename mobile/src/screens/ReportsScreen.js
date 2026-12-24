@@ -28,8 +28,9 @@ import {
   Alert,
   StyleSheet,
   ActivityIndicator,
-  useWindowDimensions,
+
 } from 'react-native';
+import { useDockSpace, useSceneDimensions } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -51,7 +52,6 @@ import {
   EmptyState,
   SkeletonRow,
   BottomSheet,
-  DOCK_SPACE,
 } from '../ui-kit';
 import { withAlpha } from '../theme/color-utils';
 import { useReports } from '../hooks/useReports';
@@ -70,6 +70,7 @@ import {
   titleCase,
   describeCron,
 } from '../lib/reports-model';
+import { themedStyles } from '../theme/themed-styles';
 
 const PREFS_KEY = '@moltbot/reports_prefs_v2';
 const ALL_SINKS = ['ui', 'telegram', 'email'];
@@ -156,7 +157,7 @@ function ReportRow({ r, onPress, colors, type }) {
 function AutomationRow({ item, mode, colors, type }) {
   const on = item.enabled !== false;
   return (
-    <View style={[styles.row, { backgroundColor: withAlpha(colors.surface || colors.text, 0.6), borderColor: withAlpha(colors.primary, 0.16) }]}>
+    <View style={[styles.row, { backgroundColor: colors.glassThin, borderColor: withAlpha(colors.primary, 0.16) }]}>
       <View style={[styles.rowIcon, { borderColor: withAlpha(on ? colors.primary : colors.textMuted, 0.4) }]}>
         <Ionicons name={mode === 'schedules' ? 'time-outline' : 'flash-outline'} size={18} color={on ? colors.primary : colors.textMuted} />
       </View>
@@ -182,7 +183,8 @@ function AutomationRow({ item, mode, colors, type }) {
 
 export function ReportsScreen({ gateway, navigation, route }) {
   const { colors, type } = useUIKit();
-  const { width, height } = useWindowDimensions();
+  const { width, height } = useSceneDimensions();
+  const dock = useDockSpace();
   const landscape = width > height;
   const api = useReports(gateway);
   // Reports (PDFs especially) read better sideways: unlock rotation while focused.
@@ -282,10 +284,7 @@ export function ReportsScreen({ gateway, navigation, route }) {
       }
       setTimeout(() => {
         try {
-          navigation?.navigate?.('MainTabs', {
-            screen: 'Knowledge',
-            params: { screen: 'KnowledgeGraph', initial: false, params: { focus } },
-          });
+          navigation?.navigate?.('KnowledgeGraphModal', { focus });
         } catch {
           /* graph route not registered in this build */
         }
@@ -536,7 +535,7 @@ export function ReportsScreen({ gateway, navigation, route }) {
         sections={sections}
         keyExtractor={(item, i) => String(item.id || i)}
         stickySectionHeadersEnabled={false}
-        contentContainerStyle={[styles.listContent, landscape && styles.listWide, { paddingBottom: DOCK_SPACE }]}
+        contentContainerStyle={[styles.listContent, landscape && styles.listWide, { paddingBottom: Math.min(96, dock.bottom) }]}
         ListHeaderComponent={
           landscape ? (
             <>
@@ -642,7 +641,7 @@ function GenerateSheet({ visible, onClose, api }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   listContent: { paddingHorizontal: SPACE.lg, paddingTop: SPACE.md },
   listWide: { maxWidth: 900, width: '100%', alignSelf: 'center' },
   landscapeHeader: { marginHorizontal: -SPACE.lg, marginTop: -SPACE.md, marginBottom: SPACE.md },
@@ -689,6 +688,6 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   footer: { paddingVertical: SPACE.lg, alignItems: 'center' },
-});
+}));
 
 export default ReportsScreen;

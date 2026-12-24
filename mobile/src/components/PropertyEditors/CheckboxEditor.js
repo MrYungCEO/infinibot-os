@@ -1,7 +1,8 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Animated } from 'react-native';
+import { View, Text, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function CheckboxEditor({
   value,
@@ -85,12 +86,12 @@ export function CheckboxInline({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flexDirection: 'row',
     alignItems: 'center',
     padding: SPACING.md,
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassPanel,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: COLORS.border,
@@ -104,7 +105,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 2,
     borderColor: COLORS.border,
-    backgroundColor: COLORS.background,
+    backgroundColor: COLORS.inputBg,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: SPACING.md,
@@ -135,8 +136,8 @@ const styles = StyleSheet.create({
   inlineCheckbox: {
     borderWidth: 2,
     borderColor: COLORS.border,
-    backgroundColor: COLORS.background,
+    backgroundColor: COLORS.inputBg,
     alignItems: 'center',
     justifyContent: 'center',
   },
-});
+}));

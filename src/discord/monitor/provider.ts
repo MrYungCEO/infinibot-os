@@ -22,7 +22,7 @@ import type { RuntimeEnv } from "../../runtime.js";
 import { resolveDiscordAccount } from "../accounts.js";
 import { attachDiscordGatewayLogging } from "../gateway-logging.js";
 import { getDiscordGatewayEmitter, waitForDiscordGatewayStop } from "../monitor.gateway.js";
-import { fetchDiscordApplicationId } from "../probe.js";
+import { resolveDiscordApplicationIdWithRetry } from "../probe.js";
 import { resolveDiscordChannelAllowlist } from "../resolve-channels.js";
 import { resolveDiscordUserAllowlist } from "../resolve-users.js";
 import { normalizeDiscordToken } from "../token.js";
@@ -40,7 +40,8 @@ import {
   createDiscordCommandArgFallbackButton,
   createDiscordNativeCommand,
 } from "./native-command.js";
-import { createCommunityComponents } from "./community-components.js";
+import { createCommunityComponents, createCommunityModals } from "./community-components.js";
+import { installInteractionFastLane, type FastLaneClient } from "./interaction-fast-lane.js";
 import { createExecApprovalButton, DiscordExecApprovalHandler } from "./exec-approvals.js";
 
 export type MonitorDiscordOpts = {
@@ -391,7 +392,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts = {}) {
     );
   }
 
-  const applicationId = await fetchDiscordApplicationId(token, 4000);
+  const applicationId = await resolveDiscordApplicationIdWithRetry(token);
   if (!applicationId) {
     throw new Error("Failed to resolve Discord application id");
   }
@@ -474,6 +475,8 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts = {}) {
       commands,
       listeners: [],
       components,
+      // Community-manager forms (`cmm:`): submits go to the community event bus.
+      modals: createCommunityModals(account.accountId),
     },
     [
       new GatewayPlugin({
@@ -485,6 +488,10 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts = {}) {
       }),
     ],
   );
+
+  // Button presses / form submits must not wait in Carbon's shared event
+  // queue behind message/presence listeners (Discord's 3 s window).
+  installInteractionFastLane(client as unknown as FastLaneClient);
 
   await deployDiscordCommands({ client, runtime, enabled: nativeEnabled });
 

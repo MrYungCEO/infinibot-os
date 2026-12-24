@@ -23,6 +23,7 @@ import {
 } from "./notion-import.js";
 import { NoteStore } from "../notes/store.js";
 import { getKanbanStore } from "../tasks/store.js";
+import { getNotionApiKeyForImport } from "./notion-config.js";
 
 const NOTION_API_URL = "https://api.notion.com/v1";
 const NOTION_VERSION = "2022-06-28";
@@ -189,7 +190,7 @@ export interface PageSyncResult {
 }
 
 export interface PageSyncOptions {
-  /** API key override. Falls back to NOTION_API_KEY env var. */
+  /** API key override. Falls back to the saved key (resolveNotionApiKey). */
   apiKey?: string;
   /** State directory for NoteStore. Defaults to process.env.INFINIBOT_STATE_DIR or "state". */
   stateDir?: string;
@@ -203,8 +204,8 @@ export async function syncNotionPage(
   urlOrId: string,
   opts: PageSyncOptions = {},
 ): Promise<PageSyncResult> {
-  const apiKey = opts.apiKey ?? process.env.NOTION_API_KEY;
-  if (!apiKey) throw new Error("No Notion API key provided (set NOTION_API_KEY or pass apiKey).");
+  const apiKey = opts.apiKey ?? getNotionApiKeyForImport();
+  if (!apiKey) throw new Error("Notion isn't connected yet. Connect Notion to use it.");
 
   const stateDir = opts.stateDir ?? process.env.INFINIBOT_STATE_DIR ?? "state";
   const pageId = extractNotionPageId(urlOrId);

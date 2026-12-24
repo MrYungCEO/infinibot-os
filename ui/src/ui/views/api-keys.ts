@@ -1,5 +1,7 @@
 import { html, nothing, svg, type TemplateResult } from "lit";
 import "../components/provider-logo.js";
+import "../components/channels-setup-hub";
+import { channelsExcluded } from "../cloud/plan-channels";
 import { providerLogoMark } from "../lib/provider-logos";
 import type { ApiKeysState, AuthProviderSummary, AuthProfileEntry } from "../controllers/api-keys";
 import { KNOWN_PROVIDERS, formatRemainingTime, getProviderInfo } from "../controllers/api-keys";
@@ -305,6 +307,9 @@ export function renderApiKeys(props: ApiKeysProps) {
             </div>`
       }
 
+      <div class="ak-channels" data-learn-id="connections-channels">
+        <channels-setup-hub variant="connections" .excludeIds=${[...channelsExcluded()]}></channels-setup-hub>
+      </div>
       ${!state.loading ? renderQuickAddSection(state.providers, state.filter, uiState.category, props) : nothing}
       ${state.showAddDialog ? renderAddDialog(props) : nothing}
     </main>
@@ -415,6 +420,7 @@ export function renderApiKeys(props: ApiKeysProps) {
       .ak-test-result--success { color: var(--g-success); border-color: var(--g-success-border); background: var(--g-success-soft); }
       .ak-profile__actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 15px; }
 
+      .ak-channels { margin-top: 40px; }
       .ak-available { margin-top: 46px; padding-top: 28px; border-top: 1px solid var(--ak-stroke); }
       .ak-available__header { display: flex; justify-content: space-between; gap: 16px; align-items: end; margin-bottom: 15px; }
       .ak-available__header h2 { margin: 0; color: var(--g-fg); font-size: 18px; font-weight: 640; letter-spacing: -.02em; }

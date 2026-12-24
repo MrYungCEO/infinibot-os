@@ -353,7 +353,9 @@ describe("deliverOutboundPayloads", () => {
     });
 
     expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
-      expect.objectContaining({ text: "report.pdf" }),
+      expect.objectContaining({
+        text: "caption\nMEDIA: https://example.com/files/report.pdf?sig=1",
+      }),
     );
   });
 });

@@ -8,12 +8,13 @@
  * Whisper heard, and whether the matcher accepted it — with the reason.
  */
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 
 import { useUIKit, SPACE, RADIUS } from '../ui-kit';
 import { GLASS } from './Glass';
 import { CloseIcon, PulseIcon } from './icons';
 import { sensitivityConfig } from './wake/wake-phrase';
+import { themedStyles } from '../theme/themed-styles';
 
 const VAD_LABEL = {
   off: 'off',
@@ -97,7 +98,7 @@ export function WakeDebugPanel({ snap, wakeState, enabled, micMuted, tier, sensi
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   panel: {
     gap: 2,
     paddingHorizontal: SPACE.md,
@@ -116,4 +117,4 @@ const styles = StyleSheet.create({
   meter: { flex: 1, height: 8, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.08)', overflow: 'hidden' },
   meterFill: { height: 8, borderRadius: 4 },
   thr: { position: 'absolute', top: -2, width: 2, height: 12, backgroundColor: '#fbe6a2' },
-});
+}));

@@ -16,7 +16,7 @@
  */
 
 import React, { useCallback, useMemo, useState } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text } from 'react-native';
 
 import {
   Screen,
@@ -48,6 +48,7 @@ import {
   formatDate,
   isPastDue,
 } from '../kis/vocab';
+import { themedStyles } from '../theme/themed-styles';
 
 const IN = '__in__';
 const OUT = '__out__';
@@ -540,7 +541,7 @@ export function CommitmentsScreen({ navigation, gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   statRow: { flexDirection: 'row', gap: SPACE.sm, marginTop: SPACE.sm },
   stat: { flex: 1 },
   wide: { marginTop: SPACE.sm },
@@ -550,6 +551,6 @@ const styles = StyleSheet.create({
   progress: { marginTop: SPACE.lg },
   record: { marginTop: SPACE.xl, gap: SPACE.sm },
   sheetActions: { marginTop: SPACE.xl, gap: SPACE.sm },
-});
+}));
 
 export default CommitmentsScreen;

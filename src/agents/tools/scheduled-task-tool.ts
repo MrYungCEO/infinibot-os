@@ -12,6 +12,7 @@ import { Type } from "@sinclair/typebox";
 import { stringEnum } from "../schema/typebox.js";
 import { type AnyAgentTool, jsonResult, readStringParam } from "./common.js";
 import { callGatewayTool, type GatewayCallOptions } from "./gateway.js";
+import { postScheduleCardQuietly } from "./schedule-chat-tools.js";
 import { RepoSpecSchema } from "../../gateway/protocol/schema/scheduled-tasks.js";
 
 const ACTIONS = [
@@ -140,7 +141,11 @@ function defaultTz(): string {
   }
 }
 
-export function createScheduledTaskTool(): AnyAgentTool {
+export function createScheduledTaskTool(toolOpts?: {
+  agentSessionKey?: string;
+  agentChannel?: string;
+}): AnyAgentTool {
+  const cardCtx = { sessionKey: toolOpts?.agentSessionKey, channel: toolOpts?.agentChannel };
   const opts: GatewayCallOptions = { timeoutMs: 60_000 };
   return {
     label: "Scheduled task",
@@ -188,10 +193,22 @@ export function createScheduledTaskTool(): AnyAgentTool {
             ...f,
             ...(p.runNow === true ? { runNow: true } : {}),
           });
+          const newId = (res as { id?: string } | null)?.id;
+          if (newId)
+            await postScheduleCardQuietly(
+              { ids: [`scheduled-task:${newId}`], title: "Scheduled task created" },
+              cardCtx,
+            );
           return jsonResult(res as object);
         }
-        case "list":
-          return jsonResult((await callGatewayTool("scheduledTasks.list", opts, {})) as object);
+        case "list": {
+          const listed = await callGatewayTool("scheduledTasks.list", opts, {});
+          await postScheduleCardQuietly(
+            { source: "scheduled-task", title: "Scheduled agent tasks" },
+            cardCtx,
+          );
+          return jsonResult(listed as object);
+        }
         case "get":
           return jsonResult(
             (await callGatewayTool("scheduledTasks.get", opts, { id: needId() })) as object,

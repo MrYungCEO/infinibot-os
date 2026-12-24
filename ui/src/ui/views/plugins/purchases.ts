@@ -1,31 +1,25 @@
 /**
  * Plugins page — paid plugins: catalog extras (Recommended, badges), the
- * Purchases tab (KinglyVault account, restore, manage), Buy / Connect flows
- * and the locked-plugin call-out on the detail page.
+ * Purchases tab ("Your plan" + what's included) and the locked-plugin call-out.
  *
- * Connect: <ib-kv-connect> (device code, approved in the normal browser; the
- * gateway polls KinglyVault and imports the signed token itself).
- *
- * Buy: opens the plugin's KinglyVault page in the normal browser. When this
- * install is connected, the page then re-syncs every 15 s for 10 minutes, so
- * the plugin unlocks on its own after checkout. Owned, included (plan, owner
- * licence) and free plugins never show Buy.
- *
- * Older KinglyVault (no device flow): Buy / Restore fall back to the same-tab
- * redirect: `return=<this page>` + one-time `state`, back to
- * `<this page>#kv=<base64url JSON {token, refreshToken, apiUrl, state, plugin}>`;
- * consumeReturnFragment() checks the state and imports it. The gateway
- * verifies the RS256 signature itself; the page never trusts the token.
+ * One product, one plan: there is no account to link. Every paid first-party
+ * plugin is included in Pro, so a locked one offers ONE action, "Upgrade to Pro"
+ * (the in-app checkout on Cloud, the one pricing page elsewhere). After the
+ * checkout opens the page re-checks the plan every 15 s for 10 minutes, so the
+ * plugin unlocks on its own. Members who linked before the switch keep their
+ * stored licence: the gateway uses it silently and it shows as "Included".
  */
+import "../../components/upsell-visual";
 import { html, nothing, type TemplateResult } from "lit";
-import type { KvStatus } from "../../components/kv-connect-model.js";
+import "../../components/plan-card.js";
 import type { GatewayBrowserClient } from "../../gateway.js";
+import { startUpgrade } from "../../learn-content/gate.js";
+import { refreshPlan } from "../../lib/plan-store.js";
 import type {
   CatalogPluginUi,
   EntitlementSummary,
   PluginCatalog,
   PluginSummary,
-  PurchaseUrls,
 } from "./api.js";
 
 type Host = {
@@ -53,15 +47,13 @@ export function priceTag(p: PluginSummary): PriceTag | null {
   }
   return {
     kind: "buy",
-    label: a.price ? `Buy ${a.price.label}` : "Buy",
+    label: "Pro",
     title: a.reason ?? "Paid plugin",
   };
 }
 
 const WATCH_EVERY_MS = 15_000;
 const WATCH_FOR_MS = 10 * 60_000;
-
-const STATE_KEY = "infinibot.plugins.kvState";
 
 const ICON = {
   lock: html`<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>`,
@@ -79,24 +71,24 @@ const SOURCE_LABEL: Record<string, string> = {
   sandbox: "Test purchase",
   admin: "Included (admin)",
   "admin:owner": "Owner licence",
-  "plan:ceo": "Included with your CEO plan",
+  "plan:ceo": "Included in your Pro plan",
   "plan:vip": "Included with your plan",
-  "plan:gold": "Included with your CEO plan",
-  "plan:owner": "Included with your CEO plan",
+  "plan:gold": "Included in your Pro plan",
+  "plan:owner": "Included in your Pro plan",
 };
 
 const OWNED_SOURCES = new Set(["purchase", "sandbox"]);
 
-/** Cover/price badge for a plan unlock ("Included with your CEO plan"). */
+/** Cover/price badge for a plan unlock ("Included in your Pro plan"). */
 export function includedLabel(src: string | undefined): string {
-  return src && /^plan:(ceo|gold|owner)$/.test(src) ? "Included with your CEO plan" : "Included";
+  return src && /^plan:(ceo|gold|owner)$/.test(src) ? "Included in your Pro plan" : "Pro · Included";
 }
 
 export function sourceLabel(src: string | undefined): string {
   return (src && SOURCE_LABEL[src]) || "Unlocked";
 }
 
-/** Decode the KinglyVault return fragment (`#kv=…`), or null. Exported for tests. */
+/** Decode an old sign-in return fragment (`#kv=…`), or null. Exported for tests. */
 export function parseReturnFragment(hash: string): {
   token: string;
   refreshToken?: string;
@@ -125,19 +117,11 @@ export function parseReturnFragment(hash: string): {
   }
 }
 
-function newState(): string {
-  const a = new Uint8Array(16);
-  crypto.getRandomValues(a);
-  return Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 export class PluginPurchases {
   catalog: PluginCatalog | null = null;
   summary: EntitlementSummary | null = null;
   busy: string | null = null;
   note: { kind: "ok" | "error" | "info"; text: string } | null = null;
-  /** plugins.kv.status (null = not loaded / older gateway). */
-  kv: KvStatus | null = null;
   /** Plugin bought in the browser that we're waiting to unlock. */
   watching: { id: string; until: number } | null = null;
   private watchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -150,118 +134,40 @@ export class PluginPurchases {
 
   async load(): Promise<void> {
     try {
-      const [catalog, summary, kv] = await Promise.all([
+      const [catalog, summary] = await Promise.all([
         this.host.rpc<PluginCatalog>("plugins.catalog").catch(() => null),
         this.host.rpc<EntitlementSummary>("plugins.entitlements.status").catch(() => null),
-        this.host.rpc<KvStatus>("plugins.kv.status").catch(() => null),
       ]);
       if (catalog) this.catalog = catalog;
       if (summary) this.summary = summary;
-      this.kv = kv;
       this.host.update();
     } catch {
       /* older gateway: no catalog — the page works without it */
     }
   }
 
-  /** Back from KinglyVault: import the token in the fragment (once). */
-  async consumeReturnFragment(): Promise<void> {
-    const parsed = parseReturnFragment(window.location.hash);
-    if (!parsed) return;
+  /**
+   * An old sign-in link landed here (`#kv=…` from the retired account page):
+   * drop it from the address bar. Nothing is imported, nothing is asked.
+   */
+  consumeReturnFragment(): void {
+    if (!parseReturnFragment(window.location.hash)) return;
     const url = new URL(window.location.href);
     url.hash = "";
     window.history.replaceState(window.history.state, "", url.toString());
-    const expected = sessionStorage.getItem(STATE_KEY);
-    if (!expected || parsed.state !== expected) {
-      this.note = {
-        kind: "error",
-        text: "That KinglyVault link was not started from this page, so it was ignored. Use Connect KinglyVault to try again.",
-      };
-      this.host.update();
-      return;
-    }
-    sessionStorage.removeItem(STATE_KEY);
-    this.busy = "import";
-    this.host.update();
-    try {
-      const res = await this.host.rpc<{ changed: string[]; restart: { plugins?: string[] } | null; summary: EntitlementSummary }>(
-        "plugins.entitlements.import",
-        { token: parsed.token, refreshToken: parsed.refreshToken, apiUrl: parsed.apiUrl },
-      );
-      this.summary = res.summary;
-      const names = res.changed.filter((c) => c !== "*").map((id) => this.host.plugins().find((p) => p.id === id)?.name ?? id);
-      this.note = {
-        kind: "ok",
-        text:
-          res.changed.includes("*")
-            ? "KinglyVault connected. Your plan includes every paid plugin."
-            : names.length
-              ? `KinglyVault connected. Unlocked: ${names.join(", ")}.`
-              : "KinglyVault connected. Your purchases are up to date.",
-      };
-      if (res.restart) this.note.text += " The gateway is restarting to load them.";
-      await this.host.refresh();
-      await this.load();
-      if (parsed.plugin && this.host.plugins().some((p) => p.id === parsed.plugin)) this.host.open(parsed.plugin);
-    } catch (err) {
-      this.note = { kind: "error", text: `Couldn't use that KinglyVault link: ${String((err as Error)?.message ?? err)}` };
-    } finally {
-      this.busy = null;
-      this.host.update();
-    }
-  }
-
-  private returnUrl(): string {
-    const u = new URL(window.location.href);
-    u.hash = "";
-    u.search = "";
-    return u.toString();
-  }
-
-  private async urls(id?: string): Promise<PurchaseUrls & { state: string }> {
-    const state = newState();
-    sessionStorage.setItem(STATE_KEY, state);
-    const urls = await this.host.rpc<PurchaseUrls>("plugins.purchase.urls", { id, returnUrl: this.returnUrl(), state });
-    return { ...urls, state };
-  }
-
-  /** The device flow is live (connect + automatic sync after a purchase). */
-  get deviceFlow(): boolean {
-    return Boolean(this.kv?.capabilities.available);
   }
 
   get linked(): boolean {
-    return Boolean(this.summary?.linked ?? this.kv?.account.linked);
+    return Boolean(this.summary?.linked);
   }
 
-  /**
-   * Buy in the normal browser. Connected: re-sync until it unlocks. Older
-   * KinglyVault without the device flow: the same-tab redirect, as before.
-   */
-  async buy(id: string): Promise<void> {
+  /** Every gated plugin unlocks with the plan: ONE tap to the Pro checkout, then wait for it. */
+  buy(id: string): void {
+    startUpgrade("pro", `plugins:${id}`);
     const name = this.host.plugins().find((p) => p.id === id)?.name ?? id;
-    this.busy = `buy:${id}`;
+    this.note = { kind: "info", text: `Finish upgrading to Pro in the checkout that opened. ${name} and every other Pro plugin unlock here by themselves.` };
+    this.watch(id);
     this.host.update();
-    try {
-      if (!this.deviceFlow) {
-        const u = await this.urls(id);
-        if (u.buy) window.location.assign(u.buy);
-        return;
-      }
-      const u = await this.host.rpc<PurchaseUrls>("plugins.purchase.urls", { id });
-      if (u.buy) window.open(u.buy, "_blank", "noopener,noreferrer");
-      if (this.linked) {
-        this.note = { kind: "info", text: `Finish buying ${name} in your browser. It unlocks here by itself once KinglyVault confirms the payment.` };
-        this.watch(id);
-      } else {
-        this.note = { kind: "info", text: `Finish buying ${name} in your browser, then connect KinglyVault (Purchases tab, or the panel on ${name}) and it unlocks here.` };
-      }
-    } catch (err) {
-      this.note = { kind: "error", text: `Couldn't open KinglyVault: ${String((err as Error)?.message ?? err)}` };
-    } finally {
-      this.busy = null;
-      this.host.update();
-    }
   }
 
   /** After a purchase in the browser: re-sync until the plugin unlocks (or 10 min). */
@@ -272,7 +178,12 @@ export class PluginPurchases {
       const w = this.watching;
       if (!w) return;
       try {
-        await this.host.rpc("plugins.entitlements.refresh");
+        // Desktop: re-mint the signed-in account's plan token; then every source.
+        await refreshPlan().catch(() => undefined);
+        await Promise.allSettled([
+          this.host.rpc("plugins.account.refresh"),
+          this.linked ? this.host.rpc("plugins.entitlements.refresh") : Promise.resolve(null),
+        ]);
         await this.host.refresh();
         await this.load();
       } catch {
@@ -286,7 +197,7 @@ export class PluginPurchases {
         return;
       }
       if (Date.now() > w.until) {
-        this.note = { kind: "info", text: "Still waiting for KinglyVault to confirm the purchase. Press Sync now on the Purchases tab once it has gone through." };
+        this.note = { kind: "info", text: "Still waiting for the upgrade to go through. Press Refresh plan on the Purchases tab once it has." };
         this.stopWatching();
         this.host.update();
         return;
@@ -302,66 +213,11 @@ export class PluginPurchases {
     this.watching = null;
   }
 
-  /** <ib-kv-connect> linked / synced / disconnected: reload what's unlocked. */
-  async afterKvChange(): Promise<void> {
+  /** <ib-plan-card> re-checked the plan: reload what's unlocked. */
+  async afterPlanChange(): Promise<void> {
     await this.host.refresh();
     await this.load();
     this.host.update();
-  }
-
-  private renderConnect(variant: "card" | "compact"): TemplateResult {
-    return html`<ib-kv-connect .client=${this.host.client()} variant=${variant} data-kv-panel=${variant}
-      @kv-changed=${() => void this.afterKvChange()}></ib-kv-connect>`;
-  }
-
-  async connect(pluginId?: string): Promise<void> {
-    this.busy = "connect";
-    this.host.update();
-    try {
-      const u = await this.urls(pluginId);
-      window.location.assign(u.link);
-    } catch (err) {
-      this.note = { kind: "error", text: `Couldn't open KinglyVault: ${String((err as Error)?.message ?? err)}` };
-      this.busy = null;
-      this.host.update();
-    }
-  }
-
-  async refreshNow(): Promise<void> {
-    this.busy = "refresh";
-    this.host.update();
-    try {
-      const res = await this.host.rpc<{ ok: boolean; error?: string; summary: EntitlementSummary; restart: unknown }>(
-        "plugins.entitlements.refresh",
-      );
-      this.summary = res.summary;
-      this.note = res.ok
-        ? { kind: "ok", text: `Purchases re-checked with KinglyVault.${res.restart ? " The gateway is restarting to apply changes." : ""}` }
-        : { kind: "error", text: res.error ?? "Couldn't reach KinglyVault." };
-      await this.host.refresh();
-      await this.load();
-    } catch (err) {
-      this.note = { kind: "error", text: String((err as Error)?.message ?? err) };
-    } finally {
-      this.busy = null;
-      this.host.update();
-    }
-  }
-
-  async unlink(): Promise<void> {
-    if (!confirm("Disconnect KinglyVault from this InfiniBot? Paid plugins lock until you connect again.")) return;
-    this.busy = "unlink";
-    this.host.update();
-    try {
-      const res = await this.host.rpc<{ summary: EntitlementSummary; restart: unknown }>("plugins.entitlements.unlink");
-      this.summary = res.summary;
-      this.note = { kind: "info", text: `KinglyVault disconnected.${res.restart ? " The gateway is restarting." : ""}` };
-      await this.host.refresh();
-      await this.load();
-    } finally {
-      this.busy = null;
-      this.host.update();
-    }
   }
 
   // ── render ─────────────────────────────────────────────────────────
@@ -401,7 +257,7 @@ export class PluginPurchases {
     const isNew = this.byId(p.id)?.badges.includes("new");
     const parts: TemplateResult[] = [];
     if (isNew) parts.push(html`<span class="pu-badge b-new" data-badge="new">New</span>`);
-    // status "free" on a paid plugin = the hosted cloud plan governs it (no KinglyVault gate here).
+    // status "free" on a paid plugin = the hosted cloud plan governs it (no separate gate here).
     const tag = p.access?.requires.purchase && p.access.status === "free" ? null : priceTag(p);
     if (tag) {
       const cls = tag.kind === "buy" ? "b-paid" : tag.kind === "free" ? "b-free" : "b-owned";
@@ -421,31 +277,24 @@ export class PluginPurchases {
         <div class="pu-callout-main">
           <strong>${sourceLabel(a.source)}</strong>
           <p>${a.status === "grace"
-            ? `InfiniBot can't reach KinglyVault right now, so it is using your saved purchase until ${a.graceEndsAt ? new Date(a.graceEndsAt).toLocaleDateString() : "the grace period ends"}.`
+            ? `InfiniBot can't reach your account right now, so it is using your saved purchase until ${a.graceEndsAt ? new Date(a.graceEndsAt).toLocaleDateString() : "the grace period ends"}.`
             : a.source === "admin:owner"
               ? "Unlocked by this machine's signed owner licence. Turn it on whenever you like."
-              : "Verified with KinglyVault. Turn it on whenever you like."}</p>
+              : "Verified with your account. Turn it on whenever you like."}</p>
         </div>
       </div>`;
     }
-    const busyBuy = this.busy === `buy:${p.id}`;
     return html`<div class="pu-callout k-paid" data-access-callout="paid">
-      <span class="pu-callout-ic">${ICON.lock}</span>
+      <ib-upsell-visual class="pu-callout-shot" key=${`plugin:${p.id}`} size="thumb" caption="off" style="flex:none;width:132px"></ib-upsell-visual>
       <div class="pu-callout-main">
-        <strong>${a.status === "expired" ? "Reconnect KinglyVault to keep using it" : `Paid plugin${a.price ? ` · ${a.price.label} one-time` : ""}`}</strong>
-        <p>${a.status === "expired" ? a.reason : this.deviceFlow ? "Buy it once on KinglyVault, or unlock every paid plugin with the CEO plan." : "Buy it once on KinglyVault, or unlock every paid plugin with the CEO plan. Already bought it? Restore your purchase."}</p>
+        <strong>${a.status === "expired" ? "Your plan needs a re-check" : "Pro plugin"}</strong>
+        <p>${a.status === "expired"
+          ? "Your saved plan is out of date on this InfiniBot. Re-check it on the Purchases tab, or upgrade to Pro."
+          : "Every Pro plugin is included in Pro. Upgrade once and it unlocks here by itself."}</p>
       </div>
       <div class="pu-callout-actions">
-        <button class="pm-action primary" data-buy=${p.id} ?disabled=${Boolean(this.busy)} @click=${() => void this.buy(p.id)}>
-          ${busyBuy ? "Opening…" : a.price ? `Buy · ${a.price.label}` : "Buy"}
-        </button>
-        ${this.deviceFlow
-          ? nothing
-          : html`<button class="pm-action" data-restore ?disabled=${Boolean(this.busy)} @click=${() => void this.connect(p.id)}>Restore purchase</button>`}
+        <button class="pm-action primary" data-buy=${p.id} data-upgrade-pro=${p.id} @click=${() => this.buy(p.id)}>Upgrade to Pro</button>
       </div>
-      ${this.deviceFlow && !this.linked
-        ? html`<div class="pu-callout-connect"><p>Already own it, or on the CEO plan? Connect KinglyVault and it unlocks.</p>${this.renderConnect("compact")}</div>`
-        : nothing}
     </div>`;
   }
 
@@ -456,50 +305,23 @@ export class PluginPurchases {
       <p class="pm-eyebrow">Paid plugin</p>
       <h1>${p.name} is locked</h1>
       <p class="pu-upsell-sub">${p.listing?.tagline ?? p.description ?? ""}</p>
+      <ib-upsell-visual class="pu-upsell-shot" key=${`plugin:${p.id}`} size="hero" eager style="display:block;margin:6px 0 16px;max-width:760px"></ib-upsell-visual>
       ${this.renderAccessCallout(p)}
       <button class="pm-link" @click=${() => this.host.open(p.id)}>See what ${p.name} adds</button>
     </div>`;
   }
 
-  /** Purchases tab. */
+  /** Purchases tab: the plan (nothing to link) + every paid plugin and what it needs. */
   renderTab(): TemplateResult {
     const s = this.summary;
     const paid = this.host.plugins().filter((p) => p.access?.requires.purchase);
-    const linked = Boolean(s?.linked);
     return html`<div class="pu-wrap" data-purchases-tab>
-      ${this.kv ? this.renderConnect("card") : this.renderLegacyAccount(s, linked)}
+      <ib-plan-card .client=${this.host.client()} from="plugins-purchases" data-plan-panel @plan-changed=${() => void this.afterPlanChange()}></ib-plan-card>
+      ${s?.ownerGrant?.active
+        ? html`<p class="pu-fine" data-owner-grant>${ICON.crown} Owner licence active on this machine: every paid plugin is unlocked${s.ownerGrant.expiresAt ? ` until ${new Date(s.ownerGrant.expiresAt).toLocaleDateString()}` : ""}.</p>`
+        : nothing}
       ${this.renderPaidList(paid)}
     </div>`;
-  }
-
-  /** Older gateway / KinglyVault: the redirect-based account box. */
-  private renderLegacyAccount(s: EntitlementSummary | null, linked: boolean): TemplateResult {
-    return html`<section class="pu-account" data-kv-account>
-        <span class="pu-account-ic">${ICON.link}</span>
-        <div class="pu-account-main">
-          <h2>KinglyVault account</h2>
-          ${linked && s?.account
-            ? html`<p>Connected as <strong data-kv-email>${s.account.email ?? s.account.id}</strong>.
-                ${s.state === "grace"
-                  ? html`<span class="pu-warn">Offline: using saved purchases until ${s.graceEndsAt ? new Date(s.graceEndsAt).toLocaleDateString() : "—"}.</span>`
-                  : s.state === "expired"
-                    ? html`<span class="pu-warn">Your saved purchases are too old. Re-check or reconnect.</span>`
-                    : html`Last checked ${s.lastRefreshAt ? new Date(s.lastRefreshAt).toLocaleString() : "—"}.`}</p>
-              ${s.lastError ? html`<p class="pu-warn" data-kv-error>${s.lastError}</p>` : nothing}`
-            : html`<p>Paid plugins are bought on KinglyVault. Connect your account to unlock what you own on this InfiniBot. Purchases are checked with a signed token and keep working offline for 7 days.</p>`}
-          ${s?.ownerGrant?.active
-            ? html`<p data-owner-grant>${ICON.crown} Owner licence active on this machine: every paid plugin is unlocked${s.ownerGrant.expiresAt ? ` until ${new Date(s.ownerGrant.expiresAt).toLocaleDateString()}` : ""}.</p>`
-            : nothing}
-        </div>
-        <div class="pu-account-actions">
-          ${linked
-            ? html`
-                <button class="pm-action" data-kv-refresh ?disabled=${Boolean(this.busy) || !s?.canRefresh} @click=${() => void this.refreshNow()}>${ICON.refresh}${this.busy === "refresh" ? "Checking…" : "Restore purchases"}</button>
-                <button class="pm-action" data-kv-unlink ?disabled=${Boolean(this.busy)} @click=${() => void this.unlink()}>Disconnect</button>`
-            : html`<button class="pm-action primary" data-kv-connect ?disabled=${Boolean(this.busy)} @click=${() => void this.connect()}>${this.busy === "connect" ? "Opening…" : "Connect KinglyVault"}</button>`}
-          <a class="pm-link" href=${`${this.catalog?.kinglyVault.webUrl ?? "https://kinglyvault.com"}/infinibot/purchases`} target="_blank" rel="noopener noreferrer" data-kv-manage>Manage on KinglyVault ${ICON.external}</a>
-        </div>
-      </section>`;
   }
 
   private renderPaidList(paid: PluginSummary[]): TemplateResult {
@@ -513,23 +335,14 @@ export class PluginPurchases {
               <span class="pu-row-sub">${p.listing?.tagline ?? ""}</span>
               <span class="pu-row-state">${a.loadable
                 ? html`<span class="pu-badge b-owned" data-row-tag=${OWNED_SOURCES.has(a.source ?? "") ? "owned" : "included"}>${ICON.check}${sourceLabel(a.source)}</span>`
-                : html`<span class="pu-badge b-paid" data-row-tag="buy">${ICON.lock}${a.price?.label ?? "Paid"}</span>`}</span>
+                : html`<span class="pu-badge b-paid" data-row-tag="buy">${ICON.lock}Pro</span><ib-upsell-visual class="pu-row-shot" key=${`plugin:${p.id}`} size="thumb" caption="off" style="display:inline-block;width:72px;vertical-align:middle;margin-left:8px"></ib-upsell-visual>`}</span>
               <span class="pu-row-act">${a.loadable
                 ? nothing
-                : html`<button class="pm-action primary" data-buy=${p.id} ?disabled=${Boolean(this.busy)} @click=${() => void this.buy(p.id)}>Buy</button>`}</span>
+                : html`<button class="pm-action primary" data-buy=${p.id} data-upgrade-pro=${p.id} @click=${() => this.buy(p.id)}>Upgrade to Pro</button>`}</span>
             </div>`;
           })}
         </div>
-        <p class="pu-fine">One-time purchases. The CEO plan on KinglyVault includes every paid plugin.
-          <a class="pm-link" href=${`${this.catalog?.kinglyVault.webUrl ?? "https://kinglyvault.com"}/infinibot-plugins`} target="_blank" rel="noopener noreferrer">See the CEO plan ${ICON.external}</a></p>
+        <p class="pu-fine">Pro includes every Pro plugin. Plan members turn them on right here.</p>
       </section>`;
-  }
-
-  /** Installed tab: a slim connect strip while paid plugins are locked and nothing is linked. */
-  renderConnectStrip(): TemplateResult | typeof nothing {
-    if (!this.kv || this.linked || this.kv.account.ownerGrant?.active) return nothing;
-    const locked = this.host.plugins().some((p) => p.access?.requires.purchase && !p.access.loadable);
-    if (!locked) return nothing;
-    return html`<div class="pu-strip" data-kv-strip>${this.renderConnect("compact")}</div>`;
   }
 }

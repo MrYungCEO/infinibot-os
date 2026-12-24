@@ -8,12 +8,14 @@
  *   cron.run({ id, mode: 'force' })
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, StyleSheet, Pressable, Switch } from 'react-native';
+import { View, Text, Pressable } from 'react-native';
+import { Switch } from '../../ui-kit/Switch';
 import { Ionicons } from '@expo/vector-icons';
 import { useUIKit, SPACE, Card, Button, Divider } from '../../ui-kit';
 import { isOversightJob, groupOversightJobs, fmtSchedule, fmtWhen, jobDisplayName } from './oversight-model';
 import { withTimeout } from '../../hooks/useOversight';
 import { ConfirmModal } from './ui';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function ProactivePanel({ gateway }) {
   const { colors, type, alpha } = useUIKit();
@@ -165,9 +167,9 @@ export function ProactivePanel({ gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   head: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 48, paddingHorizontal: SPACE.md },
   row: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingVertical: SPACE.sm },
-});
+}));
 
 export default ProactivePanel;

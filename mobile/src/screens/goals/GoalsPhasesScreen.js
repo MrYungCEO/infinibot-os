@@ -13,13 +13,15 @@
  * The header back button first closes an open detail on phones, then leaves.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, StyleSheet, useWindowDimensions, BackHandler, Platform } from 'react-native';
+import { View, BackHandler, Platform } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 
 import { useUIKit, SPACE, AppHeader, SegmentedControl } from '../../ui-kit';
 import { resolveRouteParams, VIEWS, normalizeView } from './goals-model';
 import { GoalsTab } from './GoalsTab';
 import { PhasesTab } from './PhasesTab';
 import { ScheduledTab } from './ScheduledTab';
+import { themedStyles } from '../../theme/themed-styles';
 
 const SUBTITLE = {
   goals: 'Runs that keep working until every check passes',
@@ -29,7 +31,7 @@ const SUBTITLE = {
 
 export function GoalsPhasesScreen({ navigation, route, gateway }) {
   const { colors } = useUIKit();
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const wide = width >= 820;
 
   const initial = resolveRouteParams(route?.params);
@@ -74,7 +76,7 @@ export function GoalsPhasesScreen({ navigation, route, gateway }) {
   const tabProps = { gateway, wide, registerBack, navigation, reloadSignal: reloadKey };
 
   return (
-    <View style={[s.root, { backgroundColor: colors.background || '#070707' }]}>
+    <View style={s.root}>
       <AppHeader
         eyebrow="Autonomy"
         title="Goals & Phases"
@@ -101,9 +103,9 @@ export function GoalsPhasesScreen({ navigation, route, gateway }) {
   );
 }
 
-const s = StyleSheet.create({
+const s = themedStyles(() => ({
   root: { flex: 1 },
   body: { flex: 1, paddingBottom: SPACE.xs },
-});
+}));
 
 export default GoalsPhasesScreen;

@@ -1,7 +1,8 @@
 import React, { useRef, useEffect, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Animated } from 'react-native';
+import { View, Text, TouchableOpacity, Animated } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 const SEVERITY_COLORS = {
   info: '#3B82F6',
@@ -85,7 +86,7 @@ function SingleAlert({ alert, onDismiss, onPress }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   stack: { gap: SPACING.xs },
   banner: {
     borderRadius: 10,
@@ -103,4 +104,4 @@ const styles = StyleSheet.create({
   bannerText: { ...FONTS.tiny, color: COLORS.textSecondary, lineHeight: 16 },
   dismissBtn: { alignSelf: 'center' },
   more: { ...FONTS.tiny, color: COLORS.textMuted, textAlign: 'center', paddingVertical: 4 },
-});
+}));

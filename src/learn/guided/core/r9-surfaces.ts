@@ -2,9 +2,8 @@ import type { LearnWalkthrough } from "../types.js";
 
 /**
  * Walkthroughs for the release r9 surfaces: the Agents constellation, the
- * mesh Plugin District and the optional Cloud voice (Robovoice) pipeline. These shipped
- * live in r9, so they carry no `surface` guard any more (the Robovoice one
- * still needs the robovoice plugin enabled). core/index.ts appends each one to
+ * mesh Plugin District. These shipped live in r9, so they carry no `surface`
+ * guard any more. core/index.ts appends each one to
  * its core track.
  */
 
@@ -103,65 +102,6 @@ export const MESH_PLUGIN_DISTRICT: LearnWalkthrough = {
       body: "Turn a plugin off and its room dissolves. To keep the plugin but hide its room, open the plugin's **What it adds** section and switch off **Map room**. That takes effect right away, no restart.",
       route: "/plugins",
       target: ["[data-plugin-card]", "main.content"],
-    },
-  ],
-};
-
-/** Appended to the "voice" track. */
-export const VOICE_ROBOVOICE_PIPELINE: LearnWalkthrough = {
-  id: "robovoice-pipeline",
-  title: "Cloud voice (Robovoice) pipeline",
-  summary:
-    "Optional: if you picked Cloud voice (Robovoice), the free cloud choice, see and tune the speech-to-text → language model → voice pipeline it uses for calls.",
-  estMinutes: 4,
-  requires: { kind: "pluginEnabled", plugin: "robovoice" },
-  steps: [
-    {
-      id: "pipeline",
-      title: "The location pipeline",
-      body: "Local voice is the default and needs none of this. If you picked Cloud voice (Robovoice), calls at your Robovoice location run through three stages: **speech-to-text**, then a **language model**, then **text-to-speech**. InfiniBot edits the same pipeline as Robovoice's own dashboard.",
-      route: "/robovoice",
-      target: ["#rv-pipeline-section", "rv-pipeline-editor", "robovoice-view", "main.content"],
-      waitMs: 10000,
-    },
-    {
-      id: "layers",
-      title: "Scopes and inheritance",
-      body: "Pick **Global pipeline** or one agent. Each field says whether it's **Overridden here** or **Inherited** from the org, the location or the character. Resetting a field returns it to the inherited value.",
-      target: ["rv-pipeline-editor", "#rv-pipeline-section", "main.content"],
-    },
-    {
-      id: "apply",
-      title: "Apply live",
-      body: "Edits stay local until you press **Apply live**.",
-      target: ["rv-pipeline-editor", "#rv-pipeline-section", "main.content"],
-      practice: {
-        mode: "explain",
-        note: "Apply live changes the voice real callers hear immediately, so this tour doesn't press it. It only works while your install is linked to Robovoice and you're allowed to edit the pipeline.",
-      },
-    },
-    {
-      id: "agents",
-      title: "Voice agents",
-      body: "Your InfiniBot agents are matched to Robovoice characters by agent id. Each row shows its voice, how it answers and its TTS voice.",
-      target: ['[data-testid="rv-voice-agents"]', "robovoice-view", "main.content"],
-    },
-    {
-      id: "llm",
-      title: "InfiniBot answers the call",
-      body: "With the voice-LLM callback bound, your InfiniBot agent writes the replies on calls, tools included. The card shows the callback URL, the location token hint and first-token latency.",
-      target: ['[data-testid="rv-voice-llm"]', "robovoice-view", "main.content"],
-      practice: {
-        mode: "explain",
-        note: "Rotating the token re-sends a new secret to Robovoice. Do it only if the old one leaked.",
-      },
-    },
-    {
-      id: "voice-page",
-      title: "Whose pipeline is live",
-      body: "When Cloud voice is on, a badge on the Voice page shows which Robovoice org and location your voice is running through. If Cloud voice is busy or unreachable, you can switch back to local voice in one click.",
-      route: "/voice",
-      target: ["[data-voice-account]", "voice-chat", "main.content"],
     },
   ],
 };

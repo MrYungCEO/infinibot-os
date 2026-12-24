@@ -38,6 +38,13 @@ export type SessionListRow = {
   lastAccountId?: string;
   transcriptPath?: string;
   messages?: unknown[];
+  /** Derived session title (auto-title / first user message). */
+  title?: string;
+  /** Sub-agent run hosted by this session, when there is one. */
+  runId?: string;
+  runLabel?: string;
+  task?: string;
+  runLive?: boolean;
 };
 
 function normalizeKey(value?: string) {

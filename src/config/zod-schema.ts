@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ToolsSchema } from "./zod-schema.agent-runtime.js";
+import { ToolsSchema, VoicePersonaLibrarySchema } from "./zod-schema.agent-runtime.js";
 import { ApprovalsSchema } from "./zod-schema.approvals.js";
 import { AgentsSchema, AudioSchema, BindingsSchema, BroadcastSchema } from "./zod-schema.agents.js";
 import { HexColorSchema, ModelsConfigSchema } from "./zod-schema.core.js";
@@ -350,10 +350,11 @@ export const InfinibotSchema = z
         // of "user-configured" so users know it'll update on reconnect.
         autoFromMaster: z.boolean().optional(),
         masterHost: z.string().optional(),
-        robovoiceUrl: z.string().url().optional(),
-        // Voice-provider selection: "auto" (default) or a provider id
-        // ("local", "robovoice", …). See src/gateway/voice/provider-registry.ts.
+        // Voice-provider selection: "auto" (default = this gateway's voice) or
+        // a registered provider id. See src/gateway/voice/provider-registry.ts.
         backend: z.string().optional(),
+        // Voice page persona library (src/gateway/voice/persona/persona-library.ts).
+        personaLibrary: VoicePersonaLibrarySchema.optional(),
       })
       // Unified voice-setup fields (provider/cloud/native/fallback) live in
       // the same block — merged in from the single source of truth so the
@@ -420,20 +421,35 @@ export const InfinibotSchema = z
                   modelVramMb: z.record(z.string(), z.number().nonnegative()).optional(),
                   startupTimeoutSec: z.number().positive().optional(),
                   etaSec: z.number().positive().optional(),
+                  parallel: z.number().int().positive().max(16).optional(),
+                  slotSaveDir: z.string().optional(),
                   idleStopMinutes: z.number().nonnegative().optional(),
                   startAtBoot: z.boolean().optional(),
                   keepAlive: z.string().optional(),
+                  engine: z
+                    .enum(["vllm", "openai", "llamacpp", "strata", "basalt", "lmstudio"])
+                    .optional(),
+                  ollamaStopMode: z.enum(["auto", "unload", "service"]).optional(),
+                  serviceUnit: z.string().optional(),
+                  serviceScope: z.enum(["system", "user"]).optional(),
                 })
                 .strict(),
             ]),
           )
           .optional(),
         drainTimeoutSec: z.number().nonnegative().optional(),
+        releaseTimeoutSec: z.number().positive().optional(),
+        ollamaNativeChat: z.boolean().optional(),
         backgroundPriority: z.enum(["interactive-first", "fifo"]).optional(),
         backgroundSwapIdleSec: z.number().nonnegative().optional(),
         backgroundWaitTimeoutSec: z.number().positive().optional(),
         reservedVramMb: z.number().nonnegative().optional(),
         gpuIndex: z.number().int().nonnegative().optional(),
+        localPinWaitSec: z.number().positive().optional(),
+        noProgressTimeoutSec: z.number().positive().optional(),
+        fallbackFromLocal: z.boolean().optional(),
+        autoClearGpu: z.boolean().optional(),
+        gpuWaitSec: z.number().nonnegative().optional(),
       })
       .strict()
       .optional(),
@@ -525,6 +541,12 @@ export const InfinibotSchema = z
         mappings: z.array(HookMappingSchema).optional(),
         gmail: HooksGmailSchema,
         internal: InternalHooksSchema,
+        workflowTriggers: z
+          .object({
+            allowPrivatePollHosts: z.array(z.string()).optional(),
+          })
+          .strict()
+          .optional(),
       })
       .strict()
       .optional(),
@@ -876,6 +898,7 @@ export const InfinibotSchema = z
           .object({
             check: z.boolean().optional(),
             intervalHours: z.number().min(1).optional(),
+            autoAll: z.boolean().optional(),
           })
           .strict()
           .optional(),
@@ -1017,6 +1040,7 @@ export const InfinibotSchema = z
         providers: z.array(z.string().min(1)).optional(),
         models: z.record(z.string(), z.string()).optional(),
         fallbackToApi: z.boolean().optional(),
+        failover: z.boolean().optional(),
         tools: z.boolean().optional(),
         allTraffic: z.boolean().optional(),
       })
@@ -1027,6 +1051,15 @@ export const InfinibotSchema = z
         completed: z.boolean().optional(),
         completedAt: z.number().optional(),
         via: z.string().optional(),
+        brain: z
+          .object({
+            kind: z.union([z.literal("subscription"), z.literal("local"), z.literal("apikey")]),
+            provider: z.string().optional(),
+            model: z.string().optional(),
+            at: z.number().optional(),
+          })
+          .strict()
+          .optional(),
       })
       .strict()
       .optional(),
@@ -1142,6 +1175,7 @@ export const InfinibotSchema = z
             z.literal("grok"),
           ])
           .optional(),
+        backendSetBy: z.union([z.literal("user"), z.literal("onboarding")]).optional(),
         models: z
           .object({
             opencode: z.string().optional(),

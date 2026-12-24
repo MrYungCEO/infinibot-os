@@ -141,7 +141,7 @@ describe('documents model — types + library', () => {
     expect(libraryAction({ source: 'doc', id: 'd1' })).toEqual({ kind: 'doc', id: 'd1' });
     expect(libraryAction({ source: 'idea', id: 'i1' })).toEqual({ kind: 'idea', id: 'i1' });
     expect(libraryAction({ source: 'report', id: 'r' }).route).toBe('ReportsModal');
-    expect(libraryAction({ source: 'research', id: 'r' }).params.params.screen).toBe('Research');
+    expect(libraryAction({ source: 'research', id: 'r' })).toMatchObject({ route: 'WebSurfaceModal', params: { path: '/research' } });
     expect(normalizeLibrary({ items: [{ id: 1 }], counts: { byType: { a: 1 } } }).counts).toEqual({ all: 1, byType: { a: 1 }, byCategory: {} });
     expect(normalizeLibrary(null)).toBeNull();
   });

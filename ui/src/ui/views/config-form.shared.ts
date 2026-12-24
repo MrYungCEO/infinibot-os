@@ -20,6 +20,8 @@ export type JsonSchema = {
   minLength?: number;
   maxLength?: number;
   pattern?: string;
+  /** String-or-object union edited as text (JSON accepted). */
+  "x-json-text"?: boolean;
 };
 
 export function schemaType(schema: JsonSchema): string | undefined {

@@ -17,6 +17,10 @@
 @import "./styles/glass/index.css";
 /* Last: the global laptop/tablet scale must win over per-surface rules. */
 @import "./styles/viewport-scale.css";
+/* Phone shell (<1024 px, <ib-mobile-nav>): after the scale so its flags win. */
+@import "./styles/mobile-shell.css";
+/* Last of all: shared floating-layer insets + z scale (top bar, dock, toasts). */
+@import "./styles/shell-layers.css";
 
 /* Language picker — one control instead of seven docked chips.
    See renderLanguageToggle: the button row competed for header width with the

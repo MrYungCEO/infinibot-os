@@ -46,7 +46,7 @@ describe("migrateLegacyVoiceSettings", () => {
     const out = migrateLegacyVoiceSettings(null);
     expect(out.provider).toBe("native");
     expect(out.native?.tts).toBe("kokoro");
-    expect(out.native?.ttsVoice).toBe("bm_george");
+    expect(out.native?.ttsVoice).toBe("af_heart");
   });
 
   it("treats an unknown provider as native/kokoro", () => {

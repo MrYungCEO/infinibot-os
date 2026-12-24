@@ -14,7 +14,7 @@
  *   courseId — opens that course's editor (vault.courses.get)
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, StyleSheet, Pressable } from 'react-native';
+import { View, Text, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
   Screen,
@@ -56,6 +56,7 @@ import { VaultCourses } from './VaultCourses';
 import { VaultDiscord } from './VaultDiscord';
 import { VaultModeration, VaultAutomation, VaultAnalytics, VaultSetup } from './VaultOps';
 import { VaultPath } from './VaultPath';
+import { themedStyles } from '../../theme/themed-styles';
 
 async function settle(promise) {
   try {
@@ -194,16 +195,16 @@ export function VaultScreen({ navigation, route, gateway }) {
   const header = (
     <AppHeader
       eyebrow="Community"
-      title="Kingly Vault"
-      subtitle={guild ? guild.name : guildErr ? 'Discord disconnected' : loaded ? 'Vault' : 'Loading...'}
+      title="Member Hub"
+      subtitle={guild ? guild.name : guildErr ? 'Discord disconnected' : loaded ? 'Member Hub' : 'Loading...'}
       statusPill={{ label: isOnline ? 'ONLINE' : 'OFFLINE', color: isOnline ? colors.success : colors.textMuted, dot: true }}
       leftIcon="chevron-back"
       leftLabel="Back"
       onLeftPress={() => navigation?.goBack?.()}
       rightActions={[
-        { key: 'sync', icon: 'sync-outline', label: 'Sync vault data', onPress: onRefresh, busy: refreshing },
+        { key: 'sync', icon: 'sync-outline', label: 'Sync member data', onPress: onRefresh, busy: refreshing },
         { key: 'announce', icon: 'megaphone-outline', label: 'Send announcement', onPress: () => setAnnounceOpen(true) },
-        { key: 'config', icon: 'settings-outline', label: 'Vault configuration', onPress: () => setSection('setup') },
+        { key: 'config', icon: 'settings-outline', label: 'Member Hub settings', onPress: () => setSection('setup') },
       ]}
     >
       <Tabs tabs={tabs} active={section} onSelect={setSection} />
@@ -262,7 +263,7 @@ function Overview({ ctx, loaded }) {
     );
   }
   if (analyticsErr && isMissingMethod(analyticsErr)) {
-    return <SectionError error={analyticsErr} onRetry={ctx.reloadCore} what="the Kingly Vault (vault.analytics.get)" />;
+    return <SectionError error={analyticsErr} onRetry={ctx.reloadCore} what="the Member Hub (vault.analytics.get)" />;
   }
 
   const kpis = buildKpis(analytics, guild);
@@ -300,8 +301,8 @@ function Overview({ ctx, loaded }) {
 
   return (
     <View>
-      {analyticsErr ? <SectionError error={analyticsErr} onRetry={ctx.reloadCore} what="vault analytics" /> : null}
-      <SectionTitle title="Vault at a glance" subtitle="Tap a tile to open its section" />
+      {analyticsErr ? <SectionError error={analyticsErr} onRetry={ctx.reloadCore} what="member analytics" /> : null}
+      <SectionTitle title="Member Hub at a glance" subtitle="Tap a tile to open its section" />
       <StatGrid items={kpis} onPressItem={(it) => go(it.section)} />
 
       <SectionTitle title="Quick actions" />
@@ -312,7 +313,7 @@ function Overview({ ctx, loaded }) {
             onPress={q.onPress}
             accessibilityRole="button"
             accessibilityLabel={q.label}
-            style={({ pressed }) => [styles.quick, { borderColor: colors.border, backgroundColor: colors.surface, opacity: pressed ? 0.75 : 1 }]}
+            style={({ pressed }) => [styles.quick, { borderColor: colors.border, backgroundColor: colors.glassThin, opacity: pressed ? 0.75 : 1 }]}
           >
             <Ionicons name={q.icon} size={20} color={colors.primary} />
             <Text style={[type.caption, { color: colors.text }]} numberOfLines={1}>{q.label}</Text>
@@ -509,7 +510,7 @@ function AnnounceSheet({ ctx, visible, onClose }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   quickGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   quick: {
     flexBasis: '31%',
@@ -526,6 +527,6 @@ const styles = StyleSheet.create({
   wrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   mini: { flexGrow: 1, flexBasis: '22%', borderWidth: 1, borderRadius: RADIUS.sm, padding: SPACE.sm, gap: 2 },
   footer: { flexDirection: 'row', justifyContent: 'flex-end', gap: SPACE.sm },
-});
+}));
 
 export default VaultScreen;

@@ -70,6 +70,14 @@ const _managementUpdateHandler = async ({ params, respond }: any) => {
     }
 
     if (typeof p.name === "string") entry.name = p.name;
+    // "What would you like to call me?" (chat onboarding): the assistant's display name.
+    if (typeof p.identityName === "string") {
+      const nm = p.identityName
+        .replace(/[\u0000-\u001f]/g, "")
+        .trim()
+        .slice(0, 40);
+      if (nm) entry.identity = { ...entry.identity, name: nm };
+    }
     if (typeof p.systemPrompt === "string") entry.systemPrompt = p.systemPrompt;
     if (typeof p.model === "string" && p.model.trim()) {
       const existingModel = typeof entry.model === "object" && entry.model ? entry.model : {};

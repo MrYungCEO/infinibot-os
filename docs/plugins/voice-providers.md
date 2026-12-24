@@ -33,7 +33,7 @@ interface VoiceProvider {
 - **Selection** is set by `voice.backend` in `infinibot.json`, which needs no restart:
   - `auto` (the default) uses `local`: voice runs on this machine. A plugin provider serves a
     capability under `auto` only when `local` can't. Enabling or linking a voice plugin never
-    switches voice to it; Robovoice is opt-in cloud voice ([LOCAL-DEFAULT.md](../voice/LOCAL-DEFAULT.md)).
+    switches voice to it ([LOCAL-DEFAULT.md](../voice/LOCAL-DEFAULT.md)). The Robovoice plugin that used to register here was removed; cloud speech now runs on provider keys set in Setup › Voice.
   - A provider id selects that provider. If it isn't loaded, voice falls back to `local` and the
     response reports `fellBack`.
   - For each capability, if the selected provider doesn't have it, that capability is served by
@@ -47,6 +47,5 @@ interface VoiceProvider {
 - **Safety**: `flagVoiceModels()` from `infinibot/plugin-sdk` labels non-commercial models as
   `self-host-only`: openWakeWord default weights and Piper Lessac voices.
 
-UI: `ui/src/ui/controllers/voice-provider.ts` (engine store), the Voice page's Settings ›
-Voice engine card (Local voice (default) / Cloud voice (Robovoice)), `<voice-provider-card>` on
-the Robovoice page, and the session header badge (LOCAL or ROBOVOICE).
+UI: Setup › Voice (local Start with live status, and cloud provider keys), the Voice page's
+Settings › Speech card, and the session header badge (LOCAL or VOICE).

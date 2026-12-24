@@ -7,7 +7,7 @@
  * Trash, and "Ask agent" (doc-agent on the thread, like the web side panel).
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, Alert, Platform } from 'react-native';
+import { View, Text, ScrollView, Alert, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useUIKit, SPACE, RADIUS, Card, Chip, Button, IconButton, Field, Skeleton } from '../../ui-kit';
@@ -21,6 +21,7 @@ import {
   MESSAGE_ACTION_RPC,
   errMessage,
 } from './inbox-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 function confirmAsync(title, message, okLabel) {
   if (Platform.OS === 'web') {
@@ -244,7 +245,7 @@ export function MessageDetail({ gateway, accountId, message, onPatched, onRemove
         </View>
       )}
 
-      <View style={[styles.body, { borderColor: withAlpha(colors.text, 0.08), backgroundColor: withAlpha(colors.text, 0.03) }]}>
+      <View style={[styles.body, { borderColor: withAlpha(colors.text, 0.08), backgroundColor: colors.glassPanel }]}>
         {hydrating && !body ? (
           <Skeleton count={5} height={14} gap={8} />
         ) : body ? (
@@ -265,12 +266,12 @@ export function MessageDetail({ gateway, accountId, message, onPatched, onRemove
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   wrap: { padding: SPACE.lg, gap: SPACE.md, paddingBottom: SPACE.xxl * 2 },
   actions: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, flexWrap: 'wrap' },
   sumHead: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, marginBottom: SPACE.sm },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, marginTop: SPACE.sm },
   body: { borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.md },
-});
+}));
 
 export default MessageDetail;

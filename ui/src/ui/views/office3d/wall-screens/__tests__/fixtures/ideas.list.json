@@ -1,0 +1,16 @@
+{
+ "ideas": [],
+ "counts": {
+  "new": 0,
+  "exploring": 0,
+  "parked": 0,
+  "promoted": 0
+ },
+ "tags": [],
+ "statuses": [
+  "sample statuses 1",
+  "sample statuses 2",
+  "sample statuses 3",
+  "sample statuses 4"
+ ]
+}

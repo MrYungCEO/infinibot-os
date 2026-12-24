@@ -10,12 +10,13 @@
 import { loadVoiceSetup, saveVoiceSetup } from "../../voice/config.js";
 import { resolveVoiceNode, setVoiceNode, type VoiceNode } from "../voice/config.js";
 import { probeVoiceService, resolveVoiceUrlsForNode } from "../server-voice-urls.js";
+import { VoiceSetupSchema, type VoiceSetupConfig } from "../../voice/schema.js";
 import {
-  VoiceSetupSchema,
-  type VoiceCloudTtsProvider,
-  type VoiceSetupConfig,
-} from "../../voice/schema.js";
-import { detectNativeModels, validateCloudVoiceKey } from "../../voice/validate.js";
+  detectNativeModels,
+  validateCloudVoiceKey,
+  type ValidatableVoiceProvider,
+} from "../../voice/validate.js";
+import { lookupVoiceKey } from "../voice/voice-keys.js";
 import { runVoiceSmokeTest } from "../../voice/smoke-test.js";
 import { runVoiceDoctorChecks } from "../../commands/voice-doctor.js";
 import { readConfigFileSnapshot, writeConfigFile } from "../../config/io.js";
@@ -23,6 +24,13 @@ import { ollamaModelDefinition } from "../../commands/auth-choice.apply.ollama.j
 import { probeVoiceRuntime } from "../voice/runtime-status.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { coerceString } from "../../shared/text/coerce.js";
+import { applyBrainChoice } from "../../agents/cli-routing-setup.js";
+import { isLocalProviderRef } from "../../agents/local-provider-id.js";
+
+/** A model served on this computer (Ollama / vLLM / LM Studio / llama.cpp). */
+function isLocalBrainRef(ref: string): boolean {
+  return isLocalProviderRef(ref);
+}
 
 // ── Voice "brain" (conversational LLM) helpers ──────────────────────────────
 //
@@ -82,15 +90,25 @@ export const voiceSetupHandlers: GatewayRequestHandlers = {
     respond(true, { setup, models });
   },
 
-  /** Validate a cloud provider API key before the user commits. */
+  /**
+   * Validate a cloud voice key with a free listing call (models / voices /
+   * projects — never billed). `useSaved: true` checks the key already saved in
+   * InfiniBot instead of one typed in the browser. The key is never echoed.
+   */
   "voice.setup.validateKey": async ({ params, respond }) => {
-    const provider = String(
-      (params as { provider?: string }).provider ?? "",
-    ) as VoiceCloudTtsProvider;
-    const apiKey = String((params as { apiKey?: string }).apiKey ?? "");
-    if (!["openai", "elevenlabs", "edge"].includes(provider)) {
+    const p = (params ?? {}) as { provider?: string; apiKey?: string; useSaved?: boolean };
+    const provider = String(p.provider ?? "") as ValidatableVoiceProvider;
+    if (!["openai", "elevenlabs", "groq", "deepgram", "cartesia", "edge"].includes(provider)) {
       respond(false, undefined, { code: "BAD_PROVIDER", message: `unknown provider: ${provider}` });
       return;
+    }
+    let apiKey = String(p.apiKey ?? "");
+    if (!apiKey.trim() && p.useSaved === true && provider !== "edge") {
+      apiKey = lookupVoiceKey(provider) ?? "";
+      if (!apiKey) {
+        respond(true, { ok: false, message: `No ${provider} key is saved in InfiniBot yet` });
+        return;
+      }
     }
     const result = await validateCloudVoiceKey(provider, apiKey);
     respond(true, result);
@@ -249,6 +267,8 @@ export const voiceSetupHandlers: GatewayRequestHandlers = {
    *     ref as the primary, restoring the configured cloud default.
    * Writes the SAME field the quickstart Models step uses — there is no
    * separate voice-brain config block.
+   *   - brainChoice:true (onboarding) also records onboarding.brain and turns
+   *     subscription CLI routing off.
    */
   "voice.setup.brain": async ({ params, respond }) => {
     const provider = String((params as { provider?: string }).provider ?? "");
@@ -326,7 +346,18 @@ export const voiceSetupHandlers: GatewayRequestHandlers = {
       };
     }
 
-    await writeConfigFile(base as never);
+    // `brainChoice: true` = Setup › AI brain (onboarding) picked this model as
+    // the assistant's brain: record it and switch subscription CLI routing off
+    // so chat really uses it (see agents/brain-choice.ts). Other callers (the
+    // Voice page) only swap the primary model.
+    let out: Record<string, unknown> = base;
+    if ((params as { brainChoice?: unknown }).brainChoice === true) {
+      out = applyBrainChoice(base as never, {
+        kind: provider === "ollama" || isLocalBrainRef(primary) ? "local" : "apikey",
+        model: primary,
+      }) as Record<string, unknown>;
+    }
+    await writeConfigFile(out as never);
     respond(true, { primary, provider, modelId: modelIdRaw, restartRequired: true });
   },
 };

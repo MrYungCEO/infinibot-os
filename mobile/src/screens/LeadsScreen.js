@@ -4,13 +4,16 @@
  */
 import React, { useState, useCallback } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity,
-  FlatList, Modal, Alert, useWindowDimensions, ActivityIndicator, Linking, RefreshControl
+  View, Text, ScrollView, TextInput, TouchableOpacity,
+  FlatList, Alert, ActivityIndicator, Linking, RefreshControl
 } from 'react-native';
+import { Modal, useSceneDimensions } from '../lib/layout/use-layout';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS, GLASS } from '../constants/theme';
+import { COLORS } from '../constants/theme';
 import { useLeads } from '../hooks/useLeads';
+import { themedStyles } from '../theme/themed-styles';
+import { ModalGlass } from '../ui-kit/Glass';
 
 const QUALITY_COLORS = {
   hot: '#ef4444',
@@ -31,7 +34,7 @@ const LEAD_TYPES = [
 ];
 
 export function LeadsScreen({ gateway }) {
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const isTablet = width >= 768;
   
   const leads = useLeads(gateway);
@@ -316,6 +319,7 @@ export function LeadsScreen({ gateway }) {
         onPress={() => setShowTypeModal(false)}
       >
         <View style={styles.typeModal}>
+          <ModalGlass radius={12} />
           <Text style={styles.typeModalTitle}>Lead Type</Text>
           {LEAD_TYPES.map(type => (
             <TouchableOpacity
@@ -366,7 +370,7 @@ export function LeadsScreen({ gateway }) {
         <View style={styles.errorBar}>
           <Text style={styles.errorText}>{leads.error}</Text>
           <TouchableOpacity onPress={leads.clearError}>
-            <Ionicons name="close" size={18} color="#fca5a5" />
+            <Ionicons name="close" size={18} color={COLORS.error} />
           </TouchableOpacity>
         </View>
       )}
@@ -399,10 +403,9 @@ export function LeadsScreen({ gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
   },
 
   // Header
@@ -452,7 +455,7 @@ const styles = StyleSheet.create({
   errorText: {
     flex: 1,
     fontSize: 13,
-    color: '#fca5a5',
+    color: COLORS.error,
   },
 
   // Sources
@@ -460,7 +463,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 16,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.03)',
+    borderBottomColor: COLORS.border,
   },
   sourcesTitle: {
     fontSize: 9,
@@ -479,7 +482,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingVertical: 4,
     paddingHorizontal: 10,
-    backgroundColor: 'rgba(0,0,0,0.3)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 4,
     opacity: 0.5,
   },
@@ -506,9 +509,9 @@ const styles = StyleSheet.create({
   searchForm: {
     padding: 12,
     paddingHorizontal: 16,
-    backgroundColor: 'rgba(10,10,10,0.8)',
+    backgroundColor: COLORS.glassPanel,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.05)',
+    borderBottomColor: COLORS.border,
   },
   searchRow: {
     flexDirection: 'row',
@@ -527,9 +530,9 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   searchInput: {
-    backgroundColor: 'rgba(0,0,0,0.3)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: COLORS.border,
     borderRadius: 6,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -540,9 +543,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: 'rgba(0,0,0,0.3)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: COLORS.border,
     borderRadius: 6,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -563,9 +566,9 @@ const styles = StyleSheet.create({
   filterChip: {
     paddingVertical: 10,
     paddingHorizontal: 12,
-    backgroundColor: 'rgba(0,0,0,0.3)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: COLORS.border,
     borderRadius: 6,
   },
   filterChipActive: {
@@ -609,7 +612,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.05)',
+    borderBottomColor: COLORS.border,
     flexWrap: 'wrap',
     gap: 10,
   },
@@ -653,7 +656,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: COLORS.border,
     borderRadius: 6,
   },
   selectAllBtnText: {
@@ -688,9 +691,9 @@ const styles = StyleSheet.create({
   // Lead Card
   leadCard: {
     flex: 1,
-    backgroundColor: 'rgba(10,10,10,0.8)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.05)',
+    borderColor: COLORS.border,
     borderRadius: 10,
     padding: 14,
     marginBottom: 12,
@@ -709,7 +712,7 @@ const styles = StyleSheet.create({
     width: 20,
     height: 20,
     borderWidth: 2,
-    borderColor: 'rgba(255,255,255,0.2)',
+    borderColor: COLORS.borderStrong,
     borderRadius: 4,
     alignItems: 'center',
     justifyContent: 'center',
@@ -732,7 +735,7 @@ const styles = StyleSheet.create({
   qualityText: {
     fontSize: 9,
     fontWeight: '700',
-    color: '#fff',
+    color: COLORS.text,
     letterSpacing: 0.5,
   },
   leadIndustry: {
@@ -766,7 +769,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingTop: 10,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.05)',
+    borderTopColor: COLORS.border,
   },
   leadMeta: {
     flexDirection: 'row',
@@ -835,9 +838,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   typeModal: {
-    backgroundColor: '#1a1a1a',
+    backgroundColor: 'transparent',
     borderWidth: 1,
-    borderColor: COLORS.primaryMuted,
+    borderColor: 'transparent',
     borderRadius: 12,
     padding: 16,
     width: '80%',
@@ -850,7 +853,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     paddingBottom: 8,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.1)',
+    borderBottomColor: COLORS.border,
   },
   typeOption: {
     flexDirection: 'row',
@@ -871,6 +874,6 @@ const styles = StyleSheet.create({
     color: COLORS.primary,
     fontWeight: '600',
   },
-});
+}));
 
 export default LeadsScreen;

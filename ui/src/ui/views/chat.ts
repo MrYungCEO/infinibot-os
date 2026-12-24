@@ -1,4 +1,5 @@
 import { html, nothing } from "lit";
+import { isVramError } from "../components/gpu-clear-card";
 import { repeat } from "lit/directives/repeat.js";
 import { t } from "../i18n";
 import type { SessionsListResult } from "../types";
@@ -30,7 +31,6 @@ import {
 } from "./chat-sessions";
 import "../components/resizable-divider";
 import "../components/thinking-indicator";
-import "../components/slash-command-preview";
 import "../components/ai-ide-panel";
 import "../components/video-feed-hud";
 import "../components/subagent-activity-panel";
@@ -145,13 +145,10 @@ export type ChatProps = {
 // ============================================================
 // Speech-to-Text — <chat-mic-button> Custom Element
 // ============================================================
-// Talk to the chat composer. Local voice (the default) transcribes through
-// this gateway; with cloud voice chosen, each transcription is one free
-// robovoice.speech.stt request. It reuses the chat sidebar's
-// ChatSpeechController (components/chat-speech.ts), so the gating is the same:
-//   - cloud voice, plugin off / not linked → "Connect Robovoice"
-//   - cloud voice busy                     → "Cloud voice is busy — switch to local voice" (one click)
-//   - otherwise                            → click to toggle, hold to push-to-talk
+// Talk to the chat composer: transcribed through this gateway (a local engine
+// or the user's own provider key, chosen in Setup › Voice). It reuses the
+// chat sidebar's ChatSpeechController (components/chat-speech.ts): click to
+// toggle, hold to push-to-talk.
 // An optional per-panel wake word (on-device spotter, controllers/wake-word.ts)
 // starts a recording.
 // ============================================================
@@ -170,9 +167,12 @@ import {
   startWakeListener,
   setWakeWordOptIn,
 } from "../controllers/wake-word";
-import { ChatSpeechController, chatSpeechStyles, TALK_TARGET_ID } from "../components/chat-speech";
+import { ChatSpeechController, chatSpeechStyles } from "../components/chat-speech";
 import "../components/chat-call-button";
-import { WALLET_EMPTY_TEXT } from "../components/chat-speech-state";
+import "../components/chat-completion-queue";
+import "../components/chat-call-blob";
+import { isSubagentAnnounceMessage, parseSubagentAnnounces } from "../chat/subagent-announce-marker";
+import { noteChatMessageForQueue } from "../chat/completion-queue";
 import { getGatewayClient } from "../gateway-client";
 
 // Per-panel wake-word settings (the talk prefs themselves are shared with the chat sidebar)
@@ -210,6 +210,8 @@ let instanceCounter = 0;
 @customElement("chat-mic-button")
 class ChatMicButton extends LitElement {
   @property({ type: Boolean }) disabled = false;
+  /** Phones: no gear in the row — the host's "…" menu calls toggleSettings(). */
+  @property({ type: Boolean, reflect: true }) compact = false;
   @property({ type: String }) panelId = ''; // Unique panel identifier for per-panel wake words
   @property({ attribute: false }) gateway: GatewayBrowserClient | null = null;
 
@@ -236,7 +238,7 @@ class ChatMicButton extends LitElement {
 
   /** ChatSpeechController host contract: transcript → composer (stt-* events). */
   applyTranscript(text: string, autoSend: boolean): void {
-    const currentDraft = this.closest('.chat-compose')?.querySelector('textarea')?.value || '';
+    const currentDraft = this.closest('.chat-compose, .wc-composer, .gc-composer')?.querySelector('textarea')?.value || '';
     const spacer = currentDraft && !currentDraft.endsWith(' ') ? ' ' : '';
     const full = currentDraft + spacer + text;
     this.dispatchEvent(new CustomEvent('stt-transcript', { bubbles: true, composed: true, detail: { text: full, isFinal: true } }));
@@ -266,6 +268,7 @@ class ChatMicButton extends LitElement {
       }
       .gear:hover, .gear.active { color: var(--g-primary, #fbbf24); border-color: color-mix(in srgb, var(--g-primary, #fbbf24) 25%, transparent); }
       .gear svg { width: 14px; height: 14px; }
+      .gear[hidden] { display: none; }
       .wake-badge { font-size: 10px; letter-spacing: 0.04em; color: var(--g-primary, #fbbf24); white-space: nowrap; }
       .wake-badge.failed { color: #ef4444; }
       .wake-badge.flash { text-shadow: 0 0 10px var(--g-primary, #fbbf24); }
@@ -342,7 +345,7 @@ class ChatMicButton extends LitElement {
         if (this.speech.talkBlockedReason || this.speech.talk === 'recording' || this.speech.talk === 'processing') return;
         this.wakeDetected = true;
         setTimeout(() => { this.wakeDetected = false; }, 600);
-        // Free the mic from the wake listener, then record through Robovoice.
+        // Free the mic from the wake listener, then record.
         await panelStartedRecording(this.instanceId);
         this.wakeRecording = true;
         await this.speech.startTalk();
@@ -384,7 +387,7 @@ class ChatMicButton extends LitElement {
     this.wakeListening = isWakeListening() && this.wakeWordEnabled;
   }
 
-  private toggleSettings() {
+  toggleSettings() {
     if (this.speech.settingsVisible) {
       this.speech.closeSettings();
       this.wakeOpen = false;
@@ -422,36 +425,20 @@ class ChatMicButton extends LitElement {
     const micSvg = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="23"/></svg>`;
 
     if (g.kind === 'hidden') {
-      return html`<span class="mic" data-speech-state="loading"><button class="talk" disabled title="Checking Robovoice…" aria-label="Talk">${micSvg}</button></span>`;
+      return html`<span class="mic" data-speech-state="loading">${this.speech.renderTranscribeToggle()}<button class="talk" disabled title="Loading speech…" aria-label="Talk">${micSvg}</button></span>`;
     }
-    if (g.kind === 'connect') {
-      return html`<span class="mic" data-speech-state="connect">
-        <button class="mic-chip" title="Talk needs Robovoice — link this install to your Robovoice org"
-          data-ib-target=${TALK_TARGET_ID} @click=${() => this.speech.goConnect()}>${micSvg}Connect Robovoice</button>
-      </span>`;
-    }
-    if (g.kind === 'error') {
-      return html`<span class="mic" data-speech-state="error">
-        <button class="mic-chip err" title=${`Robovoice speech unavailable: ${g.message} — click to retry`}
-          @click=${() => void this.speech.refresh(true)}>${micSvg}Retry</button>
-      </span>`;
-    }
-    const empty = g.kind === 'empty';
     const status = this.speech.renderTalkStatus();
-    return html`<span class="mic" data-speech-state=${empty ? 'wallet-empty' : 'ready'}>
+    return html`<span class="mic" data-speech-state="ready">
       ${this.wakeWordEnabled && this.speech.talk !== 'recording'
         ? this.wakeFailed
           ? html`<span class="wake-badge failed" title="On-device wake word unavailable">WAKE OFF</span>`
           : this.wakeListening ? html`<span class="wake-badge ${this.wakeDetected ? 'flash' : ''}">◉ WAKE</span>` : nothing
         : nothing}
-      ${empty
-        ? html`<a class="mic-chip" href="#" data-testid="chat-mic-switch-local"
-            @click=${(e: Event) => (e.preventDefault(), void this.speech.switchLocal())}>${WALLET_EMPTY_TEXT}</a>`
-        : nothing}
+      ${this.speech.renderTranscribeToggle()}
       ${this.disabled && this.speech.talk === 'idle'
         ? html`<button class="talk" disabled title="Not connected" aria-label="Talk">${micSvg}</button>`
         : this.speech.renderTalkButton()}
-      <button class="gear ${this.speech.settingsVisible ? 'active' : ''}" title="Robovoice speech settings"
+      <button class="gear ${this.speech.settingsVisible ? 'active' : ''}" ?hidden=${this.compact} title="Speech settings"
         aria-label="Speech settings" @click=${() => this.toggleSettings()}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       </button>
@@ -462,281 +449,9 @@ class ChatMicButton extends LitElement {
   }
 }
 
-// ============================================================
-// Slash Command Autocomplete — <slash-command-popup> Custom Element
-// ============================================================
-
-interface SlashCommand {
-  command: string;
-  description: string;
-  category: 'project' | 'session' | 'system' | 'config' | 'other';
-}
-
-const SLASH_COMMANDS: SlashCommand[] = [
-  // Project commands
-  { command: '/project', description: 'Show current project status', category: 'project' },
-  { command: '/project list', description: 'List all projects', category: 'project' },
-  { command: '/project new', description: 'Create a new project', category: 'project' },
-  { command: '/project extend', description: 'Add subtasks to current project', category: 'project' },
-  { command: '/project complete', description: 'Mark project as complete', category: 'project' },
-  { command: '/project pause', description: 'Pause current project', category: 'project' },
-  { command: '/project resume', description: 'Resume paused project', category: 'project' },
-  
-  // Session commands
-  { command: '/session', description: 'Show current session info', category: 'session' },
-  { command: '/session list', description: 'List sessions with projects', category: 'session' },
-  { command: '/session link', description: 'Link session to a project', category: 'session' },
-  { command: '/session unlink', description: 'Unlink current project', category: 'session' },
-  { command: '/onboard', description: 'Start project onboarding', category: 'session' },
-  
-  // Working directory & context commands
-  { command: '/cmd', description: 'Working directory & context help', category: 'project' },
-  { command: '/cmd pwd', description: 'Show current working directory', category: 'project' },
-  { command: '/cmd cwd', description: 'Set working directory for project', category: 'project' },
-  { command: '/cmd info', description: 'Show full project context info', category: 'project' },
-  { command: '/cmd context', description: 'List context files', category: 'project' },
-  { command: '/cmd context add', description: 'Add files to context', category: 'project' },
-  { command: '/cmd context remove', description: 'Remove file from context', category: 'project' },
-  { command: '/cmd context clear', description: 'Clear all context files', category: 'project' },
-  
-  // System commands
-  { command: '/new', description: 'Start a new session', category: 'system' },
-  { command: '/reset', description: 'Reset current session', category: 'system' },
-  { command: '/status', description: 'Show system status', category: 'system' },
-  { command: '/help', description: 'Show available commands', category: 'system' },
-  { command: '/abort', description: 'Abort current operation', category: 'system' },
-  { command: '/compact', description: 'Compact conversation context', category: 'system' },
-  
-  // Config commands
-  { command: '/model', description: 'Change AI model', category: 'config' },
-  { command: '/reasoning', description: 'Toggle extended thinking', category: 'config' },
-  { command: '/verbose', description: 'Toggle verbose output', category: 'config' },
-  { command: '/tts', description: 'Toggle text-to-speech', category: 'config' },
-  { command: '/activation', description: 'Set group activation mode', category: 'config' },
-];
-
-const CATEGORY_LABELS: Record<string, string> = {
-  project: 'Project',
-  session: 'Session',
-  system: 'System',
-  config: 'Config',
-  other: 'Other',
-};
-
-@customElement("slash-command-popup")
-class SlashCommandPopup extends LitElement {
-  @property({ type: String }) value = '';
-  @property({ type: Boolean }) visible = false;
-  
-  @litState() private selectedIndex = 0;
-  @litState() private filteredCommands: SlashCommand[] = [];
-
-  static styles = css`
-    :host {
-      display: block;
-      position: absolute;
-      bottom: 100%;
-      left: 0;
-      right: 0;
-      z-index: 1000;
-    }
-    
-    .popup {
-      background: var(--c-bg-2, #1a1a1a);
-      border: 1px solid var(--c-border, #333);
-      border-radius: 8px;
-      box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.4);
-      max-height: 300px;
-      overflow-y: auto;
-      margin-bottom: 8px;
-    }
-    
-    .popup-header {
-      padding: 8px 12px;
-      border-bottom: 1px solid var(--c-border, #333);
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      color: var(--c-text-3, #666);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    
-    .popup-header kbd {
-      background: var(--c-bg-3, #252525);
-      border: 1px solid var(--c-border, #333);
-      border-radius: 3px;
-      padding: 2px 6px;
-      font-size: 10px;
-      color: var(--c-text-2, #888);
-    }
-    
-    .category-label {
-      padding: 6px 12px;
-      font-size: 10px;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      color: var(--c-text-3, #666);
-      background: var(--c-bg-3, #151515);
-      border-bottom: 1px solid var(--c-border, #333);
-    }
-    
-    .command-item {
-      padding: 10px 12px;
-      cursor: pointer;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-      border-bottom: 1px solid var(--c-border-subtle, #222);
-      transition: background 0.1s;
-    }
-    
-    .command-item:last-child {
-      border-bottom: none;
-    }
-    
-    .command-item:hover,
-    .command-item.selected {
-      background: var(--c-bg-hover, #252525);
-    }
-    
-    .command-item.selected {
-      background: var(--c-primary-dim, rgba(234, 179, 8, 0.15));
-      border-left: 2px solid var(--c-primary, #eab308);
-      padding-left: 10px;
-    }
-    
-    .command-name {
-      font-family: var(--font-mono, monospace);
-      font-size: 13px;
-      color: var(--c-primary, #eab308);
-      font-weight: 500;
-    }
-    
-    .command-desc {
-      font-size: 12px;
-      color: var(--c-text-2, #888);
-      flex: 1;
-      text-align: right;
-    }
-    
-    .empty-state {
-      padding: 16px;
-      text-align: center;
-      color: var(--c-text-3, #666);
-      font-size: 13px;
-    }
-  `;
-
-  updated(changedProps: Map<string, unknown>) {
-    if (changedProps.has('value')) {
-      this.updateFilteredCommands();
-    }
-  }
-
-  private updateFilteredCommands() {
-    const query = this.value.toLowerCase();
-    
-    if (!query.startsWith('/')) {
-      this.filteredCommands = [];
-      return;
-    }
-    
-    const searchTerm = query.slice(1); // Remove leading /
-    
-    this.filteredCommands = SLASH_COMMANDS.filter(cmd => {
-      const cmdLower = cmd.command.toLowerCase();
-      const descLower = cmd.description.toLowerCase();
-      return cmdLower.includes(query) || descLower.includes(searchTerm);
-    });
-    
-    // Reset selection when filter changes
-    this.selectedIndex = 0;
-  }
-
-  handleKeyDown(e: KeyboardEvent): boolean {
-    if (!this.visible || this.filteredCommands.length === 0) return false;
-    
-    switch (e.key) {
-      case 'ArrowDown':
-        e.preventDefault();
-        this.selectedIndex = Math.min(this.selectedIndex + 1, this.filteredCommands.length - 1);
-        return true;
-        
-      case 'ArrowUp':
-        e.preventDefault();
-        this.selectedIndex = Math.max(this.selectedIndex - 1, 0);
-        return true;
-        
-      case 'Tab':
-      case 'Enter':
-        if (this.filteredCommands[this.selectedIndex]) {
-          e.preventDefault();
-          this.selectCommand(this.filteredCommands[this.selectedIndex]);
-          return true;
-        }
-        return false;
-        
-      case 'Escape':
-        e.preventDefault();
-        this.dispatchEvent(new CustomEvent('close-popup'));
-        return true;
-    }
-    
-    return false;
-  }
-
-  private selectCommand(cmd: SlashCommand) {
-    this.dispatchEvent(new CustomEvent('select-command', {
-      detail: { command: cmd.command },
-      bubbles: true,
-      composed: true,
-    }));
-  }
-
-  render() {
-    if (!this.visible || this.filteredCommands.length === 0) {
-      return nothing;
-    }
-
-    // Group by category
-    const byCategory = new Map<string, SlashCommand[]>();
-    for (const cmd of this.filteredCommands) {
-      const cat = cmd.category;
-      if (!byCategory.has(cat)) byCategory.set(cat, []);
-      byCategory.get(cat)!.push(cmd);
-    }
-
-    let globalIndex = 0;
-
-    return html`
-      <div class="popup">
-        <div class="popup-header">
-          <span>Commands</span>
-          <span><kbd>↑↓</kbd> navigate <kbd>Tab</kbd> select <kbd>Esc</kbd> close</span>
-        </div>
-        ${Array.from(byCategory.entries()).map(([category, commands]) => html`
-          <div class="category-label">${CATEGORY_LABELS[category] || category}</div>
-          ${commands.map((cmd) => {
-            const idx = globalIndex++;
-            return html`
-              <div 
-                class="command-item ${idx === this.selectedIndex ? 'selected' : ''}"
-                @click=${() => this.selectCommand(cmd)}
-                @mouseenter=${() => { this.selectedIndex = idx; }}
-              >
-                <span class="command-name">${cmd.command}</span>
-                <span class="command-desc">${cmd.description}</span>
-              </div>
-            `;
-          })}
-        `)}
-      </div>
-    `;
-  }
-}
+// Slash commands, skills and every other InfiniBot data source are picked
+// through the shared <ib-command-modal> (ui/src/ui/command-modal/): the
+// textarea below is tagged data-ib-composer and the global attacher does the rest.
 
 const COMPACTION_TOAST_DURATION_MS = 5000;
 
@@ -1043,7 +758,7 @@ export function renderChat(props: ChatProps) {
       // Show inline tool activity within the streaming response
       return html`
         <div class="chat-group assistant">
-          ${renderAvatar("assistant", assistantIdentity)}
+          ${renderAvatar("assistant", assistantIdentity, { state: "thinking", live: true })}
           <div class="chat-group-messages">
             ${renderAIIDEPanel(props)}
             <thinking-indicator
@@ -1063,7 +778,7 @@ export function renderChat(props: ChatProps) {
       });
       return html`
         <div class="chat-group assistant">
-          ${renderAvatar("assistant", assistantIdentity)}
+          ${renderAvatar("assistant", assistantIdentity, { state: "thinking", live: true })}
           <div class="chat-group-messages">
             ${renderAIIDEPanel(props)}
             <thinking-indicator
@@ -1162,7 +877,9 @@ export function renderChat(props: ChatProps) {
       : nothing}
 
       ${props.error
-      ? html`<div class="callout danger">${props.error}</div>`
+      ? isVramError(props.error)
+        ? html`<div class="callout danger">${props.error}</div><gpu-clear-card .message=${props.error}></gpu-clear-card>`
+        : html`<div class="callout danger">${props.error}</div>`
       : nothing}
 
       ${renderCompactionIndicator(props.compactionStatus)}
@@ -1252,6 +969,8 @@ export function renderChat(props: ChatProps) {
           `
       : nothing}
 
+      <chat-call-blob .sessionKey=${props.sessionKey}></chat-call-blob>
+      <chat-completion-queue></chat-completion-queue>
       <div
         class="chat-compose ${isSecureSessionKey(props.sessionKey) ? "chat-compose--secure" : ""}"
         @dragover=${(e: DragEvent) => {
@@ -1309,53 +1028,16 @@ export function renderChat(props: ChatProps) {
       console.log('[ChatCompose] ✓ Received stt-send event - triggering send');
       setTimeout(() => props.onSend(), 50);
     }}
-          @select-command=${(e: CustomEvent) => {
-      const command = String(e.detail.command ?? "");
-      // `/skill` opens the full Browse Skills modal instead of stuffing
-      // bare text into the prompt — same behaviour as the grid chat panel.
-      if (command === "/skill") {
-        // The global modal mount in `renderApp` registers its own
-        // `state.requestUpdate` as the rerender on every render, so we
-        // just flip the open flag and the next paint shows the modal.
-        // On pick, append `@<skillKey>` to the current draft so the
-        // user keeps any context they'd already typed.
-        const currentDraft = props.draft ?? "";
-        // Strip the leading `/skill` token so we don't end up with
-        // "/skill @skill-key " in the prompt.
-        const baseDraft = currentDraft.replace(/^\s*\/skill\b\s*/i, "");
-        void import("./skills").then((mod) =>
-          mod.openSkillsBrowseModal({
-            onPick: (skillKey) => {
-              const ref = `@${skillKey}`;
-              const next = baseDraft
-                ? `${baseDraft.trimEnd()} ${ref} `
-                : `${ref} `;
-              props.onDraftChange(next);
-            },
-          }),
-        );
-        // Drop the bare `/skill ` placeholder while the modal is open.
-        props.onDraftChange(baseDraft);
-        return;
-      }
-      props.onDraftChange(command + ' ');
-    }}
         >
           <label class="field chat-compose__field" style="position: relative;">
             <span>Message</span>
-            <slash-command-popup
-              .value=${props.draft}
-              .visible=${props.draft.startsWith('/')}
-            ></slash-command-popup>
             <textarea
+              data-ib-composer="chat"
               .value=${props.draft}
               ?disabled=${!props.connected}
               @keydown=${(e: KeyboardEvent) => {
-      // Check if slash popup wants to handle the key
-      const popup = (e.target as HTMLElement).parentElement?.querySelector('slash-command-popup') as SlashCommandPopup | null;
-      if (popup?.visible && popup.handleKeyDown(e)) {
-        return;
-      }
+      // "/", "@" and Ctrl/⌘K are handled (capture phase) by the command modal.
+      if (e.defaultPrevented) return;
       if (e.key !== "Enter") return;
       if (e.isComposing || e.keyCode === 229) return;
       if (e.shiftKey) return; // Allow Shift+Enter for line breaks
@@ -1626,7 +1308,9 @@ function groupMessages(items: ChatItem[]): Array<ChatItem | MessageGroup> {
     }
 
     const normalized = normalizeMessage(item.message);
-    const role = normalizeRoleForGrouping(normalized.role);
+    // Tool traffic belongs to the reply that ran it, so a run of calls is one stack.
+    const raw = normalizeRoleForGrouping(normalized.role);
+    const role = raw === "tool" ? "assistant" : raw;
     const timestamp = normalized.timestamp || Date.now();
 
     if (!currentGroup || currentGroup.role !== role) {
@@ -1672,6 +1356,12 @@ function buildChatItems(props: ChatProps): Array<ChatItem | MessageGroup> {
     const normalized = normalizeMessage(msg);
 
     if (!props.showThinking && normalized.role.toLowerCase() === "toolresult") {
+      continue;
+    }
+    // Sub-agent completion announce: model-facing prompt, never a bubble —
+    // it lands in the completion queue (badge + panel) instead.
+    if (isSubagentAnnounceMessage(msg)) {
+      noteChatMessageForQueue(msg, parseSubagentAnnounces);
       continue;
     }
 

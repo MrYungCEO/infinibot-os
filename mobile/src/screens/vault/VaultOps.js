@@ -6,7 +6,8 @@
  * "Save Settings" toast) the native screen wires them to the real RPCs.
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, StyleSheet, Share, Switch, ScrollView } from 'react-native';
+import { View, Text, Share, ScrollView } from 'react-native';
+import { Switch } from '../../ui-kit/Switch';
 import {
   Card,
   ListRow,
@@ -50,6 +51,7 @@ import {
   errorText,
 } from './vault-model';
 import { OptionChips, StatGrid, SectionError, KV } from './vault-ui';
+import { themedStyles } from '../../theme/themed-styles';
 
 // ── Moderation ───────────────────────────────────────────────
 
@@ -441,7 +443,7 @@ export function VaultAnalytics({ ctx }) {
               ))
             )}
           </Card>
-          <SectionTitle title="Platform engagement" subtitle="KinglyVault app metrics, when reported" />
+          <SectionTitle title="Platform engagement" subtitle="Course app metrics, when reported" />
           <StatGrid items={a.platform.map((p) => ({ key: p.key, label: p.label, value: formatNumber(p.value) }))} />
           {a.activityBreakdown.length ? (
             <>
@@ -468,9 +470,9 @@ export function VaultAnalytics({ ctx }) {
           ) : null}
           {a.vaultEngagement ? (
             <>
-              <SectionTitle title="Vault activity" />
+              <SectionTitle title="File activity" />
               <StatGrid items={[
-                { key: 'v', label: 'Vault views', value: formatNumber(a.vaultEngagement.views) },
+                { key: 'v', label: 'File views', value: formatNumber(a.vaultEngagement.views) },
                 { key: 'd', label: 'Downloads', value: formatNumber(a.vaultEngagement.downloads) },
                 { key: 'u', label: 'Uploads', value: formatNumber(a.vaultEngagement.uploads) },
                 { key: 'a', label: 'Agents created', value: formatNumber(a.vaultEngagement.agents) },
@@ -493,7 +495,7 @@ export function VaultAnalytics({ ctx }) {
           </View>
         }
       >
-        <ScrollView style={[styles.exportBox, { borderColor: colors.border, backgroundColor: colors.surfaceDeep || colors.surface }]} nestedScrollEnabled>
+        <ScrollView style={[styles.exportBox, { borderColor: colors.border, backgroundColor: colors.glassThin }]} nestedScrollEnabled>
           <Text selectable style={[type.monoSmall, { color: colors.textSecondary, fontFamily: MONO_FAMILY }]}>
             {String(exported?.content || '').slice(0, 20000)}
           </Text>
@@ -623,9 +625,9 @@ export function VaultSetup({ ctx }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, alignItems: 'center' },
   footer: { flexDirection: 'row', justifyContent: 'flex-end', gap: SPACE.sm, flexWrap: 'wrap' },
   switchRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md, minHeight: 44 },
   exportBox: { maxHeight: 360, borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.md },
-});
+}));

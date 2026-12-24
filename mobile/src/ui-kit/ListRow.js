@@ -81,7 +81,7 @@ export function ListRow({
           paddingVertical: dense ? SPACE.sm : SPACE.md,
           paddingHorizontal: SPACE.md,
           backgroundColor: selected
-            ? withAlpha(colors.primary, 0.1)
+            ? withAlpha(colors.text || '#fff', 0.11)
             : pressed
               ? withAlpha(colors.text || '#fff', 0.05)
               : 'transparent',

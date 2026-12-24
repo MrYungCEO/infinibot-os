@@ -80,6 +80,6 @@ describe("infinibot_terminal tool", () => {
     expect(enumValues).toBeDefined();
     expect(enumValues).toContain("codex");
     expect(enumValues).toContain("ollama");
-    expect(enumValues).toEqual(["claude", "opencode", "gemini", "codex", "ollama"]);
+    expect(enumValues).toEqual(["claude", "opencode", "gemini", "codex", "grok", "ollama"]);
   });
 });

@@ -12,6 +12,7 @@
  * apart at a glance instead of seeing seven copies of "host" with no detail.
  */
 
+import { deviceLabel } from "../federation-this-device.js";
 import { html, nothing, type TemplateResult } from "lit";
 import { nodeStatusFrom, nodeStatusGlyph } from "./node-status-style.js";
 
@@ -51,7 +52,7 @@ function nodeStatusColor(n: FedNodeOption): string {
 }
 
 function nodeLabel(n: FedNodeOption): string {
-  return n.name || n.id;
+  return deviceLabel(n.id, n.name || n.id);
 }
 
 const FNS_CSS = `

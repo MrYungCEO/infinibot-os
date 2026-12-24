@@ -15,6 +15,7 @@
  * dismiss/snooze for optional checks — both in localStorage.
  */
 
+import { translateText } from "../i18n/runtime.js";
 import type { GatewayBrowserClient } from "../gateway";
 import { hostForTab, pathForTab, type Tab } from "../navigation";
 
@@ -251,7 +252,10 @@ export function setupChecksForPage(tab: string, now = Date.now()): SetupCheck[] 
 export function setupHint(entry: Pick<NavSetupEntry, "state" | "primary" | "checks">): string {
   const lead = entry.state === "error" ? "Setup problem" : entry.state === "optional" ? "Optional setup" : "Needs setup";
   const more = entry.checks.length > 1 ? ` (+${entry.checks.length - 1} more)` : "";
-  return `${lead}: ${entry.primary.reason}${more}`;
+  // Composed at runtime (the reason comes from the gateway), so translate the
+  // parts here — the DOM translator only sees the joined sentence.
+  const tr = (s: string) => translateText(s) ?? s;
+  return `${tr(lead)}: ${tr(entry.primary.reason)}${more}`;
 }
 
 /** Where an action button goes. */

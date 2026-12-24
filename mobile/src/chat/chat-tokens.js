@@ -20,10 +20,11 @@ export function resolveChatTokens(colors = {}) {
   const accent = colors.primary || W.color.accent;
   const dark = colors.isLight !== true;
   const text = dark ? W.color.text : colors.text || '#3f3f46';
+  const photo = typeof colors.glassGrey === 'number';
   const textStrong = dark ? W.color.textStrong : colors.text || '#18181b';
   return {
     accent,
-    accentForeground: W.color.accentForeground,
+    accentForeground: colors.onPrimary || W.color.accentForeground,
     accentSoft: withAlpha(accent, W.recipe.accentSoftAlpha),
     bg: dark ? W.color.bg : colors.background,
     side: dark ? W.color.bgElevated : colors.surface,
@@ -35,14 +36,15 @@ export function resolveChatTokens(colors = {}) {
     borderNeutral: dark ? W.recipe.borderBase : withAlpha('#000000', 0.08),
     text,
     textStrong,
-    muted: dark ? W.color.muted : '#71717a',
-    mutedStrong: dark ? W.color.mutedStrong : '#52525b',
+    // Over the background photo greys are solved with the rest of the palette.
+    muted: photo ? colors.textMuted : dark ? W.color.muted : '#71717a',
+    mutedStrong: photo ? colors.textMuted : dark ? W.color.mutedStrong : '#52525b',
     rowHover: withAlpha(text, W.recipe.rowHover),
     activeRow: [withAlpha(accent, W.recipe.activeRowFrom), withAlpha(accent, W.recipe.activeRowTo)],
     activeRowBorder: withAlpha(accent, W.recipe.activeRowBorder),
-    ok: W.color.ok,
-    warn: W.color.warn,
-    danger: W.color.danger,
+    ok: photo ? colors.success : W.color.ok,
+    warn: photo ? colors.warning : W.color.warn,
+    danger: photo ? colors.error : W.color.danger,
     dangerSubtle: W.color.dangerSubtle,
     radius: W.radius,
     size: W.size,

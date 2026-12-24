@@ -19,6 +19,18 @@ import {
 } from "../../databases/notion-config.js";
 import { sanitizeNotionPageWrite } from "../../databases/notion-option-map.js";
 import * as localKanban from "../../databases/kanban-store-ops.js";
+import {
+  BOARD_READ_BUDGET_MS,
+  type BoardRead,
+  deriveProjectActivity,
+  filterProjectsByStatus,
+  isStaleProject,
+  normId,
+  type ProjectActivity,
+  readBoardList,
+  toMs,
+} from "./kanban-board-read.js";
+import { matchesStatusFilter, parseStatusFilter } from "./kanban-status.js";
 import { ensureProjectDirectoryLink } from "../../databases/project-directory-link.js";
 import {
   resolveClientParam,
@@ -499,6 +511,9 @@ const KanbanToolSchema = Type.Object({
   // hundreds of full objects into the context window.
   query: Type.Optional(Type.String()),
   limit: Type.Optional(Type.Number()),
+  // list_projects: include not-started projects with no activity for 90+ days
+  // (hidden by default — the legacy board holds hundreds of them).
+  include_stale: Type.Optional(Type.Boolean()),
   // Dates + CRM client (create_task / update_task / create_project / update_project).
   due_date: Type.Optional(
     Type.String({
@@ -615,7 +630,7 @@ export function createKanbanTool(options?: { agentId?: string }): AnyAgentTool {
     label: "Kanban",
     name: "kanban",
     description:
-      "Manage kanban board tasks, projects, and project content (stored locally; mirrored to Notion only when Notion sync is connected — Notion is never required). Actions: create_task, update_task, list_tasks, list_projects, create_project, update_project, add_attachment, remove_attachment, set_project_content_md, append_project_content_md, get_project_content_md. For attaching generated images to a project, use add_attachment with { project_id, attachment_url, attachment_name, attachment_mime: 'image/png' } — images appear as thumbnails in the project content panel. For writing the project's PAGE CONTENT (the body you see when you open a project — headings, paragraphs, lists, code, images) use set_project_content_md / append_project_content_md with { project_id, markdown }. The markdown is parsed into blocks server-side using the same pipeline the database row body editor uses, so what you write renders as formatted text instead of a raw text wall. Use append_project_content_md to add to an existing page without overwriting it. Use get_project_content_md to read the current page as markdown. Every TASK also has its own full document page: use set_task_content_md / append_task_content_md / get_task_content_md with { task_id, markdown } (same block pipeline) to write or read a task's rich body. By default these three actions target the free-form Notes/page body; pass content_target='spec' to instead read/write the project's structured SPEC panel (Deliverables / To-do / Acceptance criteria) — its blocks live under a separate document key, so writing to Notes will NOT populate the spec tab. Markdown '- [ ] item' lines under the To-do heading become dispatchable to-dos in the spec panel. For list_projects and list_tasks, when the user names a specific item pass query='<name>' to filter by name/title instead of pulling the whole board; results are capped (default 50, compact fields) and report count/matched/returned plus a note when truncated — raise limit only when you genuinely need more. DATES + CLIENTS: create_task / update_task / create_project / update_project accept due_date ('YYYY-MM-DD' or words like 'next Friday', in the owner's timezone) and client_id (CRM client id or exact client name) — the item then shows on that client's page and in the knowledge graph; pass 'none' to clear. Valid statuses: backlog, todo, in_progress, review, done. Valid priorities: low, medium, high, critical. For federation, use nodes='master,robo1,robo2' to assign multiple devices to a project. PROJECT DIRECTORY: every code/repo project SHOULD pass project_directory (or directory on update) with the absolute local repo path — on create_project and update_project it is saved on the project (and mirrored to Notion's 'Project Directory' field when Notion is connected) AND auto-creates a clickable 'Project directory' file-link on the project row (idempotent). If you're working on or opening a project that has no directory linked yet, set it via update_project with directory='<absolute path>' before doing further work. FILES: use list_files with { project_id } to enumerate a project's attachments (id, name, mimeType), then get_file with { project_id, attachment_id } to READ THE EXTRACTED MARKDOWN TEXT of a PDF/DOCX/CSV/image/etc. — get_file returns the file's converted `markdown` content (with a `truncated` flag + `charCount`), not just metadata, so you can actually read what's inside instead of getting a path you can't open.",
+      "Manage kanban board tasks, projects, and project content (stored locally; mirrored to Notion only when Notion sync is connected — Notion is never required). Actions: create_task, update_task, list_tasks, list_projects, create_project, update_project, add_attachment, remove_attachment, set_project_content_md, append_project_content_md, get_project_content_md. For attaching generated images to a project, use add_attachment with { project_id, attachment_url, attachment_name, attachment_mime: 'image/png' } — images appear as thumbnails in the project content panel. For writing the project's PAGE CONTENT (the body you see when you open a project — headings, paragraphs, lists, code, images) use set_project_content_md / append_project_content_md with { project_id, markdown }. The markdown is parsed into blocks server-side using the same pipeline the database row body editor uses, so what you write renders as formatted text instead of a raw text wall. Use append_project_content_md to add to an existing page without overwriting it. Use get_project_content_md to read the current page as markdown. Every TASK also has its own full document page: use set_task_content_md / append_task_content_md / get_task_content_md with { task_id, markdown } (same block pipeline) to write or read a task's rich body. By default these three actions target the free-form Notes/page body; pass content_target='spec' to instead read/write the project's structured SPEC panel (Deliverables / To-do / Acceptance criteria) — its blocks live under a separate document key, so writing to Notes will NOT populate the spec tab. Markdown '- [ ] item' lines under the To-do heading become dispatchable to-dos in the spec panel. For list_projects and list_tasks, when the user names a specific item pass query='<name>' to filter by name/title instead of pulling the whole board; results are capped (default 50, compact fields) and report count/matched/returned plus a note when truncated — raise limit only when you genuinely need more. STATUS FILTER: both list actions take filter_status (or status): backlog, todo, in_progress, review, done, paused, cancelled, or 'open' (anything not done); synonyms like active/doing/wip/'In progress'/'not started' work. 'WHAT'S IN PROGRESS / WHAT ARE WE WORKING ON': call list_projects with filter_status='in_progress' — it counts a project as in progress when its status says so OR it has in-progress tasks touched in the last 14 days, returns its activeTasks titles, inProgressReason and lastActivityAt, newest activity first. Answer from those rows (lead with the ones whose inProgressReason includes active_tasks); never infer 'in progress' from progress percentages. For the task-level view use list_tasks filter_status='in_progress' (newest first, with projectName). Default list_projects hides not-started projects idle 90+ days (include_stale=true shows them). Both reads come from the board's cached list and answer in about a second. DATES + CLIENTS: create_task / update_task / create_project / update_project accept due_date ('YYYY-MM-DD' or words like 'next Friday', in the owner's timezone) and client_id (CRM client id or exact client name) — the item then shows on that client's page and in the knowledge graph; pass 'none' to clear. Valid statuses: backlog, todo, in_progress, review, done. Valid priorities: low, medium, high, critical. For federation, use nodes='master,robo1,robo2' to assign multiple devices to a project. PROJECT DIRECTORY: every code/repo project SHOULD pass project_directory (or directory on update) with the absolute local repo path — on create_project and update_project it is saved on the project (and mirrored to Notion's 'Project Directory' field when Notion is connected) AND auto-creates a clickable 'Project directory' file-link on the project row (idempotent). If you're working on or opening a project that has no directory linked yet, set it via update_project with directory='<absolute path>' before doing further work. FILES: use list_files with { project_id } to enumerate a project's attachments (id, name, mimeType), then get_file with { project_id, attachment_id } to READ THE EXTRACTED MARKDOWN TEXT of a PDF/DOCX/CSV/image/etc. — get_file returns the file's converted `markdown` content (with a `truncated` flag + `charCount`), not just metadata, so you can actually read what's inside instead of getting a path you can't open.",
     parameters: KanbanToolSchema,
     execute: async (_toolCallId, args, signal) => {
       const params = args as Record<string, unknown>;
@@ -632,11 +647,17 @@ export function createKanbanTool(options?: { agentId?: string }): AnyAgentTool {
           case "list_projects": {
             const query = readStringParam(params, "query");
             const limit = readNumberParam(params, "limit", { integer: true });
-            return await handleListProjects({ query, limit, signal });
+            // Accept either spelling: agents reach for `status` as often as
+            // `filter_status` (the 11-04 "in progress projects" miss).
+            const status =
+              readStringParam(params, "filter_status") ?? readStringParam(params, "status");
+            const includeStale = params.include_stale === true;
+            return await handleListProjects({ query, limit, status, includeStale, signal });
           }
           case "list_tasks": {
             const projectId = readStringParam(params, "filter_project");
-            const status = readStringParam(params, "filter_status");
+            const status =
+              readStringParam(params, "filter_status") ?? readStringParam(params, "status");
             const assignee = readStringParam(params, "filter_assignee");
             const node = readStringParam(params, "filter_node");
             const query = readStringParam(params, "query");
@@ -1213,67 +1234,165 @@ function matchesQuery(name: unknown, query?: string): boolean {
     .includes(query.toLowerCase());
 }
 
-/** Trim a project object to the fields worth carrying in a chat/voice reply. */
-function compactProject(p: Record<string, unknown>): Record<string, unknown> {
+// ── Board reads (list_projects / list_tasks) ─────────────────
+// Both list actions read through the board's own RPCs (kanban.projects.list /
+// kanban.tasks.list — cached, archived rows dropped: exactly what the owner
+// sees) with a short budget, then fall back to the local SQLite store. They
+// never page Notion directly any more: a full Notion tasks scan is 47+ pages
+// at 3–8 s each and timed out every agent "what's in progress?" question.
+type BoardCall = (method: string, params: Record<string, unknown>) => Promise<unknown>;
+let boardCallOverride: BoardCall | null = null;
+let boardBudgetOverrideMs: number | null = null;
+
+/** Test hook: replace the in-process gateway call (and optionally the budget). */
+export function __setKanbanBoardCallForTests(
+  call: BoardCall | null,
+  opts: { budgetMs?: number } = {},
+): void {
+  boardCallOverride = call;
+  boardBudgetOverrideMs = opts.budgetMs ?? null;
+}
+
+function boardCall(): BoardCall {
+  return boardCallOverride ?? (localGatewayCall() as BoardCall);
+}
+
+function readBoardProjects(): Promise<BoardRead> {
+  return readBoardList({
+    call: () => boardCall()("kanban.projects.list", {}),
+    local: () => localKanban.listProjects().map(localProjectToTool),
+    budgetMs: boardBudgetOverrideMs ?? BOARD_READ_BUDGET_MS,
+  });
+}
+
+function readBoardTasks(): Promise<BoardRead> {
+  return readBoardList({
+    call: () => boardCall()("kanban.tasks.list", {}),
+    local: () => localKanban.listTasks({}).map(localTaskToTool),
+    budgetMs: boardBudgetOverrideMs ?? BOARD_READ_BUDGET_MS,
+  });
+}
+
+function sourceLabel(read: BoardRead): string {
+  return read.source === "board" ? "board" : "local";
+}
+
+function projectRoleSource(): ReturnType<typeof resolveActiveKanbanRole> {
+  return resolveActiveKanbanRole("projects");
+}
+
+/** Compact project row for chat/voice replies (derived activity included). */
+function compactDerivedProject(p: ProjectActivity): Record<string, unknown> {
   return {
     id: p.id,
     name: p.name,
     status: p.status,
+    ...(p.inProgressReason ? { inProgressReason: p.inProgressReason } : {}),
+    activeTaskCount: p.activeTaskCount,
+    openTaskCount: p.openTaskCount,
+    ...(p.activeTasks.length ? { activeTasks: p.activeTasks } : {}),
+    lastActivityAt: p.lastActivityAt,
+    ...(p.idleDays !== undefined ? { idleDays: p.idleDays } : {}),
     priority: p.priority,
     progress: p.progress,
     taskCount: p.taskCount,
-    parentProjectId: p.parentProjectId ?? null,
-    updatedAt: p.updatedAt,
+    parentProjectId: p.parentProjectId,
   };
 }
 
 async function handleListProjects(
-  opts: { query?: string; limit?: number; signal?: AbortSignal } = {},
+  opts: {
+    query?: string;
+    limit?: number;
+    status?: string;
+    includeStale?: boolean;
+    signal?: AbortSignal;
+  } = {},
 ) {
+  const started = Date.now();
   const limit = resolveListLimit(opts.limit);
+  const parsed = parseStatusFilter(opts.status);
+  if (parsed && "error" in parsed) return jsonResult({ status: "error", error: parsed.error });
+  const statusFilter = parsed;
 
-  const role = resolveActiveKanbanRole("projects");
-  let source = role ? `database:${role.database.id}` : "notion-legacy";
-  let all: Record<string, unknown>[];
+  let projectRows: Record<string, unknown>[];
+  let taskRows: Record<string, unknown>[];
+  let source: string;
+  const role = projectRoleSource();
   if (role) {
-    all = role.store.listRows(role.database.id).map(dbRowToKanbanProject);
-  } else if (notionKanbanReady("projects")) {
-    try {
-      all = (await queryAllPages(getProjectsDbId(), undefined, { signal: opts.signal })).map(
-        mapNotionProject,
-      );
-      all.push(...localKanban.listNotionPendingProjects().map(localProjectToTool));
-    } catch (err) {
-      log.warn("list_projects: Notion unavailable, serving local store", {
-        error: notionErrMessage(err),
-      });
-      source = "local";
-      all = localKanban.listProjects().map(localProjectToTool);
-    }
+    source = `database:${role.database.id}`;
+    projectRows = role.store.listRows(role.database.id).map(dbRowToKanbanProject);
+    const taskRole = resolveActiveKanbanRole("tasks");
+    taskRows = taskRole
+      ? taskRole.store.listRows(taskRole.database.id).map(dbRowToKanbanTask)
+      : (await readBoardTasks()).rows;
   } else {
-    source = "local";
-    all = localKanban.listProjects().map(localProjectToTool);
+    const [projectsRead, tasksRead] = await Promise.all([readBoardProjects(), readBoardTasks()]);
+    projectRows = projectsRead.rows;
+    taskRows = tasksRead.rows;
+    source = sourceLabel(projectsRead);
+    if (projectsRead.fallbackReason || tasksRead.fallbackReason) {
+      log.debug("list_projects: board read fell back to local", {
+        projects: projectsRead.fallbackReason,
+        tasks: tasksRead.fallbackReason,
+      });
+    }
   }
 
-  const filtered = opts.query
-    ? all.filter((p) => matchesQuery((p as Record<string, unknown>).name, opts.query))
-    : all;
-  const returned = filtered.slice(0, limit);
-  const projects = returned.map((p) => compactProject(p as Record<string, unknown>));
+  const nowMs = Date.now();
+  const derived = deriveProjectActivity(projectRows, taskRows, nowMs);
+  const byQuery = opts.query ? derived.filter((p) => matchesQuery(p.name, opts.query)) : derived;
+  let hiddenStale = 0;
+  let visible = byQuery;
+  // Default listing (no status / name filter): drop long-idle not-started
+  // rows so the legacy backlog doesn't bury the live projects.
+  if (!statusFilter && !opts.query && !opts.includeStale) {
+    visible = byQuery.filter((p) => {
+      const stale = isStaleProject(p, nowMs);
+      if (stale) hiddenStale++;
+      return !stale;
+    });
+  }
+  const filtered = filterProjectsByStatus(visible, statusFilter);
+  const projects = filtered.slice(0, limit).map(compactDerivedProject);
+  const truncated = filtered.length > projects.length;
+  const asksInProgress = statusFilter?.buckets.has("in_progress") ?? false;
+  const liveCount = asksInProgress
+    ? filtered.filter((p) => p.inProgressReason && p.inProgressReason !== "status").length
+    : undefined;
+
+  const notes: string[] = [];
+  if (asksInProgress) {
+    notes.push(
+      `"In progress" = project status says so OR it has in-progress tasks touched in the last 14 days / open tasks touched in the last 3 days (inProgressReason). ${liveCount} of ${filtered.length} have live task activity; rows with inProgressReason='status' only and a large idleDays are probably stale. Answer from these rows and their activeTasks — not from progress %.`,
+    );
+  }
+  if (truncated) {
+    notes.push(
+      `Showing ${projects.length} of ${filtered.length} matching projects (most recent activity first). Narrow with query='<name>' or raise limit.`,
+    );
+  }
+  if (hiddenStale > 0) {
+    notes.push(
+      `${hiddenStale} not-started projects with no activity in 90+ days are hidden; pass include_stale=true to include them.`,
+    );
+  }
 
   return jsonResult({
     status: "ok",
     source,
-    count: all.length,
+    count: projectRows.length,
     matched: filtered.length,
     returned: projects.length,
-    truncated: filtered.length > projects.length,
-    ...(opts.query ? { query: opts.query } : {}),
-    ...(filtered.length > projects.length
-      ? {
-          note: `Showing ${projects.length} of ${filtered.length} matching projects. Narrow with query='<name>' or raise limit to see more.`,
-        }
+    truncated,
+    ...(statusFilter
+      ? { filterStatus: statusFilter.input, statusBuckets: [...statusFilter.buckets] }
       : {}),
+    ...(liveCount !== undefined ? { withLiveTaskActivity: liveCount } : {}),
+    ...(hiddenStale ? { hiddenStale } : {}),
+    ...(opts.query ? { query: opts.query } : {}),
+    ...(notes.length ? { note: notes.join(" ") } : {}),
+    tookMs: Date.now() - started,
     projects,
   });
 }
@@ -1287,6 +1406,7 @@ function compactTask(t: Record<string, unknown>): Record<string, unknown> {
     priority: t.priority,
     assignee: t.assignee,
     projectId: t.projectId ?? null,
+    ...(t.projectName ? { projectName: t.projectName } : {}),
     dueDate: t.dueDate,
     updatedAt: t.updatedAt,
   };
@@ -1295,12 +1415,13 @@ function compactTask(t: Record<string, unknown>): Record<string, unknown> {
 function finalizeTaskList(
   allTasks: Record<string, unknown>[],
   extra: Record<string, unknown>,
-  opts: { query?: string; limit?: number },
+  opts: { query?: string; limit?: number; sortRecent?: boolean },
 ) {
   const limit = resolveListLimit(opts.limit);
-  const filtered = opts.query
-    ? allTasks.filter((t) => matchesQuery(t.title, opts.query))
-    : allTasks;
+  let filtered = opts.query ? allTasks.filter((t) => matchesQuery(t.title, opts.query)) : allTasks;
+  if (opts.sortRecent) {
+    filtered = [...filtered].sort((a, b) => toMs(b.updatedAt) - toMs(a.updatedAt));
+  }
   const returned = filtered.slice(0, limit).map(compactTask);
   return jsonResult({
     status: "ok",
@@ -1312,7 +1433,7 @@ function finalizeTaskList(
     ...(opts.query ? { query: opts.query } : {}),
     ...(filtered.length > returned.length
       ? {
-          note: `Showing ${returned.length} of ${filtered.length} matching tasks. Narrow with query, filter_project, filter_status, or raise limit.`,
+          note: `Showing ${returned.length} of ${filtered.length} matching tasks (most recently updated first). Narrow with query, filter_project, filter_status, or raise limit.`,
         }
       : {}),
     tasks: returned,
@@ -1328,102 +1449,100 @@ async function handleListTasks(filters: {
   limit?: number;
   signal?: AbortSignal;
 }) {
-  let notionFilter: any = undefined;
-  const filterConditions: any[] = [];
-
-  // Build Notion filter for project relation
-  if (filters.projectId) {
-    filterConditions.push({
-      property: "Project",
-      relation: { contains: filters.projectId },
-    });
-  }
-
-  // Build Notion filter for node (federation)
-  if (filters.node) {
-    filterConditions.push({
-      property: "Node",
-      select: { equals: filters.node },
-    });
-  }
-
-  // Combine filters with AND if multiple
-  if (filterConditions.length === 1) {
-    notionFilter = filterConditions[0];
-  } else if (filterConditions.length > 1) {
-    notionFilter = { and: filterConditions };
-  }
+  const started = Date.now();
+  const parsed = parseStatusFilter(filters.status);
+  if (parsed && "error" in parsed) return jsonResult({ status: "error", error: parsed.error });
+  const statusFilter = parsed;
+  const statusExtra = statusFilter
+    ? { filterStatus: statusFilter.input, statusBuckets: [...statusFilter.buckets] }
+    : {};
 
   // Role-aware path first: if tasks role is reassigned to a native / imported DB, serve from there.
   const role = resolveActiveKanbanRole("tasks");
   if (role) {
-    const rows = role.store.listRows(role.database.id);
-    let tasks = rows.map(dbRowToKanbanTask);
+    let tasks = role.store.listRows(role.database.id).map(dbRowToKanbanTask);
     if (filters.projectId) {
-      tasks = tasks.filter((t) => t.projectId === filters.projectId);
+      tasks = tasks.filter((t) => normId(t.projectId) === normId(filters.projectId));
     }
-    if (filters.status) {
-      tasks = tasks.filter((t) => String(t.status).toLowerCase() === filters.status!.toLowerCase());
-    }
+    tasks = tasks.filter((t) => matchesStatusFilter(t.status, statusFilter));
     if (filters.assignee) {
       tasks = tasks.filter((t) => t.assignee === filters.assignee);
     }
     return finalizeTaskList(
       tasks as Record<string, unknown>[],
-      { source: `database:${role.database.id}` },
-      { query: filters.query, limit: filters.limit },
+      { source: `database:${role.database.id}`, ...statusExtra, tookMs: Date.now() - started },
+      { query: filters.query, limit: filters.limit, sortRecent: !!statusFilter },
     );
   }
 
-  const localTaskList = () => {
-    let local = localKanban
-      .listTasks({
-        projectId: filters.projectId,
-        status: filters.status,
-        assignee: filters.assignee,
-        node: filters.node,
-      })
-      .map(localTaskToTool);
-    return finalizeTaskList(
-      local as Record<string, unknown>[],
-      { source: "local" },
-      { query: filters.query, limit: filters.limit },
-    );
-  };
-  if (!notionKanbanReady("tasks")) return localTaskList();
-  let pages: any[];
-  try {
-    pages = await queryAllPages(getTasksDbId(), notionFilter, { signal: filters.signal });
-  } catch (err) {
-    log.warn("list_tasks: Notion unavailable, serving local store", {
-      error: notionErrMessage(err),
-    });
-    return localTaskList();
+  // Project names come from the same cached board; read them alongside the
+  // tasks so a slow board costs one budget, not two.
+  const projectsReadP = readBoardProjects();
+  // Federation node filter: only the local store carries the Node field.
+  let tasksRead: BoardRead;
+  if (filters.node) {
+    const t0 = Date.now();
+    tasksRead = {
+      rows: localKanban.listTasks({ node: filters.node }).map(localTaskToTool),
+      source: "local",
+      ms: Date.now() - t0,
+    };
+  } else {
+    tasksRead = await readBoardTasks();
   }
-  let tasks: any[] = pages.map(mapNotionTask);
-  tasks.push(
-    ...localKanban
-      .listNotionPendingTasks(filters.projectId ? { projectId: filters.projectId } : undefined)
-      .map(localTaskToTool),
-  );
-
-  // Apply local filters (status is mapped from Notion, so filter after mapping)
-  if (filters.status) {
-    tasks = tasks.filter((t) => t.status === filters.status);
+  let tasks = tasksRead.rows;
+  if (filters.projectId) {
+    // Match the project by its id or its Notion id (dashes optional).
+    const wanted = new Set([normId(filters.projectId)]);
+    try {
+      const p = localKanban.getProject(filters.projectId) as unknown as Record<
+        string,
+        unknown
+      > | null;
+      for (const alias of [p?.id, p?.notionId, p?.notionPageId]) {
+        const k = normId(alias);
+        if (k) wanted.add(k);
+      }
+    } catch {
+      /* best-effort alias lookup */
+    }
+    tasks = tasks.filter((t) => wanted.has(normId(t.projectId)));
   }
+  tasks = tasks.filter((t) => matchesStatusFilter(t.status, statusFilter));
   if (filters.assignee) {
+    const want = filters.assignee.toLowerCase();
     tasks = tasks.filter((t) =>
-      (t.assignee || "").toLowerCase().includes(filters.assignee!.toLowerCase()),
+      String(t.assignee ?? "")
+        .toLowerCase()
+        .includes(want),
     );
+  }
+
+  // Name each task's project when the board's project list is at hand (it is
+  // cached alongside tasks), so "what's in progress" reads without a 2nd call.
+  const projectsRead = await projectsReadP;
+  if (tasks.length > 0) {
+    const names = new Map<string, unknown>();
+    for (const p of projectsRead.rows) {
+      for (const alias of [p.id, p.notionId, p.notionPageId]) {
+        const k = normId(alias);
+        if (k) names.set(k, p.name);
+      }
+    }
+    tasks = tasks.map((t) => {
+      const name = names.get(normId(t.projectId));
+      return name ? { ...t, projectName: name } : t;
+    });
   }
 
   return finalizeTaskList(
-    tasks as Record<string, unknown>[],
-    {},
+    tasks,
     {
-      query: filters.query,
-      limit: filters.limit,
+      source: sourceLabel(tasksRead),
+      ...statusExtra,
+      tookMs: Date.now() - started,
     },
+    { query: filters.query, limit: filters.limit, sortRecent: !!statusFilter },
   );
 }
 

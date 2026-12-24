@@ -47,6 +47,7 @@ export { ListRow } from './ListRow';
 export { Button, IconButton } from './Button';
 export { Field, Input } from './Field';
 export { Tabs, SegmentedControl } from './Tabs';
+export { Switch } from './Switch';
 
 // status vocabulary
 export {
@@ -67,3 +68,4 @@ export { EmptyState } from './EmptyState';
 
 // overlays
 export { BottomSheet, Modal } from './Sheet';
+export { GlassLayer, InsideGlass, InModal, useInsideGlass, useReduceTransparency } from './Glass';

@@ -77,7 +77,20 @@ export type GateRequest = {
 export type GateDecision = "approved" | "denied" | "pending";
 
 export class ApprovalGate {
-  constructor(private approvals: ApprovalsLike | null) {}
+  /**
+   * `communityId`: approvals carry it in sourceRef so each community applies only its own
+   * decisions. The first community ("default") also accepts approvals without one (older records).
+   */
+  constructor(
+    private approvals: ApprovalsLike | null,
+    readonly communityId = "default",
+  ) {}
+
+  /** Whether an approval's sourceRef belongs to this gate's community. */
+  owns(ref: Record<string, string> | undefined): boolean {
+    if (ref?.plugin !== "community-manager") return false;
+    return (ref.community ?? "default") === this.communityId;
+  }
 
   get available(): boolean {
     return this.approvals !== null;
@@ -96,7 +109,7 @@ export class ApprovalGate {
       details: req.details,
       risk: req.risk ?? "high",
       options: ["approve", "deny"],
-      sourceRef: { plugin: "community-manager", kind: req.ref.kind, id: req.ref.id },
+      sourceRef: { plugin: "community-manager", kind: req.ref.kind, id: req.ref.id, community: this.communityId },
       timeoutMs: APPROVAL_TIMEOUT_MS,
       // The decision is applied from the plugin DB, so it survives a restart.
       resumable: true,
@@ -119,7 +132,7 @@ export class ApprovalGate {
     return this.approvals.onEvent((event) => {
       if (event.type !== "resolved") return;
       const ref = event.record.sourceRef;
-      if (ref?.plugin !== "community-manager" || !ref.kind || !ref.id) return;
+      if (!this.owns(ref) || !ref?.kind || !ref.id) return;
       listener({ kind: ref.kind, id: ref.id }, event.record.status === "approved", event.record.id);
     });
   }

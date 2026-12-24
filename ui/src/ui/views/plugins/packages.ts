@@ -13,6 +13,15 @@
  *  - anything that restarts the gateway says so first.
  */
 
+import "../../components/upgrade-gate/upgrade-gate";
+import { UPSELL_MANIFEST } from "../../../../../src/saas/plans/upsell-visuals";
+import { upsellAssetBase } from "../../components/upsell-visual";
+
+/** The real-UI still for a Pro plugin card, when the upsell manifest has one. */
+export function proPluginShot(id: string): string | null {
+  const v = UPSELL_MANIFEST.visuals[`plugin:${id}`];
+  return v ? `${upsellAssetBase()}${v.asset}.webp` : null;
+}
 import { html, nothing, type TemplateResult } from "lit";
 
 import { droppedFolder, filesFromDirectoryInput, zipFiles, type FolderFile } from "./zip-folder.js";
@@ -20,11 +29,15 @@ import type { GatewayBrowserClient } from "../../gateway.js";
 
 import { errorMessage, formatBytes, monogramOf, type PluginDetail, type PluginSummary } from "./api.js";
 import { isGatewayUnavailable, loadRegistryMarket, loadRegistryPlugin } from "./market-registry.js";
-import { renderCardSkeletons, renderDetailHero, renderGallery, renderPluginCard, renderVerified, type CardIcon } from "./card.js";
+import { renderCardSkeletons, renderPluginCard, type CardIcon } from "./card.js";
 import { generatedCover } from "./covers.js";
 import { categoryLabel } from "./model.js";
+import { renderMarketListing, renderMarketPrice, renderMarketTierPill } from "./market-listing.js";
 import type { VaultOffer } from "./cloud-pricing.js";
-import { VAULT_DOWNLOADS_ACTION, VAULT_UNLOCK_ACTION } from "../../marketplace/kinglyvault.js";
+import { pluginAllowed } from "../../learn-content/plans.js";
+import { startUpgrade } from "../../learn-content/gate.js";
+import { knownEntitlements } from "../../learn-content/shared.js";
+import { oneProductHref, planDisplayName, VAULT_UNLOCK_ACTION } from "../../marketplace/kinglyvault.js";
 
 export type BrowseTab = "installed" | "marketplace" | "purchases";
 
@@ -135,11 +148,163 @@ export type MarketVersion = { version: string; releasedAt?: string; sizeBytes?: 
 export type MarketDetail = MarketEntry & { versions?: MarketVersion[]; permissions?: MarketPermissions };
 
 export type MarketPayload = { registryUrl: string; generatedAt: string; hostVersion: string; plugins: MarketEntry[] };
-type UpdatesSummary = { checkedAt: string | null; registryUrl: string | null; error: string | null; available: number };
+type UpdatesSummary = {
+  checkedAt: string | null;
+  registryUrl: string | null;
+  error: string | null;
+  available: number;
+  /** This gateway swaps a running plugin in place (no restart) and rolls back a failed update. */
+  hotReload?: boolean;
+  /** This gateway broadcasts plugins.update.progress. */
+  progressEvents?: boolean;
+  pendingRestart?: Record<string, string>;
+  /** "Keep all plugins up to date" (undefined: an older gateway without the switch). */
+  autoAll?: boolean;
+  /** Turning a plugin on installs the newest registry version first. */
+  enableInstallsLatest?: boolean;
+};
+/** One update in flight (plugins.update.progress, or the local fallback). */
+type UpdateProgress = { stage: string; pct: number | null; version?: string | null; name: string };
+type NoticeAction = { label: string; href?: string; run?: () => void; tag?: string };
 /** `scope`: plugin id whose Versions section also shows the notice (update / rollback results). */
-type Notice = { kind: "ok" | "warn" | "err"; text: string; pluginId?: string; scope?: string };
+type Notice = {
+  kind: "ok" | "warn" | "err";
+  text: string;
+  pluginId?: string;
+  scope?: string;
+  /** The one next step (upgrade to Pro, update InfiniBot, retry, …). */
+  actions?: NoticeAction[];
+};
+type UpdateResult = "updated" | "review" | "failed" | "up-to-date" | "restart";
+
+/** What each update stage reads as, and where its progress bar sits. */
+export function updateStageView(stage: string, pct: number | null): { label: string; value: number } {
+  switch (stage) {
+    case "downloading":
+      return { label: pct != null ? `Downloading ${pct}%` : "Downloading…", value: Math.round((pct ?? 5) * 0.6) };
+    case "verifying":
+      return { label: "Verifying the checksum…", value: 65 };
+    case "installing":
+      return { label: "Installing (atomic swap)…", value: 75 };
+    case "reloading":
+      return { label: "Reloading the plugin — no restart…", value: 90 };
+    case "rolling-back":
+      return { label: "It didn't start — restoring the previous version…", value: 90 };
+    case "needs-review":
+      return { label: "Needs your review", value: 100 };
+    case "failed":
+      return { label: "Failed", value: 100 };
+    case "done":
+      return { label: "Done", value: 100 };
+    default:
+      return { label: "Starting…", value: 2 };
+  }
+}
+
+/**
+ * A failed update → one plain sentence + the next step, from the gateway's
+ * error details (plugins-packages.ts packageErrorDetails).
+ */
+export function updateErrorNotice(
+  name: string,
+  version: string,
+  err: unknown,
+  retry: () => void,
+): Notice {
+  const d = ((err as { details?: unknown })?.details ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" && v ? v : null);
+  const message = err instanceof Error ? err.message : String(err);
+  switch (d.code) {
+    case "payment_required": {
+      const plan = planDisplayName(str(d.plan));
+      const upgradeHref = oneProductHref(str(d.upgradeUrl), "plugin-update");
+      const purchaseHref = oneProductHref(str(d.purchaseUrl), "plugin-update");
+      const until = str(d.planUntil);
+      const planText = plan
+        ? `Your plan: ${plan}${until ? ` (until ${until.slice(0, 10)})` : ""}.`
+        : null;
+      // InfiniBot Cloud workspace: the plan is the workspace's (the store checks it live).
+      if (d.cloud === true) {
+        if (d.reason === "rejected") {
+          return {
+            kind: "warn",
+            text: `${plan ? `Your plan: ${plan}. ` : ""}The plugin store didn't accept this Cloud workspace's access just now, so ${name} ${version} didn't download. That's on our side, not your plan. Retry in a moment; your current version keeps working.`,
+            actions: [{ label: "Retry", run: retry, tag: "retry" }],
+          };
+        }
+        const actions: NoticeAction[] = [];
+        if (upgradeHref) actions.push({ label: "Unlock with Pro", href: upgradeHref, tag: "unlock" });
+        actions.push({ label: "Retry", run: retry, tag: "retry" });
+        return {
+          kind: "warn",
+          text: `${name} ${version} is for members. This Cloud workspace's plan${str(d.workspacePlan) ? ` (${d.workspacePlan})` : ""} doesn't include it; Pro unlocks every InfiniBot plugin. Your current version keeps working.`,
+          actions,
+        };
+      }
+      // You HAVE access on this device, but the store refused it: a token or
+      // store problem — never tell a member their plan doesn't include it.
+      if (d.reason === "rejected") {
+        const actions: NoticeAction[] = [{ label: "Retry", run: retry, tag: "retry" }];
+        if (upgradeHref) actions.push({ label: "See plans", href: upgradeHref, tag: "plans" });
+        return {
+          kind: "warn",
+          text: `${planText ?? "Your plan covers this plugin."} It includes ${name}, but the plugin store didn't accept this device's access just now, so ${version} didn't download. That's on our side, not your plan. Retry in a moment; your current version keeps working.`,
+          actions,
+        };
+      }
+      const actions: NoticeAction[] = [];
+      if (upgradeHref)
+        actions.push({
+          label: d.reason === "expired" ? "Renew your plan" : "Upgrade your plan",
+          href: upgradeHref,
+          tag: "unlock",
+        });
+      if (purchaseHref && purchaseHref !== upgradeHref) actions.push({ label: "Buy it", href: purchaseHref, tag: "buy" });
+      actions.push({ label: "Retry", run: retry, tag: "retry" });
+      return {
+        kind: "warn",
+        text:
+          d.reason === "expired"
+            ? `${name} ${version} is for members, and your plan access on this device has ended. Renew your plan, then retry. Your current version keeps working.`
+            : d.reason === "none"
+              ? `${name} ${version} is for members, and your plan here doesn't include it yet. Upgrade to Pro, then retry. Your current version keeps working.`
+              : // An older gateway doesn't say why: don't guess at the member's plan.
+                `The plugin store didn't let ${name} ${version} download. If your plan includes it, Retry in a moment; otherwise upgrade to Pro. Your current version keeps working.`,
+        actions,
+      };
+    }
+    case "host":
+      return {
+        kind: "warn",
+        text: `${name} ${version} needs InfiniBot ${str(d.minHostVersion) ?? "a newer version"} or newer${str(d.hostVersion) ? ` (you have ${d.hostVersion})` : ""}. Update InfiniBot, then update the plugin.`,
+        actions: [{ label: "Update InfiniBot", href: "https://infinibotos.com/download", tag: "update-host" }],
+      };
+    case "load_failed":
+      return {
+        kind: "warn",
+        text: `${name} ${version} didn't start, so InfiniBot put the previous version back — it's running as before.${str(d.detail) ? ` (${d.detail})` : ""}`,
+        actions: [{ label: "Retry", run: retry, tag: "retry" }],
+      };
+    case "network":
+    case "checksum":
+      return {
+        kind: "err",
+        text: d.offline
+          ? `Couldn't reach the plugin store — you seem to be offline. Nothing was changed.`
+          : `Couldn't download ${name} ${version}: ${message}. Nothing was changed.`,
+        actions: [{ label: "Retry", run: retry, tag: "retry" }],
+      };
+    default:
+      return {
+        kind: "err",
+        text: `Could not update ${name}: ${message}`,
+        actions: [{ label: "Retry", run: retry, tag: "retry" }],
+      };
+  }
+}
 type Confirm =
   | { kind: "update"; plugin: PluginSummary; version: string }
+  | { kind: "restart"; plugins: { plugin: PluginSummary; version: string }[]; reason: string }
   | { kind: "rollback"; plugin: PluginSummary; version: string };
 
 export type PackagesHost = {
@@ -152,7 +317,7 @@ export type PackagesHost = {
   plugins: () => PluginSummary[];
   runningSubagents: () => number | null;
   countSubagents: () => void;
-  /** Hosted cloud: the KinglyVault CEO plan offer for a paid first-party entry (absent = none). */
+  /** Hosted cloud: the "Included in Pro" offer for a paid first-party entry (absent = none). */
   vault?: (e: MarketEntry) => VaultOffer | null;
   /** Sanitized markdown → template (the listing's long description). */
   markdown?: (md: string) => unknown;
@@ -160,9 +325,9 @@ export type PackagesHost = {
   openLightbox?: (pluginId: string, images: Array<{ src: string; caption?: string }>, index: number, from: HTMLElement) => void;
   /** Scroll the page content back to the top (opening / leaving a detail page). */
   scrollTop?: () => void;
-  /** Paid plugin that isn't owned: KinglyVault checkout in the normal browser. */
+  /** Paid plugin that isn't owned: Upgrade to Pro (in-app checkout). */
   buy?: (pluginId: string) => void;
-  /** Gateway client for the embedded <ib-kv-connect>. */
+  /** Gateway client (embedded plan card). */
   client?: () => GatewayBrowserClient | null;
 };
 
@@ -259,39 +424,12 @@ export function marketAction(
   }
   if (e.installed?.updateAvailable) return { kind: "update", label: `Update to ${e.version}` };
   if (e.installed) return { kind: "open", label: "Installed" };
-  if (e.pricing.model === "paid" && !opts.tokenInHand && !e.entitled) return { kind: "buy", label: `Buy · ${e.priceLabel}` };
+  if (e.pricing.model === "paid" && !opts.tokenInHand && !e.entitled) return { kind: "buy", label: storePlanTier(e) === "pro" ? "Upgrade to Pro" : `Buy · ${e.priceLabel}` };
   return { kind: "install", label: "Install" };
 }
 
-const TIER_LABEL = { "first-party": "First-party", verified: "Verified", community: "Community" } as const;
-
-/** Trust tier of a listing, worded like the Installed tab's tier pill. */
-export function marketTier(e: Pick<MarketEntry, "firstParty" | "publisher">): keyof typeof TIER_LABEL {
-  return e.firstParty ? "first-party" : e.publisher.verified ? "verified" : "community";
-}
-
-const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && Boolean(x.trim())) : []);
-const andList = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
-
-/** A listing's declared permissions in plain English, riskiest first. Exported for tests. */
-export function marketPermissionLines(p: MarketPermissions | null | undefined): Array<{ key: string; text: string; risk: "high" | "medium" | "low" }> {
-  if (!p || typeof p !== "object") return [];
-  const out: Array<{ key: string; text: string; risk: "high" | "medium" | "low" }> = [];
-  if (p.exec === true) out.push({ key: "exec", text: "Runs programs on the gateway machine", risk: "high" });
-  if (p.phi === true) out.push({ key: "phi", text: "Stores protected health information", risk: "high" });
-  const gated = strs(p.gated);
-  if (gated.length) out.push({ key: "gated", text: `Asks for extra access that stays off until you grant it: ${andList(gated)}`, risk: "high" });
-  const secrets = strs(p.secrets);
-  if (secrets.length) out.push({ key: "secrets", text: `Uses ${secrets.length === 1 ? "the secret" : "the secrets"} ${andList(secrets)}`, risk: "medium" });
-  const network = strs(p.network);
-  if (network.length) out.push({ key: "network", text: `Connects to ${andList(network)}`, risk: "medium" });
-  const channels = strs(p.channels);
-  if (channels.length) out.push({ key: "channels", text: `Sends and receives messages on ${andList(channels)}`, risk: "medium" });
-  if (p.credits === true) out.push({ key: "credits", text: "Spends InfiniBot credits", risk: "medium" });
-  const fs = strs(p.fs);
-  if (fs.length) out.push({ key: "fs", text: `Reads and writes files in ${andList(fs)}`, risk: "low" });
-  return out;
-}
+export { TIER_LABEL, marketPermissionLines, marketTier, storePlanTier } from "./market-listing.js";
+import { storePlanTier } from "./market-listing.js";
 
 const ICON = {
   upload: html`<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16" /></svg>`,
@@ -338,6 +476,14 @@ export class PluginPackages {
   working = new Set<string>();
   confirm: Confirm | null = null;
   notice: Notice | null = null;
+  /** Updates in flight, by plugin id (live progress). */
+  progress = new Map<string, UpdateProgress>();
+  /** "Update all" batch in progress. */
+  updatingAll: { total: number; done: number } | null = null;
+  private unsubEvents: (() => void) | null = null;
+  /** Updates shown here that another client started (cleared when they finish). */
+  private observed = new Set<string>();
+  private eventsClient: unknown = null;
 
   private dragDepth = 0;
   private refreshTimers: ReturnType<typeof setTimeout>[] = [];
@@ -348,10 +494,55 @@ export class PluginPackages {
 
   /** Called once the view can reach the gateway: a cheap (cached) update check. */
   connected(): void {
+    this.listen();
     void this.checkUpdates(false);
   }
 
+  /** Live update progress from the gateway (plugins.update.progress). */
+  private listen(): void {
+    const client = this.host.client?.();
+    if (!client || client === this.eventsClient) return;
+    this.unsubEvents?.();
+    this.eventsClient = client;
+    this.unsubEvents = client.subscribe((evt) => {
+      if (evt.event !== "plugins.update.progress") return;
+      const p = (evt.payload ?? {}) as { id?: string; stage?: string; pct?: number | null; version?: string | null };
+      if (!p.id || !p.stage) return;
+      const terminal = p.stage === "done" || p.stage === "failed" || p.stage === "needs-review";
+      const cur = this.progress.get(p.id);
+      if (!cur) {
+        // Started elsewhere (another tab, the phone, an agent, auto-update): show it here too.
+        if (terminal) {
+          void this.host.refresh();
+          return;
+        }
+        const name = this.host.plugins().find((x) => x.id === p.id)?.name ?? p.id;
+        this.progress.set(p.id, { stage: p.stage, pct: p.pct ?? null, version: p.version ?? null, name });
+        this.observed.add(p.id);
+      } else {
+        this.progress.set(p.id, { ...cur, stage: p.stage, pct: p.pct ?? (p.stage === "downloading" ? cur.pct : null), version: p.version ?? cur.version });
+      }
+      if (terminal && this.observed.has(p.id)) {
+        this.observed.delete(p.id);
+        setTimeout(() => {
+          this.progress.delete(p.id);
+          void this.host.refresh();
+          this.host.update();
+        }, 1500);
+      }
+      this.host.update();
+    });
+  }
+
+  /** Can this gateway swap a running plugin in place (and roll back a failed update)? */
+  private get hotReload(): boolean {
+    return this.updates?.hotReload === true;
+  }
+
   disconnected(): void {
+    this.unsubEvents?.();
+    this.unsubEvents = null;
+    this.eventsClient = null;
     for (const t of this.refreshTimers) clearTimeout(t);
     this.refreshTimers = [];
   }
@@ -394,6 +585,11 @@ export class PluginPackages {
         <button role="tab" id="pk-tab-purchases" aria-selected=${String(this.tab === "purchases")} data-tab="purchases" @click=${() => this.setTab("purchases")}>Purchases</button>
       </div>
       <div class="pk-bar-actions">
+        ${available && this.tab === "installed"
+          ? html`<button class="pp-btn primary pk-update-all" data-update-all ?disabled=${Boolean(this.updatingAll) || this.working.size > 0} @click=${() => void this.updateAll()} title="Update every plugin that has a new version">
+              ${ICON.up}<span>${this.updatingAll ? `Updating ${Math.min(this.updatingAll.done + 1, this.updatingAll.total)} of ${this.updatingAll.total}…` : `Update all (${available})`}</span>
+            </button>`
+          : nothing}
         <button class="pp-btn pk-quiet" data-check-updates ?disabled=${this.checking} @click=${() => void this.checkUpdates(true)} title=${this.updates?.checkedAt ? `Last checked ${new Date(this.updates.checkedAt).toLocaleString()}` : "Not checked yet"}>
           ${ICON.refresh}<span>${this.checking ? "Checking…" : "Check for updates"}</span>
         </button>
@@ -423,6 +619,7 @@ export class PluginPackages {
     ${this.notice ? html`<div class="pp-note ${this.notice.kind} pk-notice" role="status" data-packages-notice>
       <span>${this.notice.text}</span>
       <span class="pk-notice-actions">
+        ${this.renderNoticeActions(this.notice)}
         ${this.notice.pluginId ? html`<button class="pm-link" data-notice-open @click=${() => { const id = this.notice?.pluginId; this.notice = null; if (id) this.host.open(id); }}>Open</button>` : nothing}
         <button class="pm-link" aria-label="Dismiss" @click=${() => this.say(null)}>Dismiss</button>
       </span>
@@ -451,7 +648,27 @@ export class PluginPackages {
       </div>`;
     }
     if (this.inspecting) return html`<div class="pk-progress" role="status">Checking the package…</div>`;
+    if (this.progress.size) {
+      return html`${[...this.progress.entries()].map(([id, u]) => this.renderUpdateRow(id, u))}`;
+    }
     return nothing;
+  }
+
+  private renderUpdateRow(id: string, u: UpdateProgress): TemplateResult {
+    const v = updateStageView(u.stage, u.pct);
+    return html`<div class="pk-progress pk-update-progress" role="status" aria-live="polite" data-update-progress=${id} data-stage=${u.stage}>
+      <span><b>${u.name}</b>${u.version ? html` → ${u.version}` : nothing} · ${v.label}</span>
+      <progress max="100" .value=${v.value} aria-label=${`Updating ${u.name}`}></progress>
+    </div>`;
+  }
+
+  renderNoticeActions(n: Notice): TemplateResult | typeof nothing {
+    if (!n.actions?.length) return nothing;
+    return html`${n.actions.map((a) =>
+      a.href
+        ? html`<a class="pm-link pk-notice-action" data-notice-action=${a.tag ?? a.label} href=${a.href} target="_blank" rel="noopener noreferrer">${a.label}</a>`
+        : html`<button class="pm-link pk-notice-action" data-notice-action=${a.tag ?? a.label} @click=${() => { this.notice = null; a.run?.(); this.host.update(); }}>${a.label}</button>`,
+    )}`;
   }
 
   // ── import ─────────────────────────────────────────────────────────
@@ -564,7 +781,7 @@ export class PluginPackages {
     }
   }
 
-  private openReview(review: InstallReview): void {
+  openReview(review: InstallReview): void {
     this.review = review;
     this.enableError = null;
     // Nothing new to accept → no checkbox to tick.
@@ -703,6 +920,10 @@ export class PluginPackages {
       return this.say({ kind: "ok", pluginId: entry.id, text: `${entry.name} is already installed${entry.installed?.version ? ` (v${entry.installed.version})` : ""}.` });
     }
     if (act.kind === "buy") {
+      if (storePlanTier(entry) === "pro") { // never a one-time buy for plan-included Pro plugins
+        startUpgrade("pro", `plugins:${entry.id}`);
+        return this.say({ kind: "info", text: `${entry.name} is included in Pro. Finish upgrading in the tab that opened, then press Install.` });
+      }
       return this.say({ kind: "warn", text: `${entry.name} is a paid plugin (${entry.priceLabel}). Buy it on the marketplace site, then choose Install in InfiniBot on your purchase page.` });
     }
     if (act.kind === "external") {
@@ -713,6 +934,7 @@ export class PluginPackages {
 
   /** Opens the purchase page in a new tab: our marketplace page (first-party) or the seller's (external). */
   private buy(entry: MarketEntry): void {
+    if (storePlanTier(entry) === "pro") return startUpgrade("pro", `plugins:${entry.id}`);
     const url = entry.pricing.purchaseUrl ?? (isExternalEntry(entry) ? entry.homepageUrl : null);
     if (url) window.open(url, "_blank", "noopener,noreferrer");
   }
@@ -730,6 +952,12 @@ export class PluginPackages {
   }
 
   private coverOf(e: MarketEntry): string {
+    // A Pro plugin's card shows its real UI (upsell visual manifest,
+    // then its first listing screenshot), never only a drawn cover.
+    if (storePlanTier(e) !== "free") {
+      const real = proPluginShot(e.id) ?? this.img(e.listing.screenshots?.[0]?.src);
+      if (real && !this.broken.has(real)) return real;
+    }
     return this.img(e.listing.cover) ?? generatedCover(e.id, e.category, monogramOf(e));
   }
 
@@ -739,30 +967,41 @@ export class PluginPackages {
   }
 
   private renderTierPill(e: MarketEntry): TemplateResult {
-    const t = marketTier(e);
-    return html`<span class="pm-tier t-${t}" title=${t === "first-party" ? "Made by InfiniBot" : t === "verified" ? "Verified publisher" : "Third-party publisher"}>${t === "first-party" ? html`<span class="pm-tier-glyph">${ICON.shield}</span>` : nothing}${TIER_LABEL[t]}</span>`;
+    return renderMarketTierPill(e);
   }
 
   private renderPrice(e: MarketEntry): TemplateResult {
-    return html`<span class="pk-price ${e.pricing.model === "paid" ? "paid" : "free"}" data-price>${e.priceLabel}</span>`;
+    return renderMarketPrice(e);
   }
 
-  /** The Vault offer shown for an entry: only while it is something to buy. */
+  /** The Pro offer shown for an entry: only while it is something to buy. */
   private offerOf(e: MarketEntry): VaultOffer | null {
     const act = marketAction(e, { tokenInHand: this.tokens.has(e.id) });
     return act.kind === "buy" ? (this.host.vault?.(e) ?? null) : null;
   }
 
-  /** Unlock with Vault / Buy / Install / Update / Open: the same buttons on the card and the detail page. */
+  /** Upgrade to Pro / Buy / Install / Update / Open: the same buttons on the card and the detail page. */
   private renderMarketActions(e: MarketEntry, size: "" | "lg" = ""): TemplateResult {
     const act = marketAction(e, { tokenInHand: this.tokens.has(e.id) });
-    // Labels and links only: the CEO plan is checked on KinglyVault, never here. Owned → Install / Open as usual.
+    // Plan-included: Upgrade to Pro is the only buy action. Owned → Install / Open as usual.
     const offer = this.offerOf(e);
     const busy = this.working.has(e.id);
+    if (act.kind === "buy" && storePlanTier(e) === "pro" && !pluginAllowed(knownEntitlements(), e.id, "pro")) {
+      // Pro plugin, plan doesn't include it: ONE tap to the exact plan (Whop checkout / in-app sheet).
+      return html`<button class="pm-action primary pk-upgrade-pro ${size}" data-upgrade-pro=${e.id} data-vault-unlock=${e.id}
+        aria-label=${`Upgrade to Pro — ${e.name} is included in Pro`} @click=${() => startUpgrade("pro", `plugins:${e.id}`)}>Upgrade to Pro</button>`;
+    }
     return html`${offer
-      ? html`<a class="pm-action primary pm-vault-unlock pk-vault-unlock ${size}" data-vault-unlock=${e.id} href=${offer.ceoUrl} target="_blank" rel="noopener noreferrer"
-          aria-label=${`${VAULT_UNLOCK_ACTION} — ${e.name} is ${offer.badge.toLowerCase()}`}>${VAULT_UNLOCK_ACTION}</a>`
-      : nothing}${act.kind === "open"
+      ? html`<a class="pm-action primary pm-vault-unlock pk-vault-unlock ${size}" data-vault-unlock=${e.id} data-upgrade-pro=${e.id} href=${offer.ceoUrl} target="_blank" rel="noopener noreferrer"
+          aria-label=${`${VAULT_UNLOCK_ACTION} — ${e.name} is ${offer.badge.toLowerCase()}`}
+          @click=${(ev: MouseEvent) => {
+            if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button === 1) return;
+            ev.preventDefault();
+            startUpgrade("pro", `plugins:${e.id}`);
+          }}>${VAULT_UNLOCK_ACTION}</a>`
+      : nothing}${offer && (act.kind === "buy" || act.kind === "external")
+      ? nothing
+      : act.kind === "open"
       ? html`<button class="pm-action ${size}" data-market-open=${e.id} @click=${() => this.host.open(e.id)}>Open</button>`
       : act.kind === "blocked"
         ? html`<button class="pm-action ${size}" disabled title=${act.reason ?? ""}>${act.label}</button>`
@@ -799,9 +1038,7 @@ export class PluginPackages {
       tagline: e.listing.tagline || e.description,
       coverBadges: html`${this.renderTierPill(e)}${act.kind === "update" ? html`<span class="pk-update-chip" data-update-badge=${e.id}>${ICON.up}<span>Update ${e.version}</span></span>` : this.renderPrice(e)}`,
       tags: html`${vault ? html`<span class="pm-vault-badge" data-vault-badge>${vault.badge}</span>` : nothing}${e.featured ? html`<span class="pm-chip cat" data-featured>Featured</span>` : nothing}<span class="pm-chip cat">${categoryLabel(e.category)}</span>${e.tags.slice(0, 2).map((t) => html`<span class="pm-chip">${t}</span>`)}`,
-      extra: html`${offer
-        ? html`<a class="pm-link pm-vault-dl pk-card-dl" data-vault-downloads href=${offer.downloadsUrl} target="_blank" rel="noopener noreferrer">${VAULT_DOWNLOADS_ACTION}</a>`
-        : nothing}${payMsg ? html`<p class="pk-inline-err" role="alert" data-payment-error>${payMsg}</p>` : nothing}${act.kind === "blocked" ? html`<p class="pp-help" data-market-blocked>${act.reason}</p>` : nothing}`,
+      extra: html`${payMsg ? html`<p class="pk-inline-err" role="alert" data-payment-error>${payMsg}</p>` : nothing}${act.kind === "blocked" ? html`<p class="pp-help" data-market-blocked>${act.reason}</p>` : nothing}`,
       footStart: e.installed
         ? this.renderInstalledState(e)
         : e.homepageUrl
@@ -906,40 +1143,14 @@ export class PluginPackages {
       case "external":
         return html`<b>${paid ? `${e.name} is a paid plugin (${e.priceLabel}).` : `${e.name} is delivered by ${e.publisher.name}.`}</b> <span class="pp-muted" data-market-external>Sold and delivered by ${e.publisher.name}. After buying, install the zip they send you with <b>Import plugin</b>.</span>`;
       case "buy":
-        return html`<b>${e.name} is a paid plugin (${e.priceLabel}).</b> <span class="pp-muted">${offer
-          ? html`<span data-vault-help>${offer.badge}: unlock it with every other InfiniBot plugin on KinglyVault, or buy just this one.</span>`
-          : html`<span data-market-paid>Bought on the InfiniBot marketplace site. After paying, choose <b>Install in InfiniBot</b> on your purchase page, or import the zip you download there.</span>`}${included.length && !offer
+        return html`<b>${storePlanTier(e) === "pro" ? `${e.name} is a Pro plugin.` : `${e.name} is a paid plugin (${e.priceLabel}).`}</b> <span class="pp-muted">${offer || storePlanTier(e) === "pro"
+          ? html`<span data-vault-help>${offer?.badge ?? "Included in Pro"}, with every other Pro plugin. Upgrade and install it right here.</span>`
+          : html`<span data-market-paid>Bought on the InfiniBot marketplace site. After paying, choose <b>Install in InfiniBot</b> on your purchase page, or import the zip you download there.</span>`}${included.length && !offer && storePlanTier(e) !== "pro"
           ? html` <span data-included-plans>Included in the ${included.join(", ")} plan${included.length === 1 ? "" : "s"} on InfiniBot Cloud: sign in on its marketplace page to get your install link.</span>`
           : nothing}</span>`;
       default:
         return html`<b>${paid ? `${e.name} (${e.priceLabel})` : `${e.name} is free.`}</b> <span class="pp-muted">You review what it asks for before anything installs, and it lands switched off.</span>`;
     }
-  }
-
-  private renderMarketFacts(e: MarketDetail): TemplateResult {
-    const released = e.versions?.find((v) => v.version === e.version)?.releasedAt ?? e.versions?.[0]?.releasedAt;
-    const date = released && !Number.isNaN(Date.parse(released)) ? new Date(released).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : null;
-    const sha = e.sha256 ? `${e.sha256.slice(0, 12)}…` : null;
-    return html`<dl class="pm-facts" data-market-facts>
-      <div><dt>Version</dt><dd data-market-version>v${e.version}</dd></div>
-      <div><dt>Publisher</dt><dd>${e.publisher.name}${e.publisher.verified ? renderVerified() : nothing}</dd></div>
-      <div><dt>Trust</dt><dd>${TIER_LABEL[marketTier(e)]}</dd></div>
-      <div><dt>Price</dt><dd>${e.priceLabel}</dd></div>
-      <div><dt>Category</dt><dd>${categoryLabel(e.category)}</dd></div>
-      ${e.sizeBytes ? html`<div><dt>Size</dt><dd>${formatBytes(e.sizeBytes)}</dd></div>` : nothing}
-      ${sha ? html`<div><dt>SHA-256</dt><dd><span class="pp-code" title=${e.sha256 ?? ""} data-market-sha>${sha}</span></dd></div>` : nothing}
-      <div><dt>Needs InfiniBot</dt><dd>${e.minHostVersion} or newer</dd></div>
-      ${date ? html`<div><dt>Released</dt><dd>${date}</dd></div>` : nothing}
-      ${e.installed ? html`<div><dt>Installed</dt><dd>${e.installed.version ? `v${e.installed.version}` : "Yes"}</dd></div>` : nothing}
-      ${e.homepageUrl ? html`<div class="pm-facts-links"><dt>Links</dt><dd><a class="pm-ext" href=${e.homepageUrl} target="_blank" rel="noopener noreferrer">Website<span class="pm-ext-ic">${ICON.ext}</span></a></dd></div>` : nothing}
-    </dl>`;
-  }
-
-  private renderMarketSection(id: string, title: string, body: unknown): TemplateResult {
-    return html`<section class="pm-dsec" id=${`msec-${id}`} data-market-section=${id} aria-labelledby=${`msech-${id}`}>
-      <div class="pm-dsec-head"><h2 class="pm-dsec-title" id=${`msech-${id}`}>${title}</h2></div>
-      ${body}
-    </section>`;
   }
 
   renderMarketDetail(): TemplateResult {
@@ -956,61 +1167,28 @@ export class PluginPackages {
     const payMsg = this.payment.get(e.id);
     const loaded = Boolean(this.detail && this.detail.id === e.id);
     const shots = e.listing.screenshots.filter((s) => !this.broken.has(s.src));
-    const perms = marketPermissionLines(e.permissions);
     const md = e.description;
-    return html`<article class="pm-detail pk-mdetail" data-market-detail-page=${e.id} aria-label=${`${e.name} in the marketplace`}>
-      ${renderDetailHero({
-        name: e.name,
-        cover: this.coverOf(e),
-        onCoverError: () => this.markBroken(e.listing.cover),
-        icon: this.iconOf(e),
-        kicker: categoryLabel(e.category),
-        tagline: e.listing.tagline || "",
-        meta: html`${this.renderTierPill(e)}${vault ? html`<span class="pm-vault-badge" data-vault-badge>${vault.badge}</span>` : nothing}<span>${e.publisher.name}${e.publisher.verified ? renderVerified() : nothing}</span><span>v${e.version}</span>${e.installed ? this.renderInstalledState(e) : nothing}`,
-        actions: this.renderPrice(e),
-        backLabel: "Marketplace",
-        onBack: () => this.closeDetail(),
-      })}
-      <div class="pm-enable-cta pk-actions-panel" data-market-actions>
-        <div>${this.renderActionCopy(e)}${offer ? html` <a class="pm-link pm-vault-dl" data-vault-downloads href=${offer.downloadsUrl} target="_blank" rel="noopener noreferrer">${VAULT_DOWNLOADS_ACTION}</a>` : nothing}</div>
-        <span class="pm-enable-actions">${this.renderMarketActions(e, "lg")}</span>
-      </div>
-      ${payMsg ? html`<div class="pp-note err pm-dnote" role="alert" data-payment-error>${payMsg}</div>` : nothing}
-      ${this.detailError ? html`<div class="pp-note warn pm-dnote" role="status">Could not load the full listing: ${this.detailError}</div>` : nothing}
-      <div class="pm-dgrid">
-        <div class="pm-dmain">
-          ${this.renderMarketSection("overview", "Overview", html`
-            ${renderGallery({
-              name: e.name,
-              shots,
-              src: (s) => this.img(s.src),
-              onError: (s) => this.markBroken(s.src),
-              onOpen: (i, from) => (this.host.openLightbox ? this.host.openLightbox(e.id, shots, i, from) : window.open(shots[i]?.src, "_blank", "noopener,noreferrer")),
-            })}
-            <div class="pm-overview">
-              <div class="pm-prose" data-description>
-                ${md ? (this.host.markdown ? this.host.markdown(md) : html`<p>${md}</p>`) : html`<p class="pp-muted">No description.</p>`}
-              </div>
-              ${e.tags.length ? html`<div class="pm-tags lg">${e.tags.map((t) => html`<span class="pm-chip">${t}</span>`)}</div>` : nothing}
-            </div>`)}
-          ${this.renderMarketSection("permissions", "Permissions", !loaded && this.detailLoading
-            ? html`<div class="pm-dloading" aria-busy="true"><div class="sk w60"></div><div class="sk w90"></div></div>`
-            : perms.length
-              ? html`<ul class="pk-perms" data-market-permissions>${perms.map((p) => html`<li class="pk-perm ${p.risk === "high" ? "gated" : ""}" data-market-permission=${p.key}><span class="pk-perm-text">${p.text}</span><span class="pk-perm-meta"><span class="pk-flag ${p.risk === "high" ? "gated" : "new"}">${p.risk === "high" ? "High impact" : p.risk === "medium" ? "Medium" : "Low"}</span></span></li>`)}</ul>
-                  <p class="pp-help">You review each one again before it installs. Gated access stays off until you grant it.</p>`
-              : html`<p class="pp-p pp-muted" data-market-permissions-none>${e.permissions ? "It asks for no special permissions." : "The listing doesn't summarise its permissions. You see the full list in the review before anything installs."}</p>`)}
-          ${e.versions?.length
-            ? this.renderMarketSection("versions", "Versions", html`<div class="pk-changelog" data-market-versions>${e.versions.slice(0, 6).map(
-                (v) => html`<div class="pk-change"><div class="pk-change-head"><b>${v.version}</b>${v.releasedAt && !Number.isNaN(Date.parse(v.releasedAt)) ? html`<span class="pp-muted">${new Date(v.releasedAt).toLocaleDateString()}</span>` : nothing}${v.sizeBytes ? html`<span class="pp-muted">${formatBytes(v.sizeBytes)}</span>` : nothing}</div><p>${v.changelog || "No release notes."}</p></div>`,
-              )}</div>`)
-            : nothing}
-        </div>
-        <aside class="pm-dside" aria-label=${`About ${e.name}`}>
-          <h2 class="pm-side-h">About</h2>
-          ${this.renderMarketFacts(e)}
-        </aside>
-      </div>
-    </article>`;
+    // The shared store listing (market-listing.ts): the public product page renders the same one.
+    return renderMarketListing({
+      entry: e,
+      cover: this.coverOf(e),
+      onCoverError: () => this.markBroken(e.listing.cover),
+      icon: this.iconOf(e),
+      metaBadges: vault ? html`<span class="pm-vault-badge" data-vault-badge>${vault.badge}</span>` : nothing,
+      metaTail: e.installed ? this.renderInstalledState(e) : nothing,
+      heroActions: this.renderPrice(e),
+      backLabel: "Marketplace",
+      onBack: () => this.closeDetail(),
+      actionCopy: this.renderActionCopy(e),
+      actions: this.renderMarketActions(e, "lg"),
+      notes: html`${payMsg ? html`<div class="pp-note err pm-dnote" role="alert" data-payment-error>${payMsg}</div>` : nothing}${this.detailError ? html`<div class="pp-note warn pm-dnote" role="status">Could not load the full listing: ${this.detailError}</div>` : nothing}`,
+      img: (src) => this.img(src),
+      onShotError: (s) => this.markBroken(s.src),
+      onOpenShot: (i, from) => (this.host.openLightbox ? this.host.openLightbox(e.id, shots, i, from) : window.open(shots[i]?.src, "_blank", "noopener,noreferrer")),
+      description: md ? (this.host.markdown ? (this.host.markdown(md) as TemplateResult) : html`<p>${md}</p>`) : html`<p class="pp-muted">No description.</p>`,
+      permissionsLoading: !loaded && this.detailLoading,
+      changelog: this.host.markdown ? (t) => this.host.markdown!(t) as TemplateResult : undefined,
+    });
   }
 
   // ── updates ────────────────────────────────────────────────────────
@@ -1037,14 +1215,22 @@ export class PluginPackages {
   }
 
   renderUpdateBadge(p: PluginSummary): TemplateResult | typeof nothing {
+    const live = this.progress.get(p.id);
+    if (live) {
+      const view = updateStageView(live.stage, live.pct);
+      return html`<span class="pk-update-chip working" data-update-badge=${p.id} data-stage=${live.stage}>${ICON.refresh}<span>${view.label}</span></span>`;
+    }
     const v = (p as PluginSummary & { updateAvailable?: string | null }).updateAvailable;
     if (!v) return nothing;
-    return html`<span class="pk-update-chip" data-update-badge=${p.id} title=${`Version ${v} is available`}>${ICON.up}<span>Update ${v}</span></span>`;
+    // One click updates it (the card itself still opens the detail page).
+    return html`<button type="button" class="pk-update-chip" data-update-badge=${p.id} title=${`Version ${v} is available — click to update`}
+      @click=${(e: Event) => { e.stopPropagation(); e.preventDefault(); this.askUpdate(p, v); }}>${ICON.up}<span>Update ${v}</span></button>`;
   }
 
   askUpdate(p: PluginSummary, version: string): void {
-    // A running plugin restarts the gateway when its files change: confirm first.
-    if (p.status === "loaded") {
+    // Older gateways restart to load a running plugin's new files: confirm first.
+    // This one swaps it in place (and rolls back if it fails), so no confirm.
+    if (p.status === "loaded" && !this.hotReload) {
       this.confirm = { kind: "update", plugin: p, version };
       this.host.countSubagents();
       this.host.update();
@@ -1059,36 +1245,121 @@ export class PluginPackages {
     this.host.update();
   }
 
-  async runUpdate(p: PluginSummary, version: string): Promise<void> {
-    if (this.working.has(p.id)) return;
+  async runUpdate(
+    p: PluginSummary,
+    version: string,
+    opts: { batch?: boolean } = {},
+  ): Promise<UpdateResult> {
+    if (this.working.has(p.id)) return "failed";
     this.working.add(p.id);
-    this.notice = null;
+    this.progress.set(p.id, { stage: "downloading", pct: 0, version, name: p.name });
+    if (!opts.batch) this.notice = null;
     this.host.update();
     try {
-      const res = await this.host.rpc<{ status: string; version?: string; restartRequired?: boolean; review?: InstallReview }>(
-        "plugins.update",
-        { id: p.id, version },
-      );
+      const res = await this.host.rpc<{
+        status: string;
+        version?: string;
+        restartRequired?: boolean;
+        restartReason?: string;
+        restart?: unknown;
+        reloaded?: "hot" | "listed";
+        review?: InstallReview;
+      }>("plugins.update", { id: p.id, version });
       if (res.status === "needs-review" && res.review) {
-        this.openReview(res.review);
-      } else if (res.status === "updated") {
-        this.notice = {
-          kind: "ok",
-          scope: p.id,
-          text: `${p.name} updated to ${res.version}.${res.restartRequired ? " The gateway is restarting to load it." : ""} You can roll back from Versions.`,
-        };
-        await this.host.refresh();
-        if (res.restartRequired) this.refreshAfterRestart();
-      } else {
-        this.notice = { kind: "ok", scope: p.id, text: `${p.name} is already up to date.` };
-        await this.host.refresh();
+        if (!opts.batch) this.openReview(res.review);
+        return "review";
       }
+      if (res.status === "updated") {
+        await this.host.refresh();
+        if (res.restartRequired && res.restart) {
+          // Older gateway: it restarts itself to load the new files.
+          if (!opts.batch) this.notice = { kind: "ok", scope: p.id, text: `${p.name} updated to ${res.version}. The gateway is restarting to load it. You can roll back from Versions.` };
+          this.refreshAfterRestart();
+          return "updated";
+        }
+        if (res.restartRequired) {
+          if (!opts.batch) {
+            this.confirm = { kind: "restart", plugins: [{ plugin: p, version: res.version ?? version }], reason: res.restartReason ?? "" };
+            this.host.countSubagents();
+          }
+          return "restart";
+        }
+        if (!opts.batch) {
+          this.notice = {
+            kind: "ok",
+            scope: p.id,
+            text: `${p.name} updated to ${res.version}${res.reloaded === "hot" ? " — it's running the new version now, no restart needed" : ""}. Your settings and data are kept; you can roll back from Versions.`,
+          };
+        }
+        return "updated";
+      }
+      if (!opts.batch) this.notice = { kind: "ok", scope: p.id, text: `${p.name} is already up to date.` };
+      await this.host.refresh();
+      return "up-to-date";
     } catch (err) {
-      this.notice = { kind: "err", scope: p.id, text: `Could not update ${p.name}: ${errorMessage(err)}` };
+      const notice = updateErrorNotice(p.name, version, err, () => void this.runUpdate(p, version));
+      this.notice = { ...notice, scope: p.id };
+      if ((err as { details?: { code?: string } })?.details?.code === "load_failed") await this.host.refresh();
+      return "failed";
     } finally {
       this.working.delete(p.id);
+      this.progress.delete(p.id);
       this.host.update();
     }
+  }
+
+  /** "Update all": one plugin after another, live progress, one summary (and ONE restart prompt if any need it). */
+  async updateAll(): Promise<void> {
+    if (this.updatingAll) return;
+    const list = this.host
+      .plugins()
+      .map((p) => ({ p, v: (p as PluginSummary & { updateAvailable?: string | null }).updateAvailable }))
+      .filter((x): x is { p: PluginSummary; v: string } => Boolean(x.v));
+    if (!list.length) return;
+    this.updatingAll = { total: list.length, done: 0 };
+    this.notice = null;
+    const by: Record<UpdateResult, string[]> = { updated: [], review: [], failed: [], "up-to-date": [], restart: [] };
+    const restarts: { plugin: PluginSummary; version: string }[] = [];
+    let lastError = null as Notice | null;
+    for (const { p, v } of list) {
+      const r = await this.runUpdate(p, v, { batch: true });
+      by[r].push(p.name);
+      if (r === "restart") restarts.push({ plugin: p, version: v });
+      if (r === "failed") lastError = this.notice;
+      this.updatingAll = { total: list.length, done: this.updatingAll!.done + 1 };
+      this.host.update();
+    }
+    this.updatingAll = null;
+    const parts: string[] = [];
+    if (by.updated.length) parts.push(`Updated ${by.updated.join(", ")}${this.hotReload ? " — running now, no restart" : ""}.`);
+    if (by.restart.length) parts.push(`${by.restart.join(", ")} installed; a restart loads ${by.restart.length === 1 ? "it" : "them"}.`);
+    if (by.review.length) parts.push(`${by.review.join(", ")} ask${by.review.length === 1 ? "s" : ""} for new permissions — open ${by.review.length === 1 ? "it" : "each"} to review.`);
+    if (by.failed.length) parts.push(`${by.failed.join(", ")} could not be updated${lastError ? `: ${lastError.text}` : "."}`);
+    this.notice = {
+      kind: by.failed.length ? "warn" : "ok",
+      text: parts.join(" ") || "Everything is up to date.",
+      ...(by.failed.length && lastError?.actions ? { actions: lastError.actions.filter((a) => a.href) } : {}),
+    };
+    if (restarts.length) {
+      this.confirm = { kind: "restart", plugins: restarts, reason: "" };
+      this.host.countSubagents();
+    }
+    await this.host.refresh();
+    this.host.update();
+  }
+
+  /** The one restart prompt: only for plugins that can't be swapped in place. Keeps the session signed in. */
+  private async restartNow(ids: string[]): Promise<void> {
+    const id = ids[0];
+    if (!id) return;
+    try {
+      await this.host.rpc("plugins.restart", { id, full: true });
+      this.notice = { kind: "ok", text: "Restarting InfiniBot to load the update — this page reconnects by itself and you stay signed in." };
+      this.refreshAfterRestart();
+    } catch (err) {
+      this.notice = { kind: "err", text: `Could not restart: ${errorMessage(err)}` };
+    }
+    this.host.update();
   }
 
   async runRollback(p: PluginSummary): Promise<void> {
@@ -1107,7 +1378,7 @@ export class PluginPackages {
         text:
           res.restored === "bundled"
             ? `${p.name} is back on the built-in version ${res.version}.`
-            : `${p.name} rolled back from ${res.from} to ${res.version}.${res.restartRequired ? " The gateway is restarting to load it." : ""}`,
+            : `${p.name} rolled back from ${res.from} to ${res.version}.${res.restartRequired ? " The gateway is restarting to load it." : (res as { reloaded?: string }).reloaded === "hot" ? " It's running that version now — no restart needed." : ""}`,
       };
       await this.host.refresh();
       if (res.restartRequired) this.refreshAfterRestart();
@@ -1116,6 +1387,117 @@ export class PluginPackages {
     } finally {
       this.working.delete(p.id);
       this.host.update();
+    }
+  }
+
+  /** Plugins with a newer version this host can run, in page order. */
+  pendingUpdates(): Array<{ p: PluginSummary; v: string }> {
+    return this.host
+      .plugins()
+      .map((p) => ({ p, v: (p as PluginSummary & { updateAvailable?: string | null }).updateAvailable }))
+      .filter((x): x is { p: PluginSummary; v: string } => Boolean(x.v));
+  }
+
+  /**
+   * The banner at the very top of the Plugins page: "3 updates available —
+   * Update all", each plugin as "Name 2026.9.28 → 2026.11.7" with its own
+   * one-click Update, plus "Keep all plugins up to date".
+   */
+  renderTopBanner(): TemplateResult | typeof nothing {
+    const list = this.pendingUpdates();
+    const live = [...this.progress.entries()];
+    if (!list.length && !live.length) return nothing;
+    const n = list.length;
+    const autoAll = this.updates?.autoAll;
+    const askPaid = list.filter(({ p }) => p.access?.requires?.purchase && p.autoUpdateOwn == null && autoAll !== false);
+    return html`<section class="pk-top-banner" role="region" aria-label="Plugin updates" data-updates-banner data-updates-count=${n}>
+      <div class="pk-top-head">
+        <span class="pk-top-ico" aria-hidden="true">${ICON.up}</span>
+        <div class="pk-top-text">
+          <b data-updates-title>${this.updatingAll
+            ? `Updating ${Math.min(this.updatingAll.done + 1, this.updatingAll.total)} of ${this.updatingAll.total}…`
+            : n
+              ? `${n} update${n === 1 ? "" : "s"} available`
+              : "Updating…"}</b>
+          <span class="pk-top-sub">${this.hotReload ? "Applied while plugins run — no restart. Checksum-verified; a failed update is rolled back automatically." : "Checksum-verified; a failed update is rolled back automatically."}</span>
+        </div>
+        ${n > 0
+          ? html`<button class="pp-btn primary pk-top-all" data-update-all-top ?disabled=${Boolean(this.updatingAll) || this.working.size > 0} @click=${() => void this.updateAll()}>
+              ${ICON.up}<span>${this.updatingAll ? "Updating…" : n === 1 ? "Update" : `Update all (${n})`}</span>
+            </button>`
+          : nothing}
+      </div>
+      <ul class="pk-top-list">
+        ${list.map(({ p, v }) => {
+          const live = this.progress.get(p.id);
+          const view = live ? updateStageView(live.stage, live.pct) : null;
+          return html`<li class="pk-top-row" data-top-update=${p.id}>
+            <button class="pm-link pk-top-name" @click=${() => this.host.open(p.id)}>${p.name}</button>
+            <span class="pk-ver" data-version-arrow=${p.id}><span class="old">${p.version ?? "?"}</span> → <b class="new">${v}</b></span>
+            ${p.updateFailure ? html`<span class="pk-top-fail" title=${p.updateFailure}>last try rolled back</span>` : nothing}
+            ${view
+              ? html`<span class="pk-top-live" role="status">${view.label}</span><progress max="100" .value=${view.value} aria-label=${`Updating ${p.name}`}></progress>`
+              : html`<button class="pp-btn pk-top-one" data-top-update-btn=${p.id} ?disabled=${this.working.has(p.id) || Boolean(this.updatingAll)} @click=${() => this.askUpdate(p, v)}>${p.updateFailure ? "Retry" : "Update"}</button>`}
+          </li>`;
+        })}
+      </ul>
+      ${askPaid.length
+        ? html`<div class="pk-top-ask" data-ask-paid-auto>
+            ${askPaid.map(({ p }) => html`<span>Keep <b>${p.name}</b> (paid) up to date automatically?</span>
+              <button class="pm-link" data-paid-auto-yes=${p.id} @click=${() => void this.setAuto(p, true)}>Yes</button>
+              <button class="pm-link" data-paid-auto-no=${p.id} @click=${() => void this.setAuto(p, false)}>Ask me each time</button>`)}
+          </div>`
+        : nothing}
+      ${autoAll !== undefined
+        ? html`<label class="pk-top-auto"><input type="checkbox" data-auto-all .checked=${autoAll} @change=${(e: Event) => void this.setAutoAll((e.target as HTMLInputElement).checked)} />
+            <span>Keep all plugins up to date <span class="pp-muted">(free plugins update themselves; paid ones ask first)</span></span></label>`
+        : nothing}
+    </section>`;
+  }
+
+  /** Header action on a plugin card: Update / live stage / Retry, next to the name and version. */
+  renderHeadUpdate(p: PluginSummary): TemplateResult | typeof nothing {
+    const live = this.progress.get(p.id);
+    if (live) {
+      const view = updateStageView(live.stage, live.pct);
+      return html`<span class="pk-head-update working" data-update-badge=${p.id} data-stage=${live.stage}>${ICON.refresh}<span>${view.label}</span></span>`;
+    }
+    const v = (p as PluginSummary & { updateAvailable?: string | null }).updateAvailable;
+    if (!v) return nothing;
+    return html`<button type="button" class="pk-head-update" data-update-badge=${p.id} data-card-update=${p.id}
+      title=${`Update ${p.name} ${p.version ?? ""} → ${v}`} ?disabled=${this.working.has(p.id) || Boolean(this.updatingAll)}
+      @click=${(e: Event) => { e.stopPropagation(); e.preventDefault(); this.askUpdate(p, v); }}>${ICON.up}<span>${p.updateFailure ? "Retry" : "Update"}</span></button>`;
+  }
+
+  /** Sticky strip at the top of a plugin's detail page when a newer version is out (or while it updates). */
+  renderDetailBanner(p: PluginSummary): TemplateResult | typeof nothing {
+    const v = (p as PluginSummary & { updateAvailable?: string | null }).updateAvailable;
+    const live = this.progress.get(p.id);
+    const note = this.notice?.scope === p.id && !this.review ? this.notice : null;
+    if (!v && !live && !note) return nothing;
+    const view = live ? updateStageView(live.stage, live.pct) : null;
+    return html`<div class="pk-detail-banner ${note && !live ? note.kind : ""}" role="status" aria-live="polite" data-detail-update-banner=${p.id} data-stage=${live?.stage ?? (note ? `notice-${note.kind}` : "available")}>
+      <span class="pk-top-ico" aria-hidden="true">${ICON.up}</span>
+      <span class="pk-db-text">${view
+        ? html`Updating <b>${p.name}</b> to <b class="new">${live!.version ?? v}</b> · ${view.label}`
+        : note
+          ? html`${note.text}`
+          : html`<b>${p.name}</b> <span class="pk-ver"><span class="old">${p.version ?? "?"}</span> → <b class="new">${v}</b></span> is available.${p.updateFailure ? html` <span class="pp-muted">The last try was rolled back: ${p.updateFailure}</span>` : nothing}`}</span>
+      ${view ? html`<progress max="100" .value=${view.value} aria-label=${`Updating ${p.name}`}></progress>` : nothing}
+      <span class="pk-db-actions">
+        ${note && !live ? html`${this.renderNoticeActions(v ? { ...note, actions: note.actions?.filter((a) => a.href) } : note)}<button class="pm-link" @click=${() => this.say(null)}>Dismiss</button>` : nothing}
+        ${v && !live ? html`<button class="pp-btn primary" data-detail-update=${p.id} ?disabled=${this.working.has(p.id)} @click=${() => this.askUpdate(p, v)}>${p.updateFailure || note?.kind === "err" ? `Retry update to ${v}` : `Update to ${v}`}</button>` : nothing}
+      </span>
+    </div>`;
+  }
+
+  async setAutoAll(enabled: boolean): Promise<void> {
+    try {
+      await this.host.rpc("plugins.updates.setAutoAll", { enabled });
+      if (this.updates) this.updates = { ...this.updates, autoAll: enabled };
+      await this.host.refresh();
+    } catch (err) {
+      this.say({ kind: "err", text: `Could not change "Keep all plugins up to date": ${errorMessage(err)}` });
     }
   }
 
@@ -1135,7 +1517,8 @@ export class PluginPackages {
     const busy = this.working.has(p.id);
     const short = v.sha256 ? `${v.sha256.slice(0, 12)}…` : null;
     return html`
-      ${this.notice?.scope === p.id && !this.review ? html`<div class="pp-note ${this.notice.kind}" role="status" data-versions-notice>${this.notice.text}</div>` : nothing}
+      ${this.progress.get(p.id) ? this.renderUpdateRow(p.id, this.progress.get(p.id)!) : nothing}
+      ${this.notice?.scope === p.id && !this.review ? html`<div class="pp-note ${this.notice.kind}" role="status" data-versions-notice>${this.notice.text} <span class="pk-notice-actions">${this.renderNoticeActions(this.notice)}</span></div>` : nothing}
       ${v.pendingRestart ? html`<div class="pp-note warn" data-pending-restart>Version ${v.pendingRestart} was installed automatically and takes effect at the next gateway restart.</div>` : nothing}
       <dl class="pp-kv">
         <dt>Installed</dt><dd data-version-current>${v.current ?? "—"}</dd>
@@ -1156,10 +1539,17 @@ export class PluginPackages {
         : nothing}
       ${v.managed
         ? html`<label class="pk-auto"><input type="checkbox" data-auto-update .checked=${Boolean(v.autoUpdate)} @change=${(e: Event) => void this.setAuto(p, (e.target as HTMLInputElement).checked)} />
-            <span><b>Update automatically</b><br /><span class="pp-muted">Off by default. A version that asks for new permissions is never installed without you.</span></span></label>`
+            <span><b>Update automatically</b><br /><span class="pp-muted">${v.autoUpdateOwn == null && v.autoAll !== undefined
+              ? v.paid
+                ? "Paid plugin: it asks before updating itself. Tick to keep it up to date automatically."
+                : v.autoAll
+                  ? "On because \u201cKeep all plugins up to date\u201d is on."
+                  : "Off because \u201cKeep all plugins up to date\u201d is off."
+              : "Your choice for this plugin."} A version that asks for new permissions is never installed without you.</span></span></label>`
         : nothing}
+      ${this.hotReload && v.updateAvailable ? html`<p class="pp-help" data-hot-note>Updates apply while ${p.name} runs — no gateway restart. The download is checksum-verified, and if the new version doesn't start, the current one is put back automatically.</p>` : nothing}
       <div class="pp-actions">
-        <button class="pp-btn primary" data-update-now ?disabled=${!v.updateAvailable || busy} @click=${() => v.updateAvailable && this.askUpdate(p, v.updateAvailable)}>${busy ? "Working…" : v.updateAvailable ? `Update to ${v.updateAvailable}` : "Update"}</button>
+        <button class="pp-btn primary" data-update-now ?disabled=${!v.updateAvailable || busy} @click=${() => v.updateAvailable && this.askUpdate(p, v.updateAvailable)}>${busy ? (this.progress.get(p.id) ? updateStageView(this.progress.get(p.id)!.stage, this.progress.get(p.id)!.pct).label : "Working…") : v.updateAvailable ? `Update to ${v.updateAvailable}` : "Update"}</button>
         <button class="pp-btn" data-rollback ?disabled=${!v.rollbackAvailable || busy} title=${v.rollbackAvailable ? "" : "No previous version is kept for this plugin"} @click=${() => v.previousVersion && this.askRollback(p, v.previousVersion)}>${v.rollbackAvailable && v.previousVersion ? `Roll back to ${v.previousVersion}` : "Roll back"}</button>
         ${v.managed ? html`<button class="pp-btn" data-check-one ?disabled=${this.checking} @click=${() => void this.checkUpdates(true)}>${this.checking ? "Checking…" : "Check now"}</button>` : nothing}
       </div>
@@ -1206,7 +1596,9 @@ export class PluginPackages {
                     <span class="pp-code">${p.key}</span>
                     ${p.isNew && isUpdate ? html`<span class="pk-flag new">New</span>` : nothing}
                     ${p.gated ? html`<span class="pk-flag gated">Stays off until you grant it</span>` : nothing}
-                    ${p.blocked ? html`<span class="pk-flag gated" title=${p.blocked}>Not available here</span>` : nothing}
+                    ${p.blocked
+                      ? html`<ib-upgrade-gate variant="chip" feature="cloud-machine" heading="Not available here" detail=${p.blocked} data-perm-blocked=${p.key}></ib-upgrade-gate>`
+                      : nothing}
                   </span>
                 </li>`,
               )}
@@ -1250,7 +1642,7 @@ export class PluginPackages {
   /**
    * The imported plugin is already here (ships with InfiniBot, or the same
    * package is installed): no error, offer to turn it on. A paid plugin
-   * that isn't owned offers Buy / Connect KinglyVault instead.
+   * that isn't owned offers Buy / Connect your account instead.
    */
   private renderAlreadyHere(r: InstallReview): TemplateResult {
     const e = r.existing;
@@ -1274,10 +1666,8 @@ export class PluginPackages {
           ? html`<div class="pp-note ok" data-review-on>${name} is on.</div>`
           : locked
             ? html`<div class="pp-note warn" data-review-locked>
-                  ${name} is a paid plugin${access?.price ? ` (${access.price.label} one-time)` : ""}. Buy it on KinglyVault, or connect your KinglyVault account if you already own it or your plan includes it.
-                </div>
-                ${this.host.client ? html`<ib-kv-connect .client=${this.host.client()} variant="compact"
-                  @kv-changed=${() => void this.afterKvChange(r)}></ib-kv-connect>` : nothing}`
+                  ${name} is a Pro plugin. It's included in Pro: upgrade once and it unlocks here by itself.
+                </div>`
             : html`<p class="pp-help">Turning it on restarts InfiniBot for a few seconds.</p>`}
         ${this.enableError ? html`<div class="pp-note err" role="alert" data-review-error>${this.enableError}</div>` : nothing}
         <div class="pp-actions" style="justify-content:flex-end">
@@ -1285,7 +1675,7 @@ export class PluginPackages {
           ${on
             ? html`<button class="pp-btn primary" data-review-open @click=${() => { const id = r.plugin.id; this.cancelReview(); this.host.open(id); }}>Open ${name}</button>`
             : locked
-              ? html`<button class="pp-btn primary" data-review-buy @click=${() => this.host.buy?.(r.plugin.id)}>${access?.price ? `Buy · ${access.price.label}` : "Buy"}</button>`
+              ? html`<button class="pp-btn primary" data-review-buy @click=${() => this.host.buy?.(r.plugin.id)}>Upgrade to Pro</button>`
               : html`<button class="pp-btn primary" data-review-enable ?disabled=${this.committing} @click=${() => void this.enableExisting(r)}>
                   ${this.committing ? "Turning on…" : `Enable ${name}`}
                 </button>`}
@@ -1322,16 +1712,6 @@ export class PluginPackages {
     }
   }
 
-  /** Connected / synced from inside the dialog: re-read whether it is unlocked now. */
-  private async afterKvChange(r: InstallReview): Promise<void> {
-    await this.host.refresh();
-    const p = this.host.plugins().find((x) => x.id === r.plugin.id);
-    if (this.review?.reviewId === r.reviewId && this.review.existing && p?.access) {
-      this.review = { ...this.review, existing: { ...this.review.existing, access: p.access } };
-    }
-    this.host.update();
-  }
-
   private renderConfirm(): TemplateResult | typeof nothing {
     const c = this.confirm;
     if (!c) return nothing;
@@ -1339,6 +1719,21 @@ export class PluginPackages {
       this.confirm = null;
       this.host.update();
     };
+    if (c.kind === "restart") {
+      const names = c.plugins.map((x) => `${x.plugin.name} ${x.version}`).join(", ");
+      return html`<div class="pp-modal-bg" @click=${(e: Event) => e.target === e.currentTarget && close()}>
+        <div class="pp-modal" role="dialog" aria-modal="true" aria-label="Restart to finish the update" data-packages-confirm="restart" tabindex="-1">
+          <h3>Restart to finish the update</h3>
+          <p class="pp-p">${names} ${c.plugins.length === 1 ? "is" : "are"} installed. ${c.reason ? html`${c.reason}.` : "It connects a chat channel or model provider when InfiniBot starts, so it needs one quick restart."}</p>
+          <p class="pp-p">You stay signed in and this page reconnects by itself. Until then the current version keeps running.</p>
+          ${this.subagentNote()}
+          <div class="pp-actions" style="justify-content:flex-end">
+            <button class="pp-btn" data-restart-later @click=${close}>Later</button>
+            <button class="pp-btn primary" data-restart-now @click=${() => { close(); void this.restartNow(c.plugins.map((x) => x.plugin.id)); }}>Restart now</button>
+          </div>
+        </div>
+      </div>`;
+    }
     const running = c.plugin.status === "loaded";
     const go = () => {
       close();

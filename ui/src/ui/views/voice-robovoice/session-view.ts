@@ -2,25 +2,24 @@
  * <voice-session-view> — the Voice page's main view: the original InfiniBot
  * Voice Terminal (header, floating pills, transcript + system log, the WebGL
  * voice blob, System modules, footer controls, and the holographic HUD mode),
- * running on InfiniBot's local voice (the default) or a Robovoice call (the
- * opt-in cloud voice) — `engine` says which; only the copy differs.
+ * running on InfiniBot's own voice (local engines or provider keys set in
+ * Setup › Voice).
  *
  * Look: the original stylesheet verbatim (session-styles.ts) and the original
  * blob / HUD components (components/voice-*.ts). Only the wiring changed:
  *
- *   connect / disconnect   robovoice.call.start / .end (via the console)
- *   blob energy            mic + agent audio analysers on the LiveKit room,
- *                          agent state from the "lk.agent.state" attribute
- *   transcript             the call's transcript (data topic + transcriptions)
+ *   connect / disconnect   the local call session (via the console)
+ *   blob energy            mic + agent audio analysers, agent state from the
+ *                          call session
+ *   transcript             the call's transcript
  *   live pipeline          <voice-live-pipeline>: STT → LLM → TTS lighting per
  *                          turn with per-stage latency (also shown in the HUD)
  *
- * Controls that only existed for the local stack (push-to-talk Whisper, the
- * Jarvis/Kokoro switch, vision/camera streaming, the CLI terminal route) are
- * gone with it. This view owns no call logic: it renders `call` and emits
+ * This view owns no call logic: it renders `call` and emits
  * session-* events; <voice-robovoice-console> does the work.
  */
 
+import "../voice-persona-panel.js";
 import { LitElement, css, html, nothing, svg, type PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import type { GatewayBrowserClient } from "../../gateway.js";
@@ -30,24 +29,31 @@ import "../../components/voice-floating-hud.js";
 import "../../components/voice-controls-dock.js";
 import type { HudCallSnapshot } from "./hud-panels.js";
 import "./live-pipeline.js";
-import { SILENT_ROOM, type RoomLevels } from "./call-session.js";
-import { CLOUD_VOICE_BUSY_TEXT, IDLE_CALL, callInProgress, isCloudVoiceBusy, type CallState } from "./console-state.js";
+import { SILENT_ROOM, type RoomLevels, type VoiceTurnDiag } from "./call-types.js";
+import { IDLE_CALL, callInProgress, type CallState } from "./console-state.js";
 import { agentPending, aiState, blobDrive, prettyProvider, transcriptEmptyText, type BlobDrive, type CallPipelineInfo, type LivePipelineInput } from "./live-state.js";
 import { sessionStyles } from "./session-styles.js";
 import { holoStyles } from "./holo-styles.js";
+import { adoptSkin, voiceChildSkin, voiceSessionGlass } from "./voice-glass-styles.js";
+import { VoiceLighting, type LightSample } from "./voice-lighting.js";
 import "./holo-primitives.js";
+import "./voice-chat-transcript.js";
+import { buildVoiceChatTurns, type VoiceChatTurn } from "./voice-chat-model.js";
 import "../../components/holo-panel.js";
 import {
+  isRoboticVoice,
   loadAudioPrefs,
+  loadFallbackVoiceURI,
   outputSelectionSupported,
+  pickFallbackVoice,
   playTestTone,
   promptForOutput,
   resolveDevice,
   saveAudioPrefs,
+  saveFallbackVoiceURI,
   splitDevices,
   type AudioDevice,
 } from "./audio-output.js";
-import type { VoiceTurnDiag } from "./console-actions.js";
 
 export type SessionAgent = { id: string; name: string };
 type LogEntry = { text: string; type: "info" | "success" | "warn" | "error" | "system"; timestamp: number };
@@ -103,20 +109,16 @@ export class VoiceSessionView extends LitElement {
   @property({ type: Boolean }) muted = false;
   /** Why a call can't start right now (null = it can). */
   @property() blockedReason: string | null = null;
-  /** Org / account label for the provider badge. */
-  @property() account = "";
-  /** The call agent's effective pipeline from Robovoice; null = not answered or unavailable. */
+  /** The call agent's effective pipeline (which STT / LLM / TTS run); null = not known yet. */
   @property({ attribute: false }) pipeline: CallPipelineInfo | null = null;
   @property({ type: Boolean }) pipelineLoaded = false;
-  /** True while an overlay (Connect Robovoice, plugin off, load error) owns the stage. */
+  /** True while an overlay (e.g. a load error) owns the stage. */
   @property({ type: Boolean }) overlay = false;
   /** Audio read-out of the call room, sampled every frame. */
   @property({ attribute: false }) levels: () => RoomLevels = () => SILENT_ROOM;
-  /** Which voice engine runs the call: local (this machine, default) or robovoice (cloud). */
-  @property() engine: "local" | "robovoice" = "robovoice";
   /** Direct CLI mode: what the voice turns go to (voice.cliRoute), for the HUD terminal label. */
   @property() voiceRoute = "gateway_agent";
-  /** InfiniBot's side of the latest voice turns (robovoice.voiceLlm.status → turns), newest first. */
+  /** InfiniBot's side of the latest voice turns, newest first. */
   @property({ attribute: false }) turns: VoiceTurnDiag[] = [];
 
   @state() private floatingHudMode = false;
@@ -136,6 +138,9 @@ export class VoiceSessionView extends LitElement {
   @state() private selectedSpeaker = "";
   @state() private outputVolume = 1;
   @state() private fallbackVoice = true;
+  /** This browser's speech voices and the one saved for the fallback ("" = auto: best natural voice). */
+  @state() private browserVoices: Array<{ name: string; voiceURI: string; lang: string; default: boolean }> = [];
+  @state() private fallbackVoiceURI = "";
   @state() private toneState: "idle" | "playing" | "ok" | "failed" = "idle";
   /** A saved device that is no longer plugged in (the call uses the default instead). */
   @state() private missingDevice: { mic: boolean; speaker: boolean } = { mic: false, speaker: false };
@@ -156,11 +161,14 @@ export class VoiceSessionView extends LitElement {
   private meter: ReturnType<typeof setInterval> | null = null;
   private themeTimer: ReturnType<typeof setTimeout> | null = null;
   private agentWait: ReturnType<typeof setTimeout> | null = null;
+  /** Orb-driven lighting on the glass (voice-lighting.ts); created on first render. */
+  private lighting: VoiceLighting | null = null;
+  private lightObserver: ResizeObserver | null = null;
 
   static styles = [
     sessionStyles,
     css`
-      /* Robovoice session additions — everything else is the original sheet. */
+      /* Session additions — everything else is the original sheet. */
       .vc-pill--select select,
       .vs-agent-select {
         appearance: none;
@@ -253,6 +261,8 @@ export class VoiceSessionView extends LitElement {
       .vs-tts-fault small { font-size: 0.7rem; line-height: 1.45; opacity: 0.85; }
       .vs-device-note { margin-top: 0.4rem; font-size: 0.6rem; line-height: 1.45; color: var(--warning, #f59e0b); }
       .vs-device-note.error { color: var(--danger, #ef4444); overflow: hidden; text-overflow: ellipsis; }
+      .vs-device-note .vs-inline-link { display: inline; padding: 0; border: 0; background: none; color: var(--gold-primary, #d4af37); font: inherit; text-decoration: underline; cursor: pointer; }
+      .vs-device-note .vs-inline-link:focus-visible { outline: 2px solid var(--gold-primary, #d4af37); outline-offset: 2px; }
       .vs-volume-row { gap: 0.6rem; margin-top: 0.35rem; }
       .vs-volume { flex: 1; min-width: 0; height: 24px; accent-color: var(--gold-primary, #fbbf24); cursor: pointer; }
       .vs-volume-value { min-width: 2.6rem; text-align: right; font-variant-numeric: tabular-nums; }
@@ -369,6 +379,8 @@ export class VoiceSessionView extends LitElement {
     `,
     // The holographic presentation layer (REDESIGN_BRIEF.md) goes last so it wins.
     ...holoStyles,
+    // Clear glass + dynamic lighting (voice-glass-styles.ts) over the holo layer.
+    voiceSessionGlass,
   ];
 
   // ── lifecycle ─────────────────────────────────────────────────────────────
@@ -386,12 +398,16 @@ export class VoiceSessionView extends LitElement {
     this.selectedSpeaker = prefs.outputDeviceId;
     this.outputVolume = prefs.volume;
     this.fallbackVoice = prefs.fallbackVoice;
+    this.fallbackVoiceURI = loadFallbackVoiceURI();
+    this.loadBrowserVoices();
+    globalThis.speechSynthesis?.addEventListener?.("voiceschanged", this.loadBrowserVoices);
     navigator.mediaDevices?.addEventListener?.("devicechange", this.onDeviceChange);
     this.clock = setInterval(() => (this.systemTime = new Date().toLocaleTimeString("en-US", { hour12: false })), 1000);
     this.meter = setInterval(() => this.mirrorLevels(), 100);
     window.addEventListener("keydown", this.onKey);
     this.addLog(this.bootLogMessage(), "system");
     void this.loadDevices();
+    this.lighting?.connect();
   }
 
   disconnectedCallback(): void {
@@ -405,14 +421,27 @@ export class VoiceSessionView extends LitElement {
     this.agentWait = null;
     window.removeEventListener("keydown", this.onKey);
     navigator.mediaDevices?.removeEventListener?.("devicechange", this.onDeviceChange);
+    globalThis.speechSynthesis?.removeEventListener?.("voiceschanged", this.loadBrowserVoices);
     this.disposeVoiceBlob();
+    this.lighting?.disconnect();
+    this.lightObserver?.disconnect();
+    this.lightObserver = null;
   }
 
   private readonly onDeviceChange = (): void => void this.loadDevices(true);
 
+  private readonly loadBrowserVoices = (): void => {
+    try {
+      this.browserVoices = (globalThis.speechSynthesis?.getVoices() ?? []).map((v) => ({ name: v.name, voiceURI: v.voiceURI, lang: v.lang, default: v.default }));
+    } catch {
+      this.browserVoices = [];
+    }
+  };
+
   protected firstUpdated(): void {
     this.applyBlobColors();
     this.mountVoiceBlob();
+    this.mountLighting();
     // Re-read shortly after boot (saved colours may land after the first paint).
     this.themeTimer = setTimeout(() => this.applyBlobColors(), 1500);
   }
@@ -436,7 +465,11 @@ export class VoiceSessionView extends LitElement {
   protected updated(changed: PropertyValues): void {
     if (changed.has("call")) {
       const t = this.renderRoot.querySelector(".transcript-content");
-      if (t) t.scrollTop = t.scrollHeight;
+      if (t) {
+        t.scrollTop = t.scrollHeight;
+        // The Chat-styled transcript renders a beat later: stick to the newest turn once it has.
+        void t.querySelector("voice-chat-transcript")?.updateComplete.then(() => (t.scrollTop = t.scrollHeight));
+      }
       const l = this.renderRoot.querySelector(".log-content");
       if (l) l.scrollTop = l.scrollHeight;
     }
@@ -450,6 +483,47 @@ export class VoiceSessionView extends LitElement {
     } else if (this.voiceBlob) {
       this.disposeVoiceBlob();
     }
+    this.syncLighting();
+  }
+
+  // ── dynamic lighting (voice-lighting.ts + voice-glass-styles.ts) ─────────
+
+  /** What the light follows: the orb's state and the level of whoever is talking. */
+  private readonly lightSample = (): LightSample => {
+    const frame = this.connected ? (this.voiceBlob ? this.frame : this.levels()) : SILENT_ROOM;
+    const d = this.drive(frame);
+    const state = aiState(d);
+    const level = state === "speaking" ? d.agent : state === "listening" ? d.user : 0;
+    return { state, level, live: this.connected };
+  };
+
+  private mountLighting(): void {
+    const stage = this.renderRoot.querySelector<HTMLElement>(".hud-container");
+    if (!stage || this.lighting) return;
+    this.lighting = new VoiceLighting(stage, this.lightSample);
+    if (typeof ResizeObserver !== "undefined") {
+      this.lightObserver = new ResizeObserver(() => this.aimLights());
+      this.lightObserver.observe(stage);
+      for (const p of this.renderRoot.querySelectorAll<HTMLElement>(".panel-left, .panel-right, .orb-container")) this.lightObserver.observe(p);
+    }
+    this.syncLighting();
+    if (this.isConnected) this.lighting.connect();
+  }
+
+  /** Point every light layer at the orb (layout changes only, never per frame). */
+  private aimLights(): void {
+    const orb = this.renderRoot.querySelector(".orb-container");
+    const layers = Array.from(this.renderRoot.querySelectorAll<HTMLElement>(".vl-ambient > i, .vl-spill, .vl-rim"));
+    this.lighting?.measure(orb, layers);
+  }
+
+  private syncLighting(): void {
+    if (!this.lighting) return;
+    this.lighting.setLights(Array.from(this.renderRoot.querySelectorAll<HTMLElement>(".vl-ambient, .vl-spill, .vl-rim, .orb-container")));
+    this.lighting.poke();
+    // Shared components on this page get the glass rows for these instances only.
+    const skin = voiceChildSkin.styleSheet;
+    for (const el of this.renderRoot.querySelectorAll("holo-panel, voice-live-pipeline, voice-core")) adoptSkin(el, skin);
   }
 
   private readonly onKey = (e: KeyboardEvent): void => {
@@ -498,10 +572,6 @@ export class VoiceSessionView extends LitElement {
     };
   }
 
-  private get local(): boolean {
-    return this.engine === "local";
-  }
-
   private emit(name: string, detail?: unknown): void {
     this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
   }
@@ -510,7 +580,7 @@ export class VoiceSessionView extends LitElement {
 
   /** Context-aware boot message — reflects the actual call state on (re)connect, not a static string. */
   private bootLogMessage(): string {
-    if (this.overlay) return this.local ? "Voice page ready." : "Voice page ready — connect Robovoice to start.";
+    if (this.overlay) return "Voice page ready.";
     const phase = this.call.phase;
     if (phase === "active") {
       if (this.call.media !== "connected") return "Voice session active — waiting for call audio.";
@@ -518,8 +588,8 @@ export class VoiceSessionView extends LitElement {
       if (this.muted) return "Voice session active — mic is muted.";
       return `Voice session active with ${this.agentName}.`;
     }
-    if (phase === "starting") return this.local ? `Starting local voice with ${this.agentName}…` : `Calling ${this.agentName} on Robovoice…`;
-    if (phase === "connecting") return this.call.mode === "device" ? "Opening the microphone…" : this.call.mode === "local" ? "Robovoice Desktop is taking the call" : "Robovoice cloud call is connecting…";
+    if (phase === "starting") return `Starting voice with ${this.agentName}…`;
+    if (phase === "connecting") return "Opening the microphone…";
     if (phase === "ending") return "Ending call…";
     if (phase === "failed") return this.call.error ?? "Call failed.";
     if (phase === "ended") return "Call ended.";
@@ -535,8 +605,8 @@ export class VoiceSessionView extends LitElement {
   private logCallChange(prev: CallState | undefined, next: CallState): void {
     if (!prev) return;
     if (prev.phase !== next.phase) {
-      if (next.phase === "starting") this.addLog(this.local ? `Starting local voice with ${this.agentName}…` : `Calling ${this.agentName} on Robovoice…`);
-      else if (next.phase === "connecting") this.addLog(next.mode === "device" ? "Local voice: speech-to-text and text-to-speech on this machine" : next.mode === "local" ? `Robovoice Desktop took the call${next.desktopName ? ` (${next.desktopName})` : ""}` : "Robovoice cloud call started");
+      if (next.phase === "starting") this.addLog(`Starting voice with ${this.agentName}…`);
+      else if (next.phase === "connecting") this.addLog("Voice: speech-to-text and text-to-speech through this gateway");
       else if (next.phase === "active") this.addLog("Voice bridge active", "success");
       else if (next.phase === "ending") this.addLog("Ending call…");
       else if (next.phase === "ended") this.addLog("Call ended");
@@ -544,8 +614,7 @@ export class VoiceSessionView extends LitElement {
     }
     if (prev.media !== next.media) {
       if (next.media === "connected") {
-        this.addLog(next.mode === "device" ? "Microphone open" : "LiveKit audio joined", "success");
-        if (agentPending(next) && next.mode !== "device") this.addLog("Waiting for the Robovoice agent to join…");
+        this.addLog("Microphone open", "success");
         this.watchForAgent();
       }
       else if (next.media === "unavailable") this.addLog(`Browser audio unavailable: ${next.mediaError ?? "unknown"}`, "warn");
@@ -561,9 +630,12 @@ export class VoiceSessionView extends LitElement {
     }
     if (next.silentReplies > prev.silentReplies && next.ttsFault) {
       this.addLog(
-        `No voice audio for the agent's reply — ${next.mode === "device" ? "local text-to-speech" : "Robovoice's speech step"} produced nothing${next.ttsFault.fallback ? "; spoken with the browser's fallback voice" : ""}`,
+        `No voice audio for the agent's reply — text-to-speech produced nothing${next.ttsFault.fallback ? "; spoken with the browser's fallback voice" : ""}`,
         "error",
       );
+    }
+    if (next.sttNotes > prev.sttNotes && next.sttNote) {
+      this.addLog(next.sttNote.text, next.sttNote.kind === "noise" ? "info" : "warn");
     }
     // Once the audio joined after the devices were listed without labels, list them again (labels need mic permission).
     if (prev.media !== "connected" && next.media === "connected") void this.loadDevices(true);
@@ -571,7 +643,7 @@ export class VoiceSessionView extends LitElement {
       this.addLog(`${this.agentName} joined — ${next.agentState}`, "success");
     }
     // A turn that goes thinking → listening never reached the voice: the agent
-    // answered nothing out loud (on Robovoice: the speech step failed, or the turn was dropped).
+    // answered nothing out loud (the speech step failed, or the turn was dropped).
     if (prev.agentState === "thinking" && next.agentState === "listening") {
       this.addLog(`${this.agentName} went back to listening without speaking`, "warn");
     }
@@ -580,6 +652,14 @@ export class VoiceSessionView extends LitElement {
       this.addLog(`Turn ${s.totalMs} ms${s.sttToLlmMs != null ? ` · STT→LLM ${s.sttToLlmMs}` : ""}${s.llmToTtsMs != null ? ` · LLM→TTS ${s.llmToTtsMs}` : ""}`);
     }
     if (next.tool?.used && next.tool.names.length && next.tool !== prev.tool) this.addLog(`Tool: ${next.tool.names.join(", ")}`);
+    if (next.voiceHealth && next.voiceHealth !== prev.voiceHealth) {
+      const h = next.voiceHealth;
+      const rough = h.underruns > 0 || h.fallbacks > 0 || h.failures > 0;
+      this.addLog(
+        `Voice ${h.engine} · ${h.pieces} piece${h.pieces === 1 ? "" : "s"}${h.firstAudioMs != null ? ` · first audio ${h.firstAudioMs} ms` : ""} · ${h.underruns} underrun${h.underruns === 1 ? "" : "s"} · max gap ${h.maxGapMs} ms${h.fallbacks ? ` · ${h.fallbacks} Kokoro fallback` : ""}`,
+        rough ? "warn" : undefined,
+      );
+    }
   }
 
   // ── devices ───────────────────────────────────────────────────────────────
@@ -644,6 +724,29 @@ export class VoiceSessionView extends LitElement {
     saveAudioPrefs({ fallbackVoice: on });
   }
 
+  private setFallbackVoiceURI(uri: string): void {
+    this.fallbackVoiceURI = uri;
+    saveFallbackVoiceURI(uri);
+  }
+
+  /** Which browser voice the fallback uses — robotic (espeak-style) voices only when picked by hand. */
+  private renderFallbackVoicePick() {
+    const picked = pickFallbackVoice(this.browserVoices, this.fallbackVoiceURI, navigator.language);
+    const auto = picked && !this.fallbackVoiceURI ? ` (${picked.name})` : "";
+    return html`
+      <select class="device-select" data-testid="voice-fallback-voice" aria-label="Fallback voice" .value=${this.fallbackVoiceURI}
+        @change=${(e: Event) => this.setFallbackVoiceURI((e.target as HTMLSelectElement).value)}>
+        <option value="" ?selected=${!this.fallbackVoiceURI}>Auto: natural voice${auto}</option>
+        ${this.browserVoices.map(
+          (v) => html`<option value=${v.voiceURI} ?selected=${v.voiceURI === this.fallbackVoiceURI}>${v.name}${isRoboticVoice(v) ? " (robotic)" : ""}</option>`,
+        )}
+      </select>
+      ${picked
+        ? nothing
+        : html`<div class="vs-device-note" data-testid="voice-fallback-no-natural">No natural voice picked — <button class="vs-inline-link" @click=${() => this.emit("session-settings")}>open TTS settings to choose one</button></div>`}
+    `;
+  }
+
   /** Firefox: speakers are only listed after its own picker grants one. */
   private async chooseSpeaker(): Promise<void> {
     const picked = await promptForOutput();
@@ -668,7 +771,7 @@ export class VoiceSessionView extends LitElement {
     if (this.agentWait) clearTimeout(this.agentWait);
     this.agentWait = setTimeout(() => {
       this.agentWait = null;
-      if (agentPending(this.call)) this.addLog("The Robovoice agent has not joined after 30 s — it may be down; end the call and retry", "warn");
+      if (agentPending(this.call)) this.addLog("The agent has not answered after 30 s — end the call and retry", "warn");
     }, AGENT_JOIN_WARN_MS);
   }
 
@@ -782,14 +885,13 @@ export class VoiceSessionView extends LitElement {
     const c = this.call;
     const key = [
       c.phase, c.mode, c.agentId, c.agentState, c.error, c.transcript.length, c.transcript[c.transcript.length - 1]?.text ?? "",
-      c.latency.length, c.tool?.names.join(",") ?? "", this.engine, this.voiceRoute, this.muted, this.blockedReason, this.agentId,
+      c.latency.length, c.tool?.names.join(",") ?? "", this.voiceRoute, this.muted, this.blockedReason, this.agentId,
       this.agents.length, this.pipeline ? JSON.stringify(this.pipeline) : "", this.pipelineLoaded,
     ].join("|");
     if (this.hudSnap && key === this.hudSnapKey) return this.hudSnap;
     this.hudSnapKey = key;
     this.hudSnap = {
       phase: c.phase,
-      engine: this.engine,
       mode: c.mode,
       agentName: this.agentName,
       voiceRoute: this.voiceRoute,
@@ -806,6 +908,20 @@ export class VoiceSessionView extends LitElement {
     return this.hudSnap;
   }
 
+  // ── transcript (Chat page turns) ──────────────────────────────────────────
+
+  private turnsMemo: { call: CallState; muted: boolean; turns: VoiceChatTurn[] } | null = null;
+
+  /** The call's transcript as Chat page turns; memoised (this view re-renders every audio frame). */
+  private chatTurns(): VoiceChatTurn[] {
+    const m = this.turnsMemo;
+    if (m && m.call === this.call && m.muted === this.muted) return m.turns;
+    const c = this.call;
+    const turns = buildVoiceChatTurns({ transcript: c.transcript, phase: c.phase, agentState: c.agentState, tool: c.tool, muted: this.muted });
+    this.turnsMemo = { call: c, muted: this.muted, turns };
+    return turns;
+  }
+
   // ── render ────────────────────────────────────────────────────────────────
 
   render() {
@@ -815,7 +931,8 @@ export class VoiceSessionView extends LitElement {
     // Audio is up but the agent isn't listening yet: don't invite the caller to speak.
     const waiting = agentPending(this.call);
     const hasErrors = this.logs.some((l) => l.type === "error");
-    const messages = this.call.transcript.map((l) => ({ role: l.who === "you" ? "user" : "assistant", text: l.text, timestamp: l.at }));
+    const messages = this.call.transcript;
+    const turns = this.chatTurns();
     const swatch = BLOB_STYLES.find((s) => s.id === this.blobStyle)?.swatch ?? ["#fff", "#fff"];
 
     return html`
@@ -837,7 +954,7 @@ export class VoiceSessionView extends LitElement {
               <line x1="12" y1="17" x2="12.01" y2="17"></line>
             </svg>
             <span>
-              <b>${this.local ? "No voice audio from local text-to-speech" : "No voice audio from Robovoice"}</b>
+              <b>No voice audio from text-to-speech</b>
               <small>${this.agentName} answered in text, but the speech step (${this.pipeline?.tts?.provider ? prettyProvider(this.pipeline.tts.provider) : "TTS"}) sent no audio.
                 ${this.call.ttsFault.fallback ? "Spoken with this browser's fallback voice." : "Fallback voice is off — read the reply in the transcript."}</small>
             </span>
@@ -881,7 +998,8 @@ export class VoiceSessionView extends LitElement {
             ></voice-controls-dock>
           `
         : nothing}
-      <div class="hud-container hx-holo ${this.rightPanelCollapsed ? "right-collapsed" : ""} ${this.floatingHudMode ? "floating-hud-on" : ""}" data-testid="voice-session" data-state=${ai}>
+      <div class="hud-container hx-holo vg ${this.rightPanelCollapsed ? "right-collapsed" : ""} ${this.floatingHudMode ? "floating-hud-on" : ""}" data-testid="voice-session" data-state=${ai}>
+        <div class="vl-ambient" aria-hidden="true" data-vl-parallax><i class="cool"></i><i class="warm"></i><i class="pulse"></i></div>
         <div class="hud-frame-corners">
           <span class="corner-mark tl"></span>
           <span class="corner-mark tr"></span>
@@ -906,13 +1024,10 @@ export class VoiceSessionView extends LitElement {
                 <status-indicator tone=${this.connected ? "ok" : "idle"} ?pulse=${this.connected}></status-indicator>
                 ${this.connected ? "LIVE" : "OFFLINE"}
               </div>
-              <div class="status-badge active" data-testid="voice-session-engine" title=${this.local ? "Voice runs on this machine (local speech-to-text and text-to-speech)" : this.account ? `Robovoice · ${this.account}` : "Voice runs on Robovoice"}>
+              <div class="status-badge active" data-testid="voice-session-engine" title="Speech runs through this gateway (local engines or your own provider keys)">
                 <status-indicator tone="active"></status-indicator>
-                ${this.local ? "LOCAL" : "ROBOVOICE"}
+                ${this.pipeline?.stt?.model === "local" && this.pipeline?.tts?.model === "local" ? "LOCAL" : "VOICE"}
               </div>
-              ${this.call.mode === "local" && callInProgress(this.call)
-                ? html`<div class="status-badge active"><span class="status-dot"></span>DESKTOP</div>`
-                : nothing}
             </div>
           </div>
 
@@ -945,7 +1060,7 @@ export class VoiceSessionView extends LitElement {
             class="vc-pill ${this.connected ? "is-live" : ""}"
             data-testid="voice-session-connect-pill"
             ?disabled=${this.call.phase === "ending" || (!this.connected && !this.isConnecting && !!this.blockedReason)}
-            title=${this.connected ? (this.local ? "End the voice session" : "End the Robovoice call") : (this.blockedReason ?? (this.local ? "Start a local voice session" : "Start a Robovoice call"))}
+            title=${this.connected ? "End the voice session" : (this.blockedReason ?? "Start a voice session")}
             @click=${() => this.toggleConnect()}
           >
             <span class="vc-pill-dot ${this.connected ? "live" : ""}"></span>
@@ -956,12 +1071,14 @@ export class VoiceSessionView extends LitElement {
             ${this.muted ? "Muted" : "Mic"}
           </button></hud-capsule>
           <hud-capsule><div class="vc-pill vc-pill--select" title="Voice agent to call">${this.renderAgentSelect()}</div></hud-capsule>
+          ${this.renderPersonaChips()}
           <!-- What answers this call: API LLM or the routed CLI session (<voice-cli-route-control variant="pill">). -->
           <hud-capsule><div class="vc-pill vc-pill--route" data-testid="voice-session-route"><slot name="route"></slot></div></hud-capsule>
         </div>
 
         <!-- LEFT: Transcript (top) + System Log (bottom) -->
         <div class="panel-left glass-panel" data-learn-id="voice-transcript">
+          <span class="vl-spill" aria-hidden="true"><i class="cool"></i><i class="warm"></i></span><span class="vl-rim" aria-hidden="true"></span>
           <div class="vc-left-transcript">
             <hud-corners size="16"></hud-corners>
             <div class="panel-header" style="gap:8px;">
@@ -977,7 +1094,7 @@ export class VoiceSessionView extends LitElement {
               <div class="panel-badge">${messages.length}</div>
             </div>
             <div class="transcript-content" role="log" aria-live="polite" aria-label="Voice conversation transcript" data-testid="voice-transcript">
-              ${messages.length === 0
+              ${turns.length === 0
                 ? html`<div class="empty-state">
                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                       <circle cx="12" cy="12" r="10"></circle>
@@ -992,16 +1109,8 @@ export class VoiceSessionView extends LitElement {
                       blockedReason: this.blockedReason,
                     })}</span>
                   </div>`
-                : messages.map(
-                    (msg, i) => html`<transcript-message
-                      class="message ${msg.role}"
-                      speaker=${msg.role === "user" ? "user" : "agent"}
-                      name=${msg.role === "user" ? "You" : this.agentName}
-                      time=${new Date(msg.timestamp).toLocaleTimeString("en-US", { hour12: false })}
-                      .text=${msg.text}
-                      ?live=${msg.role !== "user" && i === messages.length - 1 && this.agentSpeaking}
-                    ></transcript-message>`,
-                  )}
+                : /* Same turns, markup and styles as the Chat page (chat/wc-turns.ts + views/webchat-styles.ts). */
+                  html`<voice-chat-transcript .turns=${turns} agentName=${this.agentName}></voice-chat-transcript>`}
             </div>
             <div class="hx-convo-status ${this.connected ? "live" : ""}" aria-hidden="true">
               <b>∞</b>${this.connected ? "Realtime conversation…" : this.isConnecting ? "Opening channel…" : "Conversation standby"}
@@ -1070,11 +1179,11 @@ export class VoiceSessionView extends LitElement {
             </div>
             <div class="status-sub">
               ${waiting
-                ? (this.local ? "Starting • speak once it is listening" : "Robovoice is starting the agent • speak once it is listening")
+                ? "Starting • speak once it is listening"
                 : this.connected
                 ? "Voice bridge active • Press E to disconnect"
                 : this.overlay
-                  ? (this.local ? "Local voice" : "Voice runs on Robovoice")
+                  ? "Voice"
                   : (this.blockedReason ?? "Press E or CONNECT to initialize")}
             </div>
           </div>
@@ -1084,6 +1193,7 @@ export class VoiceSessionView extends LitElement {
 
         <!-- RIGHT: System modules -->
         <div class="panel-right glass-panel" data-learn-id="voice-system">
+          <span class="vl-spill" aria-hidden="true"><i class="cool"></i><i class="warm"></i></span><span class="vl-rim" aria-hidden="true"></span>
           <div class="panel-header">
             <div class="panel-title">${icons.settings} System</div>
             <div class="panel-badge ${hasErrors ? "has-errors" : ""}">${this.logs.length} log${this.logs.length === 1 ? "" : "s"}</div>
@@ -1106,11 +1216,12 @@ export class VoiceSessionView extends LitElement {
         <div class="hud-footer" data-learn-id="voice-footer">
           <div class="control-group">
             ${!this.connected && !this.isConnecting
-              ? html`<glow-button><button class="ctrl-btn primary" data-testid="voice-session-connect" ?disabled=${!!this.blockedReason} title=${this.blockedReason ?? (this.local ? "Start a local voice session" : "Start a Robovoice call")} @click=${() => this.emit("session-connect")}>CONNECT</button></glow-button>`
+              ? html`<glow-button><button class="ctrl-btn primary" data-testid="voice-session-connect" ?disabled=${!!this.blockedReason} title=${this.blockedReason ?? "Start a voice session"} @click=${() => this.emit("session-connect")}>CONNECT</button></glow-button>`
               : html`<glow-button tone="danger"><button class="ctrl-btn danger" data-testid="voice-session-disconnect" ?disabled=${this.call.phase === "ending"} @click=${() => this.emit("session-disconnect")}>
                   ${this.isConnecting ? "CANCEL" : this.call.phase === "ending" ? "ENDING..." : "DISCONNECT"}
                 </button></glow-button>`}
             <hud-capsule>${this.renderAgentSelect("vs-agent-select")}</hud-capsule>
+            ${this.renderPersonaChips()}
           </div>
 
           <div class="divider"></div>
@@ -1132,7 +1243,7 @@ export class VoiceSessionView extends LitElement {
                   </svg>`
                 : MIC_SVG}
             </button></mic-reactor>
-            ${this.connected ? html`<span class="mic-label">${this.muted ? "MUTED" : "LIVEKIT"}</span>` : nothing}
+            ${this.connected ? html`<span class="mic-label">${this.muted ? "MUTED" : "LIVE"}</span>` : nothing}
           </div>
 
           <div class="divider"></div>
@@ -1149,6 +1260,13 @@ export class VoiceSessionView extends LitElement {
         </div>
       </div>
     `;
+  }
+
+  /** The agent's voice personas: one tap switches the character, mid-call too. */
+  private renderPersonaChips() {
+    if (!this.client || !this.agentId) return nothing;
+    return html`<voice-persona-panel compact class="vs-persona" data-testid="voice-session-persona"
+      .client=${this.client} .agentId=${this.agentId}></voice-persona-panel>`;
   }
 
   private renderAgentSelect(cls = "") {
@@ -1168,23 +1286,11 @@ export class VoiceSessionView extends LitElement {
   private renderNotice() {
     if (this.overlay) return nothing;
     const c = this.call;
-    // Cloud voice refused (fair-use limit / busy): never a top-up, a one-click switch to local voice.
-    const busy = this.engine !== "local" && (c.phase === "failed" || c.media === "unavailable") && isCloudVoiceBusy(c.error ?? c.mediaError);
-    if (busy) {
-      return html`<div class="vs-notice" data-testid="voice-cloud-busy">
-        <b>Cloud voice is busy</b><span>${CLOUD_VOICE_BUSY_TEXT}</span>
-        <button class="vs-switch" data-testid="voice-switch-local"
-          @click=${() => this.dispatchEvent(new CustomEvent("session-switch-local", { bubbles: true, composed: true }))}>Switch to local voice</button>
-      </div>`;
-    }
     if (c.phase === "failed" && c.error) {
       return html`<div class="vs-notice error" data-testid="voice-session-error"><b>Call failed</b><span>${c.error}</span></div>`;
     }
     if (c.media === "unavailable" && callInProgress(c)) {
       return html`<div class="vs-notice" data-testid="voice-session-media"><b>No browser audio</b><span>${c.mediaError ?? "This browser couldn't join the call audio."}</span></div>`;
-    }
-    if (c.mode === "local" && callInProgress(c)) {
-      return html`<div class="vs-notice" data-testid="voice-session-desktop"><b>On Robovoice Desktop</b><span>${c.desktopName ?? "Your desktop"} is running this call — speak there.</span></div>`;
     }
     return nothing;
   }
@@ -1262,7 +1368,7 @@ export class VoiceSessionView extends LitElement {
     const secs = c.startedAt && inCall ? Math.max(0, Math.floor((Date.now() - Date.parse(c.startedAt)) / 1000)) : null;
     return html`
       <div class="modules-section">
-        <!-- Live pipeline: STT → LLM → TTS per turn (Robovoice call HUD) -->
+        <!-- Live pipeline: STT → LLM → TTS per turn -->
         <div class="vs-live-module" data-testid="voice-session-pipeline">
           <voice-live-pipeline .input=${this.liveInput}></voice-live-pipeline>
         </div>
@@ -1343,10 +1449,11 @@ export class VoiceSessionView extends LitElement {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
               ${this.toneState === "playing" ? "Playing…" : this.toneState === "ok" ? "Played — did you hear it?" : this.toneState === "failed" ? "Could not play" : "Play test sound"}
             </button>
-            <label class="vs-toggle-row" title=${this.local ? "When local text-to-speech fails, speak the reply with this browser's own voice" : "When Robovoice sends a reply as text but no voice audio, speak it with this browser's own voice"}>
+            <label class="vs-toggle-row" title="When text-to-speech fails, speak the reply with this browser's own voice">
               <input type="checkbox" data-testid="voice-fallback-toggle" .checked=${this.fallbackVoice} @change=${(e: Event) => this.setFallbackVoice((e.target as HTMLInputElement).checked)} />
               <span>Fallback voice if the agent's audio fails</span>
             </label>
+            ${this.fallbackVoice ? this.renderFallbackVoicePick() : nothing}
             <div class="module-row">
               <span class="module-label">Agent voice</span>
               <button class="vs-link-btn" data-testid="voice-tts-change" title="Change the speech provider and voice on the Pipeline tab" @click=${() => this.emit("session-settings")}>
@@ -1395,7 +1502,7 @@ export class VoiceSessionView extends LitElement {
           </div>
           <div class="module-content">
             <div class="module-row"><span class="module-label">Agent</span><span class="module-value ellip">${this.agents.length ? this.agentName : "—"}</span></div>
-            <div class="module-row"><span class="module-label">Runs on</span><span class="module-value">${c.mode === "device" ? "THIS DEVICE" : c.mode === "local" ? "DESKTOP" : c.mode === "cloud" ? "CLOUD" : this.local ? "THIS DEVICE" : "—"}</span></div>
+            <div class="module-row"><span class="module-label">Runs on</span><span class="module-value">THIS GATEWAY</span></div>
             <div class="module-row"><span class="module-label">Duration</span><span class="module-value ${inCall ? "gold" : ""}">${secs != null ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : "—"}</span></div>
           </div>
         </holo-panel>
@@ -1403,7 +1510,7 @@ export class VoiceSessionView extends LitElement {
     `;
   }
 
-  /** Latest turn: Robovoice's end-to-end timing next to InfiniBot's own share (the voice LLM step). */
+  /** Latest turn: end-to-end timing next to InfiniBot's own share (the voice LLM step). */
   private renderDiagnostics() {
     const c = this.call;
     const rv = c.latency[c.latency.length - 1] ?? null;
@@ -1428,6 +1535,14 @@ export class VoiceSessionView extends LitElement {
               <div class="module-row"><span class="module-label">Speech end → first audio</span><span class="module-value gold ${slow(rv?.totalMs, 2500)}" data-testid="voice-diag-total">${ms(rv?.totalMs)}</span></div>
               <div class="module-row"><span class="module-label">STT → LLM first token</span><span class="module-value ${slow(rv?.sttToLlmMs, 1800)}">${ms(rv?.sttToLlmMs)}</span></div>
               <div class="module-row"><span class="module-label">LLM → TTS first audio</span><span class="module-value ${slow(rv?.llmToTtsMs, 1200)}">${ms(rv?.llmToTtsMs)}</span></div>
+              ${c.voiceHealth
+                ? html`
+                    <div class="module-row" data-testid="voice-diag-health"><span class="module-label">Voice engine</span><span class="module-value gold ${c.voiceHealth.fallbacks ? "slow" : ""}">${c.voiceHealth.engine}</span></div>
+                    <div class="module-row"><span class="module-label">First piece synth</span><span class="module-value ${slow(c.voiceHealth.firstSynthMs, 1200)}">${ms(c.voiceHealth.firstSynthMs)}</span></div>
+                    <div class="module-row"><span class="module-label">Underruns (reply / call)</span><span class="module-value ${c.voiceHealth.underruns ? "slow" : ""}" data-testid="voice-diag-underruns">${c.voiceHealth.underruns} / ${c.underrunsTotal}</span></div>
+                    <div class="module-row"><span class="module-label">Longest gap</span><span class="module-value ${slow(c.voiceHealth.maxGapMs, 150)}">${ms(c.voiceHealth.maxGapMs)}</span></div>
+                  `
+                : nothing}
               ${ib
                 ? html`
                     <div class="module-row"><span class="module-label">InfiniBot path</span><span class="module-value gold" data-testid="voice-diag-path">${pathLabel[ib.path ?? "agent"] ?? ib.path}</span></div>

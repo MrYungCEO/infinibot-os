@@ -47,10 +47,10 @@ describe('embed URL', () => {
 
   test('every graph deep link resolves to params the embed URL understands', () => {
     const entry = resolveDeepLink('infinibot://knowledge/project:abc?family=1');
-    const p = entry.params.params;
+    const p = entry.params;
     expect(buildKgEmbedPath(p)).toBe('/knowledge-graph?embed=mobile&focus=project%3Aabc&family=1');
     const g = resolveDeepLink('infinibot://knowledge/graph');
-    expect(buildKgEmbedPath(g.params.params)).toBe('/knowledge-graph?embed=mobile');
+    expect(buildKgEmbedPath(g.params)).toBe('/knowledge-graph?embed=mobile');
   });
 
   test('signature changes with the target and with _ts', () => {

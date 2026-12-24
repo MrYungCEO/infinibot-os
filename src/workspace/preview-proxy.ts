@@ -1,4 +1,5 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import { previewControlScript } from "./preview-control.js";
 import net from "node:net";
 import type { Duplex } from "node:stream";
 
@@ -11,6 +12,7 @@ import {
   getWorkspaceDevServerManager,
   type WorkspaceDevServerManager,
 } from "./dev-server-manager.js";
+import { workspaceTicketMountOf } from "../gateway/workspace-preview-ticket.js";
 import type { WorkspaceFrameworkKind } from "./types.js";
 
 export const WORKSPACE_DEV_PREFIX = "/api/workspace/dev/";
@@ -61,10 +63,10 @@ function inspectorBootstrap(directoryId: string, prefix: string): string {
   };window.WebSocket.prototype=NativeWebSocket.prototype;
   const style=document.createElement('style');style.textContent='.__ib_hover,.__ib_selected{outline:2px solid #f6c85f!important;outline-offset:3px!important;cursor:crosshair!important}.__ib_selected{box-shadow:0 0 0 5px rgba(246,200,95,.18),0 0 28px rgba(246,200,95,.34)!important}#__ib_label{position:fixed;z-index:2147483647;display:none;pointer-events:none;padding:5px 9px;border:1px solid rgba(246,200,95,.82);border-radius:6px;background:rgba(11,10,8,.94);color:#f9dc7c;box-shadow:0 8px 24px rgba(0,0,0,.42);font:700 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.02em;white-space:nowrap}#__ib_label[data-pinned="true"]{display:block;background:#f6c85f;color:#16120a;border-color:#fff3bd}';document.documentElement.appendChild(style);
   const label=document.createElement('div');label.id='__ib_label';document.documentElement.appendChild(label);
-  function inspectTarget(el){if(!(el instanceof Element))return null;return el.closest('[data-component],[data-testid],[data-source],[data-file],[id],section,article,header,nav,footer')||el;}
+  function inspectTarget(el){if(!(el instanceof Element))return null;const lib=el.closest('[data-ib-item]');if(lib)return lib;return el.closest('[data-component],[data-testid],[data-source],[data-file],[id],section,article,header,nav,footer')||el;}
   function componentName(el){return el.getAttribute('data-component')||el.getAttribute('data-testid')||el.getAttribute('aria-label')||el.id||el.tagName.toLowerCase();}
   function placeLabel(el,pinned){const r=el.getBoundingClientRect();label.textContent=componentName(el);label.dataset.pinned=String(!!pinned);label.style.display='block';label.style.left=Math.max(8,Math.min(innerWidth-label.offsetWidth-8,r.left))+'px';const above=r.top-label.offsetHeight-7;const below=r.bottom+7;label.style.top=Math.max(8,above>=8?above:Math.min(innerHeight-label.offsetHeight-8,below))+'px';}
-  function selector(el){if(el.id)return '#'+CSS.escape(el.id);const parts=[];while(el&&el.nodeType===1&&parts.length<5){let p=el.tagName.toLowerCase();if(el.classList.length)p+='.'+[...el.classList].slice(0,2).map(CSS.escape).join('.');const parent=el.parentElement;if(parent){const same=[...parent.children].filter(x=>x.tagName===el.tagName);if(same.length>1)p+=':nth-of-type('+(same.indexOf(el)+1)+')';}parts.unshift(p);el=parent;}return parts.join(' > ');}
+  function selector(el){if(el.dataset&&el.dataset.ibItem)return '[data-ib-item="'+CSS.escape(el.dataset.ibItem)+'"]';if(el.id)return '#'+CSS.escape(el.id);const parts=[];while(el&&el.nodeType===1&&parts.length<5){let p=el.tagName.toLowerCase();if(el.classList.length)p+='.'+[...el.classList].slice(0,2).map(CSS.escape).join('.');const parent=el.parentElement;if(parent){const same=[...parent.children].filter(x=>x.tagName===el.tagName);if(same.length>1)p+=':nth-of-type('+(same.indexOf(el)+1)+')';}parts.unshift(p);el=parent;}return parts.join(' > ');}
   function source(el){const direct=el.getAttribute('data-source')||el.getAttribute('data-component')||el.getAttribute('data-file');if(direct)return direct;for(const key of Object.keys(el)){if(key.startsWith('__reactFiber$')){let f=el[key];for(let i=0;f&&i<20;i++,f=f.return){if(f._debugSource)return [f._debugSource.fileName,f._debugSource.lineNumber,f._debugSource.columnNumber].filter(Boolean).join(':');if(typeof f.elementType==='function'&&f.elementType.name)return f.elementType.name;}}}return null;}
   async function shot(el){try{const clone=document.documentElement.cloneNode(true);clone.querySelectorAll('script').forEach(x=>x.remove());const xml=new XMLSerializer().serializeToString(clone);const svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+innerWidth+'" height="'+innerHeight+'"><foreignObject width="100%" height="100%">'+xml+'</foreignObject></svg>';const img=new Image();let loaded=false;img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);await Promise.race([new Promise((ok,bad)=>{img.onload=()=>{loaded=true;ok()};img.onerror=bad}),new Promise(ok=>setTimeout(ok,1200))]);if(!loaded)throw new Error('snapshot timeout');const c=document.createElement('canvas');c.width=innerWidth;c.height=innerHeight;c.getContext('2d').drawImage(img,0,0);return c.toDataURL('image/png',.78);}catch{try{const c=document.createElement('canvas');c.width=Math.max(1,innerWidth);c.height=Math.max(1,innerHeight);const x=c.getContext('2d');const r=el.getBoundingClientRect();x.fillStyle=getComputedStyle(document.body).backgroundColor||'#090806';x.fillRect(0,0,c.width,c.height);x.strokeStyle='#f6c85f';x.lineWidth=4;x.strokeRect(r.x,r.y,r.width,r.height);x.fillStyle='#f6c85f';x.font='600 16px system-ui';x.fillText((el.innerText||el.textContent||el.tagName).trim().slice(0,80),Math.max(8,r.x),Math.max(20,r.y-8));return c.toDataURL('image/png',.78);}catch{return null;}}}
   document.addEventListener('mouseover',e=>{if(!window.__INFINIBOT_INSPECTOR__)return;document.querySelectorAll('.__ib_hover').forEach(x=>x.classList.remove('__ib_hover'));const el=inspectTarget(e.target);if(!el||el.id==='__ib_label')return;el.classList.add('__ib_hover');placeLabel(el,false);},true);
@@ -75,17 +77,28 @@ function inspectorBootstrap(directoryId: string, prefix: string): string {
 })();</script>`;
 }
 
-export function rewritePreviewText(body: string, directoryId: string, contentType: string): string {
+/**
+ * Rewrite root-absolute URLs in a proxied dev-server response onto the
+ * preview prefix. `mount` (hosted cloud, workspace-preview-ticket.ts) is the
+ * "/~wt/<ticket>" path the iframe arrived on: every preview path is moved under
+ * it so the page's own sub-resources carry the ticket too.
+ */
+export function rewritePreviewText(
+  body: string,
+  directoryId: string,
+  contentType: string,
+  mount = "",
+): string {
   const prefix = `${WORKSPACE_DEV_PREFIX}${encodeURIComponent(directoryId)}/`;
   let next = body
     .replace(/((?:src|href|action)=(["']))\/(?!\/|api\/workspace\/dev\/)/gi, `$1${prefix}`)
     .replace(/url\((['"]?)\/(?!\/|api\/workspace\/dev\/)/gi, `url($1${prefix}`)
     .replace(
-      /(["'`])\/(?:_next|@vite|@id|@fs|node_modules|src|assets)\//g,
+      /(["'`])\/(?:_next|@vite|@id|@fs|node_modules|src|assets|ib-library)\//g,
       (match, quote) => `${quote}${prefix}${match.slice(2)}`,
     );
   if (/text\/html/i.test(contentType)) {
-    const bootstrap = inspectorBootstrap(directoryId, prefix);
+    const bootstrap = `${inspectorBootstrap(directoryId, prefix)}${previewControlScript()}`;
     next = /<head[\s>]/i.test(next)
       ? // Use a callback: the inspector contains the React key prefix
         // `__reactFiber$`; passing it as a replacement string makes `$'` expand
@@ -96,6 +109,7 @@ export function rewritePreviewText(body: string, directoryId: string, contentTyp
         )
       : `${bootstrap}${next}`;
   }
+  if (mount) next = next.split(WORKSPACE_DEV_PREFIX).join(`${mount}${WORKSPACE_DEV_PREFIX}`);
   return next;
 }
 
@@ -135,6 +149,7 @@ export async function handleWorkspaceDevProxyRequest(
     return true;
   }
   manager.touch(parsed.directoryId);
+  const mount = workspaceTicketMountOf(req);
   await new Promise<void>((resolve) => {
     const upstream = http.request(
       {
@@ -156,6 +171,12 @@ export async function handleWorkspaceDevProxyRequest(
           !location.startsWith(parsed.prefix)
         )
           headers.location = parsed.prefix + location.replace(/^\//, "");
+        if (
+          mount &&
+          typeof headers.location === "string" &&
+          headers.location.startsWith(WORKSPACE_DEV_PREFIX)
+        )
+          headers.location = mount + headers.location;
         const contentType = String(headers["content-type"] ?? "");
         const rewrite = /text\/(?:html|css|javascript)|application\/(?:javascript|json)/i.test(
           contentType,
@@ -181,6 +202,7 @@ export async function handleWorkspaceDevProxyRequest(
               Buffer.concat(chunks).toString("utf8"),
               parsed.directoryId,
               contentType,
+              mount,
             );
             delete headers["content-length"];
             delete headers.etag;

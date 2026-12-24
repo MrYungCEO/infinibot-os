@@ -22,9 +22,6 @@ const STATIC_TERMINAL_COLORS = {
   // Text
   text: '#e4e4e7',
   textStrong: '#ffffff',
-  textMuted: '#a1a1aa',
-  textDim: '#71717a',
-  textSubtle: '#52525b',
 
   // Borders
   border: '#27272a',
@@ -53,6 +50,10 @@ const STATIC_TERMINAL_COLORS = {
 // Resolved on every read so a master-side palette switch propagates instantly.
 const DYNAMIC_KEYS = {
   gold:                    () => LIVE_COLORS.primary,
+  // Firm enough to read on glass over any photo.
+  textMuted:               () => LIVE_COLORS.textMuted,
+  textDim:                 () => LIVE_COLORS.textDim,
+  textSubtle:              () => LIVE_COLORS.textDim,
   goldDim:                 () => LIVE_COLORS.primaryDark,
   goldLight:               () => LIVE_COLORS.goldLight,
   goldGlow:                () => LIVE_COLORS.glow,        // rgba(primary, 0.3)

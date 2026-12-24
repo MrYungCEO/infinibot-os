@@ -1263,6 +1263,14 @@ async function sweepSubagentRuns() {
   // ── Archive sweep ─────────────────────────────────────────
   for (const [runId, entry] of subagentRuns.entries()) {
     if (!entry.archiveAtMs || entry.archiveAtMs > now) continue;
+    // archiveAtMs is stamped at registration (start + archiveAfterMinutes), so
+    // a long coder run used to be deleted from the board — and its child
+    // transcript with it — ~60 min after it STARTED while it was still working
+    // (11-13: every live coder vanished; subagent_message → not_found). Never
+    // archive a run that has not ended, and keep a finished one visible for
+    // the completed-card grace window after it actually ended.
+    if (!entry.endedAt) continue;
+    if (now - entry.endedAt < COMPLETED_ARCHIVE_DELAY_MS) continue;
     subagentRuns.delete(runId);
     mutated = true;
     try {
@@ -1284,7 +1292,9 @@ async function sweepSubagentRuns() {
   for (const [runId, queue] of pendingLifecycleEvents.entries()) {
     const survivors = queue.filter((q) => now - q.queuedAt <= PENDING_TTL_MS);
     if (survivors.length === 0) {
-      log.warn("dropped pending lifecycle events for unknown run", {
+      // Expected for every run that is not a sub-agent (chat, CLI `agent`): its
+      // lifecycle events are parked in case a registration is still racing in.
+      log.debug("dropped pending lifecycle events for unknown run", {
         runId,
         dropped: queue.length,
       });
@@ -1392,12 +1402,21 @@ function triggerCleanupForEntry(entry: SubagentRunRecord): void {
   });
 }
 
+/** runId -> loop-guard reason, for runs the loop guard forced to stop. */
+const loopGuardedRuns = new Map<string, string>();
+
 function ensureListener() {
   if (listenerStarted) {
     return;
   }
   listenerStarted = true;
   listenerStop = onAgentEvent((evt) => {
+    if (evt?.stream === "loop-guard" && evt.data?.phase === "force-final" && evt.runId) {
+      // Loop guard ended this run by withholding tools: never a clean "done".
+      loopGuardedRuns.set(evt.runId, String(evt.data.reason ?? "loop"));
+      if (loopGuardedRuns.size > 500) loopGuardedRuns.delete(loopGuardedRuns.keys().next().value!);
+      return;
+    }
     if (!evt || evt.stream !== "lifecycle") return;
     const entry = subagentRuns.get(evt.runId);
     if (!entry) {
@@ -1484,6 +1503,11 @@ function applyLifecycleEvent(
   if (phase === "error") {
     const error = typeof evt.data?.error === "string" ? (evt.data.error as string) : undefined;
     entry.outcome = { status: "error", error };
+  } else if (loopGuardedRuns.has(entry.runId)) {
+    entry.outcome = {
+      status: "error",
+      error: `loop_guarded (${loopGuardedRuns.get(entry.runId)}): stopped repeating tool calls; not a verified answer`,
+    };
   } else {
     entry.outcome = { status: "ok" };
   }
@@ -1519,7 +1543,7 @@ function applyLifecycleEvent(
     void verifyAndFinalizeKanban({
       runId: entry.runId,
       taskId: entry.kanbanTaskId,
-      succeeded: phase !== "error",
+      succeeded: phase !== "error" && !loopGuardedRuns.has(entry.runId),
       extraEvidence: terminalResult,
       backend: entry.coderBackend,
     }).catch((err) => {

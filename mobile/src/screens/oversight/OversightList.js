@@ -44,6 +44,7 @@ import {
   MetaSection,
   LinkButtons,
 } from './sections';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function OversightList({ ov, gateway, onOpen, onOpenSession, onOpenTask, contentPad }) {
   const { colors, type } = useUIKit();
@@ -370,7 +371,7 @@ function FilterSheet({ visible, onClose, ov }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   searchRow: { flexDirection: 'row', alignItems: 'flex-start', gap: SPACE.sm },
   quick: { gap: SPACE.sm, paddingVertical: SPACE.sm },
   countRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: SPACE.sm, marginBottom: SPACE.sm, minHeight: 28 },
@@ -387,6 +388,6 @@ const styles = StyleSheet.create({
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   sheetLabel: { marginTop: SPACE.lg, marginBottom: SPACE.sm },
   sheetFooter: { flexDirection: 'row', justifyContent: 'flex-end', gap: SPACE.sm },
-});
+}));
 
 export default OversightList;

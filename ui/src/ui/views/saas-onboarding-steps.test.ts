@@ -22,17 +22,17 @@ function memoryStorage() {
 }
 
 describe("stepsFor", () => {
-  it("serves all eight steps from a tenant gateway", () => {
+  it("serves every step from a tenant gateway, in the five-chapter story order", () => {
     const steps = stepsFor({ connectors: [{ id: "telegram" }], businessIndustries: [], imports: ["obsidian-zip"] });
-    expect(steps.map((s) => s.key)).toEqual(["identity", "keys", "channels", "connect", "business", "import", "voice", "finish"]);
+    expect(steps.map((s) => s.key)).toEqual(["welcome", "identity", "keys", "goal", "win", "channels", "connect", "business", "import", "voice", "plan", "finish"]);
     expect(steps.some((s) => s.locked)).toBe(false);
   });
 
   it("keeps the gateway-only steps on the serverless backend, locked and skippable", () => {
     const steps = stepsFor({ backend: "netlify-functions", businessIndustries: [] });
-    expect(steps.map((s) => s.key)).toEqual(["identity", "keys", "channels", "connect", "business", "import", "voice", "finish"]);
+    expect(steps.map((s) => s.key)).toEqual(["welcome", "identity", "keys", "goal", "win", "channels", "connect", "business", "import", "voice", "plan", "finish"]);
     expect(steps.filter((s) => s.locked).map((s) => s.key)).toEqual(["channels", "connect", "import"]);
-    expect(steps.find((s) => s.key === "channels")?.hint).toBe("Hosted plans");
+    expect(steps.find((s) => s.key === "channels")?.hint).toBe("Comes with Pro");
   });
 
   it("offers the import step only when the gateway serves imports", () => {
@@ -44,14 +44,16 @@ describe("stepsFor", () => {
   });
 
   it("drops what an older gateway can't serve, without locking anything", () => {
-    expect(keys({})).toEqual(["identity", "keys", "voice", "finish"]);
-    expect(keys({ connectors: [] })).toEqual(["identity", "keys", "voice", "finish"]);
+    expect(keys({})).toEqual(["welcome", "identity", "keys", "goal", "win", "voice", "plan", "finish"]);
+    expect(keys({ connectors: [] })).toEqual(["welcome", "identity", "keys", "goal", "win", "voice", "plan", "finish"]);
   });
 
   it("is never empty, whatever the status looks like", () => {
     for (const status of [{}, { connectors: null }, { backend: "netlify-functions" }, { businessIndustries: "x" }]) {
       const got = keys(status as never);
-      expect(got[0]).toBe("identity");
+      expect(got[0]).toBe("welcome");
+      expect(got).toContain("identity");
+      expect(got).toContain("plan");
       expect(got).toContain("keys");
       expect(got[got.length - 1]).toBe("finish");
     }
@@ -66,13 +68,13 @@ describe("resume", () => {
   });
 
   it("reopens the saved step after a refresh", () => {
-    expect(resumeStepIndex(steps, { at: "keys" }, { hasChatProvider: false })).toBe(1);
-    expect(resumeStepIndex(steps, { at: "business" }, { hasChatProvider: true })).toBe(4);
+    expect(resumeStepIndex(steps, { at: "keys" }, { hasChatProvider: false })).toBe(2);
+    expect(resumeStepIndex(steps, { at: "business" }, { hasChatProvider: true })).toBe(7);
   });
 
   it("never resumes past the keys step without a chat provider", () => {
-    expect(resumeStepIndex(steps, { at: "business" }, { hasChatProvider: false })).toBe(1);
-    expect(resumeStepIndex(steps, { at: "finish" }, { hasChatProvider: false })).toBe(1);
+    expect(resumeStepIndex(steps, { at: "business" }, { hasChatProvider: false })).toBe(2);
+    expect(resumeStepIndex(steps, { at: "finish" }, { hasChatProvider: false })).toBe(2);
   });
 
   it("falls back to the top when the saved step isn't offered here", () => {

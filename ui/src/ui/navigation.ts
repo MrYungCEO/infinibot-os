@@ -2,6 +2,7 @@ import type { IconName } from "./icons.js";
 import { t } from "./i18n";
 import type { EntityKind } from "./lib/slugs.js";
 import { isTabAvailable, pluginNavLabel } from "./plugin-host.js";
+import { NAV_ALIAS_PATHS } from "../../../src/shared/nav-model.js";
 
 export const TAB_GROUPS = [
   // Plugins: its own page (catalog, purchases), no longer a Setup sub-tab.
@@ -12,16 +13,30 @@ export const TAB_GROUPS = [
   // "discipline", "whiteboard" and "canvas" (HoloCanvas library) left core:
   // their plugins contribute them (own sidebar sections) only while enabled —
   // plugin-host.ts FIRST_PARTY_PAGES.
-  { label: "Work", tabs: ["projects", "notes", "schedule", "research"] },
+  // 12-17 regroup (owner: "more organized and condensed"): six sections of at
+  // most 8 rows each; rarer pages fold under a per-group "More" row
+  // (TAB_GROUP_MORE). Every route is unchanged.
+  { label: "Work", tabs: ["projects", "notes", "files", "schedule", "memory", "research", "reports"] },
   // content-pages (+ content-intel) and products (Catalog + Portfolio) left
   // core: each is contributed as its own plugin section (plugin-host.ts
   // FIRST_PARTY_PAGES) and is absent from every core catalogue while off.
   // Business HQ, Command, Clients, Sales Pipeline, Register, Leads & Funnels
   // and Business settings left core: the business-agency plugin contributes
   // them as ONE "Business & Agency" section while enabled.
-  { label: "Agents", tabs: ["agents", "activity", "mesh", "reviews", "launch-panel", "reports", "autonomy", "workflows", "memory", "issues", "terminals", "workspace", "files", "browser", "federation"] },
-  { label: "Settings", tabs: ["setup", "channels", "apikeys", "mcp", "skills", "profiles", "access", "appearance", "mobile", "docs", "logs"] },
+  { label: "Agents", tabs: ["agents", "activity", "mesh", "workflows", "autonomy", "reviews", "issues", "cdo", "launch-panel"] },
+  { label: "Computer", tabs: ["terminals", "workspace", "browser", "federation"] },
+  { label: "Settings", tabs: ["setup", "channels", "apikeys", "mcp", "skills", "appearance", "access", "profiles", "transfer", "mobile", "docs", "logs"] },
 ] as const;
+
+/**
+ * Rarely used pages per built-in group: folded under a "More" row so no group
+ * shows more than 8 rows. They open (and stay visible) when active or when
+ * the sidebar search matches them.
+ */
+export const TAB_GROUP_MORE: Readonly<Record<string, readonly Tab[]>> = {
+  Agents: ["launch-panel"],
+  Settings: ["transfer", "mobile", "docs", "logs"],
+};
 
 /**
  * Old control-bus vocabulary may still pass these ids. They deliberately have
@@ -50,6 +65,7 @@ export type Tab =
   | "components"
   | "coders"
   | "kinglyvault"
+  | "backups"
   | "debug"
   | "activity"
   | "mesh"
@@ -62,6 +78,7 @@ export type Tab =
   | "mcp"
   | "notes"
   | "issues"
+  | "cdo"
   | "research"
   | "terminals"
   | "business"
@@ -83,6 +100,7 @@ export type Tab =
   | "vcs"
   | "budget"
   | "credits"
+  | "storage"
   | "files"
   | "directories"
   | "whiteboard"
@@ -99,6 +117,7 @@ export type Tab =
   | "qualifier"
   | "users"
   | "access"
+  | "transfer"
   | "profiles"
   | "mobile"
   | "mobilepage"
@@ -124,6 +143,7 @@ export type Tab =
   | "reply-inbox"
   | "content-pages"
   | "content-intel"
+  | "content-journal"
   | "prompt-templates"
   | "dashboard"
   | "oversight"
@@ -139,6 +159,9 @@ export type Tab =
   | "infinitrade-calendar"
   | "infinitrade-scanner"
   | "infinitrade-signals"
+  | "infinitrade-copier"
+  | "infinitrade-live"
+  | "infinitrade-livedesk"
   | "infinitrade-journal"
   | "infinitrade-accounts"
   | "infinitrade-toolkit"
@@ -159,9 +182,11 @@ export type Tab =
   | "solatrix-queue"
   | "solatrix-settings"
   | "flypic"
+  | "blackvault"
   | "droid-swarm"
   | "community"
   | "part-scan"
+  | "solidcraft"
   | "canvas"
   | "plugins"
   | "robopark"
@@ -169,7 +194,12 @@ export type Tab =
   | "image-studio"
   | "vault"
   | "ollama"
+  | "local-models"
   | "focus"
+  // Essentials nav (src/shared/nav-model.ts): the Apps page (your modules +
+  // "All features") and the 4-section Settings hub.
+  | "modules"
+  | "settings"
   | LegacyUnroutableTab;
 
 // ---------------------------------------------------------------------------
@@ -196,8 +226,9 @@ export const RETIRED_TABS: Partial<Record<Tab, Tab>> = {
   "agency-topology": "command-ceo",
   email: "inbox",
   "product-portfolio": "products",
-  // content-intel: plugin-gated sub-view of content-pages (content-studio
-  // plugin); HOST_SUBVIEWS still routes /content-intel → ?view=intel.
+  // content-intel / content-journal: plugin-gated sub-views of content-pages
+  // (content-studio plugin); HOST_SUBVIEWS still routes /content-intel →
+  // ?view=intel and /content-journal → ?view=journal.
   decisions: "opportunities",
   risks: "opportunities",
   commitments: "opportunities",
@@ -220,12 +251,15 @@ export const RETIRED_TABS: Partial<Record<Tab, Tab>> = {
   directories: "files",
   hardware: "federation",
   ollama: "federation",
+  "local-models": "federation",
   config: "setup",
   components: "setup",
   coders: "setup",
   kinglyvault: "setup",
+  backups: "setup",
   comms: "channels",
   credits: "apikeys",
+  storage: "apikeys",
   mobilepage: "mobile",
   debug: "logs",
 };
@@ -244,6 +278,8 @@ export const HIDDEN_TABS: Partial<Record<Tab, string>> = {
   "android-ops": "Agents",
   users: "Settings",
   vault: "Work",
+  modules: "Home",
+  settings: "Settings",
 };
 
 /**
@@ -265,6 +301,8 @@ export const TAB_REDIRECTS: Partial<Record<Tab, Tab>> = {
   // Systems Intelligence page removed from the UI; backend RPCs still feed
   // the dashboard insights card.
   systems: "dashboard",
+  // The Robovoice plugin page is gone (voice is built in); old links land on Voice.
+  robovoice: "voice",
   // Image Studio page removed from the UI.
   "image-studio": "dashboard",
   // Robopark page removed; its Fleet siblings now live under Federation.
@@ -330,6 +368,7 @@ export const HOST_SUBVIEWS: Partial<Record<Tab, readonly HostSubView[]>> = {
     { id: "offers", label: "Offers", tab: "hub" },
     { id: "autopilot", label: "Autopilot", tab: "hub" },
     { id: "autopilot-inbox", label: "Autopilot inbox", tab: "hub" },
+    { id: "scheduling", label: "Scheduling", tab: "hub" },
     { id: "bookings", label: "Bookings", tab: "hub" },
     { id: "leads", label: "Leads", tab: "hub", routes: ["leads"] },
     { id: "pipeline", label: "Pipeline", tab: "hub", routes: ["pipeline"] },
@@ -355,9 +394,11 @@ export const HOST_SUBVIEWS: Partial<Record<Tab, readonly HostSubView[]>> = {
     // /setup?view=coders → Setup's "Coders" section (install / sign in CLI
     // coding agents). Routing-only, like Components.
     { id: "coders", label: "Coders", tab: "setup", routes: ["coders"], hidden: true },
-    // /setup?view=kinglyvault → Setup's "Connect KinglyVault" section (the
-    // kinglyvault-relay plugin's pairing screen). Routing-only, like Coders.
-    { id: "kinglyvault", label: "Connect KinglyVault", tab: "setup", routes: ["kinglyvault"], hidden: true },
+    // /setup?view=kinglyvault → Setup's "Your plan" section (the old account
+    // link screen's route id, kept so older links resolve). Routing-only.
+    { id: "kinglyvault", label: "Your plan", tab: "setup", routes: ["kinglyvault"], hidden: true },
+    // /setup?view=backups → Setup's "Backups" section (pre-update snapshots, restore). Routing-only.
+    { id: "backups", label: "Backups", tab: "setup", routes: ["backups"], hidden: true },
   ],
   // "Fleet": InfiniBot gateway nodes, their live hardware telemetry and the
   // local Ollama server — separate sources. (Robopark page removed.)
@@ -365,6 +406,7 @@ export const HOST_SUBVIEWS: Partial<Record<Tab, readonly HostSubView[]>> = {
     { id: "federation", label: "Federation", tab: "federation" },
     { id: "hardware", label: "Hardware", tab: "hardware" },
     { id: "ollama", label: "Ollama", tab: "ollama" },
+    { id: "local-models", label: "Local Models", tab: "local-models" },
   ],
   // Separate stores despite the names: products.* is the inventory catalog
   // (SKU/price/stock/Stripe), product.* the strategy portfolio (validation
@@ -395,6 +437,8 @@ export const HOST_SUBVIEWS: Partial<Record<Tab, readonly HostSubView[]>> = {
   apikeys: [
     { id: "keys", label: "API keys", tab: "apikeys" },
     { id: "usage", label: "Usage & plans", tab: "credits", routes: ["credits", "budget"] },
+    // Workspace storage meter + add-ons (views/storage.ts).
+    { id: "storage", label: "Storage", tab: "storage" },
   ],
   logs: [
     { id: "logs", label: "Logs", tab: "logs" },
@@ -405,12 +449,13 @@ export const HOST_SUBVIEWS: Partial<Record<Tab, readonly HostSubView[]>> = {
     // /subagents had no page of its own; it has always meant live oversight.
     { id: "oversight", label: "Oversight", tab: "oversight", routes: ["oversight", "subagents"] },
   ],
-  // Voice has no sub-tabs: everything (local voice, the default, and the
-  // optional Cloud voice (Robovoice)) lives on one page. The old
+  // Voice has no sub-tabs: everything (local engines and cloud voices on your
+  // own keys) lives on one page. The old
   // "Commands" sub-tab (local wake phrases) redirects to it — see TAB_REDIRECTS.
   "content-pages": [
     { id: "pages", label: "Pages", tab: "content-pages" },
     { id: "intel", label: "Intelligence", tab: "content-intel" },
+    { id: "journal", label: "Journal", tab: "content-journal" },
   ],
   workflows: [
     { id: "workflows", label: "Workflows", tab: "workflows" },
@@ -517,6 +562,16 @@ const NAV_LABEL_OVERRIDES: Partial<Record<Tab, string>> = {
   apikeys: "Keys & Usage",
 };
 
+/** Tabs hidden from the menu while still routable (none in this build). */
+export function isNavSuppressed(_tab: Tab): boolean {
+  return false;
+}
+
+export function learnNavLabel(): string {
+  // /learn is the Learn dashboard (courses, path, projects, arcade, leaderboard, portfolio).
+  return "Learn";
+}
+
 /** Label for a tab's sidebar entry. */
 export function navLabelForTab(tab: Tab): string {
   // Plugin-contributed entries use the label from their manifest.
@@ -533,6 +588,7 @@ export function navLabelForTab(tab: Tab): string {
  * ("install claude code" → Setup › Coders).
  */
 const TAB_SEARCH_KEYWORDS: Partial<Record<Tab, readonly string[]>> = {
+  backups: ["backup", "backups", "restore", "restore backup", "snapshot", "undo update", "roll back update"],
   "people-network": ["my network", "relationships", "contacts", "connections", "warm intro", "who do i know"],
   coders: [
     "install claude code",
@@ -652,11 +708,13 @@ export const TAB_PATHS: Record<Exclude<Tab, LegacyUnroutableTab>, string> = {
   components: "/components",
   coders: "/coders",
   kinglyvault: "/kinglyvault",
+  backups: "/backups",
   debug: "/debug",
   logs: "/logs",
   mcp: "/mcp",
   notes: "/notes",
   issues: "/issues",
+  cdo: "/cdo",
   research: "/research",
   terminals: "/terminals",
   business: "/business",
@@ -677,6 +735,7 @@ export const TAB_PATHS: Record<Exclude<Tab, LegacyUnroutableTab>, string> = {
   messages: "/messages",
   budget: "/budget",
   credits: "/credits",
+  storage: "/storage",
   vcs: "/vcs",
   files: "/files",
   directories: "/directories",
@@ -694,6 +753,7 @@ export const TAB_PATHS: Record<Exclude<Tab, LegacyUnroutableTab>, string> = {
   qualifier: "/qualifier",
   users: "/users",
   access: "/access",
+  transfer: "/backup-transfer",
   profiles: "/profiles",
   mobile: "/mobile",
   mobilepage: "/mobilepage",
@@ -720,6 +780,7 @@ export const TAB_PATHS: Record<Exclude<Tab, LegacyUnroutableTab>, string> = {
   "reply-inbox": "/reply-inbox",
   "content-pages": "/content-pages",
   "content-intel": "/content-intel",
+  "content-journal": "/content-journal",
   "prompt-templates": "/prompt-templates",
   dashboard: "/dashboard",
   oversight: "/oversight",
@@ -736,6 +797,9 @@ export const TAB_PATHS: Record<Exclude<Tab, LegacyUnroutableTab>, string> = {
   "infinitrade-calendar": "/infinitrade/calendar",
   "infinitrade-scanner": "/infinitrade/scanner",
   "infinitrade-signals": "/infinitrade/signals",
+  "infinitrade-copier": "/infinitrade/copier",
+  "infinitrade-live": "/infinitrade/live",
+  "infinitrade-livedesk": "/infinitrade/livedesk",
   "infinitrade-journal": "/infinitrade/journal",
   "infinitrade-accounts": "/infinitrade/accounts",
   "infinitrade-toolkit": "/infinitrade/toolkit",
@@ -756,9 +820,11 @@ export const TAB_PATHS: Record<Exclude<Tab, LegacyUnroutableTab>, string> = {
   "solatrix-queue": "/solatrix/queue",
   "solatrix-settings": "/solatrix/settings",
   flypic: "/flypic",
+  blackvault: "/blackvault",
   "droid-swarm": "/droid-swarm",
   community: "/community",
   "part-scan": "/part-scan",
+  solidcraft: "/solidcraft",
   canvas: "/canvas",
   plugins: "/plugins",
   robopark: "/robopark",
@@ -766,7 +832,10 @@ export const TAB_PATHS: Record<Exclude<Tab, LegacyUnroutableTab>, string> = {
   "image-studio": "/image-studio",
   vault: "/vault",
   ollama: "/ollama",
+  "local-models": "/local-models",
   focus: "/focus",
+  modules: "/modules",
+  settings: "/settings",
 };
 
 const PATH_TO_TAB = new Map(
@@ -774,6 +843,11 @@ const PATH_TO_TAB = new Map(
 );
 // Short alias: /knowledge?project=<id> opens a project's knowledge graph.
 PATH_TO_TAB.set("/knowledge", "knowledge-graph");
+// Plain-word aliases from the essentials nav (/tasks, /settings/ai, …):
+// resolved before the slug-prefix match so /settings/ai isn't read as a slug.
+const ALIAS_TO_TAB = new Map(
+  Object.entries(NAV_ALIAS_PATHS).map(([path, tab]) => [path, tab as Tab]),
+);
 
 export function normalizeBasePath(basePath: string): string {
   if (!basePath) return "";
@@ -793,6 +867,9 @@ export function normalizePath(path: string): string {
   }
   return normalized;
 }
+
+/** The page "/" opens: the chat (chat-first). */
+export const ROOT_TAB: Tab = "webchat";
 
 export function pathForTab(tab: Tab, basePath = ""): string {
   const base = normalizeBasePath(basePath);
@@ -818,8 +895,11 @@ export function tabFromPath(pathname: string, basePath = ""): Tab | null {
   if (normalized === "/documents" || normalized.startsWith("/documents/")) {
     normalized = `/notes${normalized.slice("/documents".length)}`;
   }
-  // Root URL → dashboard (operational command center).
-  if (normalized === "/") return "dashboard";
+  // Root URL → chat (chat-first: everyone lands in a working chat; the
+  // dashboard lives at /dashboard).
+  if (normalized === "/") return ROOT_TAB;
+  const aliased = ALIAS_TO_TAB.get(normalized);
+  if (aliased) return resolveTabRedirect(aliased);
   const tab = PATH_TO_TAB.get(normalized);
   // Retired/deprecated routes (e.g. /chat, /business-hq) land on their host.
   return tab ? resolveTabRedirect(tab) : null;
@@ -866,7 +946,11 @@ let routeRootsCache: Set<string> | undefined;
 export function appRouteRoots(): ReadonlySet<string> {
   if (!routeRootsCache) {
     routeRootsCache = new Set(
-      [...Object.values(TAB_PATHS), ...Object.keys(DETAIL_ROOTS).map((k) => `/${k}`)]
+      [
+        ...Object.values(TAB_PATHS),
+        ...Object.keys(DETAIL_ROOTS).map((k) => `/${k}`),
+        ...Object.keys(NAV_ALIAS_PATHS),
+      ]
         .map((p) => p.slice(1).split("/")[0]!.toLowerCase())
         .filter(Boolean),
     );
@@ -951,7 +1035,9 @@ export function matchRoute(pathname: string, basePath = ""): RouteMatch {
   if (normalized === "/documents" || normalized.startsWith("/documents/")) {
     normalized = `/notes${normalized.slice("/documents".length)}`;
   }
-  if (normalized === "/") return { tab: "dashboard" };
+  if (normalized === "/") return { tab: ROOT_TAB };
+  const aliased = ALIAS_TO_TAB.get(normalized);
+  if (aliased) return redirectedMatch(aliased);
   const exact = PATH_TO_TAB.get(normalized);
   if (exact && TAB_REDIRECTS[exact]) return redirectedMatch(exact);
 
@@ -1018,7 +1104,8 @@ export function inferBasePathFromPathname(pathname: string): string {
   // "/apps/infinibot/sessions" is the "sessions" tab under "/apps/infinibot"
   // rather than the "apps" tab at the root.
   for (let i = 0; i < segments.length; i++) {
-    if (PATH_TO_TAB.has(`/${segments.slice(i).join("/")}`.toLowerCase())) return prefixBefore(i);
+    const rest = `/${segments.slice(i).join("/")}`.toLowerCase();
+    if (PATH_TO_TAB.has(rest) || ALIAS_TO_TAB.has(rest)) return prefixBefore(i);
   }
 
   // Pass 2 — no exact match, so the path likely carries a trailing entity slug.
@@ -1096,7 +1183,9 @@ export function iconForTab(tab: Tab): IconName {
     case "coders":
       return "terminal";
     case "kinglyvault":
-      return "link";
+      return "crown";
+    case "backups":
+      return "shieldCheck";
     case "debug":
       return "bug";
     case "logs":
@@ -1105,6 +1194,8 @@ export function iconForTab(tab: Tab): IconName {
       return "zap";
     case "notes":
       return "fileText";
+    case "cdo":
+      return "briefcase";
     case "issues":
       return "bug";
     case "research":
@@ -1147,6 +1238,8 @@ export function iconForTab(tab: Tab): IconName {
       return "dollarSign";
     case "credits":
       return "dollarSign";
+    case "storage":
+      return "database";
     case "vcs":
       return "fileCode";
     case "files":
@@ -1183,6 +1276,8 @@ export function iconForTab(tab: Tab): IconName {
       return "users";
     case "profiles":
       return "users";
+    case "transfer":
+      return "database";
     case "access":
       return "shieldCheck";
     case "mobile":
@@ -1221,6 +1316,8 @@ export function iconForTab(tab: Tab): IconName {
       return "fileText";
     case "content-intel":
       return "barChart";
+    case "content-journal":
+      return "book";
     case "prompt-templates":
       return "fileText";
     case "dashboard":
@@ -1233,8 +1330,6 @@ export function iconForTab(tab: Tab): IconName {
       return "eye";
     case "inficode":
       return "terminal";
-    case "robovoice":
-      return "mic";
     case "omniclinic":
       return "pulse";
     case "oc-research":
@@ -1251,6 +1346,12 @@ export function iconForTab(tab: Tab): IconName {
       return "radio";
     case "infinitrade-signals":
       return "zap";
+    case "infinitrade-copier":
+      return "copy";
+    case "infinitrade-live":
+      return "activity";
+    case "infinitrade-livedesk":
+      return "layers";
     case "infinitrade-journal":
       return "book";
     case "infinitrade-accounts":
@@ -1291,10 +1392,14 @@ export function iconForTab(tab: Tab): IconName {
       return "settings";
     case "flypic":
       return "palette";
+    case "blackvault":
+      return "shield";
     case "droid-swarm":
       return "smartphone";
     case "part-scan":
       return "camera";
+    case "solidcraft":
+      return "layers";
     case "robopark":
       return "server";
     case "canvas":
@@ -1307,6 +1412,8 @@ export function iconForTab(tab: Tab): IconName {
       return "shield";
     case "ollama":
       return "brain";
+    case "local-models":
+      return "server";
     case "focus":
       return "target";
     case "opportunities":
@@ -1323,6 +1430,10 @@ export function iconForTab(tab: Tab): IconName {
       return "users";
     case "people-network":
       return "network";
+    case "modules":
+      return "layoutGrid";
+    case "settings":
+      return "settings";
     default:
       return "folder";
   }
@@ -1392,7 +1503,9 @@ function titleForTabEn(tab: Tab) {
     case "coders":
       return "Coders";
     case "kinglyvault":
-      return "Connect KinglyVault";
+      return "Your plan";
+    case "backups":
+      return "Backups";
     case "debug":
       return "Debug";
     case "logs":
@@ -1401,6 +1514,8 @@ function titleForTabEn(tab: Tab) {
       return "MCP";
     case "notes":
       return "Documents";
+    case "cdo":
+      return "Chief Dev Officer";
     case "issues":
       return "Issues";
     case "research":
@@ -1443,6 +1558,8 @@ function titleForTabEn(tab: Tab) {
       return "Budget";
     case "credits":
       return "Tokens";
+    case "storage":
+      return "Storage";
     case "vcs":
       return "Version Control";
     case "files":
@@ -1472,13 +1589,15 @@ function titleForTabEn(tab: Tab) {
     case "sites":
       return "Sites";
     case "workspace":
-      return "Workspace";
+      return "App Builder";
     case "docs":
       return "Docs";
     case "users":
       return "Users";
     case "profiles":
       return "Profiles";
+    case "transfer":
+      return "Backup & Transfer";
     case "access":
       return "Team & Access";
     case "mobile":
@@ -1488,7 +1607,7 @@ function titleForTabEn(tab: Tab) {
     case "knowledge-graph":
       return "Knowledge Graph";
     case "learn":
-      return "Learn";
+      return learnNavLabel();
     case "daily-review":
       return "Daily Review";
     case "apps":
@@ -1517,6 +1636,8 @@ function titleForTabEn(tab: Tab) {
       return "Content Pages";
     case "content-intel":
       return "Content Intelligence";
+    case "content-journal":
+      return "Content Journal";
     case "prompt-templates":
       return "Prompt Templates";
     case "dashboard":
@@ -1529,8 +1650,6 @@ function titleForTabEn(tab: Tab) {
       return "Reviews";
     case "inficode":
       return "InfiniCode";
-    case "robovoice":
-      return "Robovoice";
     case "omniclinic":
       return "Clinic";
     case "oc-research":
@@ -1547,6 +1666,12 @@ function titleForTabEn(tab: Tab) {
       return "Market Scanner";
     case "infinitrade-signals":
       return "Signals";
+    case "infinitrade-copier":
+      return "Signal Copier";
+    case "infinitrade-live":
+      return "Live Trades";
+    case "infinitrade-livedesk":
+      return "Live Desk";
     case "infinitrade-journal":
       return "Trading Journal";
     case "infinitrade-accounts":
@@ -1587,10 +1712,14 @@ function titleForTabEn(tab: Tab) {
       return "Solatrix Settings";
     case "flypic":
       return "FlyPic Studio";
+    case "blackvault":
+      return "BlackVault";
     case "droid-swarm":
       return "Droid Swarm";
     case "part-scan":
       return "Part Scan";
+    case "solidcraft":
+      return "3D CAD";
     case "robopark":
       return "Robopark";
     case "canvas":
@@ -1600,9 +1729,11 @@ function titleForTabEn(tab: Tab) {
     case "image-studio":
       return "Image Studio";
     case "vault":
-      return "Vault";
+      return "Member Hub";
     case "ollama":
       return "Ollama";
+    case "local-models":
+      return "Local Models";
     case "focus":
       return "Focus Board";
     case "opportunities":
@@ -1619,6 +1750,10 @@ function titleForTabEn(tab: Tab) {
       return "People";
     case "people-network":
       return "My Network";
+    case "modules":
+      return "Apps";
+    case "settings":
+      return "Settings";
     default:
       return "Control";
   }
@@ -1671,7 +1806,7 @@ function subtitleForTabEn(tab: Tab) {
     case "grid":
       return "Draggable, resizable multi-session masonry chat grid for parallel conversations.";
     case "voice":
-      return "Talk to your agents or straight to a CLI agent. Voice runs locally by default; cloud voice (Robovoice) is optional.";
+      return "Talk to your agents or straight to a CLI agent. Voice runs locally by default; cloud voices on your own API keys are optional.";
     case "voicecommands":
       return "Manage wake-words, voice triggers, and workflow voice bindings.";
     case "webchat":
@@ -1685,7 +1820,9 @@ function subtitleForTabEn(tab: Tab) {
     case "coders":
       return "Install, sign in and configure CLI coding agents (Claude Code, Codex, OpenCode, Gemini, Grok Build…).";
     case "kinglyvault":
-      return "Link this InfiniBot to your KinglyVault account with a one-time code, approve it, or disconnect.";
+      return "Your InfiniBot plan and what it unlocks here. Upgrade to Pro for every Pro plugin.";
+    case "backups":
+      return "A verified snapshot before every update. Make one now or put the previous one back in one click.";
     case "debug":
       return "Gateway snapshots, events, and manual RPC calls.";
     case "logs":
@@ -1694,6 +1831,8 @@ function subtitleForTabEn(tab: Tab) {
       return "MCP server status, agent tool config, and server management.";
     case "notes":
       return "Folders, rich markdown docs, uploaded files and Notion imports — all readable by your agents.";
+    case "cdo":
+      return "Your senior head developer: takes requests, proves them done with evidence, monitors sites and fixes issues itself.";
     case "issues":
       return "System Issues / Improvement Log — capture bugs, broken functions, automation failures, workflow friction, and improvement opportunities.";
     case "research":
@@ -1736,6 +1875,8 @@ function subtitleForTabEn(tab: Tab) {
       return "Inter-agent communication hub — view and send messages across sessions.";
     case "budget":
       return "API usage budget tracking, smart delegation routing, and provider subscription management.";
+    case "storage":
+      return "Workspace storage — used, included and add-ons, what's using space, free up space.";
     case "credits":
       return "Tokens & subscriptions — real token usage per agent, your provider plans + quota, and approx USD spend (BYOK).";
     case "vcs":
@@ -1760,6 +1901,8 @@ function subtitleForTabEn(tab: Tab) {
       return "Discord community manager — verification, lead routing, moderation with approvals, tickets and Pulse compliance.";
     case "discipline":
       return "Time-militant accountability — block the day, log the drift, score the streak.";
+    case "transfer":
+      return "Export, import or send this whole instance to another InfiniBot (desktop, cloud or another computer), plus automatic backups.";
     case "access":
       return "Workspace users, signup invites and the visibility matrix — decide who sees which projects, documents, chats and reports.";
     case "profiles":
@@ -1769,7 +1912,7 @@ function subtitleForTabEn(tab: Tab) {
     case "sites":
       return "Drag-and-drop landing pages — block builder, AI code control, Netlify hosting, per-business CRM capture and KPIs.";
     case "workspace":
-      return "Per-project IDE — file tree, code/diff/preview, Claude Coder chat — Bolt-style with HUD glassmorphism.";
+      return "App Builder — per-project IDE: file tree, code/diff/preview and Claude Coder chat, Bolt-style with HUD glassmorphism.";
     case "docs":
       return "Detailed reference for every feature, command, channel, and integration.";
     case "inbox":
@@ -1798,6 +1941,8 @@ function subtitleForTabEn(tab: Tab) {
       return "Per-business content surfaces — Scripts, Videos, Content, Ideas, deep analytics, and connections to campaigns, products, funnels.";
     case "content-intel":
       return "Reel intelligence — transcription status, AI scores/tiers, views/saves/reach, and full transcripts across your reel corpus.";
+    case "content-journal":
+      return "Content Journal — each niche's audience, angle, pillars and saved hooks, with its scripts, drafts, ideas and video projects in one place.";
     case "prompt-templates":
       return "Reusable instruction blueprints — author once, point any agent at a template to apply a consistent style or workflow.";
     case "dashboard":
@@ -1816,8 +1961,6 @@ function subtitleForTabEn(tab: Tab) {
       return "HoloCanvas library (plugin) — browse, replay, narrate and share canvas walkthroughs; build one from a report.";
     case "inficode":
       return "Terminal mesh command center · live control";
-    case "robovoice":
-      return "Cloud voice (Robovoice) · optional and free — connection, character mapping and pipelines";
     case "omniclinic":
       return "OmniClinic — research feed, research engine and clinic databases. Not clinical decision support.";
     case "oc-research":
@@ -1834,6 +1977,12 @@ function subtitleForTabEn(tab: Tab) {
       return "Multi-strategy confluence scanner, radar and Pine export. Analysis, not financial advice.";
     case "infinitrade-signals":
       return "Your strategy alerts and Telegram signal ingestion. Analysis, not financial advice.";
+    case "infinitrade-livedesk":
+      return "Backtests replayed bar by bar and auto-trading runners live, on synced charts. Read-only. Not financial advice.";
+    case "infinitrade-live":
+      return "Every open trade on your connected accounts, live, with where it was placed from. Read-only. Not financial advice.";
+    case "infinitrade-copier":
+      return "Copy Telegram signal channels onto a DEMO or LIVE TradeLocker account, with every trade, parameter and latency visible. Not financial advice.";
     case "infinitrade-journal":
       return "P&L calendar, streaks, AI insights and per-trade review. Analysis, not financial advice.";
     case "infinitrade-accounts":
@@ -1841,7 +1990,7 @@ function subtitleForTabEn(tab: Tab) {
     case "infinitrade-toolkit":
       return "Position sizing, risk and trade planning tools. Analysis, not financial advice.";
     case "infinitrade-indicators":
-      return "Build, backtest and export strategies (Aurum engine, Pine). Analysis, not financial advice.";
+      return "Build, backtest and export strategies (Pine). Analysis, not financial advice.";
     case "infinitrade-personal":
       return "Daily trading command center: watchlist, risk, catalysts, planner. Analysis, not financial advice.";
     case "infinitrade-research":
@@ -1874,8 +2023,12 @@ function subtitleForTabEn(tab: Tab) {
       return "Solana network, slippage, fee, notification, permission and import settings.";
     case "flypic":
       return "Image and video generation with FlyPic, plus the plugin's recent-generation gallery.";
+    case "blackvault":
+      return "Defensive security vault — host baseline audits, file integrity checks, approval-gated offensive probes. Ships dark; ships armed.";
     case "droid-swarm":
       return "Phone rack operations — devices, accounts, workflows, egress routes and the live fleet globe.";
+    case "solidcraft":
+      return "Parametric 3D CAD built by agents with SolidCraft over MCP, streamed live to a holographic viewer, with versions on your projects.";
     case "part-scan":
       return "Camera photogrammetry to a metric, color-textured 3D model with dimension inspection and GLB/STL export.";
     case "robopark":
@@ -1888,10 +2041,16 @@ function subtitleForTabEn(tab: Tab) {
       return "Crop, upscale and background-removal batch pipeline, routed to any federation node with an image worker.";
     case "vault":
       return "Community vault HUD — Discord members, tiers, courses, moderation log and automation rules.";
+    case "local-models":
+      return "Run AI models on your own graphics card: best picks for your GPU, published speeds, one-click download and set up for llama.cpp, Strata, Basalt, Ollama and LM Studio.";
     case "ollama":
       return "Local Ollama command center — server status, GPU/VRAM gauges, and per-model load / unload.";
     case "focus":
       return "Full-screen priority board — drag your top 5 out of the kanban source and work them in order.";
+    case "modules":
+      return "Your apps in the sidebar, plus every other feature InfiniBot has.";
+    case "settings":
+      return "Account & plan, AI & models, connections, and data & backup.";
     default:
       return "";
   }

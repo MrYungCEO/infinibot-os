@@ -15,37 +15,33 @@ import { KgButton } from './KgChrome';
 export function KgScopeBar({ c }) {
   const m = c.scopeModel();
   if (!m) return null;
-  // Two rows (the web's phone layout): project + count, then depth + Show all.
   return (
     <View style={styles.bar} testID="kg-scope">
-      <View style={styles.row}>
-        <View style={styles.chip} accessibilityLabel={`Project: ${m.name}`}>
-          <Ionicons name="folder-outline" size={13} color={KG.goldText} />
-          <Text style={styles.k}>PROJECT</Text>
-          <Text style={styles.name} numberOfLines={1}>{m.name}</Text>
-        </View>
+      <Ionicons name="folder-outline" size={14} color={KG.goldText} />
+      <View style={{ flex: 1, minWidth: 0 }} accessible accessibilityLabel={`Project: ${m.name}, ${m.countText}`}>
+        <Text style={styles.name} numberOfLines={1}>{m.name}</Text>
         <Text style={styles.count} numberOfLines={1} testID="kg-scope-count">{m.countText}</Text>
       </View>
-      <View style={styles.row}>
-        <View style={styles.hops} accessibilityRole="radiogroup" accessibilityLabel="Hop depth">
-          <Text style={[styles.k, { marginHorizontal: 4 }]}>DEPTH</Text>
-          {m.hopChoices.map((h) => (
-            <Pressable
-              key={h}
-              onPress={() => c.setScopeHops(h)}
-              style={[styles.hop, m.hops === h && styles.hopOn]}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: m.hops === h }}
-              testID={`kg-scope-hops-${h}`}
-              hitSlop={4}
-            >
-              <Text style={[styles.hopText, m.hops === h && styles.hopTextOn]}>{h}</Text>
-            </Pressable>
-          ))}
-        </View>
-        <View style={{ flex: 1 }} />
-        <KgButton icon="git-network-outline" label="Show all" compact onPress={() => c.clearProjectScope()} testID="kg-scope-clear" />
+      <View style={styles.hops} accessibilityRole="radiogroup" accessibilityLabel="Hop depth">
+        <Text style={styles.k}>DEPTH</Text>
+        {m.hopChoices.map((h) => (
+          <Pressable
+            key={h}
+            onPress={() => c.setScopeHops(h)}
+            style={[styles.hop, m.hops === h && styles.hopOn]}
+            accessibilityRole="radio"
+            accessibilityLabel={`Depth ${h}`}
+            accessibilityState={{ selected: m.hops === h }}
+            testID={`kg-scope-hops-${h}`}
+            hitSlop={{ top: 8, bottom: 8 }}
+          >
+            <Text style={[styles.hopText, m.hops === h && styles.hopTextOn]}>{h}</Text>
+          </Pressable>
+        ))}
       </View>
+      <Pressable onPress={() => c.clearProjectScope()} hitSlop={8} accessibilityRole="button" testID="kg-scope-clear">
+        <Text style={styles.all}>Show all</Text>
+      </Pressable>
     </View>
   );
 }
@@ -74,21 +70,16 @@ export function KgScopeEmpty({ c }) {
 }
 
 const styles = kgSheet({
-  bar: { gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: rgba(KG.gold, 0.18), backgroundColor: rgba(KG.gold, 0.06) },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  chip: {
-    flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0,
-    paddingLeft: 8, paddingRight: 10, paddingVertical: 4, borderRadius: 999,
-    borderWidth: 1, borderColor: rgba(KG.gold, 0.55), backgroundColor: rgba(KG.gold, 0.14),
-  },
-  k: { fontSize: 8.5, letterSpacing: 2, color: rgba(KG.gold, 0.8) },
-  name: { fontSize: 12, fontWeight: '700', color: KG.goldText, flexShrink: 1 },
-  count: { marginLeft: 'auto', fontSize: 11, color: KG.dim, fontVariant: ['tabular-nums'] },
-  hops: { flexDirection: 'row', alignItems: 'center', gap: 2, padding: 2, borderRadius: 7, borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)', backgroundColor: 'rgba(0,0,0,0.25)' },
-  hop: { minWidth: 30, height: 30, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
+  bar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, height: 40, borderBottomWidth: 1, borderBottomColor: rgba(KG.gold, 0.18), backgroundColor: rgba(KG.gold, 0.06) },
+  k: { fontSize: 8.5, letterSpacing: 1, color: rgba(KG.gold, 0.8), marginHorizontal: 5 },
+  name: { fontSize: 12, fontWeight: '700', color: KG.goldText },
+  count: { fontSize: 10, color: KG.dim, fontVariant: ['tabular-nums'] },
+  hops: { flexDirection: 'row', alignItems: 'center', height: 28, paddingHorizontal: 2, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.06)' },
+  hop: { width: 26, height: 24, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
   hopOn: { backgroundColor: KG.cyan },
   hopText: { fontSize: 11, color: KG.dim },
   hopTextOn: { color: '#061216', fontWeight: '700' },
+  all: { color: KG.goldSoft, fontSize: 12, fontWeight: '700' },
   emptyWrap: { position: 'absolute', left: 0, right: 0, top: 56, alignItems: 'center' },
   empty: {
     width: 340, maxWidth: '92%', alignItems: 'center', paddingVertical: 18, paddingHorizontal: 20, borderRadius: 14,

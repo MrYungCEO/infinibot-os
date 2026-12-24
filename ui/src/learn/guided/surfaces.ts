@@ -2,7 +2,7 @@
  * Build-time surface detection for guided Learn.
  *
  * Some walkthroughs teach UI that only exists in newer builds (the r9 Agents
- * constellation, the mesh Plugin District, the Robovoice voice pipeline).
+ * constellation, the mesh Plugin District).
  * `import.meta.glob` resolves at build time: a key exists only when that file
  * is compiled into this bundle, so `{ kind: "surface" }` conditions are true
  * exactly when the surface ships — no runtime probing, no code from those
@@ -12,8 +12,6 @@
 const FILES = import.meta.glob([
   "../../ui/views/agents-premium.ts",
   "../../ui/views/agent-ops/iso/plugin-district.ts",
-  "../../ui/views/robovoice/pipeline-editor.ts",
-  "../../ui/components/robovoice-agent-voice.ts",
 ]);
 
 const has = (suffix: string) => Object.keys(FILES).some((k) => k.endsWith(suffix));
@@ -22,7 +20,6 @@ const has = (suffix: string) => Object.keys(FILES).some((k) => k.endsWith(suffix
 const SURFACES: Record<string, () => boolean> = {
   "agents-constellation": () => has("views/agents-premium.ts"),
   "mesh-plugin-district": () => has("iso/plugin-district.ts"),
-  "voice-robovoice-pipeline": () => has("robovoice/pipeline-editor.ts") && has("components/robovoice-agent-voice.ts"),
 };
 
 /** Test/audit override: `window.__learnSurfaces = { id: true }`. */

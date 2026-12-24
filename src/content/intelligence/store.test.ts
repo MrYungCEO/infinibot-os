@@ -37,7 +37,7 @@ describe("parseMetaCsv", () => {
 
   it("parses the 2023-2024 format (no Views column)", () => {
     const csv = `"Post ID","Account ID","Account username","Account name",Description,"Duration (sec)","Publish time",Permalink,"Post type","Data comment",Date,Reach,Likes,Shares,Follows,Comments,Saves
-17913086033825847,17841400877755046,demo.creator,"Demo Creator","Dream big",15,"01/15/2024 10:00",https://www.instagram.com/reel/ABC123/,"IG reel",,Lifetime,500,30,5,1,2,0
+17913086033825847,17840000000000000,demo.creator,"Demo Creator","Dream big",15,"01/15/2024 10:00",https://www.instagram.com/reel/ABC123/,"IG reel",,Lifetime,500,30,5,1,2,0
 `;
     const rows = parseMetaCsv(csv);
     expect(rows).toHaveLength(1);
@@ -49,7 +49,7 @@ describe("parseMetaCsv", () => {
 
   it("handles quoted descriptions with embedded commas and newlines", () => {
     const csv = `"Post ID","Account ID","Account username","Account name",Description,"Duration (sec)","Publish time",Permalink,"Post type","Data comment",Date,Views,Reach,Likes,Shares,Follows,Comments,Saves
-18065259397819130,17841400877755046,demo.creator,"Demo Creator","Comment Whop To Get Started
+18065259397819130,17840000000000000,demo.creator,"Demo Creator","Comment Whop To Get Started
 #creator #explore #trending",69,"04/19/2025 08:53",https://www.instagram.com/reel/DIokJ-DJmFL/,"IG reel",,Lifetime,7576,4880,99,54,0,19,70
 `;
     const rows = parseMetaCsv(csv);
@@ -155,10 +155,10 @@ function makeCsv(content: string): string {
 }
 
 const SAMPLE_CSV_2026 = `"Post ID","Account ID","Account username","Account name",Description,"Duration (sec)","Publish time",Permalink,"Post type","Data comment",Date,Views,Reach,Likes,Shares,Follows,Comments,Saves
-18065259397819130,17841400877755046,demo.creator,"Demo Creator","Test reel 1",69,"04/19/2025 08:53",https://www.instagram.com/reel/TESTAA1/,"IG reel",,Lifetime,7576,4880,99,54,0,19,70
-18065259397819131,17841400877755046,demo.creator,"Demo Creator","Test reel 2",30,"04/20/2025 10:00",https://www.instagram.com/reel/TESTBB2/,"IG reel",,Lifetime,2000,1500,50,10,2,5,3
-18065259397819132,17841400877755046,other.account,"Other","Skip this",10,"04/21/2025 10:00",https://www.instagram.com/reel/SKIPCC3/,"IG reel",,Lifetime,100,80,5,1,0,0,0
-18065259397819133,17841400877755046,demo.creator,"Demo Creator","Skip carousel",10,"04/22/2025 10:00",https://www.instagram.com/p/SKIPDD4/,"IG carousel",,Lifetime,500,300,20,5,0,2,1
+18065259397819130,17840000000000000,demo.creator,"Demo Creator","Test reel 1",69,"04/19/2025 08:53",https://www.instagram.com/reel/TESTAA1/,"IG reel",,Lifetime,7576,4880,99,54,0,19,70
+18065259397819131,17840000000000000,demo.creator,"Demo Creator","Test reel 2",30,"04/20/2025 10:00",https://www.instagram.com/reel/TESTBB2/,"IG reel",,Lifetime,2000,1500,50,10,2,5,3
+18065259397819132,17840000000000000,other.account,"Other","Skip this",10,"04/21/2025 10:00",https://www.instagram.com/reel/SKIPCC3/,"IG reel",,Lifetime,100,80,5,1,0,0,0
+18065259397819133,17840000000000000,demo.creator,"Demo Creator","Skip carousel",10,"04/22/2025 10:00",https://www.instagram.com/p/SKIPDD4/,"IG carousel",,Lifetime,500,300,20,5,0,2,1
 `;
 
 describe("importMetaCsv + store idempotency", () => {

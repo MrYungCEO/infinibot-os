@@ -492,6 +492,8 @@ export const hubStyles = css`
   .banner.error { color:var(--bh-bad); border-color:color-mix(in srgb,var(--bh-bad) 40%,transparent); }
 
   /* ── responsive ───────────────────────────────────────────── */
+
+
   @media (max-width: 1280px) {
     .kpis.k6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   }
@@ -543,6 +545,7 @@ export const hubStyles = css`
     .booking-row .chip { grid-column:2; justify-self:start; }
     .compact { width:100%; }
   }
+
 
   /* ── accessibility preferences ────────────────────────────── */
   @media (prefers-reduced-motion: reduce) {

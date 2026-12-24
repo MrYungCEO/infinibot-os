@@ -1,4 +1,11 @@
+import {
+  ensureLocal,
+  isArchivedElsewhere,
+  storageErrorMessage,
+} from "../../saas/storage/tiering.js";
 import { randomUUID } from "node:crypto";
+import { uiClientActivity } from "../ui-guide.js";
+import { renderScreenLine, wrapScreenContext } from "../../ui-actions/prompt.js";
 import { secureChatSendBlockReason } from "../../secure-mode/gateway-guards.js";
 import { secureOnlyBlockReason } from "../../secure-mode/agent-policy.js";
 import { isSecureSessionKey } from "../../secure-mode/session-key.js";
@@ -27,6 +34,11 @@ import type { MsgContext } from "../../auto-reply/templating.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { loadConfig } from "../../config/config.js";
+import { bindWorkspaceSessionCwd } from "../workspace-session-cwd.js";
+import {
+  WORKSPACE_AGENT_PROMPT,
+  workspaceDirectoryIdFromSession,
+} from "../workspace-preview-bridge.js";
 import {
   abortChatRunById,
   abortChatRunsForSessionKey,
@@ -35,6 +47,8 @@ import {
 } from "../chat-abort.js";
 import { type ChatImageContent, parseMessageWithAttachments } from "../chat-attachments.js";
 import { buildAttachmentOcrContext } from "../../ocr/runtime.js";
+import { buildCommandRefContext, parseCommandRefs } from "../command-refs.js";
+import { localPanelCaller } from "./chat-panel.js";
 import {
   ErrorCodes,
   errorShape,
@@ -48,11 +62,18 @@ import { getMaxChatHistoryMessagesBytes } from "../server-constants.js";
 import {
   capArrayByJsonBytes,
   loadSessionEntry,
+  loadSessionEntryReadonly,
   readSessionMessages,
   resolveSessionModelRef,
 } from "../session-utils.js";
-import { humanizeChatError, humanizeHistoryErrors } from "../chat-error-humanize.js";
-import { stripEnvelopeFromMessages } from "../chat-sanitize.js";
+import { compactHistoryMessages, readSessionMessagesPage } from "../session-utils.fs.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
+import {
+  dropSupersededOverflowErrors,
+  humanizeChatError,
+  humanizeHistoryErrors,
+} from "../chat-error-humanize.js";
+import { markVoiceTurns, stripEnvelopeFromMessages } from "../chat-sanitize.js";
 import { formatForLog } from "../ws-log.js";
 import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { forwardGatewayCall } from "../../federation/hub-forward.js";
@@ -61,6 +82,26 @@ import { registerRemoteSession } from "../../federation/remote-session-registry.
 import { registerAgentRunContext } from "../../infra/agent-events.js";
 import { isGroupChatKey } from "../../shared/group-chat/keys.js";
 import { handleGroupChatSend } from "./group-chat.js";
+import {
+  acceptBusyChatMessage,
+  chatQueueRuntime,
+  isChatQueueDrainRun,
+  isChatSessionBusy,
+  normalizeChatDeliveryMode,
+  pauseChatQueueOnStop,
+  registerChatQueueAborter,
+  registerChatQueueBusyProbe,
+  registerChatQueueDispatcher,
+  registerChatQueueSteerer,
+  resolveChatDeliveryDefault,
+  scheduleChatQueueDrain,
+} from "../chat-queue.js";
+import { bindChatQueue } from "./chat-queue.js";
+import {
+  isEmbeddedPiRunActive,
+  queueEmbeddedPiMessage,
+} from "../../agents/pi-embedded-runner/runs.js";
+import { linkedHistoryMessages } from "./cli-sessions.js";
 
 type TranscriptAppendResult = {
   ok: boolean;
@@ -135,6 +176,10 @@ function appendAssistantTranscriptMessage(params: {
   }
 
   if (!fs.existsSync(transcriptPath)) {
+    // Archived to cloud storage: never write a fresh header over it (restore runs now).
+    if (isArchivedElsewhere(transcriptPath)) {
+      return { ok: false, error: "transcript is being restored from cloud storage; try again" };
+    }
     if (!params.createIfMissing) {
       return { ok: false, error: "transcript file not found" };
     }
@@ -195,6 +240,10 @@ function appendUserTranscriptMessage(params: {
   }
 
   if (!fs.existsSync(transcriptPath)) {
+    // Archived to cloud storage: never write a fresh header over it (restore runs now).
+    if (isArchivedElsewhere(transcriptPath)) {
+      return { ok: false, error: "transcript is being restored from cloud storage; try again" };
+    }
     if (!params.createIfMissing) {
       return { ok: false, error: "transcript file not found" };
     }
@@ -311,8 +360,28 @@ export function sliceHistoryPage(
   return { start: Math.max(0, end - Math.max(1, limit)), end };
 }
 
+/** How long chat.history waits on the model catalog before answering without it. */
+export const HISTORY_CATALOG_WAIT_MS = 1500;
+
+let lastHistoryCatalog:
+  | Awaited<ReturnType<GatewayRequestContext["loadGatewayModelCatalog"]>>
+  | undefined;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 const _rawChatHandlers: GatewayRequestHandlers = {
-  "chat.history": async ({ params, respond, context }) => {
+  "chat.history": async (historyOpts) => {
+    const { params, respond, context } = historyOpts;
+    // Binds the queue transport too, so queues persisted before a restart
+    // start draining once a client is back.
+    bindChatQueue(historyOpts);
     if (!validateChatHistoryParams(params)) {
       respond(
         false,
@@ -324,15 +393,32 @@ const _rawChatHandlers: GatewayRequestHandlers = {
       );
       return;
     }
-    const { sessionKey, limit, beforeIndex } = params as {
+    const { sessionKey, limit, beforeIndex, compact } = params as {
       sessionKey: string;
       limit?: number;
       beforeIndex?: number;
+      compact?: boolean;
     };
-    const { cfg, storePath, entry } = loadSessionEntry(sessionKey);
+    // Read-only lookup: loadSessionEntry structuredClone()s the whole store
+    // (40 MB / 9k sessions for `main`), ~230 ms per call before any history.
+    const { cfg, storePath, entry } = loadSessionEntryReadonly(sessionKey);
     const sessionId = entry?.sessionId;
-    const rawMessages =
-      sessionId && storePath ? readSessionMessages(sessionId, storePath, entry?.sessionFile) : [];
+    // A conversation archived to cloud storage (src/saas/storage/tiering.ts) is
+    // restored before it is read; offline → a plain message, nothing lost.
+    if (sessionId && storePath) {
+      try {
+        await ensureLocal(
+          resolveTranscriptPath({ sessionId, storePath, sessionFile: entry?.sessionFile }),
+        );
+      } catch (err) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, storageErrorMessage(err) ?? String(err)),
+        );
+        return;
+      }
+    }
     // Message-count caps are not the safety mechanism here — the 6MB byte cap
     // below is, and it bounds the response whatever the count. A self-hosted
     // user asking for their own history should get it, so the count cap is
@@ -341,9 +427,36 @@ const _rawChatHandlers: GatewayRequestHandlers = {
     const defaultLimit = 1000;
     const requested = typeof limit === "number" ? limit : defaultLimit;
     const max = Math.min(hardMax, requested);
-    const page = sliceHistoryPage(rawMessages.length, max, beforeIndex);
-    const sliced = rawMessages.slice(page.start, page.end);
-    const sanitized = humanizeHistoryErrors(stripEnvelopeFromMessages(sliced));
+    let sliced: unknown[];
+    let page: { start: number; end: number };
+    let total: number;
+    if (entry?.cliChat?.link) {
+      // A thread bound to a CLI session shows that session's own transcript
+      // (read from the CLI's store, so turns typed in a terminal show up too).
+      const threadMessages =
+        sessionId && storePath ? readSessionMessages(sessionId, storePath, entry?.sessionFile) : [];
+      const rawMessages =
+        (await linkedHistoryMessages(entry as SessionEntry, threadMessages).catch(() => null)) ??
+        threadMessages;
+      page = sliceHistoryPage(rawMessages.length, max, beforeIndex);
+      sliced = rawMessages.slice(page.start, page.end);
+      total = rawMessages.length;
+    } else if (sessionId && storePath) {
+      // Indexed tail read: parse only this page, not the whole transcript.
+      const res = readSessionMessagesPage(sessionId, storePath, entry?.sessionFile, {
+        limit: max,
+        beforeIndex,
+      });
+      page = { start: res.start, end: res.end };
+      sliced = res.messages;
+      total = res.total;
+    } else {
+      page = { start: 0, end: 0 };
+      sliced = [];
+      total = 0;
+    }
+    const stripped = humanizeHistoryErrors(stripEnvelopeFromMessages(markVoiceTurns(sliced)));
+    const sanitized = compact === true ? compactHistoryMessages(stripped, page.start) : stripped;
     const capped = capArrayByJsonBytes(sanitized, getMaxChatHistoryMessagesBytes()).items;
     // The byte cap drops the oldest messages; the page then starts later.
     const startIndex = page.start + (sliced.length - capped.length);
@@ -354,7 +467,20 @@ const _rawChatHandlers: GatewayRequestHandlers = {
         thinkingLevel = configured;
       } else {
         const { provider, model } = resolveSessionModelRef(cfg, entry);
-        const catalog = await context.loadGatewayModelCatalog();
+        // The catalog only refines the default thinking level, so it must
+        // never hold the transcript hostage: a slow or wedged catalog build
+        // used to leave every chat.history pending, and chat pages showed no
+        // history at all. Wait briefly, then fall back to the plain default.
+        const pending = context
+          .loadGatewayModelCatalog()
+          .then((c) => {
+            lastHistoryCatalog = c;
+            return c;
+          })
+          .catch(() => undefined);
+        // A catalog seen before is good enough for a default; only the very
+        // first history call waits (briefly) for one.
+        const catalog = lastHistoryCatalog ?? (await withTimeout(pending, HISTORY_CATALOG_WAIT_MS));
         thinkingLevel = resolveThinkingDefault({
           cfg,
           provider,
@@ -363,15 +489,64 @@ const _rawChatHandlers: GatewayRequestHandlers = {
         });
       }
     }
+    // Cards from tools a CLI brain called over MCP (session panel ledger).
+    let panels: Array<{ ts: number; tool: string; ref: unknown }> = [];
+    try {
+      const { listSessionPanels } = await import("../../chat-panels/session-ledger.js");
+      const first = capped[0] as { timestamp?: unknown } | undefined;
+      const firstTs =
+        typeof first?.timestamp === "number"
+          ? first.timestamp
+          : typeof first?.timestamp === "string"
+            ? Date.parse(first.timestamp)
+            : NaN;
+      panels = listSessionPanels(sessionKey, {
+        sinceTs: Number.isFinite(firstTs) ? firstTs - 1000 : undefined,
+        limit: 40,
+      });
+    } catch {
+      panels = [];
+    }
     respond(true, {
       sessionKey,
       sessionId,
-      messages: capped,
+      ...(panels.length ? { panels } : {}),
+      messages: dropSupersededOverflowErrors(capped),
       thinkingLevel,
       startIndex,
-      total: rawMessages.length,
+      total,
       hasMore: startIndex > 0,
     });
+  },
+  "chat.history.message": async ({ params, respond }) => {
+    const p = (params ?? {}) as { sessionKey?: unknown; index?: unknown };
+    const sessionKey = typeof p.sessionKey === "string" ? p.sessionKey.trim() : "";
+    const index = typeof p.index === "number" && Number.isInteger(p.index) ? p.index : -1;
+    if (!sessionKey || index < 0) {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          "chat.history.message needs sessionKey and index >= 0",
+        ),
+      );
+      return;
+    }
+    const { storePath, entry } = loadSessionEntryReadonly(sessionKey);
+    const sessionId = entry?.sessionId;
+    const page =
+      sessionId && storePath && !entry?.cliChat?.link
+        ? readSessionMessagesPage(sessionId, storePath, entry?.sessionFile, {
+            limit: 1,
+            beforeIndex: index + 1,
+          })
+        : null;
+    const message =
+      page && page.start === index && page.messages.length === 1
+        ? humanizeHistoryErrors(stripEnvelopeFromMessages(markVoiceTurns(page.messages)))[0]
+        : undefined;
+    respond(true, { sessionKey, index, total: page?.total ?? 0, message: message ?? null });
   },
   "chat.abort": async ({ params, respond, context }) => {
     if (!validateChatAbortParams(params)) {
@@ -442,6 +617,7 @@ const _rawChatHandlers: GatewayRequestHandlers = {
         sessionKey,
         stopReason: "rpc",
       });
+      pauseChatQueueOnStop(sessionKey);
       respond(true, { ok: true, aborted: res.aborted, runIds: res.runIds });
       return;
     }
@@ -465,13 +641,16 @@ const _rawChatHandlers: GatewayRequestHandlers = {
       sessionKey,
       stopReason: "rpc",
     });
+    if (res.aborted) pauseChatQueueOnStop(sessionKey);
     respond(true, {
       ok: true,
       aborted: res.aborted,
       runIds: res.aborted ? [runId] : [],
     });
   },
-  "chat.send": async ({ params, respond, context, client }) => {
+  "chat.send": async (handlerOpts) => {
+    const { params, respond, context, client } = handlerOpts;
+    bindChatQueue(handlerOpts);
     if (!validateChatSendParams(params)) {
       respond(
         false,
@@ -502,10 +681,18 @@ const _rawChatHandlers: GatewayRequestHandlers = {
       passive?: boolean;
       nodeId?: string;
       node?: string;
+      /** While the session is busy: queue (default) | steer | interrupt. */
+      delivery?: string;
+      /** Surface that sent it (webchat, mobile, voice …) — shown in the queue. */
+      source?: string;
+      /** Remote workspace: folder ON the device that runs the turn. */
+      workspaceCwd?: string;
     };
 
     const rawNodeId = getRequestedNodeId(p);
     const wantsRemote = wantsRemoteNode(rawNodeId);
+    // Remote runs bind on the satellite (it receives workspaceCwd in the forward).
+    if (!wantsRemote) bindWorkspaceSessionCwd(p.sessionKey, undefined, p.workspaceCwd);
     // Secure Mode per-agent policy: a secureOnly agent refuses normal sessions.
     {
       const secureOnly = secureOnlyBlockReason(loadConfig(), p.sessionKey);
@@ -575,6 +762,60 @@ const _rawChatHandlers: GatewayRequestHandlers = {
     }
 
     const stopCommand = isChatStopCommandText(p.message);
+
+    // Message queue: a message for a session whose agent is mid-turn waits its
+    // turn (or steers / interrupts when the sender asks). Checked before the
+    // free-tier counter so a queued message is counted once, when it runs.
+    if (
+      !p.passive &&
+      !stopCommand &&
+      !isGroupChatKey(p.sessionKey) &&
+      !isChatQueueDrainRun(p.idempotencyKey) &&
+      !context.chatAbortControllers.has(p.idempotencyKey) &&
+      !context.dedupe.has(`chat:${p.idempotencyKey}`) &&
+      isChatSessionBusy(p.sessionKey)
+    ) {
+      const mode =
+        normalizeChatDeliveryMode(p.delivery) ?? resolveChatDeliveryDefault(loadConfig());
+      try {
+        const forward: Record<string, unknown> = {};
+        if (p.thinking) forward.thinking = p.thinking;
+        if (typeof p.timeoutMs === "number") forward.timeoutMs = p.timeoutMs;
+        if (typeof p.deliver === "boolean") forward.deliver = p.deliver;
+        const out = acceptBusyChatMessage({
+          id: p.idempotencyKey,
+          sessionKey: p.sessionKey,
+          message: p.message,
+          rpc: "chat.send",
+          params: Object.keys(forward).length ? forward : undefined,
+          attachments: p.attachments?.length ? p.attachments : undefined,
+          mode,
+          source: typeof p.source === "string" && p.source.trim() ? p.source.trim() : "webchat",
+        });
+        respond(
+          true,
+          out.status === "queued"
+            ? {
+                runId: p.idempotencyKey,
+                status: "queued" as const,
+                queueItemId: out.item.id,
+                position: out.position,
+                mode,
+                interrupted: out.interrupted ?? false,
+              }
+            : { runId: p.idempotencyKey, status: "steered" as const, mode },
+          undefined,
+          { runId: p.idempotencyKey },
+        );
+      } catch (err) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, err instanceof Error ? err.message : String(err)),
+        );
+      }
+      return;
+    }
 
     // Free-tier AI-chat daily cap. Only count sends that actually trigger the
     // agent — skip passive (transcript-only) sends and stop commands. Paid
@@ -723,6 +964,8 @@ const _rawChatHandlers: GatewayRequestHandlers = {
         },
         { sessionKey: p.sessionKey, stopReason: "stop" },
       );
+      // Stop words still abort — and pause the queue so "stop" means stop.
+      pauseChatQueueOnStop(p.sessionKey);
       respond(true, { ok: true, aborted: res.aborted, runIds: res.runIds });
       return;
     }
@@ -852,6 +1095,42 @@ const _rawChatHandlers: GatewayRequestHandlers = {
         }
       }
 
+      // Composer menu refs ([skill:x], [project:id], [file:path] …) become real
+      // context: resolved through the same read handlers the UI uses (so path
+      // and plan guards still apply), bounded, agent copy only.
+      if (parseCommandRefs(parsedMessage).length) {
+        try {
+          const call = localPanelCaller(handlerOpts, undefined, COMMAND_REF_READ_METHODS);
+          const agentId = resolveSessionAgentId({ sessionKey: p.sessionKey, config: cfg });
+          const block = await buildCommandRefContext(parsedMessage, {
+            call: (method, params) => call(method, params),
+            memorySearch: async (query) => {
+              const { getMemorySearchManager } = await import("../../memory/index.js");
+              const { manager } = await getMemorySearchManager({ cfg, agentId });
+              if (!manager) return [];
+              const hits = await manager.search(query, { maxResults: 6, sessionKey: p.sessionKey });
+              return hits.map((h) => ({ path: h.path, snippet: h.snippet, score: h.score }));
+            },
+          });
+          if (block) bodyForAgent = `${bodyForAgent}\n\n${block}`;
+        } catch (err) {
+          context.logGateway.warn(`command ref context failed: ${formatForLog(err)}`);
+        }
+      }
+
+      // AI-first: what the user is looking at (route + tab + key state) rides
+      // along with their message so "this" / "here" resolve without asking.
+      try {
+        const connId = (client as { connId?: string } | null)?.connId;
+        if (connId && !parsedMessage.trim().startsWith("/")) {
+          const a = uiClientActivity(connId);
+          const line = a ? renderScreenLine(a.context, { route: a.route, title: a.title }) : "";
+          if (line) bodyForAgent = `${bodyForAgent}\n\n${wrapScreenContext(line)}`;
+        }
+      } catch {
+        /* screen context is best-effort */
+      }
+
       const trimmedMessage = parsedMessage.trim();
       const injectThinking = Boolean(
         p.thinking && trimmedMessage && !trimmedMessage.startsWith("/"),
@@ -874,6 +1153,9 @@ const _rawChatHandlers: GatewayRequestHandlers = {
         SenderId: clientInfo?.id,
         SenderName: clientInfo?.displayName,
         SenderUsername: clientInfo?.displayName,
+        ...(workspaceDirectoryIdFromSession(p.sessionKey)
+          ? { GroupSystemPrompt: WORKSPACE_AGENT_PROMPT }
+          : {}),
       };
 
       const agentId = resolveSessionAgentId({
@@ -1053,6 +1335,8 @@ const _rawChatHandlers: GatewayRequestHandlers = {
         })
         .finally(() => {
           context.chatAbortControllers.delete(clientRunId);
+          // The turn is over — run the next queued message, if any.
+          scheduleChatQueueDrain(p.sessionKey);
         });
     } catch (err) {
       const error = errorShape(ErrorCodes.UNAVAILABLE, String(err));
@@ -1218,6 +1502,27 @@ const _rawChatHandlers: GatewayRequestHandlers = {
 // chat.transcript.relay are excluded: chat.send runs locally with its
 // own relay logic (see Task 2), chat.inject already relays entries,
 // and chat.transcript.relay is the master-side receiver.
+/** Read-only handlers the composer-ref resolver (../command-refs.ts) may call. */
+const COMMAND_REF_READ_METHODS: ReadonlySet<string> = new Set([
+  "skills.status",
+  "kanban.projects.list",
+  "kanban.tasks.list",
+  "files.read",
+  "reports.get",
+  "documents.get",
+  "notes.get",
+  "kg.node.get",
+  "mcp.servers.list",
+  "canvas-library.get",
+  "composition.templates.list",
+  "promptTemplates.get",
+  "agents.list",
+  "chat.history",
+  "flows.get",
+  "workflows.get",
+  "plugins.catalog",
+]);
+
 export const chatHandlers: GatewayRequestHandlers = proxyMethodsToMaster(_rawChatHandlers, [
   "chat.history",
   "chat.abort",
@@ -1252,3 +1557,79 @@ chatHandlers["session.send"] = async (opts) => {
   };
   await chatHandlers["chat.send"](next);
 };
+
+// ── Message queue wiring (../chat-queue.ts) ────────────────────────────────
+
+type HandlerOpts = Parameters<GatewayRequestHandlers[string]>[0];
+/** The request options the drain re-enters chat.send with (set by bindChatQueue). */
+function queueRequestOpts(): HandlerOpts | null {
+  return (chatQueueRuntime().requestOpts as HandlerOpts | null) ?? null;
+}
+
+function sessionIdFor(sessionKey: string): string | undefined {
+  try {
+    return loadSessionEntry(sessionKey).entry?.sessionId;
+  } catch {
+    return undefined;
+  }
+}
+
+registerChatQueueBusyProbe((sessionKey) => {
+  const ctx = queueRequestOpts()?.context;
+  if (ctx) {
+    for (const entry of ctx.chatAbortControllers.values()) {
+      if (entry.sessionKey === sessionKey) return true;
+    }
+  }
+  // A turn on the same session started by another surface (voice, channels).
+  const sessionId = sessionIdFor(sessionKey);
+  return Boolean(sessionId && isEmbeddedPiRunActive(sessionId));
+});
+
+registerChatQueueAborter((sessionKey) => {
+  const ctx = queueRequestOpts()?.context;
+  if (!ctx) return false;
+  const res = abortChatRunsForSessionKey(
+    {
+      chatAbortControllers: ctx.chatAbortControllers,
+      chatRunBuffers: ctx.chatRunBuffers,
+      chatDeltaSentAt: ctx.chatDeltaSentAt,
+      chatAbortedRuns: ctx.chatAbortedRuns,
+      removeChatRun: ctx.removeChatRun,
+      agentRunSeq: ctx.agentRunSeq,
+      broadcast: ctx.broadcast,
+      nodeSendToSession: ctx.nodeSendToSession,
+    },
+    { sessionKey, stopReason: "interrupt" },
+  );
+  return res.aborted;
+});
+
+registerChatQueueSteerer((sessionKey, message) => {
+  const sessionId = sessionIdFor(sessionKey);
+  return Boolean(sessionId && queueEmbeddedPiMessage(sessionId, message));
+});
+
+registerChatQueueDispatcher("chat.send", async (item) => {
+  const base = queueRequestOpts();
+  if (!base) return { ok: false, error: "gateway not ready" };
+  const params: Record<string, unknown> = {
+    ...item.params,
+    sessionKey: item.sessionKey,
+    message: item.message,
+    idempotencyKey: item.id,
+    ...(item.attachments?.length ? { attachments: item.attachments } : {}),
+  };
+  let ok = false;
+  let error: string | undefined;
+  await chatHandlers["chat.send"]({
+    ...base,
+    params,
+    req: { ...base.req, method: "chat.send", params } as typeof base.req,
+    respond: (accepted, _payload, err) => {
+      ok = accepted;
+      if (!accepted) error = (err as { message?: string } | undefined)?.message;
+    },
+  });
+  return { ok, error };
+});

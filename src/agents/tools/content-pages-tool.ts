@@ -10,6 +10,7 @@
 import { Type } from "@sinclair/typebox";
 
 import { getContentIntelStore } from "../../content/intelligence/store.js";
+import { journalEntry, listJournalEntries, upsertJournal } from "../../content/journal.js";
 import { getPageIntel } from "../../content/pages-intel.js";
 import { getContentPagesStore } from "../../content/pages-store.js";
 import { getContentSeriesService, type EpisodeInput } from "../../content/series.js";
@@ -27,6 +28,8 @@ const ACTIONS = [
   "add_idea",
   "board",
   "advance_stage",
+  "journal_get",
+  "journal_set",
 ] as const;
 
 const STAGE_IDS = CONTENT_STAGES.map((s) => s.id);
@@ -69,6 +72,38 @@ const ContentPagesToolSchema = Type.Object({
   platformUrl: Type.Optional(Type.String()),
   repurposeNote: Type.Optional(Type.String()),
   notes: Type.Optional(Type.String()),
+  niche: Type.Optional(
+    Type.String({
+      description: "journal_set: the niche in a few words (required for a new niche).",
+    }),
+  ),
+  audience: Type.Optional(Type.String({ description: "journal_set: who the content is for." })),
+  angle: Type.Optional(
+    Type.String({ description: "journal_set: the unique angle / point of view." }),
+  ),
+  pillars: Type.Optional(
+    Type.Union([Type.Array(Type.String()), Type.String()], {
+      description: "journal_set: up to 6 content pillars (array or comma-separated string).",
+    }),
+  ),
+  hooks: Type.Optional(
+    Type.Array(Type.String(), { description: "journal_set: saved hooks (up to 20)." }),
+  ),
+  surface: Type.Optional(
+    Type.String({
+      description:
+        "journal_set without pageId: channel for the new page (instagram default, youtube, tiktok…).",
+    }),
+  ),
+  name: Type.Optional(
+    Type.String({ description: "journal_set without pageId: page name (defaults to the niche)." }),
+  ),
+  courseId: Type.Optional(
+    Type.String({ description: "journal_set: Learn course the niche came from." }),
+  ),
+  courseSlug: Type.Optional(Type.String({ description: "journal_set: that course's slug." })),
+  lessonId: Type.Optional(Type.String({ description: "journal_set: Learn lesson id." })),
+  lessonTitle: Type.Optional(Type.String({ description: "journal_set: Learn lesson title." })),
 });
 
 function pageSummary(p: ContentPage) {
@@ -95,7 +130,11 @@ export function createContentPagesTool(_options?: { agentId?: string }): AnyAgen
       "'upsert_episode' (add or update an episode; same series+season+episode updates in place), " +
       "'add_idea', 'board' (every episode and idea by stage), " +
       "'advance_stage' (move an episode or idea to the next / a given stage; Scripted creates a " +
-      "Scripts row, Posted creates a Content row and a Reel repurpose idea on linked IG pages).",
+      "Scripts row, Posted creates a Content row and a Reel repurpose idea on linked IG pages), " +
+      "'journal_get' (Content Journal: niche, audience, angle, pillars, saved hooks + newest " +
+      "scripts / ideas / drafts / videos; pageId optional, omit for every page), " +
+      "'journal_set' (save a niche on a page: niche, audience, angle, pillars, hooks, optional " +
+      "courseId/courseSlug/lessonId/lessonTitle; without pageId it creates a new page for the niche).",
     parameters: ContentPagesToolSchema,
     execute: async (_toolCallId, args, signal) => {
       if (signal?.aborted) {
@@ -224,6 +263,33 @@ export function createContentPagesTool(_options?: { agentId?: string }): AnyAgen
           repurpose: params.repurpose !== false,
         });
         return jsonResult({ result });
+      }
+      if (action === "journal_get") {
+        if (!readStringParam(params, "pageId")) {
+          return jsonResult({ entries: listJournalEntries(store) });
+        }
+        return jsonResult({ entries: [journalEntry(store, resolvePage())] });
+      }
+      if (action === "journal_set") {
+        const pageId = readStringParam(params, "pageId") ? resolvePage().id : undefined;
+        const input: Parameters<typeof upsertJournal>[1] = { pageId };
+        for (const k of [
+          "niche",
+          "audience",
+          "angle",
+          "pillars",
+          "hooks",
+          "surface",
+          "name",
+          "courseId",
+          "courseSlug",
+          "lessonId",
+          "lessonTitle",
+        ] as const) {
+          if (params[k] !== undefined) (input as Record<string, unknown>)[k] = params[k];
+        }
+        const { entry, created } = upsertJournal(store, input);
+        return jsonResult({ created, entry, openUrl: `/content-journal?page=${entry.page.id}` });
       }
       throw new Error(`Unknown action: ${action}`);
     },

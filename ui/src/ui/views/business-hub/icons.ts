@@ -6,6 +6,8 @@ const wrap = (body: TemplateResult) =>
   html`<svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 
 export const icons = {
+  funnel: () => wrap(svg`<path d="M3 4h18l-7 8.5V19l-4 2v-8.5z"/>`),
+  alert: () => wrap(svg`<path d="M12 3 2.5 20h19z"/><path d="M12 10v4"/><path d="M12 17.5v.01"/>`),
   overview: () => wrap(svg`<rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/>`),
   leads: () => wrap(svg`<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>`),
   pipeline: () => wrap(svg`<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/>`),
@@ -19,6 +21,7 @@ export const icons = {
   autopilot: () => wrap(svg`<path d="M4 15.5 12 3l8 12.5-8 5.5z"/><path d="M12 8v8M8.5 13 12 16l3.5-3"/>`),
   inbox: () => wrap(svg`<path d="M4 4h16v13H4z"/><path d="M4 13h4l2 3h4l2-3h4"/>`),
   bookings: () => wrap(svg`<rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M8 3v4M16 3v4M3 10h18M8 14h3M13 14h3M8 18h3"/>`),
+  scheduling: () => wrap(svg`<rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M8 3v4M16 3v4M3 10h18"/><circle cx="15.5" cy="15.5" r="3.2"/><path d="M15.5 14v1.6l1 .8"/>`),
   plus: () => wrap(svg`<path d="M12 5v14M5 12h14"/>`),
   search: () => wrap(svg`<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>`),
   x: () => wrap(svg`<path d="M6 6l12 12M18 6 6 18"/>`),
@@ -39,4 +42,5 @@ export const icons = {
   pause: () => wrap(svg`<path d="M8 5v14M16 5v14"/>`),
   shield: () => wrap(svg`<path d="M12 3 4.5 6v6c0 4.5 3.2 7.8 7.5 9 4.3-1.2 7.5-4.5 7.5-9V6z"/>`),
   flame: () => wrap(svg`<path d="M12 21c-3.9 0-7-2.7-7-6.5 0-3.4 2.4-5.4 4-8 .5 2 1.8 3 3 3.5 0-2.6 1-5.3 3-7 .3 3 4 5.4 4 10.5 0 4.6-3.1 7.5-7 7.5z"/>`),
+  target: () => wrap(svg`<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/>`),
 };

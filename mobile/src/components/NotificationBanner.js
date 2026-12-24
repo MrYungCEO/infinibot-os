@@ -25,16 +25,18 @@ import {
   Animated,
   AppState,
   Platform,
+  useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { BlurView } from 'expo-blur';
-import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../theme/ThemeProvider';
-import { withAlpha, glassGradient, innerTopHighlight } from '../theme/color-utils';
+import { withAlpha } from '../theme/color-utils';
 import { TERMINAL_COLORS } from '../constants/terminal-theme';
 import { pickDisplayTitle, titleLooksRaw } from '../utils/subagent-label';
-import { openDeepLink } from '../navigation/deep-link-dispatcher';
+import { openAlert } from '../navigation/deep-link-dispatcher';
+import { COLORS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
+import { GlassLayer } from '../ui-kit/Glass';
 
 const MAX_STACK = 3;
 const DEDUP_WINDOW_MS = 30_000;
@@ -173,21 +175,7 @@ function BannerItem({ item, onDismiss, onTap, primaryColor }) {
     >
       {/* Glass layers */}
       <View style={styles.clip}>
-        <BlurView intensity={blurIntensity} tint="dark" style={StyleSheet.absoluteFill} />
-        <LinearGradient
-          colors={glassGradient(sevColor, { top: 0.13, mid: 0.03, floor: 0.5 })}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 0, y: 1 }}
-          style={StyleSheet.absoluteFill}
-        />
-        <LinearGradient
-          colors={innerTopHighlight}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 0, y: 0.5 }}
-          style={StyleSheet.absoluteFill}
-        />
-        {/* Hairline border */}
-        <View style={[StyleSheet.absoluteFill, styles.border, { borderColor: withAlpha(sevColor, 0.28) }]} />
+        <GlassLayer tier="thick" radius={RADIUS} tone={sevColor} />
         {/* Left severity edge */}
         <View style={[styles.sevEdge, { backgroundColor: sevColor }]} />
       </View>
@@ -225,8 +213,9 @@ function BannerItem({ item, onDismiss, onTap, primaryColor }) {
 
 // ── Main Component ────────────────────────────────────────────────────────────
 
-export function NotificationBanner({ gateway, navigationRef, extraItems = [], onExtraItemsConsumed }) {
+export function NotificationBanner({ gateway, navigationRef, extraItems = [], onExtraItemsConsumed, topOffset = 0 }) {
   const insets = useSafeAreaInsets();
+  const win = useWindowDimensions(); // wide windows: a corner toast, not an 800 px bar
   const { colors } = useTheme();
   const [banners, setBanners] = useState([]);
   const dedupRef = useRef(new Map()); // dedupKey → timestamp
@@ -258,12 +247,10 @@ export function NotificationBanner({ gateway, navigationRef, extraItems = [], on
   }, []);
 
   const handleTap = useCallback((item) => {
-    const nav = navigationRef?.current;
-    if (!nav) return;
-    const deepLink = item.deepLink;
-    if (!deepLink) { nav.navigate('NotificationsModal', {}); return; }
-    // One routing table for every alert surface (src/navigation/deep-links.js).
-    openDeepLink(deepLink);
+    if (!navigationRef?.current) return;
+    // A tapped alert opens in its own sheet (not the Alerts list); the sheet's
+    // "Open" button follows its deep link through the shared routing table.
+    openAlert({ ...item, returnTo: 'chat' });
   }, [navigationRef]);
 
   // Subscribe to gateway notification.created events
@@ -284,7 +271,9 @@ export function NotificationBanner({ gateway, navigationRef, extraItems = [], on
 
   return (
     <View
-      style={[styles.container, { top: insets.top + 8 }]}
+      // topOffset: height of the 'Push notifications are off' strip when it shows,
+      // so toasts sit below it instead of on top of its text.
+      style={[styles.container, { top: Math.max(insets.top, topOffset) + 8 }, win.width > 640 && { left: undefined, right: insets.right + 12, width: 440 }]}
       pointerEvents="box-none"
     >
       {banners.map((item) => (
@@ -304,7 +293,7 @@ export default NotificationBanner;
 
 const RADIUS = 16;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     position: 'absolute',
     left: 12,
@@ -364,19 +353,19 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.8,
     textTransform: 'uppercase',
-    color: 'rgba(255,255,255,0.45)',
+    color: COLORS.textMuted,
     marginBottom: 1,
   },
   title: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#F5F5F5',
+    color: COLORS.text,
     lineHeight: 17,
   },
   body: {
     fontSize: 11,
-    color: 'rgba(255,255,255,0.52)',
+    color: COLORS.textMuted,
     lineHeight: 15,
     marginTop: 1,
   },
-});
+}));

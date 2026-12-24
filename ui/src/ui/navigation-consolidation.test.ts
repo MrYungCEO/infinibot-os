@@ -14,6 +14,7 @@ import {
   NAV_CATALOG_GROUPS,
   RETIRED_TABS,
   TAB_GROUPS,
+  TAB_GROUP_MORE,
   TAB_PATHS,
   TAB_REDIRECTS,
   hostForTab,
@@ -46,14 +47,23 @@ function isValidTab(tab: Tab): boolean {
 }
 
 describe("sidebar consolidation", () => {
-  it("has the five core groups (Business left for the business-agency plugin section)", () => {
+  it("has the six core groups (Business left for the business-agency plugin section)", () => {
     expect(TAB_GROUPS.map((g) => g.label)).toEqual([
       "Home",
       "Chat & Voice",
       "Work",
       "Agents",
+      "Computer",
       "Settings",
     ]);
+  });
+
+  it("12-17 condensed: no group shows more than 8 rows (the rest fold under More)", () => {
+    for (const g of TAB_GROUPS) {
+      const more = TAB_GROUP_MORE[g.label] ?? [];
+      for (const t of more) expect(g.tabs as readonly string[], `${g.label} more ${t}`).toContain(t);
+      expect(g.tabs.length - more.length, g.label).toBeLessThanOrEqual(8);
+    }
   });
 
   it("every TAB_GROUPS tab is a valid, routable Tab", () => {
@@ -204,12 +214,15 @@ describe("sidebar consolidation", () => {
  * One row per merged route; extend when a pair is merged.
  */
 const MERGED: ReadonlyArray<[Tab, Tab, string, Tab]> = [
+  ["kinglyvault", "setup", "kinglyvault", "setup"],
+  ["repos", "projects", "repos", "repos"],
   ["oversight", "reviews", "oversight", "oversight"],
   ["subagents", "reviews", "oversight", "oversight"],
   ["email", "inbox", "mail", "inbox"],
   ["emails", "inbox", "mail", "inbox"],
   ["reply-inbox", "inbox", "replies", "inbox"],
   ["content-intel", "content-pages", "intel", "content-intel"],
+  ["content-journal", "content-pages", "journal", "content-journal"],
   ["prompt-templates", "workflows", "templates", "prompt-templates"],
   ["directories", "files", "directories", "directories"],
   ["knowledge-graph", "memory", "graph", "knowledge-graph"],
@@ -217,6 +230,7 @@ const MERGED: ReadonlyArray<[Tab, Tab, string, Tab]> = [
   ["debug", "logs", "debug", "debug"],
   ["credits", "apikeys", "usage", "credits"],
   ["budget", "apikeys", "usage", "credits"],
+  ["storage", "apikeys", "storage", "storage"],
   ["comms", "channels", "inbox", "comms"],
   ["messages", "channels", "inbox", "comms"],
   ["focus", "discipline", "focus", "focus"],
@@ -224,9 +238,11 @@ const MERGED: ReadonlyArray<[Tab, Tab, string, Tab]> = [
   ["product-portfolio", "products", "portfolio", "product-portfolio"],
   ["hardware", "federation", "hardware", "hardware"],
   ["ollama", "federation", "ollama", "ollama"],
+  ["local-models", "federation", "local-models", "local-models"],
   ["config", "setup", "config", "config"],
   ["components", "setup", "components", "setup"],
   ["coders", "setup", "coders", "setup"],
+  ["backups", "setup", "backups", "setup"],
   ["command-ops", "command-ceo", "operations", "command-ops"],
   ["agency-daily", "command-ceo", "today", "agency-daily"],
   ["agency-operations", "command-ceo", "agencies", "agency-operations"],

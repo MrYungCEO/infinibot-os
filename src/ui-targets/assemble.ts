@@ -46,10 +46,17 @@ function stripUndefined<T extends object>(o: T): Partial<T> {
  */
 export function assembleTargets(
   derived: UiTarget[][],
-  curated: Array<UiTarget | (Partial<UiTarget> & { id: string; extends: true })>,
+  curated: Array<
+    | (UiTarget & { requires?: string })
+    | (Partial<UiTarget> & { id: string; extends: true; requires?: string })
+  >,
 ): UiTarget[] {
   const byId = new Map<string, UiTarget>();
   const order: string[] = [];
+  // Plugins that contribute at least one derived target are the installed ones.
+  const installedPlugins = new Set<string>();
+  for (const list of derived)
+    for (const t of list) if (t.pluginId) installedPlugins.add(t.pluginId);
   for (const list of derived) {
     for (const t of list) {
       if (byId.has(t.id)) continue;
@@ -58,7 +65,18 @@ export function assembleTargets(
     }
   }
   for (const c of curated) {
-    const { extends: ext, ...rest } = c as Partial<UiTarget> & { id: string; extends?: boolean };
+    const {
+      extends: ext,
+      requires,
+      ...rest
+    } = c as Partial<UiTarget> & { id: string; extends?: boolean; requires?: string };
+    // `requires`: only when that (derived) target exists — e.g. controls of a
+    // plugin page that only some plugin versions contribute.
+    if (requires && !byId.has(requires)) continue;
+    // A curated target of a plugin that isn't installed (e.g. a paid plugin that is not part
+    // of this build) would be an orphan: its parent / enable switch only exists via the plugin.
+    const curatedPlugin = (c as Partial<UiTarget>).pluginId;
+    if (curatedPlugin && !installedPlugins.has(curatedPlugin) && !byId.has(c.id)) continue;
     const prev = byId.get(c.id);
     if (prev) byId.set(c.id, mergeTarget(prev, rest));
     else if (!ext) {

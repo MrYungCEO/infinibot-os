@@ -185,6 +185,10 @@ class KokoroTTS(lk_tts.TTS):
 
 # Logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+# Voice barge-in: speech during an agent turn cancels that turn's gateway run.
+# Off by default — the new utterance queues behind the turn instead.
+VOICE_BARGE_IN = os.environ.get("INFINIBOT_VOICE_BARGE_IN", "").strip().lower() in ("1", "true", "on", "yes")
+
 logger = logging.getLogger("infinibot-voice-agent")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("livekit").setLevel(logging.WARNING)
@@ -716,7 +720,16 @@ class InfiniBotAgent(Agent):
         self._user_turn_generation += 1
 
     def cancel_current_run(self) -> None:
-        """Fire-and-forget cancel of the in-flight gateway run (barge-in)."""
+        """Fire-and-forget cancel of the in-flight gateway run (barge-in).
+
+        Only when voice barge-in is explicitly on (INFINIBOT_VOICE_BARGE_IN=1).
+        Otherwise a new utterance QUEUES behind the running turn on the gateway
+        (the run is never killed; the gateway also ignores cancels then).
+        """
+        if not VOICE_BARGE_IN:
+            if self._current_run_id:
+                logger.info("[Queue] new utterance mid-turn — barge-in off, letting the run finish")
+            return
         run_id = self._current_run_id
         if not run_id:
             return

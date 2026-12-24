@@ -77,6 +77,6 @@ describe("getShellConfig", () => {
     delete process.env.SHELL;
     process.env.PATH = "";
     const { shell } = getShellConfig();
-    expect(shell).toBe("sh");
+    expect(shell).toMatch(/(^|\/)sh$/);
   });
 });

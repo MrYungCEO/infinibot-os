@@ -3,11 +3,11 @@
  *
  * Single long-lived subscriber to `.socket2.sock` that maintains an
  * in-memory snapshot of monitors, workspaces, windows, focus, and history.
- * Tools read from this cache without round-tripping hyprctl on every call.
+ * Tools re-seed through hyprctl on each call, then read this snapshot.
  *
  * On startup we hyprctl-seed the snapshot, then keep it current via the event
- * stream. If the stream drops we re-seed and reconnect with backoff so the
- * cache never silently goes stale.
+ * stream. Tool calls also re-seed so a compositor restart cannot leave them
+ * reading an old session's snapshot while the stream reconnects.
  */
 
 import { EventEmitter } from "node:events";
@@ -169,6 +169,7 @@ export class HyprlandWorld extends EventEmitter {
       this.emit("refresh", this.state);
     } catch (err) {
       this.emit("error", err);
+      throw err;
     }
   }
 
@@ -362,11 +363,16 @@ function toRegex(pattern: string): RegExp {
 let sharedWorld: HyprlandWorld | undefined;
 
 export async function getSharedWorld(): Promise<HyprlandWorld> {
-  if (!sharedWorld) {
-    sharedWorld = new HyprlandWorld();
-    await sharedWorld.start();
+  if (sharedWorld) {
+    // The backend may have moved to a new Hyprland instance since the last
+    // call. Refresh through IPC (which rediscovers it) before any snapshot read.
+    await sharedWorld.refreshAll();
+    return sharedWorld;
   }
-  return sharedWorld;
+  const world = new HyprlandWorld();
+  await world.start();
+  sharedWorld = world;
+  return world;
 }
 
 export async function disposeSharedWorld(): Promise<void> {

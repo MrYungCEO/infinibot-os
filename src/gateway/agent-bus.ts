@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { STATE_DIR } from "../config/paths.js";
 import { enqueueSystemEvent } from "../infra/system-events.js";
 import { buildAgentMainSessionKey } from "../routing/session-key.js";
+import { emitAgentMail } from "./agent-mail-broadcast.js";
 
 export type AgentMessageType = "task" | "update" | "query" | "response" | "alert";
 
@@ -111,6 +112,14 @@ export class AgentBus {
     }
 
     this._appendLog(msg);
+    emitAgentMail({
+      id: msg.id,
+      via: "agent_bus",
+      fromAgentId,
+      toAgentId,
+      type: msg.type,
+      text: message,
+    });
     return msg;
   }
 

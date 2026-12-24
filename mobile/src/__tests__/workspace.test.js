@@ -294,3 +294,24 @@ describe('templates, linked rows, misc', () => {
     expect(tokenizeLine('', 'js')).toEqual([{ t: '', k: 'plain' }]);
   });
 });
+
+describe('static app preview falls back to index.html', () => {
+  const { previewTarget, entryHtml } = require('../screens/workspace/workspace-model');
+  const workspace = { id: 'w1', path: '/p/site' };
+  const tree = { children: [
+    { name: 'src', isDirectory: true, path: '/p/site/src', children: [] },
+    { name: 'index.html', isDirectory: false, path: '/p/site/index.html' },
+  ] };
+  it('uses root index.html when no server and no HTML tab is open', () => {
+    expect(previewTarget({ workspace, tree })).toMatchObject({ kind: 'gateway', url: '/api/workspace/preview/w1/index.html', html: true });
+  });
+  it('finds public/index.html', () => {
+    const t = { children: [{ name: 'public', isDirectory: true, path: '/p/site/public', children: [{ name: 'index.html', isDirectory: false, path: '/p/site/public/index.html' }] }] };
+    expect(entryHtml(t)).toEqual({ name: 'index.html', path: '/p/site/public/index.html' });
+  });
+  it('an open HTML tab still wins, and no html anywhere stays null', () => {
+    const tab = { name: 'about.html', path: '/p/site/about.html' };
+    expect(previewTarget({ workspace, tree, activeTab: tab }).url).toBe('/api/workspace/preview/w1/about.html');
+    expect(previewTarget({ workspace, tree: { children: [] } })).toBeNull();
+  });
+});

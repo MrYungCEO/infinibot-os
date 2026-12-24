@@ -4,10 +4,11 @@
  */
 import React from 'react';
 import {
-  View, Text, StyleSheet, TouchableOpacity, Linking, Image as RNImage
+  View, Text, TouchableOpacity, Linking, Image as RNImage
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
 
 // Render a single block
 function Block({ block, depth = 0, index = 0 }) {
@@ -323,7 +324,7 @@ export function BlockRenderer({ blocks, style }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
   },
@@ -480,7 +481,7 @@ const styles = StyleSheet.create({
   
   // Code
   codeBlock: {
-    backgroundColor: 'rgba(0,0,0,0.4)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
     borderColor: COLORS.cardBorder,
     borderRadius: 6,
@@ -489,7 +490,7 @@ const styles = StyleSheet.create({
   },
   codeLanguage: {
     fontSize: 10,
-    color: COLORS.goldDim,
+    color: COLORS.primary,
     letterSpacing: 1,
     marginBottom: 8,
     textTransform: 'uppercase',
@@ -512,7 +513,7 @@ const styles = StyleSheet.create({
   tableRow: {
     flexDirection: 'row',
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.05)',
+    borderBottomColor: COLORS.border,
   },
   tableHeaderRow: {
     backgroundColor: COLORS.primaryDim,
@@ -521,7 +522,7 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: 10,
     borderRightWidth: 1,
-    borderRightColor: 'rgba(255,255,255,0.05)',
+    borderRightColor: COLORS.border,
   },
   tableHeaderCell: {
     backgroundColor: COLORS.primaryDim,
@@ -582,7 +583,7 @@ const styles = StyleSheet.create({
   bookmark: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(0,0,0,0.3)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
     borderColor: COLORS.cardBorder,
     borderRadius: 8,
@@ -649,6 +650,6 @@ const styles = StyleSheet.create({
   column: {
     flex: 1,
   },
-});
+}));
 
 export default BlockRenderer;

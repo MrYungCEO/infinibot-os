@@ -17,7 +17,7 @@ import { customElement, property, state } from "lit/decorators.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../gateway";
 import "./chat-panel-modal";
 import { extractPanelRef, type ChatPanelRef, type PanelResult } from "./panel-ref";
-import { PANEL_OPEN_EVENT, PANEL_SHOWN_EVENT } from "./panel-nav";
+import { PANEL_CLOSE_ALL_EVENT, PANEL_OPEN_EVENT, PANEL_SHOWN_EVENT } from "./panel-nav";
 
 interface OpenPanel {
   ref: ChatPanelRef;
@@ -43,12 +43,14 @@ export class ChatPanelHost extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener(PANEL_OPEN_EVENT, this.onOpenEvent as EventListener);
+    window.addEventListener(PANEL_CLOSE_ALL_EVENT, this.onCloseAll);
     this.trySubscribe();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener(PANEL_OPEN_EVENT, this.onOpenEvent as EventListener);
+    window.removeEventListener(PANEL_CLOSE_ALL_EVENT, this.onCloseAll);
     this.unsub?.();
     this.unsub = null;
     this.subscribedTo = null;
@@ -101,6 +103,10 @@ export class ChatPanelHost extends LitElement {
     const d = (e as CustomEvent).detail as { ref?: ChatPanelRef; initial?: PanelResult | null } | undefined;
     if (!d?.ref?.kind) return;
     this.push({ ref: d.ref, initial: d.initial ?? null });
+  };
+
+  private onCloseAll = (): void => {
+    this.stack = openStack = [];
   };
 
   private push(p: OpenPanel): void {

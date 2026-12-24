@@ -53,6 +53,8 @@ export class ChatPanelCard extends PanelLiveElement {
       .icon-btn:hover { color: var(--gold); border-color: var(--gold); }
       .icon-btn svg { width: 14px; height: 14px; }
       .body { padding: 12px; max-height: 420px; overflow: auto; }
+      /* A live browser sizes itself (and must not scroll inside the card). */
+      .body.browser { max-height: none; overflow: visible; padding: 8px; }
       .foot {
         display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line);
         background: rgba(0, 0, 0, 0.18); font-size: 11px; color: var(--ink-mute);
@@ -110,7 +112,7 @@ export class ChatPanelCard extends PanelLiveElement {
           ${icons.maximize}
         </button>
       </header>
-      <div class="body">
+      <div class="body ${ref.kind === "browser" ? "browser" : ""}">
         ${err
           ? html`<div class="state err">${icons.alertCircle}<span>${err}</span></div>`
           : r

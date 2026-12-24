@@ -1,8 +1,8 @@
 /**
- * WorkspaceSheets — every overlay of the native Workspace page, each the
+ * WorkspaceSheets — every overlay of the native App Builder page, each the
  * phone form of a web popover / modal / drawer:
  *
- *   PickerSheet        workspace picker (search, Recent, All, + Add workspace)
+ *   PickerSheet        workspace picker (search, Recent, All, + Add app)
  *   NewWorkspaceSheet  Add-workspace modal (mode, folder, recent folders,
  *                      scaffold template, display name)
  *   TemplatesSheet     template gallery (CRM-bind tag)
@@ -49,6 +49,7 @@ import {
   shortPath,
   statusForLinked,
 } from './workspace-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 function confirm(title, message, okLabel, onOk) {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -83,7 +84,7 @@ export function PickerSheet({ visible, onClose, ws, onAdd }) {
           if (!active) ws.selectWorkspace(w.id, { explicit: true });
           else ws.openActiveExplicitly();
         }}
-        accessibilityLabel={`Open workspace ${w.name}`}
+        accessibilityLabel={`Open app ${w.name}`}
       />
     );
   };
@@ -93,12 +94,12 @@ export function PickerSheet({ visible, onClose, ws, onAdd }) {
       onClose={onClose}
       title="Workspaces"
       subtitle={`${ws.workspaces.length} registered`}
-      footer={<Button title="Add workspace" icon="add" variant="outline" onPress={() => { onClose(); onAdd(); }} />}
+      footer={<Button title="Add app" icon="add" variant="outline" onPress={() => { onClose(); onAdd(); }} />}
     >
-      <Field value={filter} onChangeText={setFilter} placeholder="Search workspaces…" icon="search" autoCapitalize="none" testID="workspace-picker-search" />
+      <Field value={filter} onChangeText={setFilter} placeholder="Search apps…" icon="search" autoCapitalize="none" testID="workspace-picker-search" />
       {recents.length === 0 && rest.length === 0 ? (
         <Text style={[type.small, { color: colors.textMuted, paddingVertical: SPACE.lg, textAlign: 'center' }]}>
-          {ws.workspaces.length === 0 ? 'No workspaces yet.' : 'No matches.'}
+          {ws.workspaces.length === 0 ? 'No apps yet.' : 'No matches.'}
         </Text>
       ) : null}
       {recents.length ? <SectionTitle title="Recent" /> : null}
@@ -109,7 +110,7 @@ export function PickerSheet({ visible, onClose, ws, onAdd }) {
   );
 }
 
-// ── New workspace ───────────────────────────────────────────────────
+// ── New app ───────────────────────────────────────────────────
 
 export function NewWorkspaceSheet({ visible, onClose, ws }) {
   const { colors, type } = useUIKit();
@@ -135,13 +136,13 @@ export function NewWorkspaceSheet({ visible, onClose, ws }) {
     <BottomSheet
       visible={visible}
       onClose={onClose}
-      title="Add workspace"
+      title="Add app"
       subtitle="Bind a local folder to a project"
       maxHeightRatio={0.92}
       footer={
         <View style={styles.footerRow}>
           <Button title="Cancel" variant="ghost" onPress={onClose} style={{ flex: 1 }} />
-          <Button title="Add workspace" icon="add" disabled={!path.trim()} loading={busy} onPress={submit} style={{ flex: 1 }} />
+          <Button title="Add app" icon="add" disabled={!path.trim()} loading={busy} onPress={submit} style={{ flex: 1 }} />
         </View>
       }
     >
@@ -178,7 +179,7 @@ export function TemplatesSheet({ visible, onClose, ws, onBind }) {
     <BottomSheet
       visible={visible}
       onClose={onClose}
-      title="Workspace templates"
+      title="App Builder templates"
       subtitle="Scaffold ready-to-edit files into this workspace"
       maxHeightRatio={0.9}
     >
@@ -453,7 +454,7 @@ export function LogsSheet({ visible, onClose, ws, onOpenTerminals }) {
         <Text style={[type.smallStrong, { color: colors.text, flex: 1 }]}>Development server · {ws.server?.status || 'stopped'}</Text>
         {ws.server?.port ? <Text style={[type.monoSmall, { color: colors.textMuted }]}>:{ws.server.port}</Text> : null}
       </View>
-      <ScrollView horizontal style={[styles.logBox, { backgroundColor: alpha(colors.background, 0.7), borderColor: colors.borderSubtle }]}>
+      <ScrollView horizontal style={[styles.logBox, { backgroundColor: colors.glassThin, borderColor: colors.borderSubtle }]}>
         <Text style={[styles.log, { color: colors.textSecondary }]} selectable testID="workspace-logs">
           {text.split('\n').slice(-400).join('\n')}
         </Text>
@@ -469,7 +470,7 @@ export function ModelSheet({ visible, onClose, ws }) {
   useEffect(() => { if (visible) ws.loadModels(); }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
   const current = ws.agentModel;
   return (
-    <BottomSheet visible={visible} onClose={onClose} title="Workspace agent model" subtitle={`Session ${ws.sessionKey}`} maxHeightRatio={0.9}>
+    <BottomSheet visible={visible} onClose={onClose} title="App Builder agent model" subtitle={`Session ${ws.sessionKey}`} maxHeightRatio={0.9}>
       <SectionTitle title="Model" />
       <ListRow
         icon="sparkles-outline"
@@ -523,7 +524,7 @@ export function MoreSheet({ visible, onClose, ws, actions, previewUrl }) {
   );
   return (
     <BottomSheet visible={visible} onClose={onClose} title="Workspace actions" maxHeightRatio={0.92}>
-      {item('add', 'add-circle-outline', 'Add workspace', 'NEW', actions.addWorkspace)}
+      {item('add', 'add-circle-outline', 'Add app', 'NEW', actions.addWorkspace)}
       {item('tpl', 'albums-outline', 'Templates', 'LIBRARY', actions.templates, !has)}
       {item('comp', 'cube-outline', 'Components', 'SNIPPETS', actions.components, !has)}
       {item('ver', 'git-commit-outline', 'Versions', 'CHECKPOINTS', actions.versions, !has)}
@@ -570,7 +571,7 @@ export function LinkedSheet({ visible, onClose, ws, onOpenRow }) {
       {ws.linkedLoading && ws.linked.length === 0 ? (
         <><Skeleton height={48} /><Skeleton height={48} style={{ marginTop: SPACE.sm }} /></>
       ) : ws.linked.length === 0 ? (
-        <Text style={[type.small, { color: colors.textMuted, textAlign: 'center', paddingVertical: SPACE.lg }]}>No linked tasks/notes for this workspace.</Text>
+        <Text style={[type.small, { color: colors.textMuted, textAlign: 'center', paddingVertical: SPACE.lg }]}>No linked tasks/notes for this app.</Text>
       ) : (
         ws.linked.map((l) => {
           const kind = relationKindForDb(l.databaseName);
@@ -591,7 +592,7 @@ export function LinkedSheet({ visible, onClose, ws, onOpenRow }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   footerRow: { flexDirection: 'row', gap: SPACE.sm },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, marginBottom: SPACE.md },
   center: { alignItems: 'center', gap: SPACE.sm, paddingVertical: SPACE.xl },
@@ -605,4 +606,4 @@ const styles = StyleSheet.create({
   dot: { width: 8, height: 8, borderRadius: 4 },
   logBox: { borderWidth: 1, borderRadius: RADIUS.sm, minHeight: 240 },
   log: { fontFamily: MONO_FAMILY, fontSize: 12, lineHeight: 17, padding: SPACE.md },
-});
+}));

@@ -35,6 +35,7 @@ import {
 } from './documents-model';
 import { HistorySheet, PromptModal, TypeGlyph, TypePickerSheet } from './DocumentsSheets';
 import { fileSource, shareMarkdown, shareOriginal } from './documents-http';
+import { themedStyles } from '../../theme/themed-styles';
 
 function PropRow({ k, v, titleOf, onOpen, onSave }) {
   const { colors, type } = useUIKit();
@@ -592,7 +593,7 @@ function MoreSheet({ visible, onClose, node, isDoc, onHistory, onExport, onRenam
   );
 }
 
-const s = StyleSheet.create({
+const s = themedStyles(() => ({
   flex: { flex: 1 },
   content: { padding: SPACE.lg, paddingBottom: 96 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 44 },
@@ -606,4 +607,4 @@ const s = StyleSheet.create({
   reader: { marginTop: SPACE.md },
   emptyHit: { minHeight: 44, justifyContent: 'center' },
   image: { width: '100%', aspectRatio: 1, borderWidth: StyleSheet.hairlineWidth, borderRadius: RADIUS.md, marginTop: SPACE.md },
-});
+}));

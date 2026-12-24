@@ -1,3 +1,4 @@
+import { withInfinibotCliOnPath } from "../terminal/cli-shim.js";
 import crypto from "node:crypto";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
@@ -218,6 +219,54 @@ const execSchema = Type.Object({
     }),
   ),
 });
+
+// --- Self-preservation guard --------------------------------------------
+// An agent execing `infinibot gateway stop` (or pkill/systemctl equivalents)
+// kills its own brain AND the owner's connection with it. The system prompt
+// says "never stop, restart instead" but prompt guidance is not enforcement —
+// models still reach for stop when they see it in CLI help. So enforce it:
+// stop-shaped commands are intercepted here and returned as an actionable
+// error pointing at the safe alternatives. Opt-out per deployment with
+// tools.exec.protectSelf=false (operators running side gateways deliberately).
+const SELF_STOP_PATTERNS: { re: RegExp; label: string }[] = [
+  // `infinibot gateway stop|shutdown|halt` + the legacy bare form.
+  {
+    re: /\binfinibot(\.[a-z]+)?\s+(gateway|serve)\s+(stop|shutdown|halt)\b/i,
+    label: "infinibot gateway stop",
+  },
+  // systemctl stop/kill aimed at a unit whose name mentions our own binary.
+  // Restart is safe (and recommended), so restart does NOT match; require the
+  // unit word itself to contain gateway/infinibot (not merely "somewhere in the
+  // command line"), and never treat an explicit --user restart as a stop.
+  {
+    re: /\bsystemctl\b[^;&|\n]*?\b(?:stop|kill)\s+(?:--\S+\s+)*[a-z0-9_.@-]*(?:gateway|infinibot)[a-z0-9_.@-]*/i,
+    label: "systemctl targeting the InfiniBot service",
+  },
+  // pkill/killall aimed at something that names our own binaries.
+  {
+    re: /\b(?:pkill|killall)\s+(?:-\S+\s+)*(?:"[^"]*(?:infinibot)[^"]*"|'[^']*(?:infinibot)[^']*'|[^\s;&|]*infinibot[^\s;&|]*)/i,
+    label: "pkill of an InfiniBot process",
+  },
+];
+
+export function matchSelfStop(command: string): { re: RegExp; label: string } | null {
+  for (const p of SELF_STOP_PATTERNS) if (p.re.test(command)) return p;
+  return null;
+}
+
+function guardSelfStopError(label: string): Error {
+  return new Error(
+    [
+      "Blocked: this command would stop InfiniBot itself, taking the agent and the owner's connection with it.",
+      `Detected pattern: ${label}.`,
+      "Use one of these instead:",
+      `- restart in place (keeps config/state; needs owner approval): gateway tool action="restart"`,
+      "- or ask the operator: systemctl --user restart infinibot-watchdog",
+      "- NEVER use `infinibot gateway stop` / `gateway.stop` / pkill — restarting is always safe, stopping requires a human.",
+      "If you truly must allow it (e.g. deliberately moving this install), the operator can set tools.exec.protectSelf=false.",
+    ].join("\n"),
+  );
+}
 
 export type ExecToolDetails =
   | {
@@ -782,6 +831,15 @@ export function createExecTool(
         throw new Error("Provide a command to start.");
       }
 
+      // Self-preservation: never let the agent stop its own gateway.
+      const selfStop = matchSelfStop(params.command ?? "");
+      if (selfStop) {
+        logInfo(
+          `exec blocked self-stop (${selfStop.label}): ${truncateMiddle(params.command, 120)}`,
+        );
+        throw guardSelfStopError(selfStop.label);
+      }
+
       const maxOutput = DEFAULT_MAX_OUTPUT;
       const pendingMaxOutput = DEFAULT_PENDING_MAX_OUTPUT;
       const warnings: string[] = [];
@@ -920,7 +978,8 @@ export function createExecTool(
         workdir = resolveWorkdir(rawWorkdir, warnings);
       }
 
-      const baseEnv = coerceEnv(process.env);
+      // `infinibot …` must work from the agent shell too (shim when not on PATH).
+      const baseEnv = withInfinibotCliOnPath(coerceEnv(process.env));
       const mergedEnv = params.env ? { ...baseEnv, ...params.env } : baseEnv;
       const env = sandbox
         ? buildSandboxEnv({

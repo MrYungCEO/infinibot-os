@@ -30,10 +30,14 @@
  * into it, so it must not import them back.
  */
 
+import { readBrainChoice } from "./brain-choice.js";
 import type { InfinibotConfig } from "../config/config.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { isSaasMode } from "../saas/config.js";
 import { resolveBin } from "./coder-backend/bin-detect.js";
+import { CLAUDE_CLI_DEFAULT_MODEL } from "./cli-model-catalog.js";
+import { isLocalModelTurn } from "./local-model-turn.js";
+import { LOCAL_ENGINE_PROVIDER_RE } from "./local-provider-id.js";
 
 export type CliProviderInfo = {
   /** Provider id used in model refs: `claude-cli/sonnet`. */
@@ -67,7 +71,8 @@ export const CLI_ROUTING_PROVIDERS: readonly CliProviderInfo[] = [
     label: "Claude Code",
     vendor: "Anthropic",
     plan: "Claude Pro or Max subscription",
-    defaultModel: "sonnet",
+    // Claude Code answers on Opus 5.6 unless the user picks another.
+    defaultModel: CLAUDE_CLI_DEFAULT_MODEL,
     coderId: "claude-code",
     loginArgs: ["auth", "login"],
     installUrl: "https://docs.anthropic.com/en/docs/claude-code",
@@ -285,14 +290,43 @@ export function resolveCliRoutingRefs(cfg: InfinibotConfig): string[] {
   // Nothing installed: still route to the first choice so the turn fails with
   // "Claude Code isn't installed" instead of a confusing missing-API-key error.
   if (installed.length === 0) return missing.slice(0, 1);
+  // The CLI picked in onboarding stays the brain even when this lookup misses
+  // it (a PATH difference, a reinstall): its turn answers or shows its own
+  // error, never a silent switch to the next installed CLI (Claude Code).
+  const picked = readBrainChoice(cfg);
+  const first = order[0];
+  if (picked?.kind === "subscription" && picked.provider === first) {
+    const ref = missing.find((r) => r.startsWith(`${first}/`));
+    if (ref) return [ref, ...installed];
+  }
   return installed;
 }
 
-function isLocalModelRef(ref: string | undefined): boolean {
+/** Suffixed local provider ids ("llamacpp-qwen4", "ollama-gpu", "strata-qwen4", "basalt-qwen4"). */
+const LOCAL_PROVIDER_PREFIX = LOCAL_ENGINE_PROVIDER_RE;
+
+/**
+ * A ref served on this machine. Exact ids, suffixed ids (the registry names
+ * its llama.cpp providers "llamacpp-<profile>"), and any configured provider
+ * whose baseUrl is local all count — otherwise routing silently rewrote a
+ * local Qwen pick to grok-cli/default.
+ */
+export function isLocalModelRef(ref: string | undefined, cfg?: InfinibotConfig): boolean {
   if (!ref) return false;
   const slash = ref.indexOf("/");
   if (slash <= 0) return false;
-  return LOCAL_MODEL_PROVIDERS.has(ref.slice(0, slash).trim().toLowerCase());
+  const provider = ref.slice(0, slash).trim().toLowerCase();
+  if (LOCAL_MODEL_PROVIDERS.has(provider)) return true;
+  // "ollama-cloud" is ollama.com (remote), not a local Ollama.
+  if (LOCAL_PROVIDER_PREFIX.test(provider) && !/^ollama[-_.]cloud\b/.test(provider)) return true;
+  if (!cfg) return false;
+  const providers = (cfg as { models?: { providers?: Record<string, { baseUrl?: string }> } })
+    .models?.providers;
+  const entry = providers
+    ? Object.entries(providers).find(([id]) => id.trim().toLowerCase() === provider)?.[1]
+    : undefined;
+  if (!entry?.baseUrl) return false;
+  return isLocalModelTurn({ cfg, provider, baseUrl: entry.baseUrl });
 }
 
 export type CliRoutingDecision = {
@@ -314,7 +348,7 @@ export function resolveCliRoutingDecision(params: {
 }): CliRoutingDecision | null {
   const { cfg } = params;
   if (!isCliRoutingEnabledForAgent(cfg, params.agentId)) return null;
-  if (isLocalModelRef(params.rawPrimary) && !isCliRoutingAllTraffic(cfg)) return null;
+  if (isLocalModelRef(params.rawPrimary, cfg) && !isCliRoutingAllTraffic(cfg)) return null;
   const refs = resolveCliRoutingRefs(cfg);
   const [primary, ...rest] = refs;
   if (!primary) return null;

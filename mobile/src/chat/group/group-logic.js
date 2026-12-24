@@ -192,22 +192,53 @@ export function imagesOf(m) {
 }
 
 /** chat.history rows of a group session → attributed display messages (+ images, chat panels, model). */
+/** Small stable string hash (FNV-1a, base36) for fallback message ids (web parity). */
+function hashText(t) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < t.length; i++) {
+    h ^= t.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(36);
+}
+
+/**
+ * Display id of a transcript row: the gateway's groupChat.messageId when set,
+ * else role + agent + timestamp + text, so two different messages in the same
+ * millisecond never collapse into one (same as web logic.ts messageIdOf).
+ */
+export function messageIdOf(m, text) {
+  const meta = m.groupChat ?? null;
+  if (meta?.messageId) return meta.messageId;
+  const role = String(m.role ?? '');
+  const ts = typeof m.timestamp === 'number' ? m.timestamp : 0;
+  const body = text ?? textOf(m).trim();
+  return `${role}:${meta?.agentId ?? ''}:${ts}:${body.length}:${hashText(body)}`;
+}
+
 export function toDisplayMessages(raw) {
   const out = [];
-  (Array.isArray(raw) ? raw : []).forEach((r, i) => {
+  (Array.isArray(raw) ? raw : []).forEach((r) => {
     if (!r || typeof r !== 'object') return;
     const meta = r.groupChat ?? null;
     const role = String(r.role ?? '');
-    const text = textOf(r).trim();
+    const rawText = textOf(r).trim();
     const images = imagesOf(r);
     const panels = Array.isArray(meta?.panels) ? meta.panels : [];
-    if (!text && images.length === 0 && panels.length === 0) return;
+    const ledger = ledgerOf(meta);
+    const hasLedger = Boolean(ledger.activity || ledger.unverified);
+    if (!rawText && images.length === 0 && panels.length === 0 && !hasLedger) return;
     const ts = typeof r.timestamp === 'number' ? r.timestamp : 0;
-    const id = meta?.messageId ?? `${i}-${ts}`;
+    const id = messageIdOf(r, rawText);
+    // A pass / tool-only turn has a ledger but no words — say so instead of a blank bubble.
+    const passed = !rawText && images.length === 0 && panels.length === 0 && hasLedger;
+    const who = meta?.agentName || meta?.agentId || 'Agent';
+    const text = passed ? `${who} passed` : rawText;
     if (meta?.kind === 'status') {
-      out.push({ id, kind: 'status', text, ts, workflowRunId: meta.workflowRunId, workflowId: meta.workflowId, images: [], panels: [], ...ledgerOf(meta) });
+      out.push({ id, kind: 'status', text, ts, workflowRunId: meta.workflowRunId, workflowId: meta.workflowId, images: [], panels: [], ...ledger });
     } else if (role === 'user') {
-      out.push({ id, kind: 'user', text, ts, workflowRunId: meta?.workflowRunId, workflowId: meta?.workflowId, images, panels: [] });
+      if (!rawText && images.length === 0) return;
+      out.push({ id, kind: 'user', text: rawText, ts, workflowRunId: meta?.workflowRunId, workflowId: meta?.workflowId, images, panels: [] });
     } else if (role === 'assistant') {
       out.push({
         id,
@@ -219,7 +250,7 @@ export function toDisplayMessages(raw) {
         workflowRunId: meta?.workflowRunId,
         workflowId: meta?.workflowId,
         error: meta?.error,
-        ...ledgerOf(meta),
+        ...ledger,
         images,
         panels,
         model: meta?.model,

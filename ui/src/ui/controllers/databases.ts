@@ -8,6 +8,7 @@
 
 import type { AppViewState } from "../app-view-state.js";
 import type { GatewayBrowserClient } from "../gateway.js";
+import { notionKeyProblem, reconnectNotion } from "../lib/notion-reconnect";
 
 // Minimal mirrors of src/databases/types.ts kept local to the UI so we
 // don't introduce a cross-package import. If the shapes drift we'll
@@ -149,6 +150,9 @@ export interface DatabasesState {
    *  same fetch every render and the dialog reads as "stuck scanning". */
   importDiscovered_loaded: boolean;
   importDiscoveryError: string | null;
+  /** The saved Notion key is missing / rejected (→ Reconnect in the dialog). */
+  importKeyProblem?: "invalid" | "missing" | null;
+  importReconnecting?: boolean;
   importDiscovered: Array<{ id: string; title: string; propertyCount: number; isSystemManaged: boolean }>;
   importSelectedIds: Set<string>;
   /** Maps role → databaseId. Loaded from gateway on first open. */
@@ -234,6 +238,8 @@ export function getDatabasesState(state: AppViewState): DatabasesState {
       importDiscovering: false,
       importDiscovered_loaded: false,
       importDiscoveryError: null,
+      importKeyProblem: null,
+      importReconnecting: false,
       importDiscovered: [],
       importSelectedIds: new Set(),
       systemRoles: {},
@@ -713,6 +719,25 @@ export function setGroupBy(state: AppViewState, propertyId: string | null): void
 
 // ─── Import (Notion) ─────────────────────────────────────────────
 
+/** One-click Reconnect (existing setup card flow), then list databases again. */
+export async function reconnectNotionForImport(
+  state: AppViewState,
+  client: GatewayBrowserClient,
+): Promise<void> {
+  const s = getDatabasesState(state);
+  if (s.importReconnecting) return;
+  s.importReconnecting = true;
+  state.requestUpdate?.();
+  try {
+    const r = await reconnectNotion(client as never);
+    if (r.ok) await discoverNotionDatabases(state, client);
+    else s.importDiscoveryError = r.error;
+  } finally {
+    s.importReconnecting = false;
+    state.requestUpdate?.();
+  }
+}
+
 /**
  * Populate the import dialog's discover list. Reuses `notion.import.listDatabases`
  * (which also powers the unified wizard) — single source of truth for "what
@@ -726,6 +751,7 @@ export async function discoverNotionDatabases(
   const s = getDatabasesState(state);
   s.importDiscovering = true;
   s.importDiscoveryError = null;
+  s.importKeyProblem = null;
   s.importDiscovered = [];
   s.importSelectedIds = new Set();
   state.requestUpdate?.();
@@ -743,6 +769,7 @@ export async function discoverNotionDatabases(
     didLoad = true;
   } catch (e) {
     s.importDiscoveryError = e instanceof Error ? e.message : String(e);
+    s.importKeyProblem = notionKeyProblem(e);
     didLoad = true;
   } finally {
     s.importDiscovering = false;

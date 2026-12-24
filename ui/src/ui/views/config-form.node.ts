@@ -269,7 +269,8 @@ function renderTextInput(params: {
   const placeholder =
     hint?.placeholder ??
     (isSensitive ? "••••" : schema.default !== undefined ? `Default: ${schema.default}` : "");
-  const displayValue = value ?? "";
+  const displayValue =
+    schema["x-json-text"] && value && typeof value === "object" ? JSON.stringify(value) : (value ?? "");
   const id = fieldId(path);
   const validation = validationMessage(schema, displayValue);
   const validationId = `${id}-validation`;

@@ -21,6 +21,7 @@
  * Props
  *   variant        'premium' | 'nav' | 'status'
  *   title          string
+ *   titleComponent node             replaces the centred title (nav), e.g. a picker
  *   eyebrow        string           small all-caps kicker (premium)
  *   subtitle       string           (premium)
  *   statusPill     { label, color, dot? }
@@ -42,24 +43,24 @@
  *   children       node             extra row below the title (tabs, search)
  */
 
-import React, { useEffect, useMemo, useRef } from 'react';
+import React from 'react';
 import {
   View,
   Text,
   Image,
-  Animated,
   StyleSheet,
   Pressable,
   ActivityIndicator,
 } from 'react-native';
-import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLayout } from '../lib/layout/use-layout';
 
-import { useUIKit, SPACE, RADIUS, HIT, MOTION, blurFor } from './tokens';
-import { useReducedMotion, a11yPress } from './a11y';
-import { withAlpha, innerTopHighlight } from '../theme/color-utils';
+import { useUIKit, SPACE, RADIUS, HIT } from './tokens';
+import { a11yPress } from './a11y';
+import { BarGlass } from './Glass';
+import { withAlpha } from '../theme/color-utils';
 
 const STATUS_MAP = {
   connected:    { label: 'CONNECTED', key: 'success' },
@@ -69,7 +70,8 @@ const STATUS_MAP = {
 };
 
 // ── Icon action button — 44x44, always labelled ───────────────────
-function HeaderAction({ icon, onPress, color, busy, disabled, label, size = 20 }) {
+// `plain` drops the box: just the glyph, same 44pt target (nav bars, back).
+function HeaderAction({ icon, onPress, color, busy, disabled, label, size = 20, plain = false }) {
   const { colors } = useUIKit();
   const tone = color || colors.primary;
   const off = disabled || busy;
@@ -81,8 +83,8 @@ function HeaderAction({ icon, onPress, color, busy, disabled, label, size = 20 }
       style={({ pressed }) => [
         styles.iconBtn,
         {
-          backgroundColor: withAlpha(tone, 0.12),
-          borderColor: withAlpha(tone, 0.32),
+          backgroundColor: plain ? 'transparent' : withAlpha(tone, 0.12),
+          borderColor: plain ? 'transparent' : withAlpha(tone, 0.32),
           opacity: off ? 0.55 : pressed ? 0.7 : 1,
         },
       ]}
@@ -97,65 +99,10 @@ function HeaderAction({ icon, onPress, color, busy, disabled, label, size = 20 }
   );
 }
 
-// ── Glass backdrop shared by premium + nav ────────────────────────
-function HeaderGlass({ accent, variant, shimmerOpacity }) {
-  const horizontal = variant === 'nav';
-  return (
-    <>
-      <BlurView
-        intensity={blurFor(variant === 'premium' ? 50 : 45)}
-        tint="dark"
-        style={StyleSheet.absoluteFill}
-        pointerEvents="none"
-      />
-      <LinearGradient
-        colors={[
-          withAlpha(accent, horizontal ? 0.22 : 0.16),
-          withAlpha(accent, horizontal ? 0.06 : 0.05),
-          'rgba(0,0,0,0.45)',
-        ]}
-        start={{ x: 0, y: 0 }}
-        end={horizontal ? { x: 1, y: 0 } : { x: 0, y: 1 }}
-        style={StyleSheet.absoluteFill}
-        pointerEvents="none"
-      />
-      {variant === 'premium' && (
-        <LinearGradient
-          colors={[withAlpha('#ffffff', 0.18), withAlpha('#ffffff', 0.05), 'transparent']}
-          locations={[0, 0.45, 1]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 0.85, y: 0.55 }}
-          style={StyleSheet.absoluteFill}
-          pointerEvents="none"
-        />
-      )}
-      {shimmerOpacity ? (
-        <Animated.View
-          style={[StyleSheet.absoluteFill, { opacity: shimmerOpacity }]}
-          pointerEvents="none"
-        >
-          <LinearGradient
-            colors={['transparent', withAlpha(accent, 0.18), 'transparent']}
-            start={{ x: 0.1, y: 0 }}
-            end={{ x: 1, y: 0.7 }}
-            style={StyleSheet.absoluteFill}
-          />
-        </Animated.View>
-      ) : null}
-      <LinearGradient
-        colors={innerTopHighlight}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 0, y: 0.55 }}
-        style={StyleSheet.absoluteFill}
-        pointerEvents="none"
-      />
-    </>
-  );
-}
-
 export function AppHeader({
   variant = 'premium',
   title,
+  titleComponent,
   eyebrow,
   subtitle,
   statusPill,
@@ -172,7 +119,6 @@ export function AppHeader({
   showLogo = false,
   logoSource,
   transparent = false,
-  shimmer = true,
   bottomLine = true,
   safeArea = true,
   style,
@@ -181,31 +127,8 @@ export function AppHeader({
 }) {
   const { colors, type } = useUIKit();
   const insets = useSafeAreaInsets();
-  const reduceMotion = useReducedMotion();
   const accent = colors.primary;
-
-  const shimmerAnim = useRef(new Animated.Value(0)).current;
-  const runShimmer = variant === 'premium' && shimmer && !transparent && !reduceMotion;
-
-  useEffect(() => {
-    if (!runShimmer) return undefined;
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(shimmerAnim, { toValue: 1, duration: 3200, useNativeDriver: true }),
-        Animated.timing(shimmerAnim, { toValue: 0, duration: 3200, useNativeDriver: true }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [runShimmer, shimmerAnim]);
-
-  const shimmerOpacity = useMemo(
-    () =>
-      runShimmer
-        ? shimmerAnim.interpolate({ inputRange: [0, 1], outputRange: [0.25, 0.7] })
-        : null,
-    [runShimmer, shimmerAnim],
-  );
+  const { compactHeight } = useLayout(); // landscape phone: the header gives height back
 
   const topPad = safeArea ? insets.top : 0;
 
@@ -216,7 +139,7 @@ export function AppHeader({
     return (
       <View style={[styles.root, { paddingTop: topPad }, style]} testID={testID}>
         {!transparent && (
-          <BlurView intensity={blurFor(40)} tint="dark" style={StyleSheet.absoluteFill} pointerEvents="none" />
+          <BarGlass />
         )}
         <View
           style={[styles.statusRow, { borderBottomColor: withAlpha(accent, 0.18) }]}
@@ -239,29 +162,17 @@ export function AppHeader({
     return (
       <View style={[styles.root, { paddingTop: topPad }, style]} testID={testID}>
         {!transparent && (
-          <>
-            <HeaderGlass accent={accent} variant="nav" shimmerOpacity={null} />
-            <View
-              style={[
-                StyleSheet.absoluteFill,
-                {
-                  borderBottomWidth: StyleSheet.hairlineWidth,
-                  borderBottomColor: withAlpha(accent, 0.18),
-                },
-              ]}
-              pointerEvents="none"
-            />
-          </>
+          <BarGlass />
         )}
-        <View style={styles.navRow}>
+        <View style={[styles.navRow, compactHeight && { minHeight: 46 }]}>
           <View style={styles.navSide}>
             {leftIcon ? (
-              <HeaderAction icon={leftIcon} onPress={onLeftPress} label={leftLabel || 'Back'} size={22} />
+              <HeaderAction icon={leftIcon} onPress={onLeftPress} label={leftLabel || 'Back'} size={24} plain />
             ) : null}
           </View>
 
-          <View style={styles.navCenter}>
-            {showLogo ? (
+          <View style={[styles.navCenter, titleComponent && styles.navCenterFill]}>
+            {titleComponent || (showLogo ? (
               <View style={styles.logoRow}>
                 {logoSource ? (
                   <Image source={logoSource} style={styles.logo} resizeMode="contain" />
@@ -279,16 +190,16 @@ export function AppHeader({
                 ) : null}
               </View>
             ) : (
-              <Text style={[type.h2, { color: colors.text }]} numberOfLines={1}>
+              <Text style={[type.h3, styles.navTitle, { color: colors.text }]} numberOfLines={1} accessibilityRole="header">
                 {title}
               </Text>
-            )}
+            ))}
           </View>
 
           <View style={[styles.navSide, styles.navSideRight]}>
             {rightComponent
               || (rightIcon ? (
-                <HeaderAction icon={rightIcon} onPress={onRightPress} label={rightLabel || rightIcon} size={22} />
+                <HeaderAction icon={rightIcon} onPress={onRightPress} label={rightLabel || rightIcon} size={21} plain />
               ) : null)}
           </View>
         </View>
@@ -311,25 +222,26 @@ export function AppHeader({
   return (
     <View style={[styles.root, { paddingTop: topPad }, style]} testID={testID}>
       {!transparent && (
-        <HeaderGlass accent={accent} variant="premium" shimmerOpacity={shimmerOpacity} />
+        <BarGlass />
       )}
 
-      <View style={styles.premiumContent}>
-        <View style={styles.premiumRow}>
+      <View style={[styles.premiumContent, leftIcon ? styles.premiumSlim : compactHeight && styles.premiumCompact]}>
+        <View style={[styles.premiumRow, leftIcon && styles.premiumRowSlim]}>
           {leftIcon ? (
-            <HeaderAction icon={leftIcon} onPress={onLeftPress} label={leftLabel || 'Back'} />
+            <HeaderAction icon={leftIcon} onPress={onLeftPress} label={leftLabel || 'Back'} size={24} plain />
           ) : null}
 
-          <View style={styles.premiumTextCol}>
-            {eyebrow ? (
-              <Text style={[type.label, { color: withAlpha(colors.text || '#fff', 0.55) }]}>
+          <View style={[styles.premiumTextCol, leftIcon && { gap: 0 }]}>
+            {/* A page with a back button is a page, not a landing: no kicker. */}
+            {eyebrow && !leftIcon && !compactHeight ? (
+              <Text style={[type.label, { color: colors.textMuted }]}>
                 {eyebrow}
               </Text>
             ) : null}
-            <View style={styles.titleRow}>
+            <View style={[styles.titleRow, leftIcon && { flexWrap: 'nowrap' }]}>
               {title ? (
                 <Text
-                  style={[type.h1, styles.titleShadow, { color: colors.text || '#fff' }]}
+                  style={[leftIcon ? type.h3 : type.h1, leftIcon && styles.navTitle, styles.titleShadow, { color: colors.text || '#fff' }]}
                   numberOfLines={1}
                   accessibilityRole="header"
                 >
@@ -357,7 +269,7 @@ export function AppHeader({
             </View>
             {subtitle ? (
               <Text
-                style={[type.caption, { color: withAlpha(colors.text || '#fff', 0.62) }]}
+                style={[type.caption, { color: colors.textMuted }]}
                 numberOfLines={1}
               >
                 {subtitle}
@@ -366,7 +278,7 @@ export function AppHeader({
           </View>
 
           {rightActions.length > 0 ? (
-            <View style={styles.actionsRow}>
+            <View style={[styles.actionsRow, leftIcon && { gap: 0 }]}>
               {rightActions.map((a, i) => (
                 <HeaderAction
                   key={a.key || a.icon || i}
@@ -376,7 +288,8 @@ export function AppHeader({
                   busy={a.busy}
                   disabled={a.disabled}
                   label={a.label || a.icon}
-                  size={18}
+                  size={leftIcon ? 21 : 18}
+                  plain={Boolean(leftIcon)}
                 />
               ))}
             </View>
@@ -417,13 +330,13 @@ const styles = StyleSheet.create({
     paddingBottom: SPACE.md,
     gap: SPACE.md,
   },
+  premiumCompact: { paddingTop: SPACE.xs, paddingBottom: SPACE.xs, gap: SPACE.xs },
+  premiumSlim: { paddingHorizontal: SPACE.xs, paddingTop: 0, paddingBottom: 0, gap: SPACE.xs },
+  premiumRowSlim: { minHeight: 44, gap: SPACE.xs },
   premiumRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md },
   premiumTextCol: { flex: 1, gap: 2 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, flexWrap: 'wrap' },
   titleShadow: {
-    textShadowColor: 'rgba(0,0,0,0.55)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 4,
     flexShrink: 1,
   },
   actionsRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
@@ -432,12 +345,14 @@ const styles = StyleSheet.create({
   navRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: SPACE.sm,
-    minHeight: 52,
+    paddingHorizontal: SPACE.xs,
+    minHeight: 44,
   },
   navSide: { minWidth: HIT.min, alignItems: 'flex-start', justifyContent: 'center' },
   navSideRight: { alignItems: 'flex-end' },
   navCenter: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: SPACE.sm },
+  navCenterFill: { alignItems: 'stretch', paddingHorizontal: 0 },
+  navTitle: { fontSize: 16, lineHeight: 21 },
   logoRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   logo: { width: 22, height: 22 },
 

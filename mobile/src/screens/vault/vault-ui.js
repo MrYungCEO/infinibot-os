@@ -4,7 +4,8 @@
  * confirm / prompt dialogs (window.prompt/confirm on the web page).
  */
 import React, { useCallback, useRef, useState } from 'react';
-import { View, Text, Image, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, Text, Image } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import {
   useUIKit,
@@ -19,6 +20,7 @@ import {
   EmptyState,
 } from '../../ui-kit';
 import { initials, isMissingMethod, isNotConfigured, errorText } from './vault-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function Avatar({ uri, name, size = 40, online }) {
   const { colors, type, alpha } = useUIKit();
@@ -89,7 +91,7 @@ export function OptionChips({ label, options, value, onChange, allowNone = false
 
 /** Responsive grid of StatCards: 2 columns on a phone, 3 in landscape / tablets. */
 export function StatGrid({ items, onPressItem }) {
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const cols = width >= 700 ? 3 : 2;
   const basis = `${Math.floor(100 / cols) - 2}%`;
   return (
@@ -159,7 +161,7 @@ export function Banner({ tone = 'success', text, onClose }) {
   if (!text) return null;
   const c = tone === 'danger' ? colors.error : tone === 'warning' ? colors.warning : colors.success;
   return (
-    <View style={[styles.banner, { borderColor: c, backgroundColor: colors.surface }]} accessibilityLiveRegion="polite">
+    <View style={[styles.banner, { borderColor: c, backgroundColor: colors.glassPanel }]} accessibilityLiveRegion="polite">
       <Ionicons name={tone === 'danger' ? 'alert-circle' : 'checkmark-circle'} size={16} color={c} />
       <Text style={[type.small, { color: colors.text, flex: 1 }]}>{text}</Text>
       {onClose ? (
@@ -232,7 +234,7 @@ export function useDialogs() {
   return { confirm, prompt, element };
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   center: { alignItems: 'center', justifyContent: 'center' },
   dot: { position: 'absolute', right: -1, bottom: -1, width: 11, height: 11, borderRadius: 6, borderWidth: 2 },
   kv: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: SPACE.md, paddingVertical: SPACE.xs, minHeight: 28 },
@@ -240,4 +242,4 @@ const styles = StyleSheet.create({
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   banner: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, borderWidth: 1, borderRadius: RADIUS.md, paddingHorizontal: SPACE.md, paddingVertical: SPACE.sm, marginTop: SPACE.sm },
   footer: { flexDirection: 'row', justifyContent: 'flex-end', gap: SPACE.sm },
-});
+}));

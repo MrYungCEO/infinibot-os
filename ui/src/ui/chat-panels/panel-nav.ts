@@ -8,6 +8,31 @@ import type { ChatPanelRef, PanelLink, PanelResult } from "./panel-ref";
 export const PANEL_OPEN_EVENT = "chat-panel-open";
 /** Re-dispatched by the host for every `chat.panel.show` broadcast (voice transcript listens). */
 export const PANEL_SHOWN_EVENT = "chat-panel-shown";
+/** Close every open panel modal (Simple mode's global "Back to chat"). */
+export const PANEL_CLOSE_ALL_EVENT = "chat-panel-close-all";
+
+export function closeAllPanelModals(): void {
+  window.dispatchEvent(new CustomEvent(PANEL_CLOSE_ALL_EVENT));
+}
+
+/** Open the live Agent mesh as an in-app panel (the same `mesh` panel agents can show). */
+export function openMeshPanel(): void {
+  openPanelModal({
+    v: 1,
+    panelId: "panel_mesh_chat",
+    kind: "mesh",
+    query: {},
+    title: "Agent mesh",
+    display: "modal",
+    summary: "",
+    count: 0,
+    empty: false,
+    error: null,
+    link: { tab: "mesh", path: "/mesh", label: "Open full map" },
+    refreshMs: 0,
+    ts: Date.now(),
+  });
+}
 
 export function hasLink(link?: PanelLink | null): boolean {
   return Boolean(link && (link.path || link.tab || link.action));

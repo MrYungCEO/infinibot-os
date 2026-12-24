@@ -10,7 +10,7 @@
  * A segmented control switches between them when both exist.
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text } from 'react-native';
 import { useUIKit, SPACE, Chip, Button, SegmentedControl, EmptyState, Skeleton } from '../../ui-kit';
 import {
   statusMeta,
@@ -36,6 +36,7 @@ import {
   MetaSection,
   LinkButtons,
 } from './sections';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function RunDetail({ runId, ov, rr, gateway, http, initialSegment = 'oversight', onOpenSession, onOpenTask, onForward }) {
   const { colors, type } = useUIKit();
@@ -213,9 +214,9 @@ export function RunDetail({ runId, ov, rr, gateway, http, initialSegment = 'over
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.xs + 2, marginTop: SPACE.sm },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, marginTop: SPACE.md },
-});
+}));
 
 export default RunDetail;

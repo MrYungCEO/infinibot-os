@@ -77,8 +77,13 @@ import {
 } from "../../saas/fleet-plugins.js";
 import { CONFIG_DIR } from "../../utils.js";
 import { removePackageVersions } from "../../plugins/packages/install.js";
-import { readUpdateState, type PluginUpdateState } from "../../plugins/packages/store.js";
-import { isRegistryManaged } from "../../plugins/packages/updates.js";
+import {
+  readUpdateState,
+  writeUpdateState,
+  type PluginUpdateState,
+} from "../../plugins/packages/store.js";
+import type { EnableLatestOutcome } from "./plugins-packages.js";
+import { effectiveAutoUpdate, isRegistryManaged } from "../../plugins/packages/updates.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 
@@ -412,9 +417,16 @@ function summarize(
     updateAvailable: update?.updateAvailable ? (update.latestVersion ?? null) : null,
     /** An auto-update is on disk and takes effect at the next gateway restart. */
     updatePendingRestart: updates.pendingRestart?.[record.id] ?? null,
-    autoUpdate:
-      (cfg?.plugins?.entries as Record<string, { autoUpdate?: boolean }> | undefined)?.[record.id]
-        ?.autoUpdate === true,
+    /** Updates itself (its own switch, else "Keep all plugins up to date" for free plugins). */
+    autoUpdate: effectiveAutoUpdate(
+      cfg ?? {},
+      record.id,
+      access.requires.purchase || update?.paid === true,
+    ),
+    /** The plugin's own auto-update switch (null = follows "Keep all plugins up to date"). */
+    autoUpdateOwn: ownAutoUpdate(cfg, record.id),
+    /** The last update attempt failed and was rolled back (Retry stays offered). */
+    updateFailure: update?.lastFailure ?? null,
     disabledContributions: v2
       ? contributionStates(record)
           .filter((c) => !c.enabled)
@@ -429,6 +441,12 @@ function summarize(
         }
       : undefined,
   };
+}
+
+function ownAutoUpdate(cfg: InfinibotConfig | undefined, id: string): boolean | null {
+  const v = (cfg?.plugins?.entries as Record<string, { autoUpdate?: boolean }> | undefined)?.[id]
+    ?.autoUpdate;
+  return typeof v === "boolean" ? v : null;
 }
 
 /** The Versions section of plugins.get: where it came from, updates, rollback. */
@@ -468,9 +486,10 @@ function pluginVersionsBlock(record: PluginRecord, cfg: InfinibotConfig) {
     updateCheck,
     rollbackAvailable: Boolean(install?.previous),
     previousVersion: install?.previous?.version,
-    autoUpdate:
-      (cfg.plugins?.entries as Record<string, { autoUpdate?: boolean }> | undefined)?.[record.id]
-        ?.autoUpdate === true,
+    autoUpdate: effectiveAutoUpdate(cfg, record.id, update?.paid === true),
+    autoUpdateOwn: ownAutoUpdate(cfg, record.id),
+    autoAll: cfg.plugins?.updates?.autoAll !== false,
+    lastFailure: update?.lastFailure ?? null,
     pendingRestart: updates.pendingRestart?.[record.id] ?? null,
     minHostVersion: record.minHostVersion,
   };
@@ -601,6 +620,14 @@ export const pluginGatewayHandlers: GatewayRequestHandlers = {
         registryUrl: updates.registryUrl,
         error: updates.error ?? null,
         available: plugins.filter((p) => p.updateAvailable).length,
+        // Capabilities of this gateway's update engine (the Plugins page adapts its wording).
+        hotReload: true,
+        progressEvents: true,
+        /** "Keep all plugins up to date" (free plugins; paid ones ask). */
+        autoAll: cfg?.plugins?.updates?.autoAll !== false,
+        /** Turning a plugin on installs the newest registry version first. */
+        enableInstallsLatest: true,
+        pendingRestart: updates.pendingRestart ?? {},
       },
     });
   },
@@ -649,8 +676,8 @@ export const pluginGatewayHandlers: GatewayRequestHandlers = {
     });
   },
 
-  "plugins.setEnabled": async ({ params, respond }) => {
-    const p = (params ?? {}) as { id?: unknown; enabled?: unknown };
+  "plugins.setEnabled": async ({ params, respond, context }) => {
+    const p = (params ?? {}) as { id?: unknown; enabled?: unknown; latest?: unknown };
     const id = typeof p.id === "string" ? p.id.trim() : "";
     if (!id || typeof p.enabled !== "boolean") {
       bad(respond, "expected { id, enabled: boolean }");
@@ -681,15 +708,92 @@ export const pluginGatewayHandlers: GatewayRequestHandlers = {
         return;
       }
     }
-    const written = await writeConfig(respond, (cfg) => setPluginEnabledInConfig(cfg, id, enabled));
-    if (!written) return;
+    // Turning a plugin on loads the NEWEST compatible version: when the copy
+    // on disk (usually the one bundled with this InfiniBot) is older than the
+    // registry's, download + verify + install the registry version first.
+    let latest: EnableLatestOutcome | undefined;
+    if (enabled && p.latest !== false) {
+      const snap = await readConfigFileSnapshot();
+      if (snap.valid) {
+        const { resolveLatestForEnable } = await import("./plugins-packages.js");
+        latest = await resolveLatestForEnable(id, snap.config, {
+          broadcast: context?.broadcast,
+        });
+      }
+      if (latest?.kind === "review") {
+        // New permissions: nothing installed, nothing turned on yet. The
+        // Plugins page shows the review; confirming it installs + turns on.
+        respond(true, {
+          ok: true,
+          id,
+          enabled: false,
+          status: "needs-review",
+          version: latest.version ?? null,
+          latestVersion: latest.latestVersion,
+          review: latest.review,
+        });
+        return;
+      }
+    }
+    const installed = latest?.kind === "installed" ? latest : undefined;
+    let written: InfinibotConfig | undefined;
+    try {
+      written = await writeConfig(respond, (cfg) =>
+        setPluginEnabledInConfig(
+          installed
+            ? {
+                ...cfg,
+                plugins: {
+                  ...cfg.plugins,
+                  installs: installed.config.plugins?.installs,
+                  entries: { ...cfg.plugins?.entries, ...installed.config.plugins?.entries },
+                },
+              }
+            : cfg,
+          id,
+          enabled,
+        ),
+      );
+    } catch (err) {
+      installed?.commit.undo();
+      throw err;
+    }
+    if (!written) {
+      installed?.commit.undo();
+      return;
+    }
+    if (installed) {
+      const state = readUpdateState();
+      if (state.plugins[id]) {
+        delete state.plugins[id];
+        writeUpdateState(state);
+      }
+      appendPluginLog(
+        id,
+        "info",
+        `installed ${installed.version} from the registry (sha256 ${installed.sha256.slice(0, 12)}… verified) instead of the older ${installed.from ?? "copy"} on disk`,
+      );
+    } else if (latest && (latest.kind === "offline" || latest.kind === "kept")) {
+      appendPluginLog(id, "warn", latest.note);
+    }
     appendPluginLog(
       id,
       "info",
       `turned ${enabled ? "on" : "off"} from Setup › Plugins (gateway restart)`,
     );
     const restart = scheduleRestart(`plugins.setEnabled ${id}=${enabled}`);
-    respond(true, { ok: true, id, enabled, restart });
+    respond(true, {
+      ok: true,
+      id,
+      enabled,
+      restart,
+      version: installed?.version ?? latest?.version ?? findRecord(id)?.version ?? null,
+      installedLatest: installed
+        ? { from: installed.from ?? null, version: installed.version, sha256: installed.sha256 }
+        : null,
+      latestCheck: latest?.kind ?? null,
+      note: latest && (latest.kind === "offline" || latest.kind === "kept") ? latest.note : null,
+    });
   },
 
   "plugins.contributions.set": async ({ params, respond }) => {

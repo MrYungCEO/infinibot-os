@@ -1,4 +1,5 @@
 import type { InfinibotConfig } from "../config/config.js";
+import { channelAnswerTag, resolveChannelAnswer } from "../user-input/channel-answer.js";
 import { notifyEscalationReplyObservers } from "../workforce/escalation-inbound.js";
 import type { FinalizedMsgContext, MsgContext } from "./templating.js";
 import type { GetReplyOptions } from "./types.js";
@@ -32,6 +33,20 @@ export async function dispatchInboundMessage(params: {
     from: finalized.From ?? null,
     text: finalized.BodyForCommands ?? finalized.RawBody ?? finalized.Body ?? "",
   });
+  // A channel reply to a pending ask_user question resolves it (no modal on
+  // Telegram/Discord/…). Never touches secret requests. Best-effort.
+  try {
+    const answered = resolveChannelAnswer({
+      sessionKey: finalized.SessionKey ?? null,
+      channel: String(finalized.OriginatingChannel ?? finalized.Provider ?? "") || null,
+      text: finalized.BodyForCommands ?? finalized.RawBody ?? finalized.Body ?? "",
+    });
+    if (answered) {
+      finalized.BodyForAgent = `${finalized.BodyForAgent ?? finalized.Body ?? ""}\n\n${channelAnswerTag(answered)}`;
+    }
+  } catch {
+    /* the message still goes to the agent unchanged */
+  }
   return await dispatchReplyFromConfig({
     ctx: finalized,
     cfg: params.cfg,

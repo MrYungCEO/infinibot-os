@@ -21,6 +21,7 @@ import { loadConfig, type InfinibotConfig } from "../config/config.js";
 import type { TelegramApprovalsConfig } from "../config/types.approvals.js";
 import {
   attachTelegramMessage,
+  describeApprovalOutcome,
   getApprovalRequest,
   listApprovalRequests,
   onApprovalEvent,
@@ -497,6 +498,8 @@ export function createTelegramApprovalNotifier(deps: TelegramApprovalNotifierDep
           ? "Redirected ↪️"
           : "Denied ❌";
     }
+    // Telegram toasts are capped (~200 chars); the registry message fits.
+    if (res.message) return res.message.slice(0, 190);
     if (res.error === "already_resolved" && res.record) {
       return `Already ${res.record.status} by ${res.record.decidedBy ?? "someone"}`;
     }
@@ -530,7 +533,12 @@ export function createTelegramApprovalNotifier(deps: TelegramApprovalNotifierDep
         actor: { kind: "telegram-callback" },
       });
       // A stale button on a message that never got the resolved edit: fix it.
-      if (!res.ok && res.error === "already_resolved" && res.record && input.messageId) {
+      if (
+        !res.ok &&
+        (res.error === "already_resolved" || res.error === "expired") &&
+        res.record &&
+        input.messageId
+      ) {
         const r = res.record;
         void enqueueIO(() => renderResolved(transport, r, c));
       }
@@ -552,7 +560,12 @@ export function createTelegramApprovalNotifier(deps: TelegramApprovalNotifierDep
         if (rec.status !== "pending")
           return {
             handled: true,
-            toast: toastFor({ ok: false, error: "already_resolved", record: rec }),
+            toast: toastFor({
+              ok: false,
+              error: "already_resolved",
+              record: rec,
+              message: describeApprovalOutcome(rec),
+            }),
           };
         await enqueueIO(() => sendCard(transport, chatId, rec, c, input.messageId));
         return { handled: true };
@@ -561,7 +574,12 @@ export function createTelegramApprovalNotifier(deps: TelegramApprovalNotifierDep
         if (rec.status !== "pending")
           return {
             handled: true,
-            toast: toastFor({ ok: false, error: "already_resolved", record: rec }),
+            toast: toastFor({
+              ok: false,
+              error: "already_resolved",
+              record: rec,
+              message: describeApprovalOutcome(rec),
+            }),
           };
         awaitingNote.set(chatId, {
           id: rec.id,

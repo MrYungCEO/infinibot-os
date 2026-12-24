@@ -18,6 +18,9 @@
  * All workflow runs are tracked by the runner and addressable by `runId`.
  */
 
+import type { FlowGraph, FlowRunDetail } from "../shared/flows/types.js";
+import type { AnyTriggerDef, TriggerRunContext } from "./triggers/types.js";
+
 // ── Input schema ─────────────────────────────────────────────────────
 
 export type WorkflowInputType =
@@ -82,7 +85,7 @@ export interface WorkflowRequirement {
  * autonomous-control workflows that run continuously across many iterations
  * until stopped. Defaults to "static" so existing workflows are unaffected.
  */
-export type WorkflowKind = "static" | "continuous";
+export type WorkflowKind = "static" | "continuous" | "flow";
 
 /**
  * Stop conditions for continuous workflows.
@@ -140,6 +143,16 @@ export interface WorkflowMeta {
   model?: string;
   /** Hard timeout in seconds (default 600). Applies per-iteration for continuous workflows. */
   timeoutSeconds?: number;
+  /** n8n-style triggers that start this workflow (see src/workflows/triggers/). */
+  triggers?: AnyTriggerDef[];
+  /** kind === "flow": the typed node graph (src/shared/flows). */
+  graph?: FlowGraph;
+  /** kind === "flow": saved version number (bumped on every save). */
+  flowVersion?: number;
+  /** KinglyVault flow id when this flow is managed from kinglyvault.com. */
+  kvFlowId?: string;
+  /** KinglyVault public webhook URLs per trigger node id. */
+  kvHooks?: Record<string, string>;
 }
 
 export interface Workflow extends WorkflowMeta {
@@ -169,6 +182,11 @@ export interface WorkflowCreateParams {
   agent?: string;
   model?: string;
   timeoutSeconds?: number;
+  triggers?: AnyTriggerDef[];
+  graph?: FlowGraph;
+  flowVersion?: number;
+  kvFlowId?: string;
+  kvHooks?: Record<string, string>;
 }
 
 export interface WorkflowUpdateParams {
@@ -186,6 +204,11 @@ export interface WorkflowUpdateParams {
   agent?: string;
   model?: string;
   timeoutSeconds?: number;
+  triggers?: AnyTriggerDef[];
+  graph?: FlowGraph;
+  flowVersion?: number;
+  kvFlowId?: string;
+  kvHooks?: Record<string, string>;
 }
 
 export interface WorkflowSearchParams {
@@ -299,4 +322,12 @@ export interface WorkflowRun {
   stopReason?: ContinuousStopReason;
   /** Continuous-only: who/what requested the stop (e.g. "user", "autonomy.pause", "error_streak"). */
   stopRequestedBy?: string;
+  /** Set when a trigger (webhook / schedule / poll / app event / manual) started this run. */
+  trigger?: TriggerRunContext;
+  /** kind === "flow": per-node results + output files. */
+  flow?: FlowRunDetail;
+  /** kind === "flow": KinglyVault run id when the run was started from / reported to KV. */
+  kvRunId?: string;
+  /** kind === "flow": KinglyVault flow id (copied from the workflow). */
+  kvFlowId?: string;
 }

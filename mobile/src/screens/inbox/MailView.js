@@ -5,10 +5,10 @@
  * message up to InboxScreen, which renders MessageDetail.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet } from 'react-native';
+import { View, Text, FlatList, Pressable, RefreshControl, ScrollView } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
-import { useUIKit, SPACE, RADIUS, HIT, Field, Chip, Button, EmptyState, SkeletonRow, IconButton } from '../../ui-kit';
+import { useUIKit, SPACE, RADIUS, HIT, Field, Chip, Button, EmptyState, SkeletonRow } from '../../ui-kit';
 import { withAlpha } from '../../theme/color-utils';
 import {
   buildListParams,
@@ -20,6 +20,7 @@ import {
   errMessage,
   isUnknownMethod,
 } from './inbox-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function MailView({ gateway, accountId, selectedId, onSelect, onCompose, messagesRef, reloadKey, wide }) {
   const { colors, type } = useUIKit();
@@ -38,6 +39,14 @@ export function MailView({ gateway, accountId, selectedId, onSelect, onCompose, 
   const [error, setError] = useState(null);
   const [unavailable, setUnavailable] = useState(false);
   const loadSeq = useRef(0);
+  // Gmail can take 20 seconds to answer; say so instead of only showing placeholders.
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (!loading) return undefined;
+    const t = setTimeout(() => setSlow(true), 4000);
+    return () => clearTimeout(t);
+  }, [loading]);
 
   // Expose the live list so InboxScreen can patch rows after detail actions.
   if (messagesRef) messagesRef.current = { messages, setMessages };
@@ -145,8 +154,6 @@ export function MailView({ gateway, accountId, selectedId, onSelect, onCompose, 
           onRightPress={clearSearch}
           accessibilityLabel="Search messages"
         />
-        <IconButton icon="search" variant="outline" onPress={runSearch} accessibilityLabel="Run search" />
-        <IconButton icon="create-outline" variant="outline" onPress={() => onCompose?.()} accessibilityLabel="Compose email" />
       </View>
       {activeQuery ? (
         <View style={styles.searchNote}>
@@ -236,6 +243,11 @@ export function MailView({ gateway, accountId, selectedId, onSelect, onCompose, 
       ListEmptyComponent={
         loading ? (
           <View style={{ gap: SPACE.sm }}>
+            {slow ? (
+              <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary, fontSize: 14, lineHeight: 20, textAlign: 'center', paddingVertical: SPACE.sm }}>
+                Still getting your mail from Gmail. This can take up to 30 seconds.
+              </Text>
+            ) : null}
             <SkeletonRow />
             <SkeletonRow />
             <SkeletonRow />
@@ -257,7 +269,7 @@ export function MailView({ gateway, accountId, selectedId, onSelect, onCompose, 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   list: { paddingHorizontal: SPACE.lg, paddingTop: SPACE.md, paddingBottom: SPACE.xxl * 2 },
   searchRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   searchNote: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
@@ -273,6 +285,6 @@ const styles = StyleSheet.create({
   },
   rowTop: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   dot: { width: 8, height: 8, borderRadius: 4, borderWidth: 1, marginTop: 7 },
-});
+}));
 
 export default MailView;

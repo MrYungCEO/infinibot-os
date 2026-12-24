@@ -68,7 +68,16 @@ export type PluginAccessUi = {
   price: { priceCents: number; currency: string; label: string } | null;
 };
 
-type PluginOwner = { pluginId: string; pluginName: string; status: string; access?: PluginAccessUi };
+/** Hosted cloud only: the gateway's plan / availability decision (src/saas/fleet-plugins.ts). */
+export type PluginCloudUi = { status: string; loadable: boolean; reason?: string; plan?: string | null };
+
+type PluginOwner = {
+  pluginId: string;
+  pluginName: string;
+  status: string;
+  access?: PluginAccessUi;
+  cloud?: PluginCloudUi | null;
+};
 
 export type PluginListItem = {
   id: string;
@@ -109,6 +118,8 @@ export type PluginListItem = {
   rosterAgentIds?: string[];
   /** Paid / desktop-only gate (gateway entitlements/access.ts); older gateways omit it. */
   access?: PluginAccessUi;
+  /** Hosted cloud only; null / omitted elsewhere. */
+  cloud?: PluginCloudUi | null;
   permissions?: Record<string, unknown>;
   source?: string;
   publisher?: string;
@@ -140,7 +151,6 @@ export const FIRST_PARTY_PAGES: Readonly<Record<string, Tab>> = {
   whiteboard: "whiteboard",
   "monsoon-studio": "monsoon-studio",
   inficode: "inficode",
-  robovoice: "robovoice",
   "products-catalog": "products",
   "products-portfolio": "product-portfolio",
   omniclinic: "omniclinic",
@@ -151,6 +161,9 @@ export const FIRST_PARTY_PAGES: Readonly<Record<string, Tab>> = {
   "infinitrade-calendar": "infinitrade-calendar",
   "infinitrade-scanner": "infinitrade-scanner",
   "infinitrade-signals": "infinitrade-signals",
+  "infinitrade-copier": "infinitrade-copier",
+  "infinitrade-live": "infinitrade-live",
+  "infinitrade-livedesk": "infinitrade-livedesk",
   "infinitrade-journal": "infinitrade-journal",
   "infinitrade-accounts": "infinitrade-accounts",
   "infinitrade-toolkit": "infinitrade-toolkit",
@@ -173,6 +186,7 @@ export const FIRST_PARTY_PAGES: Readonly<Record<string, Tab>> = {
   "solatrix-settings": "solatrix-settings",
   // Entry-module page (UI served by the plugin), mounted by <plugin-entry-page>.
   flypic: "flypic",
+  blackvault: "blackvault",
   // Droid Swarm (extensions/droid-swarm): the plugin serves its own console; mounted full-bleed.
   "droid-swarm": "droid-swarm",
   // Community Manager plugin (extensions/community-manager): dashboard + setup wizard.
@@ -183,6 +197,7 @@ export const FIRST_PARTY_PAGES: Readonly<Record<string, Tab>> = {
   // content-studio plugin (extensions/content-studio)
   "content-pages": "content-pages",
   "content-intel": "content-intel",
+  "content-journal": "content-journal",
   // HoloCanvas library plugin (extensions/canvas-library).
   "canvas-library": "canvas",
   // Business & Agency plugin (extensions/business-agency): one sidebar section.
@@ -207,6 +222,7 @@ export const FIRST_PARTY_PAGES: Readonly<Record<string, Tab>> = {
   campaigns: "campaigns",
   business: "business",
   "part-scan": "part-scan",
+  solidcraft: "solidcraft",
 };
 
 export type PluginLanding = { pluginId: string; tab: string; route: string };
@@ -315,6 +331,12 @@ export function pluginNavSections(): readonly PluginNavSection[] {
   return sections;
 }
 
+/** Name + description of a loaded plugin (Full menu "Plugins" sub-categories). */
+export function pluginMetaFor(pluginId: string): { id: string; name?: string; description?: string } {
+  const p = lastList.find((x) => x.id === pluginId);
+  return { id: pluginId, name: p?.name, description: p?.description };
+}
+
 /** The section a plugin tab is listed in, if any. */
 export function pluginSectionOfTab(tab: string): PluginNavSection | undefined {
   return sections.find((s) => s.items.some((i) => i.tab === tab));
@@ -386,7 +408,7 @@ export function applyPluginList(plugins: PluginListItem[], nextLanding: PluginLa
     for (const page of p.contributes.pages) {
       const tab = page.builtin ? FIRST_PARTY_PAGES[page.builtin] : undefined;
       if (!tab || tab !== page.tab) continue;
-      nextOwners.set(tab, { pluginId: p.id, pluginName: p.name, status: p.status, access: p.access });
+      nextOwners.set(tab, { pluginId: p.id, pluginName: p.name, status: p.status, access: p.access, cloud: p.cloud });
       if (p.status !== "loaded") continue;
       // Owner switched the page off in Setup › Plugins → gated like a
       // disabled plugin. Hiding only the nav entry keeps the page routable.
@@ -635,6 +657,17 @@ export function pluginNavLabel(tab: string): string | undefined {
 /** Owner of a gated tab, for the "plugin disabled" card. */
 export function pluginOwnerOfTab(tab: string): PluginOwner | undefined {
   return owners.get(tab);
+}
+
+/** The gateway itself refuses this tab's plugin (plan, licence or not on Cloud), whatever its switch says. */
+export function isTabPluginLocked(tab: string): boolean {
+  const o = owners.get(tab);
+  return Boolean(o && !contributed.has(tab) && (o.access?.loadable === false || o.cloud?.loadable === false));
+}
+
+/** The gateway says this tab's plugin may run here (it is on, or only switched off). */
+export function isTabPluginAllowed(tab: string): boolean {
+  return contributed.has(tab) || (owners.has(tab) && !isTabPluginLocked(tab));
 }
 
 export function isPluginHostSynced(): boolean {

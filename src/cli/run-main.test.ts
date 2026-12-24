@@ -39,9 +39,11 @@ describe("rewriteUpdateFlagArgv", () => {
 describe("shouldExitAfterCommand", () => {
   it("exits after one-shot commands so leftover timers can't hang them", () => {
     expect(shouldExitAfterCommand(["node", "entry.js", "onboard", "--non-interactive"])).toBe(true);
-    expect(shouldExitAfterCommand(["node", "entry.js", "robovoice", "call", "main"])).toBe(true);
     expect(shouldExitAfterCommand(["node", "entry.js", "doctor"])).toBe(true);
     expect(shouldExitAfterCommand(["node", "entry.js", "status"])).toBe(true);
+    expect(
+      shouldExitAfterCommand(["node", "entry.js", "agent", "--agent", "cmo", "--json", "-m", "hi"]),
+    ).toBe(true);
     expect(
       shouldExitAfterCommand(["node", "entry.js", "gateway", "call", "license.state", "--json"]),
     ).toBe(true);

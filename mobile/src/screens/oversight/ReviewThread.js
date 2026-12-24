@@ -21,6 +21,7 @@ import {
 } from './oversight-model';
 import { withTimeout } from '../../hooks/useOversight';
 import { AuthImage } from './ui';
+import { themedStyles } from '../../theme/themed-styles';
 
 const COMPACT_LIMIT = 4;
 
@@ -191,7 +192,7 @@ function Escalation({ esc }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   head: { flexDirection: 'row', alignItems: 'center', gap: SPACE.xs + 2, minHeight: 44 },
   msg: { borderWidth: 1, borderLeftWidth: 3, borderRadius: RADIUS.sm, padding: SPACE.sm + 2, gap: SPACE.xs + 2 },
   msgHead: { flexDirection: 'row', alignItems: 'center', gap: SPACE.xs + 2 },
@@ -199,6 +200,6 @@ const styles = StyleSheet.create({
   shots: { flexDirection: 'row', gap: SPACE.sm },
   shot: { width: 96, height: 60, borderRadius: RADIUS.sm, overflow: 'hidden', borderWidth: 1 },
   esc: { borderWidth: 1, borderRadius: RADIUS.sm, padding: SPACE.sm + 2, gap: 2 },
-});
+}));
 
 export default ReviewThread;

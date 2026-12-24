@@ -164,6 +164,13 @@ function mapTask(page) {
   };
 }
 
+/** Tasks of one project from the gateway's full list (all when no project). */
+export function tasksOfProject(list, projectId) {
+  const all = Array.isArray(list) ? list : Array.isArray(list?.tasks) ? list.tasks : [];
+  if (!projectId) return all;
+  return all.filter((t) => t.projectId === projectId || (Array.isArray(t.projectIds) && t.projectIds.includes(projectId)));
+}
+
 export function useKanban(sendReq) {
   const [projects, setProjects] = useState([]);
   const [tasks, setTasks] = useState([]);
@@ -277,7 +284,8 @@ export function useKanban(sendReq) {
     } catch (err) {
       try {
         const res = await sendReq('kanban.tasks.list', {});
-        setTasks(res || []);
+        // This list holds every project's tasks; keep only the open project's.
+        setTasks(tasksOfProject(res, projectId));
         return res || [];
       } catch {
         setError(err.message);

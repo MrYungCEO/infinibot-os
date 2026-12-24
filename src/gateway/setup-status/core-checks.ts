@@ -8,6 +8,7 @@
  * so this module stays light and cycle-free.
  */
 
+import { isLocalProviderRef } from "../../agents/local-provider-id.js";
 import { loadConfig } from "../../config/config.js";
 import { setCoreSetupChecks } from "./registry.js";
 import type { SetupCheckDefinition, SetupCheckOutcome } from "./types.js";
@@ -112,7 +113,7 @@ async function gatherModelCredentialFacts(cloud: boolean): Promise<ModelCredenti
   );
   const modelCfg = cfg.agents?.defaults?.model;
   const primary = typeof modelCfg === "string" ? modelCfg : (modelCfg?.primary ?? "");
-  const localPrimary = !cloud && /^(ollama|lmstudio|llamacpp|vllm)\//.test(primary);
+  const localPrimary = !cloud && isLocalProviderRef(primary);
   let cliLogin = false;
   if (!cloud) {
     try {

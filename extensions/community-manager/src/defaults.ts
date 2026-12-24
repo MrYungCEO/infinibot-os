@@ -1,17 +1,20 @@
 /**
  * Defaults the wizard starts from. Everything here is editable in the UI;
- * the disclaimer and region list are drafts that need owner/legal review
- * before Pulse channels go live.
+ * the disclaimer and region list are drafts each community reviews
+ * before a disclaimer goes live.
  */
 
 import {
   DEFAULT_ACCOUNT_ID,
   type ComplianceSettings,
+  type GuideSettings,
   type IntakeQuestion,
-  type ModPreset,
   type ModerationSettings,
+  type PermissionSettings,
   type Settings,
 } from "./contract.js";
+import { defaultFeatures, SETUP_VERSION } from "./features.js";
+import { PRESETS, TEMPLATES, templatePatch } from "./templates.js";
 
 /** Lead tiers (plan §2.1): 60+ hot, 30–59 warm, below 30 nurture. */
 export const HOT_THRESHOLD = 60;
@@ -23,86 +26,19 @@ export const MAX_AUTONOMOUS_TIMEOUT_MS = 60 * 60_000;
 /** DMs to more recipients than this need approval. */
 export const MASS_DM_THRESHOLD = 25;
 
-/**
- * Default intake (the YCS shape). The goal answer names the interest; `age` and `trading`
- * are the Gold Desk gates (18+ and a $100 funded broker account). Every combination of
- * answers — including none — routes to at least InfiniBot free + KinglyVault free.
- */
-export const DEFAULT_QUESTIONS: IntakeQuestion[] = [
-  {
-    id: "goal",
-    label: "Your #1 goal in the next 90 days?",
-    type: "single",
-    weight: 30,
-    options: [
-      { value: "ai", label: "Automate my business with AI", points: 90, offer: "infinibot", role: "interest-infinibot" },
-      { value: "learn", label: "Learn skills / build digital products", points: 75, offer: "kinglyvault", role: "interest-kinglyvault" },
-      { value: "plugins", label: "Get plugins and tools for InfiniBot", points: 80, offer: "kinglyvault-plugins", role: "interest-kinglyvault" },
-      { value: "trading", label: "Learn to trade", points: 70, offer: "pulse", role: "interest-pulse" },
-      { value: "network", label: "Network with other founders", points: 15, offer: "none" },
-    ],
-  },
-  {
-    id: "now",
-    label: "What do you do now?",
-    type: "single",
-    weight: 15,
-    options: [
-      { value: "business", label: "Business owner (with revenue)", points: 90 },
-      { value: "agency", label: "Agency / team", points: 100 },
-      { value: "creator", label: "Creator / solo builder", points: 60 },
-      { value: "job", label: "I have a job", points: 40 },
-      { value: "student", label: "Student / just starting", points: 20 },
-    ],
-  },
-  {
-    id: "budget",
-    label: "Monthly budget for tools and education?",
-    type: "single",
-    weight: 30,
-    options: [
-      { value: "0", label: "$0", points: 0 },
-      { value: "lt20", label: "Under $20", points: 25 },
-      { value: "20-50", label: "$20 – $50", points: 50 },
-      { value: "50-200", label: "$50 – $200", points: 80 },
-      { value: "200+", label: "$200+", points: 100 },
-    ],
-  },
-  {
-    id: "trading",
-    label: "Trading: where are you?",
-    type: "single",
-    weight: 15,
-    gate: "capital",
-    options: [
-      { value: "never", label: "Never traded / not interested", points: 20, pass: false },
-      { value: "learning-no-capital", label: "Learning, no spare money to risk", points: 20, pass: false },
-      { value: "learning-capital", label: "Learning, and I have $100+ I can afford to lose", points: 70, pass: true },
-      { value: "active", label: "Active trader", points: 85, pass: true },
-    ],
-  },
-  {
-    id: "age",
-    label: "Are you 18 or older?",
-    type: "single",
-    weight: 10,
-    gate: "age",
-    options: [
-      { value: "yes", label: "Yes, I'm 18+", points: 100, pass: true },
-      { value: "no", label: "No, I'm under 18", points: 0, pass: false },
-    ],
-  },
-];
+/** Default intake for a brand-new community (the neutral "General community" template). */
+export const DEFAULT_QUESTIONS: IntakeQuestion[] = TEMPLATES.generic.questions;
+
+/** Default welcome DM. `{offers}` places the default route, `{name}` / `{server}` are filled in. */
+export const DEFAULT_WELCOME_DM = TEMPLATES.generic.welcomeDm;
+
+/** Greeting line ① for a new install. */
+export const DEFAULT_GREETING_INTRO = TEMPLATES.generic.greetingIntro;
 
 /**
- * Default welcome DM for full Live (Verify panel + intake running). With only the greeting
- * live (Shadow + liveModules) the built-in three-step DM from greeting.ts is sent instead.
+ * Built-in banned financial claims. Matched case-insensitively, only when the community turns
+ * `moderation.financialClaims` on (the trading template does).
  */
-export const DEFAULT_WELCOME_DM =
-  "Welcome to Young CEO Society, {name}! Head to #start-here and answer a few quick questions so we can point you " +
-  "to the right place.\n\n{offers}\n\nNeed help? Reply here or open a ticket.";
-
-/** Built-in banned financial claims (plan §2.6). Matched case-insensitively. */
 export const BUILTIN_BANNED_CLAIMS = [
   "guaranteed profit",
   "guaranteed profits",
@@ -128,17 +64,10 @@ export const BUILTIN_SCAM_DOMAINS = [
   "free-nitro.com",
 ];
 
-export const PRESETS: Record<ModPreset, Omit<ModerationSettings, "extraBannedClaims" | "extraScamDomains">> = {
-  relaxed: { preset: "relaxed", minAccountAgeDays: 1, raidJoinsPerMinute: 20, blockInvites: false },
-  standard: { preset: "standard", minAccountAgeDays: 7, raidJoinsPerMinute: 10, blockInvites: true },
-  strict: { preset: "strict", minAccountAgeDays: 30, raidJoinsPerMinute: 6, blockInvites: true },
-};
+export { PRESETS };
 
-/** Draft only — needs owner + legal review before Pulse channels go live. */
-export const DEFAULT_DISCLAIMER =
-  "Risk disclaimer: Trading involves substantial risk of loss and is not suitable for everyone. " +
-  "Nothing in this channel is financial advice. Past results do not guarantee future results. " +
-  "Only trade with money you can afford to lose. 18+ only.";
+/** Neutral default; each community writes its own (the trading template has a risk disclaimer). */
+export const DEFAULT_DISCLAIMER = TEMPLATES.generic.disclaimer;
 
 export const DEFAULT_COMPLIANCE: ComplianceSettings = {
   disclaimer: DEFAULT_DISCLAIMER,
@@ -148,8 +77,50 @@ export const DEFAULT_COMPLIANCE: ComplianceSettings = {
   blockedRegions: [],
 };
 
-export function defaultSettings(): Settings {
+/**
+ * 1:1 guide defaults: OFF. The owner turns on "test" (staff test role only) first, then "on".
+ * Every trigger is on so that flipping the mode is the only switch needed; the guards keep it quiet.
+ */
+export function defaultGuideSettings(): GuideSettings {
   return {
+    mode: "off",
+    testRoleId: null,
+    testUserIds: [],
+    triggers: {
+      "intake-complete": true,
+      "help-request": true,
+      "buying-intent": true,
+      "trading-intent": true,
+      stuck: true,
+      "qualified-signal": true,
+      manual: true,
+    },
+    minIntakeScore: 0,
+    cooldownHours: 72,
+    maxThreadsPerDay: 25,
+    maxThreadsPerMember: 3,
+    maxAiTurns: 8,
+    autoArchiveMinutes: 1440,
+    idleCloseHours: 24,
+    stuckWindowMinutes: 30,
+    allowChannelIds: [],
+    denyChannelIds: [],
+    allowRoleIds: [],
+    denyRoleIds: [],
+    staffRoleIds: [],
+    summaryChannelId: null,
+    aiReplies: true,
+    buyingKeywords: [],
+    gatedKeywords: [],
+  };
+}
+
+export function defaultPermissions(): PermissionSettings {
+  return { managerRoleIds: [], ticketRoleIds: [], agent: { moderate: true, post: true, dm: true } };
+}
+
+export function defaultSettings(): Settings {
+  const base: Settings = {
     accountId: DEFAULT_ACCOUNT_ID,
     guildId: null,
     guildName: null,
@@ -159,14 +130,24 @@ export function defaultSettings(): Settings {
     liveModules: [],
     channelMap: {},
     roleMap: {},
-    questions: DEFAULT_QUESTIONS.map((q) => ({ ...q, options: q.options.map((o) => ({ ...o })) })),
-    welcomeDm: DEFAULT_WELCOME_DM,
+    questions: [],
+    welcomeDm: "",
     offerLinks: {},
-    moderation: { ...PRESETS.strict, extraBannedClaims: [], extraScamDomains: [] },
+    moderation: { ...PRESETS.standard, extraBannedClaims: [], extraScamDomains: [], financialClaims: false, exemptRoleIds: [] },
     compliance: { ...DEFAULT_COMPLIANCE, tradingChannelIds: [], blockedRegions: [] },
     testRun: null,
     setupStep: 1,
     liveSince: null,
+    guide: defaultGuideSettings(),
+    features: defaultFeatures(),
+    greetingIntro: DEFAULT_GREETING_INTRO,
+    greetingLinks: [],
+    lastCheck: null,
+    setupVersion: SETUP_VERSION,
+    knowledge: [],
+    permissions: defaultPermissions(),
     version: 1,
   };
+  // The neutral "General community" template fills in every customizable field.
+  return { ...base, ...templatePatch("generic", base) };
 }

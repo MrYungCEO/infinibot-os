@@ -20,7 +20,7 @@ import type {
   TeamMember,
 } from "./contract.js";
 import { HOT_THRESHOLD, WARM_THRESHOLD } from "./defaults.js";
-import { mayGetTradingRole, routeOffer, type OfferRoute } from "./routing.js";
+import { mayGetGatedRole, offersOf, roleKeyOf, routeOffer, type OfferRoute } from "./routing.js";
 
 export type ScoreResult = {
   score: number;
@@ -42,10 +42,10 @@ export function tierFor(score: number): LeadTier {
 export function scoreLead(
   questions: IntakeQuestion[],
   answers: Record<string, string>,
-  settings?: Pick<Settings, "channelMap" | "offerLinks" | "compliance"> | null,
+  settings?: Partial<Pick<Settings, "channelMap" | "offerLinks" | "compliance" | "offers" | "routing">> | null,
 ): ScoreResult {
   let total = 0;
-  const roles: RolePurpose[] = [];
+  const roles: string[] = [];
   const breakdown: Lead["breakdown"] = [];
   let complete = true;
   for (const q of Array.isArray(questions) ? questions : []) {
@@ -64,8 +64,9 @@ export function scoreLead(
   }
   const score = Math.round(Math.max(0, Math.min(100, total)));
   const route = routeOffer(questions, answers, settings);
-  // Hard age gate: no trading interest role unless 18+ is confirmed.
-  const safeRoles = mayGetTradingRole(route) ? roles : roles.filter((r) => r !== "interest-pulse");
+  // Hard age gate: no interest role of an age-gated offer unless the age gate passed.
+  const blocked = new Set(offersOf(settings).filter((o) => !mayGetGatedRole(route, o)).map(roleKeyOf));
+  const safeRoles = roles.filter((r) => !blocked.has(r)) as RolePurpose[];
   return { score, tier: tierFor(score), offer: route.primaryOffer, route, roles: safeRoles, breakdown, complete };
 }
 
@@ -115,10 +116,9 @@ export function validateQuestions(questions: IntakeQuestion[]): QuestionIssue[] 
 
 export type RouteCandidate = TeamMember & { openLeads: number; lastAssignedAt: number };
 
-const isKv = (o: string) => o === "kinglyvault" || o === "kinglyvault-plugins";
-/** Team offers cover the lead's offer (KinglyVault learn and plugins share one desk). */
+/** Team offers cover the lead's offer (an empty list = covers every offer). */
 export function covers(teamOffers: string[], offer: RoutedOffer): boolean {
-  return teamOffers.length === 0 || teamOffers.includes(offer) || (isKv(offer) && teamOffers.some(isKv));
+  return teamOffers.length === 0 || teamOffers.includes(offer);
 }
 
 /** The onboarder for a new lead, or null when nobody active covers the offer. */

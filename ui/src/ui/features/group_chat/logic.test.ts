@@ -3,10 +3,13 @@ import {
   applyChatEvent,
   applyMention,
   filterMessages,
+  findTurnReply,
   initials,
   loadViewState,
   mentionQueryAt,
+  mergeHistory,
   mergeMessages,
+  noReplyStatus,
   saveViewState,
   settingsSummary,
   shortModel,
@@ -67,6 +70,83 @@ describe("group chat display messages", () => {
     const merged = mergeMessages(d, toDisplayMessages([raw[0], { ...raw[1], groupChat: { messageId: "a9", kind: "agent", agentId: "main" } }]));
     expect(merged.map((m) => m.id)).toEqual(["u1", "a1", "s1", "a2", "a9"]);
     expect(mergeMessages(d, [])).toBe(d);
+  });
+});
+
+describe("group chat transcript hold (no disappearing messages)", () => {
+  it("keeps an empty-text turn with activity and reads it as passed", () => {
+    const activity = [{ tool: "exec", summary: "ls", ok: true }];
+    const unverified = [{ kind: "push", claim: "Pushed.", reason: "no push ran" }];
+    const d = toDisplayMessages([
+      { role: "assistant", content: [{ type: "text", text: "" }], timestamp: 10, groupChat: { messageId: "p1", kind: "agent", agentId: "coder", agentName: "Coder", activity } },
+      { role: "assistant", content: [], timestamp: 11, groupChat: { messageId: "p2", kind: "agent", agentId: "qa", unverified } },
+      { role: "assistant", content: [{ type: "text", text: "done" }], timestamp: 12, groupChat: { messageId: "p3", kind: "agent", agentId: "qa", activity } },
+    ]);
+    expect(d.map((m) => [m.id, m.text])).toEqual([
+      ["p1", "Coder passed"],
+      ["p2", "qa passed"],
+      ["p3", "done"],
+    ]);
+    expect(d[0].activity).toEqual(activity);
+    expect(d[1].unverified).toEqual(unverified);
+  });
+
+  it("two different same-millisecond messages without messageId both survive merge", () => {
+    const a = toDisplayMessages([{ role: "assistant", content: "first", timestamp: 500, groupChat: { kind: "agent", agentId: "coder" } }]);
+    const b = toDisplayMessages([{ role: "assistant", content: "second", timestamp: 500, groupChat: { kind: "agent", agentId: "coder" } }]);
+    expect(a[0].id).not.toBe(b[0].id);
+    const merged = mergeMessages(mergeMessages([], a), b);
+    expect(merged.map((m) => m.text)).toEqual(["first", "second"]);
+    // Same pair delivered as one history page keeps both too.
+    const both = toDisplayMessages([
+      { role: "user", content: "x", timestamp: 7 },
+      { role: "user", content: "y", timestamp: 7 },
+    ]);
+    expect(new Set(both.map((m) => m.id)).size).toBe(2);
+    expect(mergeHistory([], both).map((m) => m.text)).toEqual(["x", "y"]);
+  });
+
+  it("merging the same messageId twice does not duplicate (optimistic send + event + history)", () => {
+    const local = { id: "u7", kind: "user" as const, text: "hello", ts: 1000, images: [], panels: [] };
+    const event = toDisplayMessages([{ role: "user", content: "hello", timestamp: 990, groupChat: { messageId: "u7", kind: "user" } }]);
+    const once = mergeMessages([local], event);
+    expect(once.map((m) => m.id)).toEqual(["u7"]);
+    expect(mergeMessages(once, event)).toBe(once);
+    const synced = mergeHistory(once, [...event, ...event]);
+    expect(synced.map((m) => m.id)).toEqual(["u7"]);
+    expect(synced[0].ts).toBe(990);
+    expect(mergeMessages([], [...event, ...event]).map((m) => m.id)).toEqual(["u7"]);
+  });
+
+  it("history merge never drops rows already shown and adds missed rows in time order", () => {
+    const shown = [
+      { id: "u1", kind: "user" as const, text: "q", ts: 1, images: [], panels: [] },
+      { id: "local-only", kind: "status" as const, text: "No reply recorded", ts: 9, images: [], panels: [] },
+    ];
+    const history = toDisplayMessages([
+      { role: "user", content: "q", timestamp: 1, groupChat: { messageId: "u1", kind: "user" } },
+      { role: "assistant", content: "missed reply", timestamp: 5, groupChat: { messageId: "a1", kind: "agent", agentId: "coder" } },
+    ]);
+    expect(mergeHistory(shown, history).map((m) => m.id)).toEqual(["u1", "a1", "local-only"]);
+    expect(mergeHistory(shown, []).map((m) => m.id)).toEqual(["u1", "local-only"]);
+    const same = mergeHistory(history, history);
+    expect(same).toBe(history);
+  });
+
+  it("finds a turn's reply only from that agent at/after the turn start; no-reply line is visible", () => {
+    const msgs = toDisplayMessages([
+      { role: "assistant", content: "old", timestamp: 100, groupChat: { messageId: "o", kind: "agent", agentId: "coder" } },
+      { role: "assistant", content: "other agent", timestamp: 300, groupChat: { messageId: "x", kind: "agent", agentId: "qa" } },
+    ]);
+    expect(findTurnReply(msgs, { agentId: "coder", startedAt: 200 })).toBeNull();
+    expect(findTurnReply(msgs, { agentId: "coder", startedAt: 200, knownIds: new Set(["o", "x"]) })).toBeNull();
+    const withReply = mergeMessages(msgs, toDisplayMessages([{ role: "assistant", content: "new", timestamp: 250, groupChat: { messageId: "n", kind: "agent", agentId: "coder" } }]));
+    expect(findTurnReply(withReply, { agentId: "coder", startedAt: 200 })?.id).toBe("n");
+    // Server clock behind the client: a new row from before startedAt still counts when it was not on screen at start.
+    expect(findTurnReply(msgs, { agentId: "coder", startedAt: 150, knownIds: new Set(["x"]) })?.id).toBe("o");
+    const line = noReplyStatus({ runId: "r1", agentId: "coder" }, "Coder", 400);
+    expect(line).toMatchObject({ id: "noreply:r1", kind: "status", agentId: "coder" });
+    expect(line.text).toContain("No reply recorded");
   });
 });
 

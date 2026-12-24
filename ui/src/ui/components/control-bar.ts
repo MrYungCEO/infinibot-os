@@ -73,15 +73,15 @@ export const CONTROL_BAR_ITEMS: readonly CbItemSpec[] = [
   { id: "canvas", side: "right", orders: [24, 64], lastHidden: true, label: "Canvas" },
   { id: "chart", side: "right", orders: [26, 66], lastHidden: true, label: "Chart" },
   { id: "chat", side: "right", orders: [28, 68], lastHidden: true, label: "Chat with an agent" },
+  // Jet, the flying guide: summon / dismiss. Folds to the ⋯ menu late (it's how new users find help).
+  { id: "jet", side: "right", orders: [27, 79], lastHidden: true, label: "Jet guide" },
   { id: "live", side: "right", orders: [32, 82], lastHidden: true, label: "Live Action" },
   // Right-placed plugin topbar slots (e.g. the Solatrix wallet chip): drop the
   // USD/24h detail early, move to the ⋯ menu only after the big buttons.
   { id: "plugin-right", side: "right", orders: [21, 72], lastHidden: true, label: "Wallet" },
   { id: "learn", side: "right", orders: [63], lastHidden: true, label: "Learn" },
-  { id: "agent", side: "right", orders: [65], lastHidden: true, label: "Agent sidebar" },
-  { id: "activity", side: "right", orders: [67], lastHidden: true, label: "Agent activity" },
-  // Pending approvals never move into the overflow menu.
-  { id: "approvals", side: "right", orders: [69], lastHidden: false, label: "Approvals" },
+  // Agent sidebar, Activity, Approvals and Notifications live in the pinned
+  // <ib-topbar-mega-nav> (one trigger), so they never fold into the ⋯ menu.
 ];
 
 export type PlanItem = {

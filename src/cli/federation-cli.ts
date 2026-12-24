@@ -10,6 +10,7 @@
  */
 
 import type { Command } from "commander";
+import { registerFederationWorkCli } from "./federation-work-cli.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { loadConfig, writeConfigFile, type InfinibotConfig } from "../config/config.js";
 import { defaultRuntime } from "../runtime.js";
@@ -546,8 +547,17 @@ async function runScanCommand(opts: ScanOptions): Promise<void> {
 // =============================================================================
 
 export function registerFederationCli(program: Command): void {
-  // Top-level connect command
-  program
+  // Both lazy sub-CLI entries ("federation" and "connect") call this function,
+  // which defines BOTH commands — so the other entry's lazy placeholder is
+  // still registered. Adding a same-named command made commander throw and
+  // broke every `infinibot federation …` command (found 2026-12-06).
+  for (const name of ["connect", "federation"]) {
+    const list = program.commands as Command[];
+    const i = list.findIndex((c) => c.name() === name);
+    if (i >= 0) list.splice(i, 1);
+  }
+  const connectHost = program;
+  connectHost
     .command("connect")
     .description("Connect this node to a federation master (supports Tailscale hostnames)")
     .argument("[master-url]", "Master URL, hostname, or Tailscale name (omit to scan)")
@@ -767,17 +777,52 @@ export function registerFederationCli(program: Command): void {
     );
 
   federation
-    .command("join <invite>")
-    .description("Redeem a federation invite on a satellite")
+    .command("join [invite]")
+    .description(
+      "Join a master: `join --code K7QF-29XM --master http://<ip>:18789` or `join <invite>`",
+    )
+    .option("--code <code>", "Short pairing code from `infinibot federation pair` on the master")
+    .option("--master <url>", "Master gateway HTTP address (Tailscale or LAN), used with --code")
     .option("--no-restart", "Do not restart the gateway after persisting config")
     .option("--config-only", "Persist config and exit (implies --no-restart)", false)
     .option("--yes", "Skip confirmation prompt", false)
     .action(
       async (
-        encoded: string,
-        opts: { noRestart?: boolean; configOnly?: boolean; yes?: boolean },
+        encodedArg: string | undefined,
+        opts: {
+          code?: string;
+          master?: string;
+          noRestart?: boolean;
+          configOnly?: boolean;
+          yes?: boolean;
+        },
       ) => {
         const { runJoinCommand } = await import("./gateway-cli/federation-join.js");
+        let encoded = encodedArg ?? "";
+        if (opts.code) {
+          if (!opts.master) {
+            defaultRuntime.error("--code needs --master http://<master-ip>:<port>");
+            defaultRuntime.exit(1);
+            return;
+          }
+          try {
+            const { fetchInviteForCode } = await import("./federation-work-cli.js");
+            encoded = await fetchInviteForCode(opts.master, opts.code);
+            // The person typed the code from the master's screen: that is the confirmation.
+            opts.yes = true;
+          } catch (err) {
+            defaultRuntime.error(
+              `Pairing failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+            defaultRuntime.exit(1);
+            return;
+          }
+        }
+        if (!encoded) {
+          defaultRuntime.error("Pass an invite, or --code <code> --master <url>");
+          defaultRuntime.exit(1);
+          return;
+        }
         try {
           await runJoinCommand({
             encoded,
@@ -847,6 +892,8 @@ export function registerFederationCli(program: Command): void {
       }
       defaultRuntime.log(`Revoked ${rec.fingerprint} (satellite: ${rec.satelliteId})`);
     });
+
+  registerFederationWorkCli(federation);
 
   federation
     .command("sync-status")

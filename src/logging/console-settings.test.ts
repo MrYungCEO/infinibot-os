@@ -91,7 +91,10 @@ describe("getConsoleSettings", () => {
     logging.enableConsoleCapture();
     const { getConsoleSettings } = logging;
     getConsoleSettings();
-    expect(loadConfigCalls).toBe(1);
+    getConsoleSettings();
+    // Console settings come from the stamp-cached raw `logging` section; the
+    // per-call loadConfig() fallback (a recursion + event-loop hazard) is gone.
+    expect(loadConfigCalls).toBe(0);
   });
 
   it("skips config fallback during re-entrant resolution", async () => {

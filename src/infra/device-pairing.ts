@@ -130,8 +130,51 @@ async function withLock<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+// paired.json grows with every browser profile that ever connected (thousands of
+// rows, MBs). Every connect used to read + JSON.parse it 3-4 times and rewrite it
+// twice under one lock, so a reconnect storm queued handshakes for 10-25 s.
+// Keep the parsed state in memory and re-read only when the file on disk changed
+// (another process, e.g. the CLI, wrote it).
+type FileStamp = { mtimeMs: number; size: number } | null;
+type CachedState = { state: DevicePairingStateFile; pending: FileStamp; paired: FileStamp };
+const stateCache = new Map<string, CachedState>();
+
+/** lastUsedAtMs alone is persisted at most this often per token (kept exact in memory). */
+const LAST_USED_PERSIST_MS = 10 * 60 * 1000;
+/** `${pairedPath}|${deviceId}|${role}` → lastUsedAtMs as last written to disk. */
+const lastUsedOnDisk = new Map<string, number>();
+
+async function statStamp(filePath: string): Promise<FileStamp> {
+  try {
+    const st = await fs.stat(filePath);
+    return { mtimeMs: st.mtimeMs, size: st.size };
+  } catch {
+    return null;
+  }
+}
+
+function sameStamp(a: FileStamp, b: FileStamp): boolean {
+  if (a === null || b === null) return a === b;
+  return a.mtimeMs === b.mtimeMs && a.size === b.size;
+}
+
+/** Test hook: forget the in-memory copy. */
+export function resetDevicePairingCacheForTests(): void {
+  stateCache.clear();
+  lastUsedOnDisk.clear();
+}
+
 async function loadState(baseDir?: string): Promise<DevicePairingStateFile> {
   const { pendingPath, pairedPath } = resolvePaths(baseDir);
+  const [pendingStamp, pairedStamp] = await Promise.all([
+    statStamp(pendingPath),
+    statStamp(pairedPath),
+  ]);
+  const cached = stateCache.get(pairedPath);
+  if (cached && sameStamp(cached.pending, pendingStamp) && sameStamp(cached.paired, pairedStamp)) {
+    pruneExpiredPending(cached.state.pendingById, Date.now());
+    return cached.state;
+  }
   const [pending, paired] = await Promise.all([
     readJSON<Record<string, DevicePairingPendingRequest>>(pendingPath),
     readJSON<Record<string, PairedDevice>>(pairedPath),
@@ -141,15 +184,26 @@ async function loadState(baseDir?: string): Promise<DevicePairingStateFile> {
     pairedByDeviceId: paired ?? {},
   };
   pruneExpiredPending(state.pendingById, Date.now());
+  stateCache.set(pairedPath, { state, pending: pendingStamp, paired: pairedStamp });
   return state;
 }
 
 async function persistState(state: DevicePairingStateFile, baseDir?: string) {
   const { pendingPath, pairedPath } = resolvePaths(baseDir);
-  await Promise.all([
-    writeJSONAtomic(pendingPath, state.pendingById),
-    writeJSONAtomic(pairedPath, state.pairedByDeviceId),
+  try {
+    await Promise.all([
+      writeJSONAtomic(pendingPath, state.pendingById),
+      writeJSONAtomic(pairedPath, state.pairedByDeviceId),
+    ]);
+  } catch (err) {
+    stateCache.delete(pairedPath);
+    throw err;
+  }
+  const [pendingStamp, pairedStamp] = await Promise.all([
+    statStamp(pendingPath),
+    statStamp(pairedPath),
   ]);
+  stateCache.set(pairedPath, { state, pending: pendingStamp, paired: pairedStamp });
 }
 
 function normalizeDeviceId(deviceId: string) {
@@ -219,7 +273,8 @@ export async function listDevicePairing(baseDir?: string): Promise<DevicePairing
   const paired = Object.values(state.pairedByDeviceId).sort(
     (a, b) => b.approvedAtMs - a.approvedAtMs,
   );
-  return { pending, paired };
+  // Copies: the state object is the shared in-memory cache.
+  return structuredClone({ pending, paired });
 }
 
 export async function getPairedDevice(
@@ -227,7 +282,8 @@ export async function getPairedDevice(
   baseDir?: string,
 ): Promise<PairedDevice | null> {
   const state = await loadState(baseDir);
-  return state.pairedByDeviceId[normalizeDeviceId(deviceId)] ?? null;
+  const device = state.pairedByDeviceId[normalizeDeviceId(deviceId)];
+  return device ? structuredClone(device) : null;
 }
 
 export async function requestDevicePairing(
@@ -346,7 +402,7 @@ export async function updatePairedDeviceMetadata(
     if (!existing) return;
     const roles = mergeRoles(existing.roles, existing.role, patch.role);
     const scopes = mergeScopes(existing.scopes, patch.scopes);
-    state.pairedByDeviceId[deviceId] = {
+    const next: PairedDevice = {
       ...existing,
       ...patch,
       deviceId: existing.deviceId,
@@ -356,6 +412,9 @@ export async function updatePairedDeviceMetadata(
       roles,
       scopes,
     };
+    // Every connect re-sends the same metadata: don't rewrite the file for a no-op.
+    if (JSON.stringify(next) === JSON.stringify(existing)) return;
+    state.pairedByDeviceId[deviceId] = next;
     await persistState(state, baseDir);
   });
 }
@@ -398,11 +457,19 @@ export async function verifyDeviceToken(params: {
     if (!scopesAllow(requestedScopes, entry.scopes)) {
       return { ok: false, reason: "scope-mismatch" };
     }
-    entry.lastUsedAtMs = Date.now();
+    const now = Date.now();
+    const diskKey = `${resolvePaths(params.baseDir).pairedPath}|${device.deviceId}|${role}`;
+    if (!lastUsedOnDisk.has(diskKey)) lastUsedOnDisk.set(diskKey, entry.lastUsedAtMs ?? 0);
+    const lastPersisted = lastUsedOnDisk.get(diskKey) ?? 0;
+    entry.lastUsedAtMs = now;
     device.tokens ??= {};
     device.tokens[role] = entry;
     state.pairedByDeviceId[device.deviceId] = device;
-    await persistState(state, params.baseDir);
+    // The in-memory copy is exact; the file only needs a coarse lastUsedAtMs.
+    if (now - lastPersisted >= LAST_USED_PERSIST_MS) {
+      await persistState(state, params.baseDir);
+      lastUsedOnDisk.set(diskKey, now);
+    }
     return { ok: true };
   });
 }

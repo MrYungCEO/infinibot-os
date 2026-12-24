@@ -11,5 +11,16 @@ export function getCloudConfig() {
   const orchestratorUrl = typeof c.orchestratorUrl === 'string' && /^https:\/\//.test(c.orchestratorUrl)
     ? c.orchestratorUrl.replace(/\/+$/, '')
     : null;
-  return { clerkPublishableKey, orchestratorUrl, enabled: Boolean(clerkPublishableKey && orchestratorUrl) };
+  // The Cloud website (in-app browser, account deletion, reports): https origin, public.
+  const webUrl = typeof c.webUrl === 'string' && /^https:\/\//.test(c.webUrl)
+    ? c.webUrl.replace(/\/+$/, '')
+    : 'https://cloud.infinibotos.com';
+  return {
+    clerkPublishableKey,
+    orchestratorUrl,
+    webUrl,
+    // Sign in with Apple is enabled in Clerk (owner step) → offer it.
+    appleSignIn: c.appleSignIn === true,
+    enabled: Boolean(clerkPublishableKey && orchestratorUrl),
+  };
 }

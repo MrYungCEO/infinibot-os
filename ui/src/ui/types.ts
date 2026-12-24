@@ -635,6 +635,9 @@ export interface KanbanProject {
   progress?: number;
   taskCount?: number;
   coverUrl?: string;
+  /** Card/header thumbnail (URL, data:image or files-root path) — see src/projects/thumbnail.ts. */
+  thumbnail?: string;
+  thumbnailSource?: string;
   productUrl?: string;
   dueDate?: string;
   

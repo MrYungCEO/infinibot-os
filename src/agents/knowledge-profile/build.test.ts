@@ -182,8 +182,26 @@ describe("tool allowlist → reachability", () => {
       "sessions_spawn",
       "web_search",
     ]);
-    // A bare "web" (used by roster agents) expands to the web tool group.
-    expect(t.unknownAllowEntries).toEqual([]);
+    // The orchestration tools every agent is granted by default
+    // (src/agents/orchestration-access.ts) and the sessions group are not in this tiny
+    // catalog, so they are the only entries reported as unknown; the user's own entries
+    // (a bare "web", plugin ids, groups) all resolve.
+    expect(t.unknownAllowEntries).toEqual([
+      "agents_list",
+      "claude_coder",
+      "cloud_storage",
+      "codex_coder",
+      "grok_coder",
+      "instance_transfer",
+      "opencode_coder",
+      "sessions_list",
+      "sessions_send",
+      "subagent_inbox",
+      "subagent_message",
+      "subagents_events",
+      "subagents_list",
+      "subagents_wait",
+    ]);
   });
 
   it("maps allowed tools onto knowledge sources", async () => {

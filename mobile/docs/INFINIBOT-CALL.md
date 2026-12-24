@@ -13,7 +13,7 @@
   - `voice.cliRoute.*`: gateway agent vs CLI agent (Claude Code / Codex / OpenCode, open session or start a new one)
   - `agents.list`: which agent
   - `sessions.list`: which session
-  - `voice.providers.*`: voice engine, Local or Cloud. Choosing Cloud opens the Robovoice console; that's the only phone entry to it besides `infinibot://robovoice`.
+  - `voice.runtime.status`: where listening and speaking run (local engines or provider keys, set in Setup › Voice on the web app). `infinibot://robovoice` (old links) opens the call page.
 - **Quick capture**: Note / Idea / Task / Project / Log buttons orbit the face. Each one records speech (or takes typed text), then:
   1. `capture.structure` (AI title, body, tags, project, due date and priority; heuristics if no model answers)
   2. a confirm card where you edit, save or discard

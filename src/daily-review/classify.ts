@@ -138,12 +138,7 @@ export function detectDeploys(text: string, runId: string, label: string, ts: nu
     const fly = /\bfly(?:\.io)?\b[^\n]{0,60}?\b(v\d{1,4})\b/i.exec(line);
     if (fly) add("fly", fly[1]);
     else if (/\bfly(?:\.io| deploy| release| machines?)\b/i.test(line)) add("fly");
-    if (
-      /\b(?:live gateway|gateway (?:restart|deploy)|IB-live-release|deploy\/flypic-fixes-live)\b/i.test(
-        line,
-      )
-    )
-      add("gateway");
+    if (/\b(?:live gateway|gateway (?:restart|deploy))\b/i.test(line)) add("gateway");
     if (/\b(?:npm publish|published to npm)\b/i.test(line)) add("npm");
     if (/\bvercel\b/i.test(line)) add("vercel");
     if (/\b(?:github release|desktop (?:release|v?20\d\d\.\d+))\b/i.test(line)) add("desktop");

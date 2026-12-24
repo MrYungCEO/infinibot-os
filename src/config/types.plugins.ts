@@ -63,6 +63,12 @@ export type PluginUpdatesConfig = {
   check?: boolean;
   /** Hours between background checks (default 12, minimum 1). */
   intervalHours?: number;
+  /**
+   * "Keep all plugins up to date" (default on): free plugins update themselves
+   * unless a plugin's own `autoUpdate` is false. Paid plugins only auto-update
+   * when the owner said yes for that plugin (`entries.<id>.autoUpdate: true`).
+   */
+  autoAll?: boolean;
 };
 
 export type PluginsConfig = {

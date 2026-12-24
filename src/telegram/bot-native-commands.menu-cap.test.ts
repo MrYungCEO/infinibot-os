@@ -47,8 +47,8 @@ describe("registerTelegramNativeCommands (menu cap)", () => {
     const setMyCommands = vi.fn().mockResolvedValue(undefined);
     const bot = {
       api: { setMyCommands, sendMessage: vi.fn() },
-      command: (name: string) => {
-        handlers.add(name);
+      command: (name: string | string[]) => {
+        for (const n of [name].flat()) handlers.add(n);
       },
     };
 

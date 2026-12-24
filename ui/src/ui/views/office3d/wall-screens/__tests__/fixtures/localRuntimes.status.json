@@ -1,0 +1,38 @@
+{
+ "gpu": {
+  "name": "sample name 8",
+  "totalMb": 1070,
+  "usedMb": 7,
+  "freeMb": 7
+ },
+ "runtimes": [
+  {
+   "id": "ollama",
+   "label": "Ollama",
+   "state": "ready",
+   "healthy": true,
+   "loadedModels": []
+  },
+  {
+   "id": "vllm",
+   "label": "vLLM",
+   "state": "failed",
+   "healthy": false,
+   "loadedModels": []
+  },
+  {
+   "id": "llamacpp",
+   "label": "llama.cpp",
+   "state": "failed",
+   "healthy": false,
+   "loadedModels": []
+  },
+  {
+   "id": "llamacpp-2",
+   "label": "llama.cpp 2",
+   "state": "stopped",
+   "healthy": false,
+   "loadedModels": []
+  }
+ ]
+}

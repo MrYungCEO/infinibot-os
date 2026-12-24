@@ -9,7 +9,8 @@
  * Falls back to the agent's default model when the provider:model split fails.
  */
 
-import { completeSimple, type AssistantMessage } from "@mariozechner/pi-ai";
+import type { AssistantMessage } from "@mariozechner/pi-ai";
+import { completeSimpleLocalAware } from "../local-runtimes/local-complete.js";
 
 import { loadConfig } from "../config/config.js";
 import { getApiKeyForModel, requireApiKey } from "../agents/model-auth.js";
@@ -59,7 +60,7 @@ export async function generateDocument(opts: GenerateOpts): Promise<GenerateResu
   const timer = opts.timeoutMs ? setTimeout(() => controller.abort(), opts.timeoutMs) : null;
 
   try {
-    const res = (await completeSimple(
+    const res = (await completeSimpleLocalAware(
       resolved.model,
       {
         systemPrompt: opts.systemPrompt,

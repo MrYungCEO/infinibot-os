@@ -1,0 +1,223 @@
+{
+ "date": "2026-11-29",
+ "totals": {
+  "runs": 7,
+  "runsStarted": 7,
+  "verified": 7,
+  "unverified": 7,
+  "failed": 7,
+  "needsYou": 7,
+  "running": 7,
+  "rework": 7,
+  "agentMinutes": 7,
+  "activeHours": 7,
+  "firstActivity": 1795961200000,
+  "lastActivity": 1795939083000,
+  "costUsd": 1070,
+  "cliCostUsd": 1100,
+  "gatewayCostUsd": 0,
+  "tokensIn": 7,
+  "tokensOut": 7,
+  "tokensCached": 1795953964,
+  "commits": 7,
+  "merges": 7,
+  "reposTouched": 2,
+  "deploys": 7,
+  "kanbanCompleted": 7,
+  "kanbanCreated": 7,
+  "kanbanMoved": 4,
+  "chatMessages": 7,
+  "voiceTurns": 0,
+  "telegramSends": 7,
+  "reports": 7,
+  "incidents": 0,
+  "oomKills": 0,
+  "workEvents": 0
+ },
+ "needsYou": [
+  {
+   "title": "sample title 15",
+   "project": "sample project 1",
+   "runId": "sample runId 1",
+   "reason": "sample reason 1",
+   "ts": 1795936545000
+  },
+  {
+   "title": "sample title 16",
+   "project": "sample project 1",
+   "runId": "sample runId 2",
+   "reason": "sample reason 1",
+   "ts": 1795929506000
+  },
+  {
+   "title": "sample title 17",
+   "project": "sample project 1",
+   "runId": "sample runId 3",
+   "reason": "sample reason 1",
+   "ts": 1795927088000
+  },
+  {
+   "title": "sample title 18",
+   "project": "sample project 2",
+   "runId": "sample runId 4",
+   "reason": "sample reason 1",
+   "ts": 1795925826000
+  },
+  {
+   "title": "sample title 19",
+   "project": "sample project 1",
+   "runId": "sample runId 5",
+   "reason": "sample reason 1",
+   "ts": 1795922611000
+  },
+  {
+   "title": "sample title 20",
+   "project": "sample project 1",
+   "runId": "sample runId 6",
+   "reason": "sample reason 1",
+   "ts": 1795922386000
+  },
+  {
+   "title": "sample title 21",
+   "project": "sample project 3",
+   "runId": "sample runId 7",
+   "reason": "sample reason 1",
+   "ts": 1795921270000
+  },
+  {
+   "title": "sample title 22",
+   "project": "sample project 1",
+   "runId": "sample runId 8",
+   "reason": "sample reason 1",
+   "ts": 1795981935000
+  }
+ ],
+ "hours": [
+  {
+   "h": 0,
+   "agentMinutes": 7,
+   "runsStarted": 5,
+   "messages": 7,
+   "commits": 7,
+   "costUsd": 1070,
+   "tokens": 7
+  },
+  {
+   "h": 1,
+   "agentMinutes": 7,
+   "runsStarted": 4,
+   "messages": 7,
+   "commits": 7,
+   "costUsd": 1070,
+   "tokens": 7
+  },
+  {
+   "h": 2,
+   "agentMinutes": 7,
+   "runsStarted": 3,
+   "messages": 7,
+   "commits": 1,
+   "costUsd": 1070,
+   "tokens": 7
+  },
+  {
+   "h": 3,
+   "agentMinutes": 7,
+   "runsStarted": 3,
+   "messages": 7,
+   "commits": 1,
+   "costUsd": 1070,
+   "tokens": 7
+  },
+  {
+   "h": 4,
+   "agentMinutes": 7,
+   "runsStarted": 1,
+   "messages": 7,
+   "commits": 2,
+   "costUsd": 1070,
+   "tokens": 7
+  },
+  {
+   "h": 5,
+   "agentMinutes": 7,
+   "runsStarted": 0,
+   "messages": 7,
+   "commits": 2,
+   "costUsd": 1070,
+   "tokens": 7
+  },
+  {
+   "h": 7,
+   "agentMinutes": 7,
+   "runsStarted": 1,
+   "messages": 7,
+   "commits": 4,
+   "costUsd": 1070,
+   "tokens": 7
+  },
+  {
+   "h": 7,
+   "agentMinutes": 7,
+   "runsStarted": 0,
+   "messages": 7,
+   "commits": 3,
+   "costUsd": 1070,
+   "tokens": 7
+  },
+  {
+   "h": 7,
+   "agentMinutes": 7,
+   "runsStarted": 1,
+   "messages": 7,
+   "commits": 0,
+   "costUsd": 0,
+   "tokens": 0
+  },
+  {
+   "h": 7,
+   "agentMinutes": 7,
+   "runsStarted": 2,
+   "messages": 7,
+   "commits": 0,
+   "costUsd": 1070,
+   "tokens": 7
+  },
+  {
+   "h": 7,
+   "agentMinutes": 0,
+   "runsStarted": 0,
+   "messages": 5,
+   "commits": 0,
+   "costUsd": 0,
+   "tokens": 0
+  },
+  {
+   "h": 7,
+   "agentMinutes": 7,
+   "runsStarted": 4,
+   "messages": 7,
+   "commits": 7,
+   "costUsd": 1070,
+   "tokens": 7
+  },
+  {
+   "h": 7,
+   "agentMinutes": 7,
+   "runsStarted": 4,
+   "messages": 7,
+   "commits": 7,
+   "costUsd": 1070,
+   "tokens": 7
+  },
+  {
+   "h": 7,
+   "agentMinutes": 7,
+   "runsStarted": 7,
+   "messages": 7,
+   "commits": 7,
+   "costUsd": 1070,
+   "tokens": 7
+  }
+ ]
+}

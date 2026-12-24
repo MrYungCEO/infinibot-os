@@ -1,14 +1,16 @@
 /**
  * Gateway handlers for MCP client operations
- * 
+ *
  * Allows agents to:
  * - List available MCP servers and their tools
  * - Invoke MCP tools
  * - Check MCP client status
  */
 
-import { getMCPClientManager, getMCPToolsForAgent } from "../../mcp/client.js";
+import { toProviderSafeInputSchema } from "../../agents/schema/anthropic-tool-schema.js";
+import { getMCPClientManager, getMCPToolsForAgent, isSelfMcpServer } from "../../mcp/client.js";
 import { listFederationMCPs, invokeMCP } from "../../federation/mcp-proxy.js";
+import { runToolCallOnce } from "../tool-call-replay.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
 export const mcpClientHandlers: GatewayRequestHandlers = {
@@ -30,13 +32,15 @@ export const mcpClientHandlers: GatewayRequestHandlers = {
    */
   "mcp.tools.list": async ({ respond }) => {
     try {
-      const allTools = getMCPToolsForAgent();
+      // InfiniBot's own server is never an external MCP (it would re-export
+      // the gateway's tools recursively as infinibot_infinibot_…).
+      const allTools = getMCPToolsForAgent().filter(({ mcp }) => !isSelfMcpServer(mcp, undefined));
       respond(true, {
         tools: allTools.map(({ mcp, tool }) => ({
           mcp,
           name: tool.name,
           description: tool.description,
-          inputSchema: tool.inputSchema,
+          inputSchema: toProviderSafeInputSchema(tool.inputSchema).schema,
         })),
       });
     } catch (e) {
@@ -85,12 +89,68 @@ export const mcpClientHandlers: GatewayRequestHandlers = {
           toolCount: inst.tools.length,
           startedAt: inst.startedAt,
           error: inst.error,
+          lastCallAt: inst.lastCallAt,
+          lastCallOk: inst.lastCallOk,
         })),
         total: instances.length,
         running: instances.filter((i) => i.status === "running").length,
       });
     } catch (e) {
       respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
+    }
+  },
+
+  /**
+   * Hot (re)start / stop ONE external stdio MCP server from the MCP config
+   * files without a gateway restart (connectors call this after they write
+   * or remove an mcp-servers.json entry). {name}
+   */
+  "mcp.clients.restart": async ({ params, respond }) => {
+    const name = typeof params.name === "string" ? params.name.trim() : "";
+    if (!name) {
+      respond(false, undefined, {
+        code: "INVALID_PARAMS",
+        message: "Missing required parameter: name",
+      });
+      return;
+    }
+    try {
+      const inst = await getMCPClientManager().restartConfigured(name);
+      respond(true, {
+        name,
+        configured: Boolean(inst),
+        status: inst?.status ?? "stopped",
+        toolCount: inst?.tools.length ?? 0,
+        tools: inst?.tools.map((t) => t.name) ?? [],
+      });
+    } catch (e) {
+      respond(false, undefined, {
+        code: "INTERNAL_ERROR",
+        message: String(e instanceof Error ? e.message : e),
+      });
+    }
+  },
+  "mcp.clients.start": async (opts) => {
+    // start == restart for one server: stop whatever runs, start the configured entry.
+    await mcpClientHandlers["mcp.clients.restart"]!(opts);
+  },
+  "mcp.clients.stop": async ({ params, respond }) => {
+    const name = typeof params.name === "string" ? params.name.trim() : "";
+    if (!name) {
+      respond(false, undefined, {
+        code: "INVALID_PARAMS",
+        message: "Missing required parameter: name",
+      });
+      return;
+    }
+    try {
+      await getMCPClientManager().stop(name);
+      respond(true, { name, status: "stopped" });
+    } catch (e) {
+      respond(false, undefined, {
+        code: "INTERNAL_ERROR",
+        message: String(e instanceof Error ? e.message : e),
+      });
     }
   },
 
@@ -124,3 +184,9 @@ export const mcpClientHandlers: GatewayRequestHandlers = {
     }
   },
 };
+
+// A call the MCP bridge re-sends after a dropped connection must not run twice.
+mcpClientHandlers["mcp.tools.invoke"] = runToolCallOnce(
+  "mcp.tools.invoke",
+  mcpClientHandlers["mcp.tools.invoke"]!,
+);

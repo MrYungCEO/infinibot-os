@@ -158,6 +158,8 @@ export type VisionGate = {
    * vLLM on docker0, 172.17.0.1). Anything else must be loopback.
    */
   alternate?: () => Promise<{ baseUrl: string; model: string; verifiedLocal?: boolean } | null>;
+  /** The model's one load profile, so OCR never reloads it behind chat's back. */
+  loadOptions?: (model: string) => Record<string, unknown>;
 };
 
 export function createVisionClient(
@@ -274,11 +276,11 @@ export function createVisionClient(
         model,
         stream: false,
         think: false,
-        // No num_ctx: chat (OpenAI-compatible /v1) always runs at the server's
-        // default context, and any other value makes Ollama reload the whole
-        // model on every switch between a chat turn and an OCR/vision call
-        // (measured 41 s for the 27B Qwen VL) — the "stuck" secure chat.
-        options: { temperature: 0.1 },
+        // Never its own num_ctx: any value other than the model's one load
+        // profile makes Ollama reload on every switch between a chat turn and
+        // an OCR/vision call (measured 41 s for the 27B Qwen VL), the "stuck"
+        // secure chat. The profile is empty unless the owner saved one.
+        options: { temperature: 0.1, ...gate?.loadOptions?.(model) },
         messages: [{ role: "user", content: prompt, images: b64 }],
       },
       timeoutMs,

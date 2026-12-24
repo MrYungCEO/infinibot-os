@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { runMigrationsAdoptingReplicatedSchema } from "./replicated-schema.js";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
@@ -429,6 +430,16 @@ export class AgencyOperationsStore {
         version: number;
       }
     ).version;
+    // A satellite's replica may have created these tables from the master
+    // before this store first opened (see replicated-schema.ts).
+    runMigrationsAdoptingReplicatedSchema(
+      this.db,
+      { bookkeepingTable: "schema_migrations", probeTable: "clients", currentVersion: version },
+      () => this.migrateSteps(version),
+    );
+  }
+
+  private migrateSteps(version: number): void {
     if (version < 1) {
       this.db.transaction(() => {
         this.db.exec(`

@@ -26,6 +26,9 @@ type Risk = "low" | "medium" | "high" | "critical";
 type Status = "pending" | "approved" | "denied" | "redirected";
 type Action = "approve" | "deny" | "redirect" | "approve-always";
 
+/** Fired on window whenever the pending count or the open state changes: detail {count, open}. */
+export const APPROVALS_COUNT_EVENT = "infinibot:approvals-count";
+
 export interface ApprovalRow {
   id: string;
   source: string;
@@ -80,6 +83,12 @@ export class ApprovalsInbox extends LitElement {
   @property({ attribute: false }) client: GatewayBrowserClient | null = null;
   /** Render the panel open (visual verification / deep links). */
   @property({ type: Boolean, reflect: true }) open = false;
+  /**
+   * No trigger of its own: the top-bar mega-nav (<ib-topbar-mega-nav>) lists
+   * Approvals and opens this panel via window.approvalsInbox.open(). The
+   * element still polls, listens for events and renders the panel.
+   */
+  @property({ type: Boolean, reflect: true }) headless = false;
 
   @state() private pending: ApprovalRow[] = [];
   @state() private recent: ApprovalRow[] = [];
@@ -109,6 +118,7 @@ export class ApprovalsInbox extends LitElement {
         this.open = false;
       },
       refresh: () => this.load(),
+      count: () => this.pending.length,
     };
     this.tick = setInterval(() => {
       if (this.pending.length) this.now = Date.now();
@@ -125,6 +135,11 @@ export class ApprovalsInbox extends LitElement {
 
   protected updated(changed: Map<string, unknown>): void {
     if (changed.has("client") && this.client !== this.boundClient) this.bind();
+    if (changed.has("pending") || changed.has("open")) {
+      window.dispatchEvent(
+        new CustomEvent(APPROVALS_COUNT_EVENT, { detail: { count: this.pending.length, open: this.open } }),
+      );
+    }
   }
 
   private bind(): void {
@@ -207,8 +222,9 @@ export class ApprovalsInbox extends LitElement {
       })) as { ok?: boolean; error?: string; message?: string; record?: ApprovalRow | null };
       if (res?.record) this.apply(res.record);
       if (!res?.ok) {
-        this.error =
-          res?.error === "already_resolved"
+        this.error = res?.message
+          ? res.message
+          : res?.error === "already_resolved"
             ? `Already ${res.record?.status} by ${res.record?.decidedBy ?? "someone"} via ${res.record?.decidedVia ?? "?"}`
             : res?.error === "not_authorized"
               ? (res.message ?? "You can't approve this request")
@@ -235,6 +251,7 @@ export class ApprovalsInbox extends LitElement {
 
   render() {
     const count = this.pending.length;
+    if (this.headless) return this.open ? this.renderPanel() : nothing;
     if (!count && !this.open) return nothing;
     return html`
       <button
@@ -265,9 +282,11 @@ export class ApprovalsInbox extends LitElement {
           <div>
             <h2>Approvals</h2>
             <p class="sub">
-              ${this.pending.length
-                ? `${this.pending.length} waiting · also sent to your Telegram`
-                : "Nothing waiting on you"}
+              ${
+                this.pending.length
+                  ? `${this.pending.length} waiting · also sent to your Telegram`
+                  : "Nothing waiting on you"
+              }
             </p>
           </div>
           <button class="icon" @click=${() => (this.open = false)} aria-label="Close">
@@ -276,13 +295,19 @@ export class ApprovalsInbox extends LitElement {
         </header>
         ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
         <div class="list">
-          ${this.pending.length
-            ? this.pending.map((r) => this.renderPending(r))
-            : html`<div class="empty">You're all caught up. New requests appear here and on Telegram.</div>`}
-          ${this.recent.length
-            ? html`<h3>Recently resolved</h3>
+          ${
+            this.pending.length
+              ? this.pending.map((r) => this.renderPending(r))
+              : html`
+                  <div class="empty">You're all caught up. New requests appear here and on Telegram.</div>
+                `
+          }
+          ${
+            this.recent.length
+              ? html`<h3>Recently resolved</h3>
                 ${this.recent.map((r) => this.renderResolved(r))}`
-            : nothing}
+              : nothing
+          }
         </div>
       </section>
     `;
@@ -307,33 +332,41 @@ export class ApprovalsInbox extends LitElement {
         <h4>${r.title}</h4>
         ${r.requester?.label ? html`<div class="who">${r.requester.label}</div>` : nothing}
         ${r.summary ? html`<p class="summary">${r.summary}</p>` : nothing}
-        ${r.details
-          ? html`<button class="link" @click=${() => this.toggle("detailsOpen", r.id)}>
+        ${
+          r.details
+            ? html`<button class="link" @click=${() => this.toggle("detailsOpen", r.id)}>
                 ${this.detailsOpen.has(r.id) ? "Hide details" : "Show details"}
               </button>
               ${this.detailsOpen.has(r.id) ? html`<pre>${r.details}</pre>` : nothing}`
-          : nothing}
-        ${noteOpen
-          ? html`<textarea
+            : nothing
+        }
+        ${
+          noteOpen
+            ? html`<textarea
               rows="3"
               placeholder=${canRedirect ? "Replacement instructions (redirect) or a note…" : "Note for the requester…"}
               .value=${this.notes.get(r.id) ?? ""}
               @input=${(e: Event) => this.notes.set(r.id, (e.target as HTMLTextAreaElement).value)}
             ></textarea>`
-          : nothing}
+            : nothing
+        }
         <div class="actions">
           <button class="btn ok" ?disabled=${busy} @click=${() => this.decide(r, "approve", noteOpen)}>
             ${noteOpen ? "Approve with note" : canAlways ? "Allow once" : "Approve"}
           </button>
-          ${canAlways
-            ? html`<button class="btn" ?disabled=${busy} @click=${() => this.decide(r, "approve-always")}>Always</button>`
-            : nothing}
+          ${
+            canAlways
+              ? html`<button class="btn" ?disabled=${busy} @click=${() => this.decide(r, "approve-always")}>Always</button>`
+              : nothing
+          }
           <button class="btn danger" ?disabled=${busy} @click=${() => this.decide(r, "deny", noteOpen)}>
             ${isCheckpoint ? "Stop" : noteOpen ? "Deny with note" : "Deny"}
           </button>
-          ${noteOpen && canRedirect
-            ? html`<button class="btn" ?disabled=${busy} @click=${() => this.decide(r, "redirect", true)}>Redirect</button>`
-            : nothing}
+          ${
+            noteOpen && canRedirect
+              ? html`<button class="btn" ?disabled=${busy} @click=${() => this.decide(r, "redirect", true)}>Redirect</button>`
+              : nothing
+          }
           <button class="btn ghost" @click=${() => this.toggle("noteOpen", r.id)}>
             ${noteOpen ? "Cancel note" : canRedirect ? "Redirect…" : "Add note…"}
           </button>
@@ -354,9 +387,11 @@ export class ApprovalsInbox extends LitElement {
         <span class="dot"></span>
         <span class="t">${r.title}</span>
         <span class="by">
-          ${label}${!expired && r.decidedBy ? html` · ${r.decidedBy}` : nothing}${!expired && r.decidedVia && r.decidedVia !== r.decidedBy
-            ? html` · ${r.decidedVia === "ui" ? "web" : r.decidedVia}`
-            : nothing}${r.decidedAt ? html` · ${fmtClock(r.decidedAt)}` : nothing}
+          ${label}${!expired && r.decidedBy ? html` · ${r.decidedBy}` : nothing}${
+            !expired && r.decidedVia && r.decidedVia !== r.decidedBy
+              ? html` · ${r.decidedVia === "ui" ? "web" : r.decidedVia === "mobile" ? "app" : r.decidedVia}`
+              : nothing
+          }${r.decidedAt ? html` · ${fmtClock(r.decidedAt)}` : nothing}
         </span>
       </div>
     `;
@@ -689,7 +724,7 @@ export class ApprovalsInbox extends LitElement {
     }
     @media (max-width: 640px) {
       /* The phone topbar is already full — float the badge bottom-right
-         (thumb reach) instead of squeezing it between topbar pills. */
+             (thumb reach) instead of squeezing it between topbar pills. */
       :host {
         width: 0;
         overflow: visible;
@@ -703,7 +738,9 @@ export class ApprovalsInbox extends LitElement {
         height: 48px;
         padding: 0;
         background: var(--popover, rgba(14, 14, 16, 0.96));
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 14px var(--accent-glow, rgba(212, 175, 55, 0.3));
+        box-shadow:
+          0 8px 24px rgba(0, 0, 0, 0.45),
+          0 0 14px var(--accent-glow, rgba(212, 175, 55, 0.3));
       }
       .badge-btn svg {
         width: 20px;

@@ -36,6 +36,8 @@ function arr(v, ...keys) {
   return Array.isArray(v) ? v : [];
 }
 
+export const BUMP_MS = 200;
+
 export function useAgentMesh(gateway, { heatmap = null } = {}) {
   const connected = gateway?.status === 'connected';
   const sendReq = gateway?.sendReq;
@@ -66,7 +68,9 @@ export function useAgentMesh(gateway, { heatmap = null } = {}) {
   const [decisions, setDecisions] = useState([]);
   const [decisionError, setDecisionError] = useState(null);
 
-  // Coalesce bursts of events into one render.
+  // Coalesce bursts of events into one render (≤ 5 / s: the mesh re-derives
+  // placements + layout on every bump, so a busy event stream must not
+  // re-render the whole map per event).
   const bumpTimer = useRef(null);
   const bump = useCallback(() => {
     if (bumpTimer.current) return;
@@ -77,7 +81,7 @@ export function useAgentMesh(gateway, { heatmap = null } = {}) {
       for (const b of s.toolBeats) if (b.at > lastToolBeat.current) hudRef.current.noteTool(b.at);
       if (s.toolBeats.length) lastToolBeat.current = s.toolBeats[s.toolBeats.length - 1].at;
       setVersion((n) => n + 1);
-    }, 120);
+    }, BUMP_MS);
   }, []);
   useEffect(() => () => bumpTimer.current && clearTimeout(bumpTimer.current), []);
 

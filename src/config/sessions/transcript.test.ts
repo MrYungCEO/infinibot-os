@@ -8,12 +8,19 @@ import {
 } from "./transcript.js";
 
 describe("resolveMirroredTranscriptText", () => {
-  it("prefers media filenames over text", () => {
+  it("keeps the caption and adds a MEDIA: line per attachment", () => {
     const result = resolveMirroredTranscriptText({
       text: "caption here",
       mediaUrls: ["https://example.com/files/report.pdf?sig=123"],
     });
-    expect(result).toBe("report.pdf");
+    expect(result).toBe("caption here\nMEDIA: https://example.com/files/report.pdf?sig=123");
+  });
+
+  it("names the media when there is no caption", () => {
+    const result = resolveMirroredTranscriptText({
+      mediaUrls: ["https://example.com/files/report.pdf?sig=123"],
+    });
+    expect(result).toBe("report.pdf\nMEDIA: https://example.com/files/report.pdf?sig=123");
   });
 
   it("returns trimmed text when no media", () => {
@@ -110,5 +117,36 @@ describe("appendAssistantMessageToSessionTranscript", () => {
       expect(messageLine.message.content[0].type).toBe("text");
       expect(messageLine.message.content[0].text).toBe("Hello from delivery mirror!");
     }
+  });
+});
+
+describe("appendCliTurnToSessionTranscript keeps the user's images", () => {
+  it("writes image blocks on the user message so chat history can show the thumbnail", async () => {
+    const { appendCliTurnToSessionTranscript } = await import("./transcript.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cli-transcript-img-"));
+    const sessionFile = path.join(dir, "s1.jsonl");
+    const ok = await appendCliTurnToSessionTranscript({
+      sessionFile,
+      sessionId: "s1",
+      userText: "what is this?",
+      userImages: [{ data: "iVBORw0KGgo=", mimeType: "image/png" }],
+      assistantText: "A logo.",
+      provider: "claude-cli",
+      model: "sonnet",
+    });
+    expect(ok).toBe(true);
+    const lines = fs
+      .readFileSync(sessionFile, "utf8")
+      .trim()
+      .split("\n")
+      .map(
+        (l) => JSON.parse(l) as { type?: string; message?: { role?: string; content?: unknown[] } },
+      );
+    const user = lines.find((l) => l.type === "message" && l.message?.role === "user");
+    expect(user?.message?.content).toEqual([
+      { type: "text", text: "what is this?" },
+      { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+    ]);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

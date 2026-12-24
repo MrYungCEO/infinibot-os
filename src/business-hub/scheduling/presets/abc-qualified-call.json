@@ -1,0 +1,143 @@
+{
+  "$comment": "Sample A/B/C lead qualification: larger teams book the demo, small teams get a short intro call, everyone else gets a no-call alternative. Points: hot >= 100 = A, warm >= 50 = B, else C. Replace the questions with your own.",
+  "questions": [
+    {
+      "id": "industry",
+      "label": "What is your industry?",
+      "type": "select",
+      "required": true,
+      "options": ["Education", "Health", "Retail", "Software", "Other"]
+    },
+    {
+      "id": "team_size",
+      "label": "How big is your team?",
+      "type": "select",
+      "required": true,
+      "options": ["Just me", "2–10 people", "11–50 people", "51+ people"]
+    },
+    {
+      "id": "timeline",
+      "label": "When would you like to start?",
+      "type": "select",
+      "required": true,
+      "options": ["This month", "This quarter", "Just looking"]
+    },
+    {
+      "id": "decision",
+      "label": "Are you the decision maker?",
+      "type": "select",
+      "required": true,
+      "options": ["Yes", "With a partner", "No"]
+    },
+    {
+      "id": "outcome",
+      "label": "What would you like to see?",
+      "type": "text",
+      "required": true,
+      "placeholder": "e.g. a tour of the main features"
+    },
+    {
+      "id": "tools",
+      "label": "Tools you use today",
+      "type": "text",
+      "required": false,
+      "placeholder": "e.g. a spreadsheet"
+    }
+  ],
+  "qualification": {
+    "rules": [
+      {
+        "label": "Team 51+ people",
+        "questionId": "team_size",
+        "op": "eq",
+        "value": "51+ people",
+        "points": 100
+      },
+      {
+        "label": "Team 11–50 people",
+        "questionId": "team_size",
+        "op": "eq",
+        "value": "11–50 people",
+        "points": 100
+      },
+      {
+        "label": "Team 2–10 people",
+        "questionId": "team_size",
+        "op": "eq",
+        "value": "2–10 people",
+        "points": 50
+      },
+      {
+        "label": "This month",
+        "questionId": "timeline",
+        "op": "eq",
+        "value": "This month",
+        "points": 10
+      },
+      {
+        "label": "This quarter",
+        "questionId": "timeline",
+        "op": "eq",
+        "value": "This quarter",
+        "points": 5
+      },
+      {
+        "label": "Just looking",
+        "questionId": "timeline",
+        "op": "eq",
+        "value": "Just looking",
+        "points": -1000
+      },
+      {
+        "label": "Decision maker",
+        "questionId": "decision",
+        "op": "eq",
+        "value": "Yes",
+        "points": 5
+      },
+      {
+        "label": "Decides with a partner",
+        "questionId": "decision",
+        "op": "eq",
+        "value": "With a partner",
+        "points": 2
+      }
+    ],
+    "qualifyThreshold": 50,
+    "hotThreshold": 100,
+    "warmThreshold": 50,
+    "disqualifyThreshold": null,
+    "qualifyTags": ["qualified"]
+  },
+  "routing": [
+    {
+      "questionId": "timeline",
+      "op": "eq",
+      "value": "Just looking",
+      "action": "thank_you",
+      "toEventSlug": ""
+    },
+    {
+      "questionId": "team_size",
+      "op": "eq",
+      "value": "Just me",
+      "action": "thank_you",
+      "toEventSlug": ""
+    },
+    {
+      "questionId": "team_size",
+      "op": "eq",
+      "value": "2–10 people",
+      "action": "route",
+      "toEventSlug": "intro-call"
+    }
+  ],
+  "altOffer": {
+    "title": "Start with the guide",
+    "body": "A call isn't needed yet. The getting-started guide covers the basics, and you can book a call whenever you are ready.",
+    "ctaLabel": "Open the guide",
+    "ctaUrl": "https://example.com/guide",
+    "secondaryLabel": "See examples",
+    "secondaryUrl": "https://example.com/examples"
+  }
+}

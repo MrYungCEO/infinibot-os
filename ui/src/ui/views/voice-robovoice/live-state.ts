@@ -1,54 +1,24 @@
 /**
- * Live call state for the Voice session view — pure logic, tested in node.
- *
- * Same signals Robovoice's own call page uses (frontend/components/app/
- * live-pipeline-hud.tsx):
- *   - agent state      participant attribute "lk.agent.state"
- *                      (initializing | listening | thinking | speaking)
- *   - per-turn latency data topic "response_latency"
- *                      {total_ms, stt_to_llm_ms, llm_to_tts_ms, ts}
- *   - tool use         data topic "tool_status" {tool_used, tool_names}
- *   - turn language    data topic "robovoice_language"
- * Stage identity (provider · model) is the call agent's effective pipeline from
- * robovoice.pipeline.config.get — never a local default.
+ * Live call state for the Voice session view — pure logic, tested in node:
+ * agent state (initializing | listening | thinking | speaking), per-turn
+ * latency, tool use and turn language as the call session reports them.
+ * Stage identity (provider · model) is the gateway's configured STT / LLM /
+ * TTS for the call — never a made-up default.
  */
 
 import type { LatencySample } from "./console-state.js";
 
-export const AGENT_STATE_ATTRIBUTE = "lk.agent.state";
-export const LATENCY_TOPIC = "response_latency";
-export const TOOL_STATUS_TOPIC = "tool_status";
-export const LANGUAGE_TOPIC = "robovoice_language";
-export const TRANSCRIPT_TOPIC = "lk-chat-topic";
-
 export type AgentVoiceState = "connecting" | "initializing" | "listening" | "thinking" | "speaking" | "idle";
-
-export function parseAgentState(v: unknown): AgentVoiceState | null {
-  return v === "connecting" || v === "initializing" || v === "listening" || v === "thinking" || v === "speaking" || v === "idle" ? v : null;
-}
 
 export type ToolStatus = { used: boolean; names: string[] };
 
-export function parseToolStatus(msg: Record<string, unknown>): ToolStatus {
-  return {
-    used: msg.tool_used === true,
-    names: Array.isArray(msg.tool_names) ? msg.tool_names.filter((n): n is string => typeof n === "string") : [],
-  };
-}
-
 export type TurnLanguage = { language: string; label: string; switched: boolean };
-
-export function parseTurnLanguage(msg: Record<string, unknown>): TurnLanguage | null {
-  const language = typeof msg.language === "string" ? msg.language : "";
-  if (!language) return null;
-  return { language, label: typeof msg.label === "string" && msg.label ? msg.label : language, switched: msg.switched === true };
-}
 
 export type StageId = "stt" | "llm" | "tts";
 export type StageInfo = { provider: string; model: string };
 export type CallPipelineInfo = Record<StageId, StageInfo>;
 
-/** Response-time tiers — the same thresholds, words and colours as Robovoice's HUD. */
+/** Response-time tiers: thresholds, words and colours. */
 export function latencyTier(ms: number | null | undefined): { label: string; color: string; glow: string } {
   if (ms == null) return { label: "—", color: "rgba(255,255,255,0.5)", glow: "rgba(255,255,255,0.25)" };
   if (ms < 800) return { label: "snappy", color: "#6ee7b7", glow: "rgba(52,211,153,0.9)" };
@@ -124,7 +94,7 @@ export type LivePipelineInput = {
   tool: ToolStatus | null;
   /** Effective pipeline of the call's agent; null = not answered / unavailable. */
   pipeline: CallPipelineInfo | null;
-  /** True once Robovoice answered (or failed) for the pipeline. */
+  /** True once the pipeline is known (or failed to load). */
   pipelineLoaded: boolean;
   /** False when no call is up: nothing lights. */
   inCall: boolean;
@@ -244,9 +214,8 @@ export function aiState(d: BlobDrive): "idle" | "thinking" | "speaking" | "liste
 }
 
 /**
- * Our audio is in the room but Robovoice's agent is not listening yet (a cloud
- * agent takes ~10-15 s to start). Anything said now is lost, so the session
- * must not read "LISTENING".
+ * Our audio is up but the agent is not listening yet. Anything said now is
+ * lost, so the session must not read "LISTENING".
  */
 export function agentPending(call: { phase: string; media: string; agentState: AgentVoiceState | null }): boolean {
   if (call.phase !== "active" || call.media !== "connected") return false;

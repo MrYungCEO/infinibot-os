@@ -152,7 +152,10 @@ export function startStaticServer(
       return;
     }
     const looksLikeApi =
-      p.startsWith("/api/") || p.startsWith("/avatar") || (path.extname(p) !== "" && i < 0);
+      p.startsWith("/api/") ||
+      p.startsWith("/plugins/") ||
+      p.startsWith("/avatar") ||
+      (path.extname(p) !== "" && i < 0);
     if (!looksLikeApi) {
       res.setHeader("Content-Type", "text/html");
       createReadStream(path.join(rootAbs, "index.html")).pipe(res);

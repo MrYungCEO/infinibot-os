@@ -165,3 +165,26 @@ describe("generateHyperframesHtml integration", () => {
     expect(via.length).toBe(direct.length);
   });
 });
+
+describe("shape labels never print on screen", () => {
+  it("a labelled shape renders no visible text (generator falls back to name on empty content)", () => {
+    const comp = fixtureComp();
+    const now = Date.now();
+    comp.clips.push({
+      id: "clip_s1",
+      compositionId: "comp_smoke",
+      trackId: "trk_overlay",
+      kind: "shape",
+      label: "BG Gradient",
+      startSec: 0,
+      durationSec: 6,
+      z: 1,
+      props: { x: 0, y: 0, width: 100, height: 100, fill: "#0d1525", opacity: 0.4 },
+      createdAt: now,
+      updatedAt: now,
+    } as CompositionWithChildren["clips"][number]);
+    const html = compositionToHyperframesHtml(comp);
+    expect(html).not.toMatch(/>\s*BG Gradient\s*</);
+    expect(html).not.toMatch(/>\s*Shape\s*</);
+  });
+});

@@ -1,7 +1,7 @@
 {
  "phone/brain": {
   "calls": 1786,
-  "hash": "7cdaf8d1",
+  "hash": "f8fd19b5",
   "view": [
    195.124,
    267.877,
@@ -24,7 +24,7 @@
  },
  "phone/orbit": {
   "calls": 1626,
-  "hash": "2dd4d762",
+  "hash": "bc3a5892",
   "view": [
    155.919,
    228.432,
@@ -42,12 +42,12 @@
    "fillText(EchoFlow launch,313.035,243.66)",
    "fillText(PulseHub plugin,354.751,259.669)",
    "fillText(ZenVoice case study,355.358,277.68)",
-   "fillText(Lumen Dental,93.603,396.949)"
+   "fillText(Nordic Haus,93.603,396.949)"
   ]
  },
  "phone/project": {
-  "calls": 2680,
-  "hash": "4305995e",
+  "calls": 2687,
+  "hash": "20acf24a",
   "view": [
    194.875,
    260.197,
@@ -70,7 +70,7 @@
  },
  "phone/status": {
   "calls": 1757,
-  "hash": "1a9ca9bc",
+  "hash": "709bff1c",
   "view": [
    195.145,
    257.993,
@@ -93,7 +93,7 @@
  },
  "phone/type": {
   "calls": 1798,
-  "hash": "539facd0",
+  "hash": "595dcb8c",
   "view": [
    162.827,
    269.743,
@@ -115,8 +115,8 @@
   ]
  },
  "phone/cluster": {
-  "calls": 2139,
-  "hash": "16dd3555",
+  "calls": 2146,
+  "hash": "0e111b07",
   "view": [
    196.984,
    260.73,
@@ -185,7 +185,7 @@
  },
  "phone/brain/search": {
   "calls": 1186,
-  "hash": "e3f1874a",
+  "hash": "6da43818",
   "view": [
    187.793,
    234.7,
@@ -198,7 +198,7 @@
    "fillText(KinglyCloud mobile app,325.825,204.324)",
    "fillText(KinglyMarket dashboard,164.55,265.24)",
    "fillText(AtlasLab launch,167.114,219.113)",
-   "fillText(Big Robots,274.528,280.607)",
+   "fillText(Blue Robots,274.528,280.607)",
    "fillText(FRONTAL · PLANS · L · 15,101.207,364.642)",
    "fillText(PARIETAL · TASKS · R · 8,279.59,273.265)",
    "fillText(TEMPORAL · MEMORY · R · 7,260.888,311.614)",

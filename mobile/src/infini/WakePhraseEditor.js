@@ -12,7 +12,8 @@
  * Everything persists per device through useCallOptions prefs.
  */
 import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Switch } from '../ui-kit/Switch';
 import Slider from '@react-native-community/slider';
 
 import { useUIKit, SPACE, RADIUS } from '../ui-kit';
@@ -93,7 +94,7 @@ export function WakePhraseEditor({ options, wake, targetTitle }) {
           }}
           onSubmitEditing={add}
           placeholder="Add a phrase, e.g. hey nova"
-          placeholderTextColor={withAlpha(colors.text, 0.38)}
+          placeholderTextColor={colors.textMuted}
           autoCapitalize="none"
           autoCorrect={false}
           returnKeyType="done"

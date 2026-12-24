@@ -33,6 +33,8 @@ export type PluginTargetInput = {
       order?: number;
     }>;
     topbarSlots?: Array<{ id: string; label?: string; placement?: string }>;
+    /** AI-first registry block (src/ui-actions/manifest.ts), already linted. */
+    ui?: { targets?: Array<Record<string, unknown>>; actions?: unknown[] };
   };
 };
 
@@ -232,10 +234,28 @@ export function derivePluginTargets(p: PluginTargetInput): UiTarget[] {
       description: `The ${slot.label ?? slot.id} control ${name} adds to the topbar.`,
       keywords: [...pluginKw, "topbar", slot.label ?? slot.id, slot.id],
       aliases: [`control:topbar/${p.id}-${slot.id}`],
-      selectors: [`[data-topbar-slot="${p.id}:${slot.id}"]`],
+      // The slot wrapper is display:contents (no box): highlight its content.
+      selectors: [
+        `[data-topbar-slot="${p.id}:${slot.id}"] > *`,
+        `[data-topbar-slot="${p.id}:${slot.id}"]`,
+      ],
       fallbackSelectors: ["[data-cb] [data-cb-more] .cb-more__btn"],
       fallbackHint: "It's in this ⋯ menu at this window width.",
       availability: avail,
+      source: "plugin-manifest",
+      pluginId: p.id,
+    });
+  }
+  // Manifest-declared targets (contributes.ui.targets): tabs, panels and
+  // per-item places the plugin registers for ui_navigate / ui_find.
+  for (const raw of c.ui?.targets ?? []) {
+    const t = raw as unknown as UiTarget;
+    if (!t || typeof t.id !== "string" || typeof t.title !== "string") continue;
+    out.push({
+      ...t,
+      keywords: [...(t.keywords ?? []), ...pluginKw],
+      parent: t.parent ?? (t.route ? undefined : `plugin:${p.id}`),
+      availability: { ...t.availability, plugin: p.id },
       source: "plugin-manifest",
       pluginId: p.id,
     });

@@ -143,15 +143,19 @@ export function rememberFolder(folder: string, s: StorageLike | null = store()):
 export type RouteCommand =
   | { kind: "cli"; backend: CliBackendId | null; cwd?: string }
   | { kind: "agent"; agentId?: string }
-  | { kind: "cli-unknown"; name: string };
+  | { kind: "cli-unknown"; name: string }
+  | { kind: "mcp"; action: "reset" | "status" };
 
 /**
  * `/cli codex [folder]`, `/cli` (last CLI), `/codex`, `/claude-code`, `/agent [id]`.
  * Returns null for anything else (it goes to the agent / CLI as typed).
+ * `/mcp reset`, `/mcp status`: the thread's InfiniBot tools (bare `/mcp` = reset).
  * `/claude` is left alone — it is the gateway's own Claude bridge command.
  */
 export function parseRouteCommand(text: string): RouteCommand | null {
   const t = text.trim();
+  if (/^\/mcp(\s+(reset|status|restart|reconnect))?$/i.test(t))
+    return { kind: "mcp", action: /status$/i.test(t) ? "status" : "reset" };
   const m = t.match(/^\/(cli|agent|codex|opencode|gemini|claude-code)(?:\s+([\s\S]*))?$/i);
   if (!m) return null;
   const cmd = m[1].toLowerCase();
@@ -179,6 +183,8 @@ export const ROUTE_COMMAND_HINTS: ReadonlyArray<{ command: string; description: 
   { command: "/cli opencode", description: "Chat with OpenCode in a folder" },
   { command: "/cli gemini", description: "Chat with Gemini CLI in a folder" },
   { command: "/cli grok", description: "Chat with Grok Build in a folder" },
+  { command: "/mcp reset", description: "Reconnect InfiniBot tools for this chat" },
+  { command: "/mcp status", description: "Check InfiniBot tools for this chat" },
   { command: "/agent", description: "Back to the InfiniBot agent" },
 ];
 
@@ -198,6 +204,20 @@ export type CliBackendInfo = {
   /** The gateway can't run this CLI from chat yet (needs the chat.cli update). */
   needsUpdate?: boolean;
 };
+
+/**
+ * The CLI that "CLI" opens on when the thread and the user have no CLI yet:
+ * the gateway's default coder (it follows the onboarding brain choice) when it
+ * can run here, else the first ready CLI. Null = nothing usable is known.
+ */
+export function pickDefaultCli(preferred: CliBackendId | null, backends: readonly CliBackendInfo[]): CliBackendId | null {
+  if (preferred) {
+    const info = backends.find((b) => b.id === preferred);
+    // Not probed yet counts as usable: the switch re-checks before running.
+    if (!info || (info.status !== "unavailable" && !info.needsUpdate)) return preferred;
+  }
+  return backends.find((b) => b.status === "ready" && !b.needsUpdate)?.id ?? null;
+}
 
 /** cliRouting.status backend row (controllers/cli-routing.ts) → chat backend info. */
 export function backendInfoFromRouting(row: {
@@ -238,11 +258,12 @@ export function backendInfoFromRouting(row: {
  * own default).
  */
 export const CLI_MODEL_CHOICES: Record<CliBackendId, string[]> = {
-  "claude-code": ["opus", "sonnet", "haiku"],
+  "claude-code": ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "opus", "sonnet", "haiku"],
   codex: [],
   opencode: [],
   gemini: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
-  grok: ["grok-build", "grok-4.6", "grok-code-fast-1"],
+  // `grok models` ids; "grok-build" / "grok-code-fast-1" are rejected ("unknown model id").
+  grok: ["grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"],
 };
 
 // ── thread rendering helpers ─────────────────────────────────────────────
@@ -278,7 +299,7 @@ export function routeDividers(routes: RouteId[]): Array<{ index: number; to: Rou
 export function claudeBridgeNotice(text: string): "on" | "off" | null {
   const t = text.trim();
   if (/^\S*\s*Claude mode ON\b/.test(t)) return "on";
-  if (/^\S*\s*Claude mode OFF\b/.test(t) || /^Claude mode is already off/.test(t)) return "off";
+  if (/^\S*\s*Claude mode OFF\b/.test(t) || t.startsWith("Claude mode is already off")) return "off";
   return null;
 }
 

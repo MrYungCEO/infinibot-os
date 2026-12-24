@@ -1,5 +1,4 @@
 // @ts-nocheck
-import { sequentialize } from "@grammyjs/runner";
 import { apiThrottler } from "@grammyjs/transformer-throttler";
 import type { ApiClientOptions } from "grammy";
 import { Bot, webhookCallback } from "grammy";
@@ -48,6 +47,18 @@ import { resolveTelegramFetch } from "./fetch.js";
 import { withTelegramApiRoot } from "./api-root.js";
 import { offerTelegramSetupUpdate } from "./setup/index.js";
 import { wasSentByBot } from "./sent-message-cache.js";
+import {
+  createTelegramUpdateTracker,
+  createTimedSequentializer,
+  DEFAULT_TELEGRAM_LANE_TIMEOUT_MS,
+  DEFAULT_TELEGRAM_QUEUED_ACK_MS,
+  formatTelegramUserError,
+  getOrCreateTelegramPollHealth,
+  registerTelegramHealthExtras,
+  resolveTelegramUpdateChatId,
+  resolveTelegramUpdateType,
+  type TelegramUpdateTracker,
+} from "./reliability.js";
 
 export type TelegramBotOptions = {
   token: string;
@@ -62,9 +73,19 @@ export type TelegramBotOptions = {
   config?: InfinibotConfig;
   updateOffset?: {
     lastUpdateId?: number | null;
+    /** Called with the contiguous handled watermark (safe to persist). */
     onUpdateId?: (updateId: number) => void | Promise<void>;
   };
+  /** Journaled tracker (monitor passes one so restarts replay unanswered updates). */
+  updateTracker?: TelegramUpdateTracker;
+  /** Per-chat lane timeout (default 10 min, or channels.telegram.laneTimeoutMinutes). */
+  laneTimeoutMs?: number;
+  /** Delay before a queued update logs "lane busy" (default 4 s). */
+  queuedAckMs?: number;
 };
+
+/** A restart re-delivers at most a few batches below the stored offset. */
+const TELEGRAM_ID_RESET_WINDOW = 10_000;
 
 export function getTelegramSequentialKey(ctx: {
   chat?: { id?: number };
@@ -143,41 +164,205 @@ export function createTelegramBot(opts: TelegramBotOptions) {
   const rootedClient = withTelegramApiRoot(client);
   const bot = new Bot(opts.token, rootedClient ? { client: rootedClient } : undefined);
   bot.api.config.use(apiThrottler());
-  bot.use(sequentialize(getTelegramSequentialKey));
-  bot.catch((err) => {
-    runtime.error?.(danger(`telegram bot error: ${formatUncaughtError(err)}`));
-  });
 
-  // Catch all errors from bot middleware to prevent unhandled rejections
-  bot.catch((err) => {
-    const message = err instanceof Error ? err.message : String(err);
-    runtime.error?.(danger(`telegram bot error: ${message}`));
-  });
-
-  const recentUpdates = createTelegramUpdateDedupe();
-  let lastUpdateId =
-    typeof opts.updateOffset?.lastUpdateId === "number" ? opts.updateOffset.lastUpdateId : null;
-
-  const recordUpdateId = (ctx: TelegramUpdateKeyContext) => {
-    const updateId = resolveTelegramUpdateId(ctx);
-    if (typeof updateId !== "number") return;
-    if (lastUpdateId !== null && updateId <= lastUpdateId) return;
-    lastUpdateId = updateId;
-    void opts.updateOffset?.onUpdateId?.(updateId);
+  const channelLog = createSubsystemLogger("gateway/channels/telegram");
+  const health = getOrCreateTelegramPollHealth(account.accountId);
+  const describeError = (err: unknown) => {
+    const inner = (err as { error?: unknown })?.error ?? err;
+    return formatUncaughtError(inner);
   };
 
+  // ── Never silent: tell the chat when handling an update fails ────────────
+  // One reply per update even if the inner guard, the outer guard and
+  // bot.catch all see the same failure.
+  const erroredUpdates = new Set<number>();
+  const replyWithError = async (update: unknown, err: unknown, phase: string) => {
+    const inner = (err as { error?: unknown })?.error ?? err;
+    const updateId = (update as { update_id?: number } | undefined)?.update_id;
+    health.lastHandlerError = `${phase}: ${String((inner as Error)?.message ?? inner)}`.slice(
+      0,
+      500,
+    );
+    health.lastHandlerErrorAt = Date.now();
+    channelLog.error(
+      `telegram update failed update=${updateId ?? "?"} phase=${phase}: ${describeError(err)}`,
+    );
+    if (typeof updateId === "number") {
+      if (erroredUpdates.has(updateId)) return;
+      erroredUpdates.add(updateId);
+      if (erroredUpdates.size > 500) {
+        const first = erroredUpdates.values().next().value;
+        if (first !== undefined) erroredUpdates.delete(first);
+      }
+    }
+    const chatId = resolveTelegramUpdateChatId(update);
+    if (chatId === undefined) return;
+    try {
+      await bot.api.sendMessage(chatId, formatTelegramUserError(inner));
+      channelLog.info(`telegram outbound error-notice chat=${chatId} update=${updateId ?? "?"}`);
+    } catch (sendErr) {
+      channelLog.error(
+        `telegram outbound error-notice FAILED chat=${chatId}: ${describeError(sendErr)}`,
+      );
+    }
+  };
+
+  // Single catch-all (there used to be two; the second one replaced the first
+  // and logged only err.message, so the RangeError stacks were lost).
+  bot.catch(async (err) => {
+    runtime.error?.(danger(`telegram bot error: ${describeError(err)}`));
+    await replyWithError((err as { ctx?: { update?: unknown } })?.ctx?.update, err, "bot.catch");
+  });
+
+  // ── Update bookkeeping: contiguous handled watermark + restart journal ──
+  const tracker: TelegramUpdateTracker =
+    opts.updateTracker ??
+    createTelegramUpdateTracker({
+      accountId: account.accountId,
+      lastHandledId: opts.updateOffset?.lastUpdateId ?? null,
+      onWatermark: (id) => opts.updateOffset?.onUpdateId?.(id),
+      journalPath: null,
+    });
+  const recentUpdates = createTelegramUpdateDedupe();
+  // Baseline from the persisted offset: ids at or below it were fully handled
+  // by a previous process. It is NOT advanced by other updates finishing —
+  // that used to silently drop any update still queued behind a busy lane
+  // once a later update (another chat, a /status, a reaction) completed.
+  const persistedLastUpdateId =
+    typeof opts.updateOffset?.lastUpdateId === "number" ? opts.updateOffset.lastUpdateId : null;
+
+  // Journaled updates from a previous process are replayed on purpose.
+  const replayableIds = new Set(tracker.carriedOver().map((e) => e.update_id));
   const shouldSkipUpdate = (ctx: TelegramUpdateKeyContext) => {
     const updateId = resolveTelegramUpdateId(ctx);
-    if (typeof updateId === "number" && lastUpdateId !== null) {
-      if (updateId <= lastUpdateId) return true;
+    if (
+      typeof updateId === "number" &&
+      persistedLastUpdateId !== null &&
+      updateId <= persistedLastUpdateId &&
+      !replayableIds.has(updateId)
+    ) {
+      // Only a just-restarted process re-sees ids slightly below its stored
+      // offset. Far below means Telegram reset its id sequence (it picks a
+      // random id after a week idle) — handle it rather than drop it forever.
+      if (persistedLastUpdateId - updateId > TELEGRAM_ID_RESET_WINDOW) {
+        channelLog.warn(
+          `telegram update=${updateId} is far below stored offset ${persistedLastUpdateId}; treating as an id reset, not a duplicate`,
+        );
+      } else {
+        channelLog.info(`telegram skip update=${updateId} reason=already-handled`);
+        return true;
+      }
     }
     const key = buildTelegramUpdateKey(ctx);
     const skipped = recentUpdates.check(key);
-    if (skipped && key && shouldLogVerbose()) {
-      logVerbose(`telegram dedupe: skipped ${key}`);
+    if (skipped && key) {
+      channelLog.info(`telegram skip update=${updateId ?? "?"} reason=duplicate key=${key}`);
     }
     return skipped;
   };
+
+  const laneTimeoutMs =
+    opts.laneTimeoutMs ??
+    (typeof (telegramCfg as { laneTimeoutMinutes?: number }).laneTimeoutMinutes === "number"
+      ? Math.max(1, (telegramCfg as { laneTimeoutMinutes: number }).laneTimeoutMinutes) * 60_000
+      : DEFAULT_TELEGRAM_LANE_TIMEOUT_MS);
+  const lane = createTimedSequentializer(getTelegramSequentialKey, {
+    timeoutMs: laneTimeoutMs,
+    queuedAckMs: opts.queuedAckMs ?? DEFAULT_TELEGRAM_QUEUED_ACK_MS,
+    onQueued: (info, ctx) => {
+      const update = (ctx as { update?: unknown }).update;
+      const chatId = resolveTelegramUpdateChatId(update);
+      channelLog.info(
+        `telegram lane busy key=${info.key} heldMs=${info.heldMs} pending=${info.pending} update=${(update as { update_id?: number })?.update_id ?? "?"}`,
+      );
+      if (chatId === undefined || info.heldMs < 15_000) return;
+      void bot.api
+        .sendMessage(
+          chatId,
+          `⏳ Still working on your previous message (${Math.round(info.heldMs / 1000)}s so far). I'll get to this one next.`,
+        )
+        .catch(() => {});
+    },
+    onLaneTimeout: (info, ctx) => {
+      const update = (ctx as { update?: unknown }).update;
+      const chatId = resolveTelegramUpdateChatId(update);
+      health.laneTimeouts += 1;
+      channelLog.warn(
+        `telegram lane timeout key=${info.key} heldMs=${info.heldMs} update=${(update as { update_id?: number })?.update_id ?? "?"} — releasing lane so newer messages are handled`,
+      );
+      if (chatId === undefined) return;
+      void bot.api
+        .sendMessage(
+          chatId,
+          `⌛ That request has been running for ${Math.round(info.heldMs / 60_000)} min and looks stuck. I've moved on so your next messages get answered; it may still reply if it finishes.`,
+        )
+        .catch(() => {});
+    },
+  });
+  registerTelegramHealthExtras(account.accountId, () => {
+    const snap = lane.snapshot();
+    return {
+      pendingUpdates: tracker.pendingCount(),
+      oldestPendingAgeMs: tracker.oldestPendingAgeMs(),
+      busyLanes: snap.lanes,
+    };
+  });
+
+  // Outermost: one info line per inbound update (before the lane, so updates
+  // stuck behind a busy chat are still visible), journal it, and guarantee
+  // the update is marked ended whatever happens below.
+  bot.use(async (ctx, next) => {
+    const update = ctx.update as { update_id?: number };
+    const updateId = typeof update?.update_id === "number" ? update.update_id : undefined;
+    const startedAt = Date.now();
+    health.lastUpdateAt = startedAt;
+    let laneKey = "?";
+    try {
+      laneKey = getTelegramSequentialKey(ctx as never);
+    } catch {
+      // ignore
+    }
+    const inboundChatId = resolveTelegramUpdateChatId(update);
+    let sessionKey = "?";
+    try {
+      if (inboundChatId !== undefined) {
+        const chatType = (ctx.chat as { type?: string } | undefined)?.type;
+        const isGroupChat = chatType === "group" || chatType === "supergroup";
+        sessionKey = resolveAgentRoute({
+          cfg,
+          channel: "telegram",
+          accountId: account.accountId,
+          peer: { kind: isGroupChat ? "group" : "dm", id: String(inboundChatId) },
+        }).sessionKey;
+      }
+    } catch {
+      // routing failures surface later in the pipeline
+    }
+    channelLog.info(
+      `telegram inbound update=${updateId ?? "?"} chat=${inboundChatId ?? "?"} type=${resolveTelegramUpdateType(update)} lane=${laneKey} session=${sessionKey}`,
+    );
+    if (typeof updateId === "number") tracker.begin(updateId, update);
+    try {
+      await next();
+    } catch (err) {
+      await replyWithError(update, err, "pipeline");
+    } finally {
+      if (typeof updateId === "number") tracker.end(updateId);
+      channelLog.info(
+        `telegram update done update=${updateId ?? "?"} lane=${laneKey} ms=${Date.now() - startedAt}`,
+      );
+    }
+  });
+  bot.use(lane.middleware as never);
+  // Inside the lane: errors from any handler (native commands have no
+  // try/catch of their own) reach the user instead of a silent bot.catch.
+  bot.use(async (ctx, next) => {
+    try {
+      await next();
+    } catch (err) {
+      await replyWithError(ctx.update, err, "handler");
+    }
+  });
 
   const rawUpdateLogger = createSubsystemLogger("gateway/channels/telegram/raw-update");
   const MAX_RAW_UPDATE_CHARS = 8000;
@@ -208,10 +393,7 @@ export function createTelegramBot(opts: TelegramBotOptions) {
   // owner's "/start <code>" message before anything else sees it. Covers
   // long-polling and webhook mode alike.
   bot.use(async (ctx, next) => {
-    if (offerTelegramSetupUpdate(opts.token, ctx.update)) {
-      recordUpdateId(ctx);
-      return;
-    }
+    if (offerTelegramSetupUpdate(opts.token, ctx.update)) return;
     await next();
   });
 
@@ -227,7 +409,6 @@ export function createTelegramBot(opts: TelegramBotOptions) {
       }
     }
     await next();
-    recordUpdateId(ctx);
   });
 
   const historyLimit = Math.max(
@@ -335,7 +516,7 @@ export function createTelegramBot(opts: TelegramBotOptions) {
     return { groupConfig, topicConfig };
   };
 
-  const processMessage = createTelegramMessageProcessor({
+  const rawProcessMessage = createTelegramMessageProcessor({
     bot,
     cfg,
     account,
@@ -357,6 +538,23 @@ export function createTelegramBot(opts: TelegramBotOptions) {
     opts,
     resolveBotTopicsEnabled,
   });
+  // Never silent: the debounce / media-group / text-fragment paths each
+  // swallowed processing errors with a log line only. Any failure in the
+  // agent turn now reaches the chat.
+  const processMessage: typeof rawProcessMessage = async (primaryCtx, ...rest) => {
+    const chatId = (primaryCtx as { message?: { chat?: { id?: number } } })?.message?.chat?.id;
+    const routeStart = Date.now();
+    try {
+      await rawProcessMessage(primaryCtx, ...rest);
+      channelLog.info(`telegram turn done chat=${chatId ?? "?"} ms=${Date.now() - routeStart}`);
+    } catch (err) {
+      await replyWithError(
+        { message: (primaryCtx as { message?: unknown })?.message },
+        err,
+        "agent-turn",
+      );
+    }
+  };
 
   registerTelegramNativeCommands({
     bot,

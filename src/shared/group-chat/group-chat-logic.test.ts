@@ -13,6 +13,8 @@ import {
   formatTranscript,
   handoffsFromReply,
   isPassReply,
+  MAX_TURNS_PER_ROUND,
+  mustAnswer,
   parseMentions,
   planRound,
   type GroupMember,
@@ -98,7 +100,7 @@ describe("mentions + round planning", () => {
     ).toEqual(["main"]);
   });
 
-  it("agent hand-offs skip self, already-queued and @all, and respect the turn cap", () => {
+  it("agent hand-offs skip self and already-queued, and respect the turn cap", () => {
     expect(
       handoffsFromReply({
         reply: "@coder can you? @main too",
@@ -118,17 +120,51 @@ describe("mentions + round planning", () => {
       }),
     ).toEqual([]);
     expect(
-      handoffsFromReply({
-        reply: "@all thoughts?",
-        speakerId: "main",
-        members,
-        queued: [],
-        turnsSoFar: 1,
-      }),
-    ).toEqual([]);
-    expect(
       handoffsFromReply({ reply: "@coder", speakerId: "main", members, queued: [], turnsSoFar: 8 }),
     ).toEqual([]);
+  });
+
+  it("@all from an agent queues every other unqueued member once, within the cap", () => {
+    const base = { speakerId: "main", members, queued: [] as string[], turnsSoFar: 1 };
+    expect(handoffsFromReply({ ...base, reply: "@all thoughts?" })).toEqual([
+      "coder",
+      "head-of-dev",
+    ]);
+    // Twice in one reply does not multiply.
+    expect(handoffsFromReply({ ...base, reply: "@all thoughts? @everyone @all" })).toEqual([
+      "coder",
+      "head-of-dev",
+    ]);
+    // Skips already-queued ids; a later reply can @all for whoever is left.
+    expect(handoffsFromReply({ ...base, reply: "@team go", queued: ["coder"] })).toEqual([
+      "head-of-dev",
+    ]);
+    expect(handoffsFromReply({ ...base, reply: "@all", queued: ["coder", "head-of-dev"] })).toEqual(
+      [],
+    );
+    // Respects the turn cap.
+    expect(
+      handoffsFromReply({ ...base, reply: "@all", turnsSoFar: MAX_TURNS_PER_ROUND - 1 }),
+    ).toEqual(["coder"]);
+    expect(handoffsFromReply({ ...base, reply: "@all", turnsSoFar: MAX_TURNS_PER_ROUND })).toEqual(
+      [],
+    );
+  });
+
+  it("mustAnswer: questions and group requests yes, banter no", () => {
+    for (const t of [
+      "What is our runway?",
+      "each of you post your numbers",
+      "I need a status report from all of you",
+      "why did revenue drop",
+      "give me your slice of the plan",
+      "need input on pricing",
+    ]) {
+      expect(mustAnswer(t), t).toBe(true);
+    }
+    for (const t of ["ok", "thanks", "lol", "Thanks!", "ok.", "", "nice"]) {
+      expect(mustAnswer(t), t).toBe(false);
+    }
   });
 
   it("detects pass replies", () => {
@@ -175,9 +211,45 @@ describe("context prompts", () => {
       firstTurn: false,
       cue: "Infini handed you the floor with an @mention.",
     });
-    expect(later).not.toContain("NO_REPLY");
+    // Banter-only rule is on every turn, and a pass is visible.
+    expect(first).toContain("NO_REPLY only for banter");
+    expect(later).toContain("NO_REPLY only for banter");
+    expect(later).toContain('"Coder passed"');
     expect(later).toContain("Infini (@main): draft ready");
     expect(later).toContain("handed you the floor");
+  });
+
+  it("a user question forces an answer on later turns too", () => {
+    const later = buildTurnPrompt({
+      groupTitle: "Exec",
+      self: members[2],
+      members,
+      unseen: [
+        msg("assistant", "here is my slice", "main"),
+        msg("user", "each of you post your numbers?"),
+      ],
+      firstTurn: false,
+    });
+    expect(later).toContain(
+      "The user asked the whole group. Answer your part. Do not reply NO_REPLY.",
+    );
+    const banter = buildTurnPrompt({
+      groupTitle: "Exec",
+      self: members[2],
+      members,
+      unseen: [msg("user", "lol")],
+      firstTurn: false,
+    });
+    expect(banter).not.toContain("The user asked the whole group");
+    const forced = buildTurnPrompt({
+      groupTitle: "Exec",
+      self: members[2],
+      members,
+      unseen: [],
+      firstTurn: false,
+      mustAnswer: true,
+    });
+    expect(forced).toContain("Do not reply NO_REPLY.");
   });
 
   it("step prompt carries the input and every upstream output", () => {

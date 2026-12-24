@@ -11,7 +11,7 @@
  * onboarding. Skip is always offered (fires `browser-skip`); `browser-connected`
  * fires once Chrome is connected. Works against gateways that predate
  * `browser.connect.status` by falling back to `browser.extension.status`.
- * `?browserDemo=new|code|waiting|connected|tested|cloud` renders a fixture with no RPCs.
+ * `?browserDemo=new|code|auto|waiting|connected|tested|cloud` renders a fixture with no RPCs.
  */
 import { LitElement, css, html, nothing, type TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
@@ -77,6 +77,13 @@ export class BrowserConnectSetup extends LitElement {
   @property({ reflect: true }) context: "onboarding" | "settings" | "cloud" = "onboarding";
   /** Show the in-component Skip link (hosts with their own Skip button turn it off). */
   @property({ type: Boolean }) skippable = true;
+  /**
+   * One-click setup (chat cards): open the auto-pair window as soon as this
+   * shows, so the extension pairs by itself when it loads — no code to paste.
+   * The code stays available as a fallback.
+   */
+  @property({ type: Boolean, attribute: "auto-pair" }) autoPair = false;
+  @state() private autoArmed = false;
 
   @state() private st: BrowserConnectState | null = null;
   @state() private folder: ExtensionFolder | null = null;
@@ -126,7 +133,8 @@ export class BrowserConnectSetup extends LitElement {
     this.folder = cloud
       ? null
       : { found: true, path: "/home/you/InfiniBot/browser-extension", version: "0.3.2" };
-    if (d === "code") this.pairing = { code: "K7QM-4XRT", expiresAt: Date.now() + 9 * 60_000 };
+    if (d === "code" || d === "auto") this.pairing = { code: "K7QM-4XRT", expiresAt: Date.now() + 9 * 60_000 };
+    if (d === "auto") this.autoArmed = true;
     if (d === "tested") this.test = { ok: true, title: "Example Domain", url: "https://example.com/", ms: 1240 };
   }
 
@@ -138,6 +146,7 @@ export class BrowserConnectSetup extends LitElement {
   private async load(): Promise<void> {
     await this.refresh();
     if (!this.st?.cloud) void this.loadFolder();
+    if (this.autoPair && !this.st?.cloud && !this.st?.paired) void this.createCode(true);
     this.startPoll();
   }
 
@@ -247,14 +256,16 @@ export class BrowserConnectSetup extends LitElement {
     }
   }
 
-  private async createCode(): Promise<void> {
+  private async createCode(auto = false): Promise<void> {
     this.busy = "pair";
     this.error = null;
     try {
-      const r = await this.rpc<{ code: string; expiresAt: number }>("browser.extension.pairing.create", {
-        name: "My Chrome",
-      });
+      const r = await this.rpc<{ code: string; expiresAt: number; auto?: { armed?: boolean } }>(
+        "browser.extension.pairing.create",
+        { name: "My Chrome", ...(auto ? { auto: true } : {}) },
+      );
       this.pairing = { code: r.code, expiresAt: r.expiresAt };
+      if (auto) this.autoArmed = r.auto?.armed === true;
     } catch (err) {
       this.error = errText(err);
     } finally {
@@ -442,6 +453,25 @@ export class BrowserConnectSetup extends LitElement {
       </section>`;
     }
     const p = this.pairing;
+    if (this.autoArmed && p) {
+      return html`<section class="card" data-testid="bc-pair">
+        <h4><span class="num">2</span>It pairs by itself</h4>
+        <p class="hint" data-testid="bc-autopair">
+          <span class="spin"></span> Waiting for the extension. As soon as Chrome loads it, it pairs with InfiniBot on its own
+          and this turns green — no code needed.
+        </p>
+        <details class="more">
+          <summary>Use a pairing code instead</summary>
+          <div class="code-row">
+            <code class="code" data-testid="bc-code">${p.code}</code>
+            <button type="button" class="btn" data-testid="bc-copy-code" @click=${async () => (await copy(p.code)) && this.flash("code")}>
+              ${icon(this.copied === "code" ? "check" : "copy")}${this.copied === "code" ? "Copied" : "Copy code"}
+            </button>
+          </div>
+          <p class="hint">Paste it on the extension's settings page (InfiniBot icon in Chrome's toolbar → Settings) and click Pair.</p>
+        </details>
+      </section>`;
+    }
     return html`<section class="card" data-testid="bc-pair">
       <h4><span class="num">2</span>Pair it with InfiniBot</h4>
       ${p

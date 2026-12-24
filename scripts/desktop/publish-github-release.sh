@@ -11,8 +11,8 @@
 #       prerelease version makes electron-updater look for prereleases.
 #   scripts/desktop/publish-github-release.sh <artifact-dir> <version>
 #       publishes + marks Latest. Checks for a passing release-gate run for
-#       these exact exe + AppImage sha256s (release-gate/check-gate.sh): warns
-#       when there is none, REFUSES when REQUIRE_RELEASE_GATE=1.
+#       these exact exe + AppImage sha256s (release-gate/check-gate.sh) and
+#       REFUSES when there is none.
 #   scripts/desktop/publish-github-release.sh --force-unsafe <artifact-dir> <version>
 #       skips the gate. Don't: 2026.10.18 shipped broken onboarding + voice on
 #       real Windows that Wine and unit tests never saw.
@@ -49,6 +49,8 @@ else
   sha256sum -c SHA256SUMS
   grep -q "^version: $VERSION$" latest.yml && grep -q "^version: $VERSION$" latest-linux.yml \
     || { echo "latest*.yml version != $VERSION"; exit 1; }
+  # Feed sha512s/sizes must match the exact files being uploaded (adds size:).
+  node "$HERE/verify-update-feed.mjs" . "$VERSION"
 fi
 
 # 1. Public installers-only repo (once). --add-readme gives it the first commit a
@@ -92,21 +94,14 @@ if [ "$MODE" = unsafe ]; then
   "$HERE/release-gate/check-gate.sh" InfiniBot-Setup-x64.exe InfiniBot-x86_64.AppImage \
     || echo "(gate: no passing run; publishing anyway in 10 s, Ctrl-C to abort)" >&2
   sleep 10
-elif [ "${REQUIRE_RELEASE_GATE:-0}" = 1 ]; then
+else
+  # No pass, no release (2026.12.17 went out with a failing
+  # gate and an updater that could not install anything).
   "$HERE/release-gate/check-gate.sh" InfiniBot-Setup-x64.exe InfiniBot-x86_64.AppImage || {
     echo "REFUSING to publish $TAG: the release gate has not passed for these installers." >&2
     echo "(--force-unsafe overrides; it is never the right call for a public release.)" >&2
     exit 1
   }
-else
-  # Owner decision 2026-10-17: warn-only until the gate is the norm.
-  # REQUIRE_RELEASE_GATE=1 makes a missing pass a hard refusal.
-  if ! "$HERE/release-gate/check-gate.sh" InfiniBot-Setup-x64.exe InfiniBot-x86_64.AppImage; then
-    printf '\n\033[1;43;30m%s\033[0m\n' \
-      "  WARNING: no passing release-gate run for these installers.   " \
-      "  Publishing anyway (set REQUIRE_RELEASE_GATE=1 to refuse).     " >&2
-    sleep 5
-  fi
 fi
 
 # 2c. Release + assets, marked latest (promotes the gate's draft if present).
@@ -127,3 +122,28 @@ for f in InfiniBot-Setup-x64.exe InfiniBot-x86_64.AppImage infinibot_amd64.deb S
 done
 (cd "$TMP" && sha256sum -c SHA256SUMS)
 echo "published $TAG to https://github.com/$REPO/releases/tag/$TAG"
+
+# 3b. Source sync (docs/release-sync.md): the commit these installers were built
+#     from goes to the private source repo as release/<version> + tag v<version>,
+#     and main fast-forwards to it. Secret-scanned first; any failure exits
+#     non-zero with a Telegram alert (the installers are already public, so this
+#     never un-publishes). IB_DESKTOP_SOURCE_COMMIT overrides the commit (default:
+#     HEAD of the tree this script lives in = the build worktree).
+SRC_COMMIT=${IB_DESKTOP_SOURCE_COMMIT:-$(git -C "$HERE" rev-parse HEAD)}
+if [ -n "$(git -C "$HERE" status --porcelain --untracked-files=no 2>/dev/null)" ] && [ -z "${IB_DESKTOP_SOURCE_COMMIT:-}" ]; then
+  echo "warning: build tree has uncommitted changes; syncing HEAD ${SRC_COMMIT:0:9} (the installers may contain more)" >&2
+fi
+IB_SYNC_BRANCH_SUFFIX=-desktop "$HERE/../release/github-sync.sh" push "$SRC_COMMIT" "$VERSION" || {
+  echo "SOURCE SYNC FAILED for $TAG (alert sent). Fix and re-run: IB_SYNC_BRANCH_SUFFIX=-desktop scripts/release/github-sync.sh push $SRC_COMMIT $VERSION" >&2
+  exit 3
+}
+
+# 4. Disk: a verified publish no longer needs the build artifacts. Artifacts
+#    built in the shared desktop build dir (scripts/desktop/build-dir.sh) are
+#    cleaned now; the worktree + node_modules stay for the next release.
+#    IB_DESKTOP_KEEP_ARTIFACTS=1 keeps them.
+BUILD_DIR=${IB_DESKTOP_BUILD_DIR:-$HOME/.infinibot/build/desktop}
+ABS_DIR=$(pwd -P)
+if [ "${IB_DESKTOP_KEEP_ARTIFACTS:-0}" != 1 ] && [ -d "$BUILD_DIR" ] && case "$ABS_DIR/" in "$(cd "$BUILD_DIR" && pwd -P)/"*) true ;; *) false ;; esac; then
+  "$HERE/build-dir.sh" clean || echo "warning: build-dir clean failed (artifacts left in $BUILD_DIR)"
+fi

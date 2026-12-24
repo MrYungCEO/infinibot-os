@@ -20,6 +20,10 @@
 
 import * as http from "node:http";
 import * as os from "node:os";
+import { deflateSync } from "node:zlib";
+
+import { planChunks, trimSilence } from "../../../shared/stt/silence-trim.js";
+import { formatGuardLog, guardTranscript } from "../../../shared/stt/transcript-guard.js";
 
 import {
   chooseBackend,
@@ -251,16 +255,46 @@ async function synthesize(
   });
 }
 
+/** Whisper's compression ratio (utf-8 bytes / zlib bytes) — the loop test. */
+const compression = (t: string) => {
+  const b = Buffer.from(t, "utf8");
+  return b.length ? b.length / Math.max(1, deflateSync(b).length) : 0;
+};
+
+/**
+ * Anti-loop decode (src/shared/stt): lenient silence trim, ≤ 28 s windows cut at
+ * pauses (no 30 s stride merging, no context between windows), a token budget
+ * that scales with the audio (a loop can't fill 448 tokens on a 3 s clip), one
+ * hotter retry when a window still loops, then the repeat/hallucination filter.
+ */
 async function transcribe(audio: Float32Array, language?: string): Promise<string> {
   return sttQueue(async () => {
-    const opts: Record<string, unknown> = { task: "transcribe" };
-    if (language) opts.language = language;
-    if (audio.length > 16000 * 30) {
-      opts.chunk_length_s = 30;
-      opts.stride_length_s = 5;
+    const trimmed = trimSilence(audio, 16000);
+    const pieces: string[] = [];
+    for (const [s, e] of planChunks(trimmed.samples, 16000, { maxSec: 28 })) {
+      const chunk = trimmed.samples.subarray(s, e);
+      const opts: Record<string, unknown> = {
+        task: "transcribe",
+        max_new_tokens: Math.min(440, Math.ceil((chunk.length / 16000) * 8) + 24),
+      };
+      if (language) opts.language = language;
+      const run = async (extra: Record<string, unknown> = {}) => {
+        const res = await asr(chunk, { ...opts, ...extra });
+        return String((Array.isArray(res) ? res[0]?.text : res?.text) ?? "").trim();
+      };
+      let text = await run();
+      if (text.length >= 40 && compression(text) > 2.4) {
+        const retry = await run({ do_sample: true, temperature: 0.4, top_k: 0 }).catch(() => text);
+        if (compression(retry) < compression(text)) text = retry;
+      }
+      pieces.push(text);
     }
-    const res = await asr(audio, opts);
-    return String((Array.isArray(res) ? res[0]?.text : res?.text) ?? "").trim();
+    const r = guardTranscript(pieces.join(" "), {
+      nearSilent: trimmed.nearSilent,
+      compressionRatio: compression,
+    });
+    if (r.triggered) console.warn(formatGuardLog("native-engine", r, { trim: trimmed.stats }));
+    return r.text;
   });
 }
 

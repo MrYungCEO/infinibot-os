@@ -46,9 +46,63 @@ export type PluginLoadOptions = {
   coreGatewayHandlers?: Record<string, GatewayRequestHandler>;
   cache?: boolean;
   mode?: "full" | "validate";
+  /**
+   * Hot reload: load ONLY this plugin id into a fresh, detached registry —
+   * no cache, no global commands reset, not made the active registry. The
+   * caller (hot-reload.ts) merges the result into the running registry.
+   */
+  isolate?: { pluginId: string };
 };
 
 const registryCache = new Map<string, PluginRegistry>();
+
+/**
+ * What the gateway passed to its own (full) plugin load, so a later hot
+ * reload of one plugin sees the same core methods, workspace and logger.
+ */
+type GatewayLoadContext = {
+  workspaceDir?: string;
+  logger?: PluginLogger;
+  coreGatewayHandlers?: Record<string, GatewayRequestHandler>;
+};
+let gatewayLoadContext: GatewayLoadContext = {};
+export function getGatewayLoadContext(): GatewayLoadContext {
+  return gatewayLoadContext;
+}
+
+/** Plugin `migrate` hooks by record (definition.migrate), for hot reload / startup. */
+const migrations = new WeakMap<PluginRecord, PluginMigrate>();
+export type PluginMigrate = (ctx: {
+  fromVersion: string | undefined;
+  toVersion: string | undefined;
+  dataDir: string;
+  logger: PluginLogger;
+}) => void | Promise<void>;
+export function pluginMigrationOf(record: PluginRecord): PluginMigrate | undefined {
+  return migrations.get(record);
+}
+
+/**
+ * After a hot reload changed the config (install record, version, sha256),
+ * point the loader cache for the NEW config at the running registry, so the
+ * next tools/agent lookup reuses it instead of re-registering every plugin.
+ */
+export function rebindActivePluginRegistry(
+  registry: PluginRegistry,
+  config: InfinibotConfig,
+  workspaceDir = gatewayLoadContext.workspaceDir,
+): string {
+  const key = buildCacheKey({ workspaceDir, plugins: normalizePluginsConfig(config.plugins) });
+  syncPluginHostStateFromConfig(config.plugins);
+  // Every other cached registry was built from an older plugin set (the
+  // package stamps in its key changed): none may be handed back. A rollback
+  // restores exactly an old config, and its key would re-activate a registry
+  // holding the previous version's records and handlers.
+  for (const k of [...registryCache.keys()]) if (k !== key) registryCache.delete(k);
+  registryCache.set(key, registry);
+  setActivePluginRegistry(registry, key);
+  return key;
+}
 
 const defaultLogger = () => createSubsystemLogger("plugins");
 
@@ -281,7 +335,15 @@ export function loadInfiniBotPlugins(options: PluginLoadOptions = {}): PluginReg
     workspaceDir: options.workspaceDir,
     plugins: normalized,
   });
-  const cacheEnabled = options.cache !== false;
+  const isolateId = options.isolate?.pluginId;
+  const cacheEnabled = options.cache !== false && !isolateId;
+  if (!isolateId && options.coreGatewayHandlers) {
+    gatewayLoadContext = {
+      workspaceDir: options.workspaceDir,
+      logger: options.logger,
+      coreGatewayHandlers: options.coreGatewayHandlers,
+    };
+  }
   // Hot per-plugin choices (contribution toggles, revoked permissions,
   // appearance) aren't part of the cache key: they apply without a reload.
   syncPluginHostStateFromConfig(cfg.plugins);
@@ -293,8 +355,9 @@ export function loadInfiniBotPlugins(options: PluginLoadOptions = {}): PluginReg
     }
   }
 
-  // Clear previously registered plugin commands before reloading
-  clearPluginCommands();
+  // Clear previously registered plugin commands before reloading (a hot
+  // reload of one plugin clears only that plugin's, in hot-reload.ts).
+  if (!isolateId) clearPluginCommands();
 
   const runtime = createPluginRuntime();
   const { registry, createApi, wireRpcAliases } = createPluginRegistry({
@@ -348,6 +411,7 @@ export function loadInfiniBotPlugins(options: PluginLoadOptions = {}): PluginReg
       continue;
     }
     const pluginId = manifestRecord.id;
+    if (isolateId && pluginId !== isolateId) continue;
     const supersededWhy = superseded.get(candidate.rootDir);
     if (supersededWhy) {
       const record = buildPluginRecordFromManifest(manifestRecord, {
@@ -448,7 +512,10 @@ export function loadInfiniBotPlugins(options: PluginLoadOptions = {}): PluginReg
     // A package can be updated or rolled back while the gateway process
     // stays up (in-process restart): drop its cached modules so the files now
     // on disk are what runs.
-    if (candidate.origin === "global" && normalized.packageInstalls.includes(pluginId)) {
+    if (
+      isolateId ||
+      (candidate.origin === "global" && normalized.packageInstalls.includes(pluginId))
+    ) {
       evictPluginModuleCache(candidate.rootDir);
     }
 
@@ -473,6 +540,7 @@ export function loadInfiniBotPlugins(options: PluginLoadOptions = {}): PluginReg
     const resolved = resolvePluginModuleExport(mod);
     const definition = resolved.definition;
     const register = resolved.register;
+    if (typeof definition?.migrate === "function") migrations.set(record, definition.migrate);
 
     if (definition?.id && definition.id !== record.id) {
       registry.diagnostics.push({
@@ -485,7 +553,18 @@ export function loadInfiniBotPlugins(options: PluginLoadOptions = {}): PluginReg
 
     record.name = definition?.name ?? record.name;
     record.description = definition?.description ?? record.description;
-    record.version = definition?.version ?? record.version;
+    // The manifest is the one source of truth for the version (the packer,
+    // registry and update engine read it); a different number in the code's
+    // export is only reported, never shown.
+    if (definition?.version && record.version && definition.version !== record.version) {
+      registry.diagnostics.push({
+        level: "warn",
+        pluginId: record.id,
+        source: record.source,
+        message: `plugin version mismatch (manifest says ${record.version}, the code's export says ${definition.version}); the manifest wins`,
+      });
+    }
+    record.version = record.version ?? definition?.version;
     const manifestKind = record.kind as string | undefined;
     const exportKind = definition?.kind as string | undefined;
     if (manifestKind && exportKind && exportKind !== manifestKind) {
@@ -638,6 +717,7 @@ export function loadInfiniBotPlugins(options: PluginLoadOptions = {}): PluginReg
     if (record.status === "loaded") appendPluginLog(record.id, "info", `loaded (${record.origin})`);
   }
 
+  if (isolateId) return registry;
   if (cacheEnabled) {
     registryCache.set(cacheKey, registry);
   }

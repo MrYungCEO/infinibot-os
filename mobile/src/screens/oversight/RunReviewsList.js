@@ -6,10 +6,11 @@
  * issues and time ago.
  */
 import React, { memo, useCallback } from 'react';
-import { View, Text, StyleSheet, Pressable, FlatList, RefreshControl, ScrollView } from 'react-native';
+import { View, Text, Pressable, FlatList, RefreshControl, ScrollView } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUIKit, SPACE, RADIUS, toneColor, Chip, Field, EmptyState, SkeletonRow, DOCK_SPACE } from '../../ui-kit';
 import { RUN_REVIEW_STATUSES, TIME_FILTERS, runStatusMeta, runStatusFilterLabel, timeAgo } from './oversight-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function RunReviewsList({ rr, onOpen, now, contentPad }) {
   const { colors, type } = useUIKit();
@@ -17,21 +18,48 @@ export function RunReviewsList({ rr, onOpen, now, contentPad }) {
 
   const renderItem = useCallback(({ item }) => <RunReviewRow review={item} now={now} onOpen={onOpen} />, [now, onOpen]);
 
+  // Two slim rows in either orientation: what to look for, then how it went and when.
   const header = (
-    <View style={{ paddingTop: SPACE.md }}>
-      <Field
-        value={f.search}
-        onChangeText={(v) => rr.setFilter('search', v)}
-        placeholder="Search title, run, summary…"
-        icon="search-outline"
-        rightIcon={f.search ? 'close-circle' : undefined}
-        onRightPress={() => rr.setFilter('search', '')}
-        rightLabel="Clear search"
-        accessibilityLabel="Search reviews"
-        autoCapitalize="none"
-        autoCorrect={false}
-      />
+    <View style={{ paddingTop: SPACE.sm }}>
+      <View style={styles.fields}>
+        <View style={{ flex: 1.7 }}>
+          <Field
+            value={f.search}
+            onChangeText={(v) => rr.setFilter('search', v)}
+            placeholder="Search reviews"
+            icon="search-outline"
+            rightIcon={f.search ? 'close-circle' : undefined}
+            onRightPress={() => rr.setFilter('search', '')}
+            rightLabel="Clear search"
+            accessibilityLabel="Search reviews"
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Field
+            value={f.project}
+            onChangeText={(v) => rr.setFilter('project', v)}
+            placeholder="Project"
+            icon="folder-outline"
+            autoCapitalize="none"
+            autoCorrect={false}
+            accessibilityLabel="Filter by project"
+          />
+        </View>
+      </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+        {TIME_FILTERS.map((t) => (
+          <Chip
+            key={t.key}
+            label={t.key === 'all' ? 'All time' : t.key}
+            tone="primary"
+            selected={f.time === t.key}
+            onPress={() => rr.setFilter('time', t.key)}
+            size="sm"
+          />
+        ))}
+        <View style={[styles.split, { backgroundColor: colors.border }]} />
         {RUN_REVIEW_STATUSES.map((s) => (
           <Chip
             key={s}
@@ -43,31 +71,7 @@ export function RunReviewsList({ rr, onOpen, now, contentPad }) {
           />
         ))}
       </ScrollView>
-      <View style={styles.timeRow}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsTight} style={{ flexGrow: 0, flexShrink: 1 }}>
-          {TIME_FILTERS.map((t) => (
-            <Chip
-              key={t.key}
-              label={t.key === 'all' ? 'All time' : t.key}
-              tone="primary"
-              selected={f.time === t.key}
-              onPress={() => rr.setFilter('time', t.key)}
-              size="sm"
-            />
-          ))}
-        </ScrollView>
-      </View>
-      <Field
-        value={f.project}
-        onChangeText={(v) => rr.setFilter('project', v)}
-        placeholder="Project…"
-        icon="folder-outline"
-        mono
-        autoCapitalize="none"
-        autoCorrect={false}
-        accessibilityLabel="Filter by project"
-      />
-      <Text style={[type.monoSmall, { color: colors.textMuted, marginVertical: SPACE.sm }]}>
+      <Text style={[type.monoSmall, { color: colors.textMuted, marginBottom: SPACE.sm }]}>
         {rr.loading && !rr.reviews.length ? 'Loading…' : `${rr.filtered.length} review${rr.filtered.length === 1 ? '' : 's'}`}
       </Text>
     </View>
@@ -162,13 +166,13 @@ export const RunReviewRow = memo(function RunReviewRow({ review: r, now, onOpen 
   );
 });
 
-const styles = StyleSheet.create({
-  chips: { gap: SPACE.sm, paddingVertical: SPACE.sm },
-  chipsTight: { gap: SPACE.sm, paddingBottom: SPACE.sm },
-  timeRow: { flexDirection: 'row', alignItems: 'center' },
+const styles = themedStyles(() => ({
+  chips: { gap: SPACE.sm, paddingVertical: SPACE.sm, alignItems: 'center' },
+  fields: { flexDirection: 'row', gap: SPACE.sm },
+  split: { width: 1, height: 20 },
   row: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, borderWidth: 1, borderRadius: RADIUS.md, paddingVertical: SPACE.sm + 2, paddingLeft: SPACE.md + 2, paddingRight: SPACE.sm, overflow: 'hidden', minHeight: 64 },
   bar: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3 },
   meta: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: SPACE.sm },
-});
+}));
 
 export default RunReviewsList;

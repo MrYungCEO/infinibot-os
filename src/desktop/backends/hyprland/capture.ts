@@ -11,6 +11,7 @@
 
 import { spawn } from "node:child_process";
 
+import { resolveHyprSessionEnv } from "./instance.js";
 import type { HyprMonitor } from "./ipc.js";
 
 export interface GrimCaptureOpts {
@@ -52,8 +53,9 @@ export async function grim(
   }
   args.push(outPath);
 
+  const env = await resolveHyprSessionEnv();
   return new Promise((resolve, reject) => {
-    const child = spawn("grim", args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("grim", args, { stdio: ["ignore", "pipe", "pipe"], env });
     let stderr = "";
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
@@ -81,8 +83,9 @@ export async function grim(
 export async function slurpRegion(
   timeoutMs = 30_000,
 ): Promise<{ x: number; y: number; width: number; height: number }> {
+  const env = await resolveHyprSessionEnv();
   return new Promise((resolve, reject) => {
-    const child = spawn("slurp", [], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("slurp", [], { stdio: ["ignore", "pipe", "pipe"], env });
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {

@@ -8,6 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useUIKit, SPACE, RADIUS, toneColor, Modal, Button } from '../../ui-kit';
 import { getGatewayUrl, getGatewayAuthHeaders } from '../../utils/storage';
 import { gatewayHttpOrigin } from '../../utils/gatewayHost';
+import { themedStyles } from '../../theme/themed-styles';
 
 /** Resolve a kit tone name to a live theme color. */
 export function useTone() {
@@ -190,7 +191,7 @@ export function ConfirmModal({ visible, title, message, confirmLabel = 'Confirm'
   );
 }
 
-export const styles = StyleSheet.create({
+export const styles = themedStyles(() => ({
   section: { marginTop: SPACE.lg },
   sectionHead: { flexDirection: 'row', alignItems: 'center', marginBottom: SPACE.sm, minHeight: 20 },
   kv: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: SPACE.xs + 2, borderBottomWidth: StyleSheet.hairlineWidth, gap: SPACE.sm },
@@ -199,4 +200,4 @@ export const styles = StyleSheet.create({
   confTrack: { width: 64, height: 6, borderRadius: 3, overflow: 'hidden' },
   toggle: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 44, paddingHorizontal: SPACE.md, borderWidth: 1, borderRadius: RADIUS.md },
   modalFooter: { flexDirection: 'row', justifyContent: 'flex-end', gap: SPACE.sm },
-});
+}));

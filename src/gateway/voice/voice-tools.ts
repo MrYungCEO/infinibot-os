@@ -191,7 +191,7 @@ export async function executeVoiceToolCalls(
           work.catch(() => undefined);
           return {
             call,
-            text: `Still running after ${Math.round(timeoutMs / 1000)} seconds. It continues in the background and the caller gets an update automatically when it is done: say in a few words that it is underway.`,
+            text: `Still running after ${Math.round(timeoutMs / 1000)} seconds. It continues in the background and the caller gets its result automatically when it is done. In one short sentence, name what is running (${call.name.replace(/_/g, " ")}) and what it is for; no stock filler ("one moment", "working on it", "a little longer", "I'll get back to you", "sorry").`,
             isError: false,
             ms: Date.now() - started,
             late: work,

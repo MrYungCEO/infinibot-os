@@ -161,8 +161,15 @@ async function mirrorLegacy(profile) {
 }
 
 /** Insert or replace a profile and make it active. */
+/** Remember when the connection being left was last in use (shown on the Connections page). */
+function stampLeft(c, nextId) {
+  const i = c.profiles.findIndex((p) => p.id === c.activeId);
+  if (i >= 0 && c.activeId !== nextId) c.profiles[i] = { ...c.profiles[i], lastUsedAt: Date.now() };
+}
+
 export async function saveAndActivateProfile(profile) {
   const c = await loadProfiles();
+  stampLeft(c, profile.id);
   const i = c.profiles.findIndex((p) => p.id === profile.id);
   if (i >= 0) c.profiles[i] = profile;
   else c.profiles.push(profile);
@@ -176,6 +183,7 @@ export async function activateProfile(id) {
   const c = await loadProfiles();
   const p = c.profiles.find((x) => x.id === id);
   if (!p) throw new Error('Unknown connection profile');
+  stampLeft(c, id);
   c.activeId = id;
   await mirrorLegacy(p);
   await persist();
@@ -190,6 +198,35 @@ export async function updateActiveProfile(patch) {
   await mirrorLegacy(c.profiles[i]);
   await persist();
   return c.profiles[i];
+}
+
+/**
+ * The active gateway answered on another of its addresses: make that one the
+ * saved address and keep the old one as an alternate. The device token stays —
+ * it is the same gateway.
+ */
+export async function promoteGatewayUrl(url) {
+  const c = await loadProfiles();
+  const p = c.profiles.find((x) => x.id === c.activeId);
+  if (!p || p.gatewayUrl === url || !(p.altUrls || []).includes(url)) return null;
+  p.altUrls = [p.gatewayUrl, ...p.altUrls.filter((u) => u !== url)];
+  p.gatewayUrl = url;
+  await AsyncStorage.setItem(LEGACY_URL, url);
+  // No emit(): listeners treat a changed address as a switched connection.
+  await AsyncStorage.setItem(KEY, JSON.stringify(c));
+  return p;
+}
+
+/**
+ * The user chose the gateway's secure address (checked by secure-address.js):
+ * save it for the active connection and keep the old address as a backup.
+ */
+export async function adoptSecureUrl(url) {
+  const p = await getActiveProfile();
+  if (!p || p.kind !== PROFILE_KINDS.SELF_HOSTED || !/^wss:\/\//.test(url || '')) return null;
+  if (p.gatewayUrl === url) return p;
+  if (!(p.altUrls || []).includes(url)) p.altUrls = [...(p.altUrls || []), url];
+  return promoteGatewayUrl(url);
 }
 
 export async function removeProfile(id) {

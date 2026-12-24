@@ -1,4 +1,9 @@
 import path from "node:path";
+import {
+  RETIRED_PLUGIN_IDS,
+  isRetiredPluginId,
+  isRetiredPluginPath,
+} from "./legacy.migrations.part-4.js";
 
 import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../agents/agent-scope.js";
 import { CHANNEL_IDS, normalizeChatChannelId } from "../channels/registry.js";
@@ -151,6 +156,11 @@ export function validateConfigObjectWithPlugins(raw: unknown):
   const knownIds = new Set(registry.plugins.map((record) => record.id));
 
   for (const diag of registry.diagnostics) {
+    // A load path of a removed plugin (Robovoice) is dropped at boot; never fatal.
+    if (diag.level === "error" && diag.source && isRetiredPluginPath(diag.source)) {
+      warnings.push({ path: "plugins.load.paths", message: diag.message });
+      continue;
+    }
     let path = diag.pluginId ? `plugins.entries.${diag.pluginId}` : "plugins";
     if (!diag.pluginId && diag.message.includes("plugin path not found")) {
       path = "plugins.load.paths";
@@ -167,6 +177,15 @@ export function validateConfigObjectWithPlugins(raw: unknown):
   const entries = pluginsConfig?.entries;
   if (entries && isRecord(entries)) {
     for (const pluginId of Object.keys(entries)) {
+      if (!knownIds.has(pluginId) && isRetiredPluginId(pluginId)) {
+        // A removed plugin (e.g. Robovoice): the boot migration drops the
+        // entry; until then it must never make the whole config invalid.
+        warnings.push({
+          path: `plugins.entries.${pluginId}`,
+          message: RETIRED_PLUGIN_IDS[pluginId]!,
+        });
+        continue;
+      }
       if (!knownIds.has(pluginId)) {
         issues.push({
           path: `plugins.entries.${pluginId}`,
@@ -179,6 +198,7 @@ export function validateConfigObjectWithPlugins(raw: unknown):
   const allow = pluginsConfig?.allow ?? [];
   for (const pluginId of allow) {
     if (typeof pluginId !== "string" || !pluginId.trim()) continue;
+    if (!knownIds.has(pluginId) && isRetiredPluginId(pluginId)) continue;
     if (!knownIds.has(pluginId)) {
       issues.push({
         path: "plugins.allow",
@@ -190,6 +210,7 @@ export function validateConfigObjectWithPlugins(raw: unknown):
   const deny = pluginsConfig?.deny ?? [];
   for (const pluginId of deny) {
     if (typeof pluginId !== "string" || !pluginId.trim()) continue;
+    if (!knownIds.has(pluginId) && isRetiredPluginId(pluginId)) continue;
     if (!knownIds.has(pluginId)) {
       issues.push({
         path: "plugins.deny",

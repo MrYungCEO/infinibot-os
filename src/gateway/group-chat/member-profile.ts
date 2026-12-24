@@ -3,6 +3,7 @@
  * and real tool capabilities (from its tool policy), the owner's name / time
  * zone, and binding defaults resolved from a linked kanban project.
  */
+import { cliMemberSpec } from "../../shared/group-chat/cli-members.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -34,11 +35,22 @@ export function profileGroupMembers(
 ): GroupContextMember[] {
   return members.map((m) => {
     const out: GroupContextMember = { ...m };
+    const cli = cliMemberSpec(m.id);
+    if (cli) {
+      // A coding CLI with its own tools, running in the group's workdir.
+      out.role = `${cli.vendor} coding CLI (${cli.name})`;
+      out.canExec = true;
+      out.canWrite = true;
+      out.canSpawn = false;
+      return out;
+    }
     try {
       // Raw roster entry: resolveAgentConfig() drops `systemPrompt`.
       const agentCfg = (cfg.agents?.list ?? []).find(
         (a) => normalizeAgentId(String(a?.id ?? "")) === normalizeAgentId(m.id),
-      ) as ({ systemPrompt?: string; identity?: { theme?: string } } & Record<string, unknown>) | undefined;
+      ) as
+        | ({ systemPrompt?: string; identity?: { theme?: string } } & Record<string, unknown>)
+        | undefined;
       out.role = roleFromSystemPrompt(agentCfg?.systemPrompt) ?? agentCfg?.identity?.theme?.trim();
       const p = resolveEffectiveToolPolicy({ config: cfg, sessionKey: `agent:${m.id}:gcmember-x` });
       const profile = resolveToolProfilePolicy(p.profile);

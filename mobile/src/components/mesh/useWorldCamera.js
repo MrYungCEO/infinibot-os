@@ -1,289 +1,371 @@
 /**
- * useWorldCamera — pan / pinch / tap / double-tap / long-press over a world
- * drawn at camera `{ k, x, y }` (screen = world·k + (x, y)).
+ * useWorldCamera — the 2D mesh map's camera on the UI thread.
  *
- * Gestures run on the UI thread as a delta transform on the canvas
- * (translate + scale about the view centre) and are committed into the camera
- * state on release, so the SVG world only re-renders once per gesture.
- * Same pattern as the native Knowledge Graph.
+ * lib/mesh/camera-control.js is the camera (pure maths, unit-tested); this hook
+ * feeds it fingers and frames on the UI thread and publishes the result as one
+ * shared value, `view` = { k, x, y } (screen = world·k + (x, y)). Layers move
+ * by reading `view` in their animated styles, so neither a pan, a pinch, a
+ * throw nor a flight renders React.
+ *
+ * React hears about the camera only when there is something to draw: `subscribe`
+ * listeners get (cam, rest) when it comes to rest, when the view runs out of
+ * the cached station picture mid-move, or when the fingers hold still at a new
+ * zoom.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PixelRatio } from 'react-native';
 import { Gesture } from 'react-native-gesture-handler';
-import { runOnJS, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
+import { runOnJS, runOnUI, useFrameCallback, useSharedValue } from 'react-native-reanimated';
 
-/** pixi-viewport 'easeInOutSine' — the web engine's cameraFlyTo easing. */
-const easeInOutSine = (t) => -(Math.cos(Math.PI * t) - 1) / 2;
-/** Re-render cap for eased flights (~30 fps; the SVG world re-renders per step). */
-const FLY_FRAME_MS = 32;
+import {
+  MODE, PICKUP_MS, createCamera, flyCamera, placeCamera, screenToWorld, stepCamera, touchDown, touchMove, touchUp, zoomCamera,
+} from '../../lib/mesh/camera-control';
+import { covers, snapToGrid } from '../../lib/mesh/raster-plan';
+import { segAt } from '../../lib/mesh/walk';
+import { createPace, notePace } from '../../lib/mesh/pace';
 
-export function useWorldCamera({ minK = 0.05, maxK = 4, onTap, onLongPress, onDoubleTap, onGestureStart, onLasso, lasso = false, onAgentDrag, dragRadius = 24 } = {}) {
-  const [cam, setCam] = useState(null); // { k, x, y }
+const HOLD_REDRAW_MS = 160;
+const REDRAW_GAP_MS = 180;
+const LONG_PRESS_MS = 620;
+
+export function useWorldCamera({
+  minK = 0.05, maxK = 4, bounds = null, drawn = null, running = true, reduceMotion = false,
+  onTap, onLongPress, onDoubleTap, onGesture, onLasso, lasso = false, onAgentDrag, onPickUp, dragRadius = 24, zones = null,
+} = {}) {
   const [size, setSize] = useState({ w: 0, h: 0 });
-  const [commitSeq, setCommitSeq] = useState(0);
+  const [ready, setReady] = useState(false);
 
-  const dx = useSharedValue(0);
-  const dy = useSharedValue(0);
-  const ds = useSharedValue(1);
-  const startDx = useSharedValue(0);
-  const startDy = useSharedValue(0);
-  const startDs = useSharedValue(1);
-  const qx = useSharedValue(0);
-  const qy = useSharedValue(0);
-  const active = useSharedValue(0);
-  const camK = useSharedValue(1);
-  const minKs = useSharedValue(minK);
-  const maxKs = useSharedValue(maxK);
-  const halfW = useSharedValue(0);
-  const halfH = useSharedValue(0);
-  const lassoOn = useSharedValue(0);
-  useEffect(() => { lassoOn.value = lasso ? 1 : 0; }, [lasso, lassoOn]);
-  // Drag-to-assign: screen points of every agent ([x0, y0, x1, y1, …]) so the
-  // pan worklet can tell "finger went down on an agent" (drag it) from "on the
-  // floor" (pan) without a JS round-trip — world-interactions onHostPointerDown.
-  const dragPts = useSharedValue([]);
-  const dragIdx = useSharedValue(-1);
-  const dragging = useSharedValue(0);
-  const dragR = useSharedValue(dragRadius);
-  useEffect(() => { dragR.value = dragRadius; }, [dragRadius, dragR]);
-  const dragKeys = useRef([]);
-  const setDragTargets = useCallback((keys, pts) => {
-    dragKeys.current = keys;
-    dragPts.value = pts;
-  }, [dragPts]);
+  const state = useSharedValue(createCamera());
+  const view = useSharedValue({ k: 1, x: 0, y: 0 });
+  /** Wall-clock ms on the display's own beat; walkers, packets and pulses read it. */
+  const clock = useSharedValue(Date.now());
+  const pace = useSharedValue(createPace());
+  /** 0 normal · 1 the phone is struggling (hot / Low Power Mode) · 2 badly. */
+  const strain = useSharedValue(0);
+  const meter = useSharedValue({ on: false, n: 0, t0: 0, worst: 0 });
+  const raster = useSharedValue(null);
+  const followSeg = useSharedValue(null);
+  const aux = useSharedValue({ offset: null, askedAt: 0, heldK: 0, take: 0, armed: false, idx: -1, zone: -1 });
+  const pointer = useSharedValue({ x0: 0, y0: 0, x: 0, y: 0, on: 0 }); // 1 drag · 2 lasso
+  const targets = useSharedValue({ segs: [] });
+  const cfg = useSharedValue({ lasso: false, dragRadius, zones: [], drawn: null, pr: PixelRatio.get() });
 
-  useEffect(() => { camK.value = cam?.k || 1; }, [cam, camK]);
-  useEffect(() => { minKs.value = minK; maxKs.value = maxK; }, [minK, maxK, minKs, maxKs]);
-  useEffect(() => { halfW.value = size.w / 2; halfH.value = size.h / 2; }, [size, halfW, halfH]);
-  const limits = useRef({ minK, maxK });
-  limits.current = { minK, maxK };
-
-  const camRef = useRef(cam);
-  camRef.current = cam;
+  const targetKeys = useRef([]);
+  const zoneList = useRef([]);
+  const camRef = useRef(null); // last camera JS was told about
   const sizeRef = useRef(size);
   sizeRef.current = size;
+  const listeners = useRef(new Set());
+  const meterCb = useRef(null);
   const cbs = useRef({});
-  cbs.current = { onTap, onLongPress, onDoubleTap, onGestureStart, onLasso, onAgentDrag };
+  cbs.current = { onTap, onLongPress, onDoubleTap, onGesture, onLasso, onAgentDrag, onPickUp };
 
-  // ── Eased flights (engine cameraFlyTo → viewport.animate) ────────────────
-  const fly = useRef(null); // { from, to, t0, ms, raf, lastAt }
-  const stopFly = useCallback(() => {
-    const f = fly.current;
-    if (f?.raf != null) cancelAnimationFrame(f.raf);
-    fly.current = null;
+  // ── Settings → UI thread ─────────────────────────────────────────────────
+  useEffect(() => {
+    runOnUI((o) => {
+      'worklet';
+      Object.assign(state.value, o);
+    })({ w: size.w, h: size.h, minK, maxK, bounds, reduce: !!reduceMotion });
+  }, [size, minK, maxK, bounds, reduceMotion, state]);
+  useEffect(() => {
+    zoneList.current = zones || [];
+    cfg.value = { lasso: !!lasso, dragRadius, zones: (zones || []).map((z) => [z.x, z.y, z.w, z.h]), drawn, pr: PixelRatio.get() };
+  }, [lasso, dragRadius, zones, drawn, cfg]);
+
+  // ── UI thread → React ────────────────────────────────────────────────────
+  const told = useCallback((cam, rest) => {
+    camRef.current = cam;
+    for (const fn of [...listeners.current]) fn(cam, rest);
   }, []);
-  useEffect(() => stopFly, [stopFly]);
-
-
-  const commit = useCallback((ddx, ddy, dds) => {
-    const c = camRef.current;
-    const { w, h } = sizeRef.current;
-    if (!c) return;
-    const cx = w / 2;
-    const cy = h / 2;
-    setCam({ k: c.k * dds, x: cx + ddx + dds * (c.x - cx), y: cy + ddy + dds * (c.y - cy) });
-    setCommitSeq((n) => n + 1);
+  const subscribe = useCallback((fn) => {
+    listeners.current.add(fn);
+    if (camRef.current) fn(camRef.current, true);
+    return () => listeners.current.delete(fn);
   }, []);
-
-  // The new camera is on screen — drop the gesture delta in the same frame.
-  useLayoutEffect(() => {
-    dx.value = 0;
-    dy.value = 0;
-    ds.value = 1;
-  }, [commitSeq, dx, dy, ds]);
-
-  const started = useCallback((kind) => { stopFly(); cbs.current.onGestureStart?.(kind); }, [stopFly]);
-  const dragged = useCallback((phase, idx, x, y) => {
-    const key = dragKeys.current[idx];
-    if (key) cbs.current.onAgentDrag?.(phase, key, x, y);
+  const gestured = useCallback((kind) => cbs.current.onGesture?.(kind), []);
+  const tapped = useCallback((kind, x, y, cam) => {
+    camRef.current = cam;
+    cbs.current[kind]?.(x, y);
   }, []);
-  const tapped = useCallback((x, y) => cbs.current.onTap?.(x, y), []);
-  const pressed = useCallback((x, y) => cbs.current.onLongPress?.(x, y), []);
-  const doubled = useCallback((x, y) => cbs.current.onDoubleTap?.(x, y), []);
-  const lassoed = useCallback((phase, x0, y0, x1, y1) => cbs.current.onLasso?.(phase, x0, y0, x1, y1), []);
+  const lassoed = useCallback((x0, y0, x1, y1, cam) => {
+    camRef.current = cam;
+    cbs.current.onLasso?.(x0, y0, x1, y1);
+  }, []);
+  const dragged = useCallback((phase, idx, zone, x, y, cam) => {
+    camRef.current = cam;
+    const key = targetKeys.current[idx];
+    if (key) cbs.current.onAgentDrag?.(phase, key, zoneList.current[zone] || null, x, y);
+  }, []);
+  const pickedUp = useCallback(() => cbs.current.onPickUp?.(), []);
+  const measured = useCallback((fps, worst) => meterCb.current?.(fps, worst), []);
 
+  // ── Frame loop ───────────────────────────────────────────────────────────
+  const onFrame = useCallback((info) => {
+    'worklet';
+    const A = aux.value;
+    const wall = Date.now();
+    // The display's timestamps are even; Date.now() is not. Keep the wall clock
+    // but take its beat from the display.
+    if (A.offset === null || Math.abs(info.timestamp + A.offset - wall) > 40) A.offset = wall - info.timestamp;
+    const now = info.timestamp + A.offset;
+    const dt = info.timeSincePreviousFrame || 16;
+    clock.value = now;
+    const lvl = notePace(pace.value, dt);
+    if (lvl !== strain.value) strain.value = lvl;
+    const M = meter.value;
+    if (M.on) {
+      if (!M.t0) { M.t0 = info.timestamp; M.n = 0; M.worst = 0; } else {
+        M.n += 1;
+        M.worst = Math.max(M.worst, dt);
+        if (info.timestamp - M.t0 >= 500) {
+          runOnJS(measured)((M.n * 1000) / (info.timestamp - M.t0), M.worst);
+          M.t0 = info.timestamp; M.n = 0; M.worst = 0;
+        }
+      }
+    }
+
+    const S = state.value;
+    if (!S.ready) return;
+    const did = stepCamera(S, now, dt, followSeg.value ? segAt(followSeg.value, now) : null);
+    const R = raster.value;
+    const C = cfg.value;
+    if (did === 2) {
+      const p = snapToGrid(S, R, C.pr);
+      S.x = p.x;
+      S.y = p.y;
+      runOnJS(told)({ k: S.k, x: S.x, y: S.y }, true);
+      A.askedAt = now;
+    }
+    if (did) view.value = { k: S.k, x: S.x, y: S.y };
+    if (S.mode !== MODE.IDLE && now - A.askedAt > REDRAW_GAP_MS && C.drawn && R) {
+      const cam = { k: S.k, x: S.x, y: S.y };
+      const held = S.mode === MODE.TOUCH && now - S.touchedAt > HOLD_REDRAW_MS && Math.abs(S.k / R.k - 1) > 0.01 && A.heldK !== S.k;
+      if (held || !covers(R, cam, S, C.drawn)) {
+        A.askedAt = now;
+        if (held) A.heldK = S.k;
+        runOnJS(told)(cam, held);
+      }
+    }
+    // Held an agent long enough: the next move carries it.
+    if (S.mode === MODE.TOUCH && !S.moved && !A.armed && A.idx >= 0 && wall - S.downAt >= PICKUP_MS) {
+      A.armed = true;
+      runOnJS(pickedUp)();
+    }
+  }, [aux, cfg, clock, followSeg, measured, meter, pace, pickedUp, raster, state, strain, told, view]);
+  const frame = useFrameCallback(onFrame, false);
+  useEffect(() => { frame.setActive(!!running); }, [running, frame, onFrame]);
+
+  // ── Fingers ──────────────────────────────────────────────────────────────
   const gesture = useMemo(() => {
-    const pan = Gesture.Pan()
-      .minDistance(4)
-      .maxPointers(1)
-      .onBegin((e) => {
-        // Finger down: on an agent (and not in Director) → this drag assigns it.
-        dragIdx.value = -1;
-        if (lassoOn.value) return;
-        const pts = dragPts.value;
-        const r2 = dragR.value * dragR.value;
-        let best = r2;
-        for (let i = 0; i + 1 < pts.length; i += 2) {
-          const ddx = pts[i] - e.x;
-          const ddy = pts[i + 1] - e.y;
+    const snap = (S) => {
+      'worklet';
+      return { k: S.k, x: S.x, y: S.y };
+    };
+    const zoneUnder = (S, x, y) => {
+      'worklet';
+      const w = screenToWorld(S, x, y);
+      const zs = cfg.value.zones;
+      for (let i = 0; i < zs.length; i++) {
+        const z = zs[i];
+        if (w.x >= z[0] - z[2] && w.x <= z[0] + z[2] && w.y >= z[1] - z[3] && w.y <= z[1] + z[3]) return i;
+      }
+      return -1;
+    };
+    const fingers = Gesture.Manual()
+      .onTouchesDown((e, gm) => {
+        const S = state.value;
+        const A = aux.value;
+        const first = S.fingers === 0;
+        if (A.take) return; // a drag / lasso owns this touch
+        touchDown(S, e.allTouches, Date.now());
+        view.value = snap(S);
+        A.armed = false;
+        A.idx = -1;
+        if (!first || cfg.value.lasso) {
+          if (e.allTouches.length > 1) { gm.activate(); runOnJS(gestured)('pinch'); }
+          return;
+        }
+        runOnJS(gestured)('touch');
+        // Which agent is under the finger (body centre, 18 world px up)?
+        const t = e.allTouches[0];
+        const segs = targets.value.segs;
+        let best = cfg.value.dragRadius * cfg.value.dragRadius;
+        for (let i = 0; i < segs.length; i++) {
+          const p = segAt(segs[i], clock.value);
+          const ddx = p.x * S.k + S.x - t.x;
+          const ddy = (p.y - 18) * S.k + S.y - t.y;
           const d = ddx * ddx + ddy * ddy;
-          if (d <= best) { best = d; dragIdx.value = i / 2; }
+          if (d <= best) { best = d; A.idx = i; }
         }
       })
-      .onStart((e) => {
-        // Director lasso: a one-finger drag paints a selection rect instead of panning.
-        if (lassoOn.value) {
-          runOnJS(lassoed)('start', e.x - e.translationX, e.y - e.translationY, e.x, e.y);
+      .onTouchesMove((e, gm) => {
+        const S = state.value;
+        const A = aux.value;
+        const t = e.allTouches[0];
+        if (!t) return;
+        if (A.take) {
+          pointer.value = { ...pointer.value, x: t.x, y: t.y };
+          if (A.take === 1) {
+            const z = zoneUnder(S, t.x, t.y);
+            if (z !== A.zone) { A.zone = z; runOnJS(dragged)('hover', A.idx, z, t.x, t.y, snap(S)); }
+          }
           return;
         }
-        if (dragIdx.value >= 0) {
-          dragging.value = 1;
-          runOnJS(dragged)('start', dragIdx.value, e.x, e.y);
-          return;
+        if (touchMove(S, e.allTouches, Date.now())) {
+          gm.activate();
+          const take = cfg.value.lasso ? 2 : A.armed && A.idx >= 0 ? 1 : 0;
+          if (take) {
+            S.panning = false; // the map stays put under a drag / lasso
+            A.take = take;
+            A.zone = -1;
+            pointer.value = { x0: S.down.x, y0: S.down.y, x: t.x, y: t.y, on: take };
+            if (take === 1) {
+              A.zone = zoneUnder(S, t.x, t.y);
+              runOnJS(dragged)('start', A.idx, A.zone, t.x, t.y, snap(S));
+            }
+            return;
+          }
+          runOnJS(gestured)('pan');
         }
-        active.value += 1;
-        startDx.value = dx.value;
-        startDy.value = dy.value;
-        runOnJS(started)('pan');
+        view.value = snap(S);
       })
-      .onUpdate((e) => {
-        if (lassoOn.value) {
-          runOnJS(lassoed)('move', e.x - e.translationX, e.y - e.translationY, e.x, e.y);
-          return;
+      .onTouchesUp((e, gm) => {
+        const S = state.value;
+        const A = aux.value;
+        const left = [];
+        for (const t of e.allTouches) {
+          let lifted = false;
+          for (const c of e.changedTouches) if (c.id === t.id) lifted = true;
+          if (!lifted) left.push(t);
         }
-        if (dragging.value) {
-          runOnJS(dragged)('move', dragIdx.value, e.x, e.y);
-          return;
+        if (A.take) {
+          if (left.length) return;
+          const t = e.changedTouches[0] || pointer.value;
+          if (A.take === 1) runOnJS(dragged)('end', A.idx, zoneUnder(S, t.x, t.y), t.x, t.y, snap(S));
+          else runOnJS(lassoed)(pointer.value.x0, pointer.value.y0, t.x, t.y, snap(S));
+          A.take = 0;
+          pointer.value = { ...pointer.value, on: 0 };
         }
-        dx.value = startDx.value + e.translationX;
-        dy.value = startDy.value + e.translationY;
+        const active = S.moved;
+        touchUp(S, left, Date.now());
+        if (left.length) return;
+        runOnJS(gestured)('end');
+        if (active) gm.end();
+        else gm.fail();
       })
-      .onEnd((e) => {
-        if (lassoOn.value) runOnJS(lassoed)('end', e.x - e.translationX, e.y - e.translationY, e.x, e.y);
-        else if (dragging.value) runOnJS(dragged)('end', dragIdx.value, e.x, e.y);
-      })
-      .onFinalize(() => {
-        if (lassoOn.value) return;
-        if (dragging.value) {
-          dragging.value = 0;
-          dragIdx.value = -1;
-          return;
-        }
-        active.value = Math.max(0, active.value - 1);
-        if (active.value === 0 && (dx.value !== 0 || dy.value !== 0 || ds.value !== 1)) runOnJS(commit)(dx.value, dy.value, ds.value);
+      .onTouchesCancelled((e, gm) => {
+        const S = state.value;
+        const A = aux.value;
+        if (A.take === 1) runOnJS(dragged)('cancel', A.idx, -1, 0, 0, snap(S));
+        A.take = 0;
+        pointer.value = { ...pointer.value, on: 0 };
+        S.samples = [];
+        touchUp(S, [], Date.now());
+        gm.fail();
       });
 
-    const pinch = Gesture.Pinch()
-      .onStart((e) => {
-        active.value += 1;
-        startDs.value = ds.value;
-        startDx.value = dx.value;
-        startDy.value = dy.value;
-        qx.value = halfW.value + (e.focalX - halfW.value - dx.value) / ds.value;
-        qy.value = halfH.value + (e.focalY - halfH.value - dy.value) / ds.value;
-        runOnJS(started)('pinch');
-      })
-      .onUpdate((e) => {
-        let next = startDs.value * e.scale;
-        const total = camK.value * next;
-        if (total > maxKs.value) next = maxKs.value / camK.value;
-        if (total < minKs.value) next = minKs.value / camK.value;
-        ds.value = next;
-        dx.value = e.focalX - halfW.value - next * (qx.value - halfW.value);
-        dy.value = e.focalY - halfH.value - next * (qy.value - halfH.value);
-      })
-      .onFinalize(() => {
-        active.value = Math.max(0, active.value - 1);
-        if (active.value === 0 && (dx.value !== 0 || dy.value !== 0 || ds.value !== 1)) runOnJS(commit)(dx.value, dy.value, ds.value);
-      });
+    const point = (kind) => (e, ok) => {
+      'worklet';
+      const S = state.value;
+      if (ok && !S.caught) runOnJS(tapped)(kind, e.x, e.y, snap(S));
+    };
+    const tap = Gesture.Tap().maxDistance(10).onEnd(point('onTap'));
+    const doubleTap = Gesture.Tap().numberOfTaps(2).maxDelay(240).maxDistance(16).onEnd(point('onDoubleTap'));
+    const longPress = Gesture.LongPress().minDuration(LONG_PRESS_MS).maxDistance(10).onStart((e) => {
+      const S = state.value;
+      if (!S.moved && !aux.value.take) runOnJS(tapped)('onLongPress', e.x, e.y, snap(S));
+    });
+    return Gesture.Simultaneous(fingers, Gesture.Exclusive(doubleTap, longPress, tap));
+  }, [aux, cfg, clock, dragged, gestured, lassoed, pointer, state, tapped, targets, view]);
 
-    const tap = Gesture.Tap().maxDistance(10).onEnd((e, ok) => { if (ok) runOnJS(tapped)(e.x, e.y); });
-    const doubleTap = Gesture.Tap().numberOfTaps(2).maxDelay(240).maxDistance(16).onEnd((e, ok) => { if (ok) runOnJS(doubled)(e.x, e.y); });
-    const longPress = Gesture.LongPress().minDuration(480).maxDistance(10).onStart((e) => { runOnJS(pressed)(e.x, e.y); });
-    return Gesture.Simultaneous(pan, pinch, Gesture.Exclusive(doubleTap, longPress, tap));
-  }, [commit, started, tapped, pressed, doubled, lassoed, dragged]); // eslint-disable-line react-hooks/exhaustive-deps
+  // ── Commands ─────────────────────────────────────────────────────────────
+  /** Put the camera somewhere at once (first fit, rotation). */
+  const place = useCallback((k, x, y) => {
+    runOnUI(() => {
+      'worklet';
+      placeCamera(state.value, k, x, y);
+      view.value = { k, x, y };
+    })();
+    setReady(true);
+    told({ k, x, y }, true);
+  }, [state, view, told]);
 
-  const canvasStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: dx.value }, { translateY: dy.value }, { scale: ds.value }],
-  }));
-
-  const clampK = useCallback((k) => Math.max(limits.current.minK, Math.min(limits.current.maxK, k)), []);
+  /** Fly the view centre to a world point. `user`: asked for by a tap, not by a director. */
+  const flyTo = useCallback((wx, wy, k, ms = 520, { user = false } = {}) => {
+    runOnUI(() => {
+      'worklet';
+      const S = state.value;
+      const was = S.mode;
+      flyCamera(S, wx, wy, k ?? S.k, ms, clock.value, { hop: !user && ms < 400, force: user });
+      if (S.reduce && was !== MODE.TOUCH) {
+        view.value = { k: S.k, x: S.x, y: S.y };
+        runOnJS(told)({ k: S.k, x: S.x, y: S.y }, true);
+      }
+    })();
+  }, [state, view, clock, told]);
 
   /** Zoom by `factor` about a screen point (default: the view centre). */
-  const zoomBy = useCallback((factor, sx, sy) => {
-    const c = camRef.current;
-    if (!c) return;
+  const zoomBy = useCallback((factor, sx, sy, ms = 240) => {
     const { w, h } = sizeRef.current;
     const px = sx ?? w / 2;
     const py = sy ?? h / 2;
-    const k = clampK(c.k * factor);
-    const f = k / c.k;
-    stopFly();
-    setCam({ k, x: px - f * (px - c.x), y: py - f * (py - c.y) });
-  }, [clampK]);
+    runOnUI(() => {
+      'worklet';
+      zoomCamera(state.value, factor, px, py, ms, clock.value);
+    })();
+  }, [state, clock]);
 
-  /** Centre a world point at zoom `k` (keeps the current zoom when omitted). */
-  const flyTo = useCallback((wx, wy, k) => {
-    const c = camRef.current;
-    const { w, h } = sizeRef.current;
-    const kk = clampK(k ?? c?.k ?? 1);
-    stopFly();
-    setCam({ k: kk, x: w / 2 - wx * kk, y: h / 2 - wy * kk });
-  }, [clampK, stopFly]);
-
-  /**
-   * Eased flight that centres world (wx, wy) at zoom k over `ms` — the web
-   * engine's cameraFlyTo (viewport.animate, easeInOutSine). A new flight
-   * replaces the running one from wherever the camera is now, as
-   * pixi-viewport's plugins.remove('animate') + animate() does.
-   */
-  const animateTo = useCallback((wx, wy, k, ms = 800) => {
-    const c = camRef.current;
-    const { w, h } = sizeRef.current;
-    if (!c || !w || !h) return;
-    const kk = clampK(k);
-    if (fly.current?.raf != null) cancelAnimationFrame(fly.current.raf);
-    const from = { cx: (w / 2 - c.x) / c.k, cy: (h / 2 - c.y) / c.k, k: c.k };
-    const to = { cx: wx, cy: wy, k: kk };
-    const f = { from, to, t0: Date.now(), ms: Math.max(1, ms), raf: null, lastAt: 0 };
-    fly.current = f;
-    const frame = () => {
-      if (fly.current !== f) return;
-      const now = Date.now();
-      const t = Math.min(1, (now - f.t0) / f.ms);
-      if (t >= 1 || now - f.lastAt >= FLY_FRAME_MS) {
-        f.lastAt = now;
-        const e = easeInOutSine(t);
-        const zk = f.from.k + (f.to.k - f.from.k) * e;
-        const cx = f.from.cx + (f.to.cx - f.from.cx) * e;
-        const cy = f.from.cy + (f.to.cy - f.from.cy) * e;
-        const sz = sizeRef.current;
-        setCam({ k: zk, x: sz.w / 2 - cx * zk, y: sz.h / 2 - cy * zk });
-      }
-      if (t >= 1) { fly.current = null; return; }
-      f.raf = requestAnimationFrame(frame);
-    };
-    f.raf = requestAnimationFrame(frame);
-  }, [clampK]);
-
-  /** Frame a world-space box with `pad` px of margin (top/bottom insets for HUD chrome). */
-  const fitBox = useCallback((box, { padX = 16, padLeft, padRight, padTop = 16, padBottom = 16 } = {}) => {
+  /** Frame a world box with margins for the HUD chrome. Returns the zoom. */
+  const fitBox = useCallback((box, { padX = 16, padLeft, padRight, padTop = 16, padBottom = 16, ms = 0 } = {}) => {
     const { w, h } = sizeRef.current;
     if (!box || !w || !h) return null;
     const pl = padLeft ?? padX;
     const pr = padRight ?? padX;
-    const bw = Math.max(1, box.maxX - box.minX);
-    const bh = Math.max(1, box.maxY - box.minY);
     const availW = Math.max(40, w - pl - pr);
     const availH = Math.max(40, h - padTop - padBottom);
-    const k = clampK(Math.min(availW / bw, availH / bh));
-    stopFly();
-    const cxw = (box.minX + box.maxX) / 2;
-    const cyw = (box.minY + box.maxY) / 2;
-    setCam({ k, x: pl + availW / 2 - cxw * k, y: padTop + availH / 2 - cyw * k });
+    const k = Math.max(minK, Math.min(maxK, Math.min(availW / Math.max(1, box.maxX - box.minX), availH / Math.max(1, box.maxY - box.minY))));
+    const x = pl + availW / 2 - ((box.minX + box.maxX) / 2) * k;
+    const y = padTop + availH / 2 - ((box.minY + box.maxY) / 2) * k;
+    if (ms > 0 && camRef.current) flyTo((w / 2 - x) / k, (h / 2 - y) / k, k, ms, { user: true });
+    else place(k, x, y);
     return k;
-  }, [clampK, stopFly]);
+  }, [flyTo, maxK, minK, place]);
 
-  /** Screen point → world point under the committed camera. */
-  const toWorld = useCallback((sx, sy) => {
-    const c = camRef.current;
-    if (!c) return null;
-    return { x: (sx - c.x) / c.k, y: (sy - c.y) / c.k };
-  }, []);
+  /** Follow an agent: `seg` is its walk (lib/mesh/walk.js); null stops. */
+  const follow = useCallback((seg, k) => {
+    followSeg.value = seg;
+    runOnUI(() => {
+      'worklet';
+      const S = state.value;
+      if (!seg) { S.follow = null; return; }
+      if (!S.follow) { S.follow = { lk: Math.log(k) }; S.touchedAt = -1e9; }
+    })();
+  }, [followSeg, state]);
 
+  /** The agents a held finger can pick up: keys + their walks. */
+  const setDragTargets = useCallback((keys, segs) => {
+    targetKeys.current = keys;
+    targets.value = { segs };
+  }, [targets]);
+
+  /** The station picture now on screen (set by the layer that draws it). */
+  const setRaster = useCallback((r) => { raster.value = r; }, [raster]);
+
+  /** fps readout: `cb(fps, worstFrameMs)` twice a second, null to stop. */
+  const watchFps = useCallback((cb) => {
+    meterCb.current = cb;
+    meter.value = { on: !!cb, n: 0, t0: 0, worst: 0 };
+  }, [meter]);
+
+  const get = useCallback(() => camRef.current, []);
+  const toWorld = useCallback((sx, sy) => (camRef.current ? screenToWorld(camRef.current, sx, sy) : null), []);
   const onLayout = useCallback((e) => {
     const { width, height } = e.nativeEvent.layout;
     setSize((s) => (s.w === width && s.h === height ? s : { w: width, h: height }));
   }, []);
 
-  return { cam, setCam, size, onLayout, gesture, canvasStyle, zoomBy, flyTo, animateTo, stopFly, fitBox, toWorld, setDragTargets, flying: () => !!fly.current };
+  return useMemo(() => ({
+    size, ready, onLayout, gesture, view, clock, strain, pointer, get, toWorld, subscribe,
+    place, flyTo, zoomBy, fitBox, follow, setDragTargets, setRaster, watchFps,
+  }), [size, ready, onLayout, gesture, view, clock, strain, pointer, get, toWorld, subscribe, place, flyTo, zoomBy, fitBox, follow, setDragTargets, setRaster, watchFps]);
 }

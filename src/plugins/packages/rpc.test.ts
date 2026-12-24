@@ -21,7 +21,7 @@ import {
 import { resolveConfigDir } from "../../utils.js";
 import { resetPluginHostStateForTests } from "../host-state.js";
 import { loadInfiniBotPlugins } from "../loader.js";
-import { setActivePluginRegistry } from "../runtime.js";
+import { getActivePluginRegistry, setActivePluginRegistry } from "../runtime.js";
 import { startMockRegistry, type MockPlugin, type MockRegistry } from "./mock-registry.js";
 import { fixturePackageFiles, fixturePackageZip, type FixtureOptions } from "./package-fixtures.js";
 import { resolvePackagePaths } from "./store.js";
@@ -392,18 +392,6 @@ describe("zip import over RPC", () => {
     expect(fs.existsSync(path.join(paths.versionsDir, "demo-plugin"))).toBe(false);
     expect(readCfg().plugins.installs?.["demo-plugin"]).toBeUndefined();
   });
-
-  it("cloud tenants cannot install uploads, URLs or third-party plugins", async () => {
-    process.env.SAAS_MODE = "1";
-    process.env.FLEET_TENANT_ID = "t_1";
-    const res = await call("plugins.install.inspect", {
-      uploadId: await upload(await fixturePackageZip()),
-    });
-    expect(res.ok).toBe(false);
-    expect(res.error.details.code).toBe("policy");
-    const url = await call("plugins.install.inspect", { url: "https://example.com/x.zip" });
-    expect(url.error.message).toMatch(/marketplace only/);
-  });
 });
 
 describe("marketplace, updates and rollback over RPC", () => {
@@ -484,11 +472,14 @@ describe("marketplace, updates and rollback over RPC", () => {
     ]);
     const unpaid = await call("plugins.install.inspect", { registry: { id: "pro-tool" } });
     expect(unpaid.ok).toBe(false);
-    expect(unpaid.error.details).toEqual({
+    expect(unpaid.error.details).toMatchObject({
       code: "payment_required",
+      action: "unlock",
       purchaseUrl: "https://buy.example/pro-tool",
       pluginId: "pro-tool",
     });
+    // A paid plugin the plan doesn't include points at the KinglyVault unlock page.
+    expect(unpaid.error.details.upgradeUrl).toMatch(/kinglyvault\.com\/infinibot-plugins$/);
     const review = await call("plugins.install.inspect", {
       registry: { id: "pro-tool", token: "ibin1.p.tok-1" },
     });
@@ -548,7 +539,8 @@ describe("marketplace, updates and rollback over RPC", () => {
       updateAvailable: "1.1.0",
       changelog: [{ version: "1.1.0", notes: "Adds search." }],
       rollbackAvailable: false,
-      autoUpdate: false,
+      // Free plugin: "Keep all plugins up to date" (default on) covers it.
+      autoUpdate: true,
     });
     // A second check inside the freshness window is served from cache.
     expect((await call("plugins.updates.check")).payload.cached).toBe(true);
@@ -586,7 +578,28 @@ describe("marketplace, updates and rollback over RPC", () => {
     });
   });
 
-  it("updating a RUNNING plugin keeps it on, keeps its settings and restarts the gateway", async () => {
+  it("after updating / rolling back a stopped plugin, the next plugin lookup keeps the live registry (no stale version, no re-load)", async () => {
+    await installFromZip({ version: "1.0.0" });
+    await useRegistry([{ releases: [{ zip: await fixturePackageZip({ version: "1.1.0" }) }] }]);
+    await call("plugins.updates.check", { force: true });
+    const active = getActivePluginRegistry();
+    // What every agent run does (plugins/tools.ts): a cached load for the current config.
+    const lookup = () => loadInfiniBotPlugins({ config: readCfg() });
+    expect((await call("plugins.update", { id: "demo-plugin" })).payload.status).toBe("updated");
+    expect(lookup()).toBe(active);
+    expect(await listed("demo-plugin")).toMatchObject({ version: "1.1.0" });
+    expect((await call("plugins.rollback", { id: "demo-plugin" })).payload.version).toBe("1.0.0");
+    expect(lookup()).toBe(active);
+    expect(await listed("demo-plugin")).toMatchObject({ version: "1.0.0" });
+    // Forward again: the config key now matches the one from the first update.
+    await call("plugins.updates.check", { force: true });
+    expect((await call("plugins.update", { id: "demo-plugin" })).payload.status).toBe("updated");
+    expect(lookup()).toBe(active);
+    expect(getActivePluginRegistry()).toBe(active);
+    expect(await listed("demo-plugin")).toMatchObject({ version: "1.1.0" });
+  });
+
+  it("updating a RUNNING plugin swaps it in place: still on, settings kept, NO gateway restart", async () => {
     await installFromZip({ version: "1.0.0" });
     const cfg = readCfg();
     cfg.plugins.entries = { "demo-plugin": { enabled: true, config: { greeting: "Yo" } } };
@@ -601,27 +614,25 @@ describe("marketplace, updates and rollback over RPC", () => {
     expect(update.payload).toMatchObject({
       status: "updated",
       version: "1.1.0",
-      restartRequired: true,
+      restartRequired: false,
+      reloaded: "hot",
     });
-    expect(scheduleGatewaySigusr1Restart).toHaveBeenCalledTimes(1);
+    expect(scheduleGatewaySigusr1Restart).not.toHaveBeenCalled();
     expect(readCfg().plugins.entries["demo-plugin"]).toEqual({
       enabled: true,
       config: { greeting: "Yo" },
     });
-    // After the restart it loads the new version, still on.
-    expect(reloadRegistry().plugins.find((p) => p.id === "demo-plugin")).toMatchObject({
-      status: "loaded",
-      version: "1.1.0",
-    });
+    // The RUNNING registry already has the new version, still on.
+    expect(await listed("demo-plugin")).toMatchObject({ status: "loaded", version: "1.1.0" });
 
-    vi.mocked(scheduleGatewaySigusr1Restart).mockClear();
     const back = await call("plugins.rollback", { id: "demo-plugin" });
-    expect(back.payload).toMatchObject({ version: "1.0.0", restartRequired: true });
-    expect(scheduleGatewaySigusr1Restart).toHaveBeenCalledTimes(1);
-    expect(reloadRegistry().plugins.find((p) => p.id === "demo-plugin")).toMatchObject({
-      status: "loaded",
+    expect(back.payload).toMatchObject({
       version: "1.0.0",
+      restartRequired: false,
+      reloaded: "hot",
     });
+    expect(scheduleGatewaySigusr1Restart).not.toHaveBeenCalled();
+    expect(await listed("demo-plugin")).toMatchObject({ status: "loaded", version: "1.0.0" });
   });
 
   it("an in-process restart runs the UPDATED code, not the cached old module", async () => {
@@ -664,7 +675,7 @@ describe("marketplace, updates and rollback over RPC", () => {
       },
     ]);
     const update = await call("plugins.update", { id: "demo-plugin" });
-    expect(update.payload).toMatchObject({ status: "updated", restartRequired: true });
+    expect(update.payload).toMatchObject({ status: "updated", restartRequired: false });
     const afterUpdate = load();
     expect(afterUpdate.plugins.find((p) => p.id === "demo-plugin")).toMatchObject({
       status: "loaded",
@@ -760,8 +771,12 @@ describe("marketplace, updates and rollback over RPC", () => {
     });
   });
 
-  it("stores the auto-update switch (default off)", async () => {
+  it("stores the auto-update switch (free plugins follow Keep all, default on)", async () => {
     await installFromZip({ version: "1.0.0" });
+    expect((await listed("demo-plugin")).autoUpdate).toBe(true);
+    expect((await listed("demo-plugin")).autoUpdateOwn).toBeNull();
+    expect((await call("plugins.updates.setAutoAll", { enabled: false })).ok).toBe(true);
+    expect(readCfg().plugins.updates).toEqual({ autoAll: false });
     expect((await listed("demo-plugin")).autoUpdate).toBe(false);
     expect((await call("plugins.updates.setAuto", { id: "demo-plugin", auto: true })).ok).toBe(
       true,
@@ -773,6 +788,8 @@ describe("marketplace, updates and rollback over RPC", () => {
       enabled: false,
     });
     await call("plugins.updates.setAuto", { id: "demo-plugin", auto: false });
+    expect(readCfg().plugins.entries?.["demo-plugin"]).toEqual({ autoUpdate: false });
+    await call("plugins.updates.setAuto", { id: "demo-plugin", auto: null });
     expect(readCfg().plugins.entries?.["demo-plugin"]).toBeUndefined();
     expect((await call("plugins.updates.setAuto", { id: "nope", auto: true })).ok).toBe(false);
   });

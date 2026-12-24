@@ -88,20 +88,24 @@ describe("humanizeProviderError", () => {
       { provider: "openai" },
     );
     expect(h.kind).toBe("auth");
-    expect(h.message).toBe("Your OpenAI API key is missing or invalid.");
-    expect(h.resolution).toContain("Connect your AI (BYOK)");
+    expect(h.message).toBe("Your OpenAI API key was rejected (wrong, revoked or expired).");
+    expect(h.resolution).toContain("Setup › AI brain (/setup?step=model)");
     noJson(formatHumanizedError(h));
   });
 
   it("maps Gemini API_KEY_INVALID (400/403 style)", () => {
     const h = humanizeProviderError(
       JSON.stringify({
-        error: { code: 403, message: "Permission denied: API key not valid.", status: "PERMISSION_DENIED" },
+        error: {
+          code: 403,
+          message: "Permission denied: API key not valid.",
+          status: "PERMISSION_DENIED",
+        },
       }),
       { provider: "google" },
     );
     expect(h.kind).toBe("auth");
-    expect(h.message).toBe("Your Gemini API key is missing or invalid.");
+    expect(h.message).toBe("Your Gemini API key was rejected (wrong, revoked or expired).");
   });
 
   it("maps missing credentials", () => {
@@ -109,6 +113,20 @@ describe("humanizeProviderError", () => {
       provider: "anthropic",
     });
     expect(h.kind).toBe("auth");
+    expect(h.title).toBe("API key not set");
+    expect(h.message).toMatch(/^This assistant can't find your .*key\.$/);
+    expect(h.resolution).toContain("/setup?step=model");
+  });
+
+  it("names the provider from the raw missing-key error when no context is given", () => {
+    const h = humanizeProviderError(
+      new Error(
+        'No API key found for provider "openrouter". Add it in Setup › AI brain (/setup?step=model).',
+      ),
+    );
+    expect(h.kind).toBe("auth");
+    expect(h.message).toContain("OpenRouter");
+    expect(formatHumanizedError(h)).toContain("Setup › AI brain");
   });
 
   it("maps 402 billing", () => {
@@ -118,7 +136,9 @@ describe("humanizeProviderError", () => {
     );
     expect(h.kind).toBe("billing");
     expect(h.message).toBe("Your OpenRouter account is out of credit or billing isn't set up.");
-    expect(h.resolution).toBe("Add credit/billing to your OpenRouter account, or switch to another model.");
+    expect(h.resolution).toBe(
+      "Add credit/billing to your OpenRouter account, or switch to another model.",
+    );
   });
 
   it("maps Anthropic low credit balance and OpenAI insufficient_quota to billing", () => {
@@ -151,12 +171,38 @@ describe("humanizeProviderError", () => {
       "400 This model's maximum context length is 128000 tokens. However, your messages resulted in 140000 tokens.",
     );
     expect(h.kind).toBe("context_overflow");
-    expect(h.message).toBe("This conversation is too long for that model.");
-    expect(h.resolution).toContain("Start a new chat");
+    expect(h.message).toBe(
+      "This conversation is too long for that model, even after compacting it.",
+    );
+    expect(h.resolution).toContain("larger context window");
+    expect(h.resolution).toContain("/new");
+  });
+
+  it("local window too small: says both sizes and points at the model settings", () => {
+    const h = humanizeProviderError(
+      "context length exceeded (local window): prompt needs about 70100 tokens (fixed part 69800: system 20000, tools 30000) but num_ctx is 65536",
+      { provider: "ollama", model: "huihui_ai/Qwen3.8-abliterated:latest" },
+    );
+    expect(h.kind).toBe("context_overflow");
+    expect(h.message).toContain("65,536-token context window");
+    expect(h.message).toContain("about 69,800 tokens");
+    expect(h.resolution).toContain("Context length");
+    expect(h.resolution).toContain("KV-cache compression");
+    expect(h.resolution).not.toContain("/new");
+  });
+
+  it("local overflow suggests the local settings, not only /new", () => {
+    const h = humanizeProviderError("context length exceeded: prompt is about 60000 tokens", {
+      provider: "ollama",
+      model: "qwen",
+    });
+    expect(h.resolution).toContain("local settings");
   });
 
   it("maps network / 5xx to a transient message", () => {
-    expect(humanizeProviderError(new Error("fetch failed (cause: ECONNRESET)")).kind).toBe("transient");
+    expect(humanizeProviderError(new Error("fetch failed (cause: ECONNRESET)")).kind).toBe(
+      "transient",
+    );
     const h = humanizeProviderError(
       '503 {"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}',
       { provider: "google" },

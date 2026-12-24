@@ -55,6 +55,14 @@ function wrap(fn: (p: P) => unknown | Promise<unknown>): GatewayRequestHandlers[
     try {
       respond(true, await fn((params ?? {}) as P));
     } catch (err) {
+      // Notion key problems keep their stable code (the UI shows Reconnect).
+      const code = (err as { code?: unknown })?.code;
+      const status = (err as { status?: unknown })?.status;
+      if (code === "NOT_CONFIGURED" || code === "NOTION_AUTH_FAILED" || status === 401) {
+        const { notionRpcError } = await import("../../databases/notion-key-check.js");
+        respond(false, undefined, notionRpcError(err));
+        return;
+      }
       respond(false, undefined, {
         code: "INVALID_REQUEST",
         message: String((err as Error)?.message ?? err),
@@ -67,14 +75,16 @@ async function notionApiKey(p: P): Promise<string> {
   const explicit = str(p, "token")?.trim();
   if (explicit) return explicit;
   const { getNotionApiKeyForImport } = await import("../../databases/notion-config.js");
-  // SaaS: only the tenant's own token (config written by the tenant, or the
-  // one passed in) — never an operator NOTION_API_KEY from the process env.
-  let key = getNotionApiKeyForImport();
-  if (isSaasDocuments() && key && key === process.env.NOTION_API_KEY?.trim()) key = null;
-  if (!key)
-    throw new Error(
-      "Notion is not connected — add an integration token (Settings → Notion) or pass token",
-    );
+  // One resolver for every Notion path. In SaaS mode it never reads the
+  // process env (so an operator key can't be used for a tenant) — the old
+  // "null it if it equals the env var" check also threw away a tenant's OWN
+  // key, because gateway boot copies the saved key into NOTION_API_KEY.
+  const key = getNotionApiKeyForImport();
+  if (!key) {
+    const { NotionKeyError, NOTION_NOT_CONNECTED_CODE } =
+      await import("../../databases/notion-key-check.js");
+    throw new NotionKeyError(NOTION_NOT_CONNECTED_CODE);
+  }
   return key;
 }
 
@@ -324,13 +334,20 @@ export const documentsHandlers: GatewayRequestHandlers = {
   }),
 
   "documents.notion.status": wrap(async () => {
-    const connected = await notionApiKey({}).then(
-      () => true,
-      () => false,
-    );
+    const { notionConnectionStatus } = await import("../../databases/notion-key-check.js");
+    // Live: a revoked key is "needsReconnect", not "connected".
+    const st = await notionConnectionStatus();
     const limits = isSaasDocuments() ? documentsLimits() : null;
     // Every import runs as a background job (import-jobs.ts).
-    return { connected, background: true, limits };
+    return {
+      connected: st.connected,
+      configured: st.configured,
+      needsReconnect: st.needsReconnect,
+      keyState: st.state,
+      ...(st.code ? { code: st.code, message: st.message } : {}),
+      background: true,
+      limits,
+    };
   }),
 
   "documents.notion.search": wrap(async (p) => {

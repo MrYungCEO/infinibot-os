@@ -29,22 +29,22 @@
    "stageV3": "641e5c77",
    "stageGroups": "96015012",
    "rings": "ca9b704d",
-   "labelsOverview": "cf9eed32",
-   "labelsFocus": "7de99008",
-   "labelsInsight": "62319407",
+   "labelsOverview": "03ea3735",
+   "labelsFocus": "2c4512cb",
+   "labelsInsight": "7864fb15",
    "emphasisFocus": "fac74cf2",
    "emphasisMulti": "e1513954",
    "insights": [
     "g:subdup:project:32:4",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:274,project:53",
     "g:dup:project:137,project:58",
     "g:dup:project:301,project:71",
     "g:dup:more",
+    "g:link:opportunity:514|opportunity:516",
     "g:link:project:226|project:340",
-    "g:link:client:0|client:16",
-    "g:link:client:11|client:27"
+    "g:link:client:10|client:25"
    ],
    "sample": [
     {
@@ -115,22 +115,22 @@
    "stageV3": "5698fa20",
    "stageGroups": "741638a5",
    "rings": "ca9b704d",
-   "labelsOverview": "cf9eed32",
-   "labelsFocus": "7de99008",
-   "labelsInsight": "62319407",
+   "labelsOverview": "03ea3735",
+   "labelsFocus": "2c4512cb",
+   "labelsInsight": "7864fb15",
    "emphasisFocus": "fac74cf2",
    "emphasisMulti": "e1513954",
    "insights": [
     "g:subdup:project:32:4",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:274,project:53",
     "g:dup:project:137,project:58",
     "g:dup:project:301,project:71",
     "g:dup:more",
+    "g:link:opportunity:514|opportunity:516",
     "g:link:project:226|project:340",
-    "g:link:client:0|client:16",
-    "g:link:client:11|client:27"
+    "g:link:client:10|client:25"
    ],
    "sample": [
     {
@@ -303,22 +303,22 @@
    "stageV3": "df94f3a6",
    "stageGroups": "e66846d1",
    "rings": "ca9b704d",
-   "labelsOverview": "cf9eed32",
-   "labelsFocus": "7de99008",
-   "labelsInsight": "62319407",
+   "labelsOverview": "03ea3735",
+   "labelsFocus": "2c4512cb",
+   "labelsInsight": "7864fb15",
    "emphasisFocus": "fac74cf2",
    "emphasisMulti": "e1513954",
    "insights": [
     "g:subdup:project:32:4",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:274,project:53",
     "g:dup:project:137,project:58",
     "g:dup:project:301,project:71",
     "g:dup:more",
+    "g:link:opportunity:514|opportunity:516",
     "g:link:project:226|project:340",
-    "g:link:client:0|client:16",
-    "g:link:client:11|client:27"
+    "g:link:client:10|client:25"
    ],
    "sample": [
     {
@@ -392,22 +392,22 @@
    "stageV3": "18fa3b05",
    "stageGroups": "e507a1e5",
    "rings": "ca9b704d",
-   "labelsOverview": "cf9eed32",
-   "labelsFocus": "7de99008",
-   "labelsInsight": "62319407",
+   "labelsOverview": "03ea3735",
+   "labelsFocus": "2c4512cb",
+   "labelsInsight": "7864fb15",
    "emphasisFocus": "fac74cf2",
    "emphasisMulti": "e1513954",
    "insights": [
     "g:subdup:project:32:4",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:274,project:53",
     "g:dup:project:137,project:58",
     "g:dup:project:301,project:71",
     "g:dup:more",
+    "g:link:opportunity:514|opportunity:516",
     "g:link:project:226|project:340",
-    "g:link:client:0|client:16",
-    "g:link:client:11|client:27"
+    "g:link:client:10|client:25"
    ],
    "sample": [
     {
@@ -484,22 +484,22 @@
    "stageV3": "8f27ca61",
    "stageGroups": "29e013af",
    "rings": "ca9b704d",
-   "labelsOverview": "cf9eed32",
-   "labelsFocus": "7de99008",
-   "labelsInsight": "62319407",
+   "labelsOverview": "03ea3735",
+   "labelsFocus": "2c4512cb",
+   "labelsInsight": "7864fb15",
    "emphasisFocus": "fac74cf2",
    "emphasisMulti": "e1513954",
    "insights": [
     "g:subdup:project:32:4",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:274,project:53",
     "g:dup:project:137,project:58",
     "g:dup:project:301,project:71",
     "g:dup:more",
+    "g:link:opportunity:514|opportunity:516",
     "g:link:project:226|project:340",
-    "g:link:client:0|client:16",
-    "g:link:client:11|client:27"
+    "g:link:client:10|client:25"
    ],
    "sample": [
     {
@@ -607,22 +607,22 @@
    "stageV3": "6e55364f",
    "stageGroups": "7f1eacfe",
    "rings": "ca9b704d",
-   "labelsOverview": "cf9eed32",
-   "labelsFocus": "7de99008",
-   "labelsInsight": "62319407",
+   "labelsOverview": "03ea3735",
+   "labelsFocus": "2c4512cb",
+   "labelsInsight": "7864fb15",
    "emphasisFocus": "fac74cf2",
    "emphasisMulti": "e1513954",
    "insights": [
     "g:subdup:project:32:4",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:274,project:53",
     "g:dup:project:137,project:58",
     "g:dup:project:301,project:71",
     "g:dup:more",
+    "g:link:opportunity:514|opportunity:516",
     "g:link:project:226|project:340",
-    "g:link:client:0|client:16",
-    "g:link:client:11|client:27"
+    "g:link:client:10|client:25"
    ],
    "sample": [
     {
@@ -702,22 +702,22 @@
    "stageV3": "641e5c77",
    "stageGroups": "96015012",
    "rings": "ca9b704d",
-   "labelsOverview": "cf9eed32",
-   "labelsFocus": "7de99008",
-   "labelsInsight": "62319407",
+   "labelsOverview": "03ea3735",
+   "labelsFocus": "2c4512cb",
+   "labelsInsight": "7864fb15",
    "emphasisFocus": "fac74cf2",
    "emphasisMulti": "e1513954",
    "insights": [
     "g:subdup:project:32:4",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:274,project:53",
     "g:dup:project:137,project:58",
     "g:dup:project:301,project:71",
     "g:dup:more",
+    "g:link:opportunity:514|opportunity:516",
     "g:link:project:226|project:340",
-    "g:link:client:0|client:16",
-    "g:link:client:11|client:27"
+    "g:link:client:10|client:25"
    ],
    "sample": [
     {
@@ -788,22 +788,22 @@
    "stageV3": "5698fa20",
    "stageGroups": "741638a5",
    "rings": "ca9b704d",
-   "labelsOverview": "cf9eed32",
-   "labelsFocus": "7de99008",
-   "labelsInsight": "62319407",
+   "labelsOverview": "03ea3735",
+   "labelsFocus": "2c4512cb",
+   "labelsInsight": "7864fb15",
    "emphasisFocus": "fac74cf2",
    "emphasisMulti": "e1513954",
    "insights": [
     "g:subdup:project:32:4",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:274,project:53",
     "g:dup:project:137,project:58",
     "g:dup:project:301,project:71",
     "g:dup:more",
+    "g:link:opportunity:514|opportunity:516",
     "g:link:project:226|project:340",
-    "g:link:client:0|client:16",
-    "g:link:client:11|client:27"
+    "g:link:client:10|client:25"
    ],
    "sample": [
     {
@@ -976,22 +976,22 @@
    "stageV3": "3c191b92",
    "stageGroups": "93746671",
    "rings": "ca9b704d",
-   "labelsOverview": "cf9eed32",
-   "labelsFocus": "7de99008",
-   "labelsInsight": "62319407",
+   "labelsOverview": "03ea3735",
+   "labelsFocus": "2c4512cb",
+   "labelsInsight": "7864fb15",
    "emphasisFocus": "fac74cf2",
    "emphasisMulti": "e1513954",
    "insights": [
     "g:subdup:project:32:4",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:274,project:53",
     "g:dup:project:137,project:58",
     "g:dup:project:301,project:71",
     "g:dup:more",
+    "g:link:opportunity:514|opportunity:516",
     "g:link:project:226|project:340",
-    "g:link:client:0|client:16",
-    "g:link:client:11|client:27"
+    "g:link:client:10|client:25"
    ],
    "sample": [
     {
@@ -1065,22 +1065,22 @@
    "stageV3": "84aacbac",
    "stageGroups": "131beb40",
    "rings": "ca9b704d",
-   "labelsOverview": "cf9eed32",
-   "labelsFocus": "7de99008",
-   "labelsInsight": "62319407",
+   "labelsOverview": "03ea3735",
+   "labelsFocus": "2c4512cb",
+   "labelsInsight": "7864fb15",
    "emphasisFocus": "fac74cf2",
    "emphasisMulti": "e1513954",
    "insights": [
     "g:subdup:project:32:4",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:274,project:53",
     "g:dup:project:137,project:58",
     "g:dup:project:301,project:71",
     "g:dup:more",
+    "g:link:opportunity:514|opportunity:516",
     "g:link:project:226|project:340",
-    "g:link:client:0|client:16",
-    "g:link:client:11|client:27"
+    "g:link:client:10|client:25"
    ],
    "sample": [
     {
@@ -1157,22 +1157,22 @@
    "stageV3": "5385a4b5",
    "stageGroups": "d250cbe1",
    "rings": "ca9b704d",
-   "labelsOverview": "cf9eed32",
-   "labelsFocus": "7de99008",
-   "labelsInsight": "62319407",
+   "labelsOverview": "03ea3735",
+   "labelsFocus": "2c4512cb",
+   "labelsInsight": "7864fb15",
    "emphasisFocus": "fac74cf2",
    "emphasisMulti": "e1513954",
    "insights": [
     "g:subdup:project:32:4",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:274,project:53",
     "g:dup:project:137,project:58",
     "g:dup:project:301,project:71",
     "g:dup:more",
+    "g:link:opportunity:514|opportunity:516",
     "g:link:project:226|project:340",
-    "g:link:client:0|client:16",
-    "g:link:client:11|client:27"
+    "g:link:client:10|client:25"
    ],
    "sample": [
     {
@@ -1280,22 +1280,22 @@
    "stageV3": "b7e9b26b",
    "stageGroups": "09f2e6ea",
    "rings": "ca9b704d",
-   "labelsOverview": "cf9eed32",
-   "labelsFocus": "7de99008",
-   "labelsInsight": "62319407",
+   "labelsOverview": "03ea3735",
+   "labelsFocus": "2c4512cb",
+   "labelsInsight": "7864fb15",
    "emphasisFocus": "fac74cf2",
    "emphasisMulti": "e1513954",
    "insights": [
     "g:subdup:project:32:4",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:274,project:53",
     "g:dup:project:137,project:58",
     "g:dup:project:301,project:71",
     "g:dup:more",
+    "g:link:opportunity:514|opportunity:516",
     "g:link:project:226|project:340",
-    "g:link:client:0|client:16",
-    "g:link:client:11|client:27"
+    "g:link:client:10|client:25"
    ],
    "sample": [
     {
@@ -1375,7 +1375,7 @@
    "stageV3": "e6fb12ac",
    "stageGroups": "0cd9ec6f",
    "rings": "45f1ad8b",
-   "labelsOverview": "99f136cc",
+   "labelsOverview": "4e675591",
    "labelsFocus": "84207973",
    "labelsInsight": "9174c24c",
    "emphasisFocus": "434f114c",
@@ -1383,14 +1383,14 @@
    "insights": [
     "g:subdup:project:32:2",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:201,project:56",
     "g:dup:project:147,project:61",
     "g:dup:project:271,project:78",
     "g:dup:more",
-    "g:link:client:11|client:27",
-    "g:link:client:13|client:29",
-    "g:link:client:14|client:30"
+    "g:link:client:10|client:25",
+    "g:link:client:11|client:26",
+    "g:link:client:12|client:27"
    ],
    "sample": [
     {
@@ -1461,7 +1461,7 @@
    "stageV3": "e9155284",
    "stageGroups": "741638a5",
    "rings": "45f1ad8b",
-   "labelsOverview": "99f136cc",
+   "labelsOverview": "4e675591",
    "labelsFocus": "84207973",
    "labelsInsight": "9174c24c",
    "emphasisFocus": "434f114c",
@@ -1469,14 +1469,14 @@
    "insights": [
     "g:subdup:project:32:2",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:201,project:56",
     "g:dup:project:147,project:61",
     "g:dup:project:271,project:78",
     "g:dup:more",
-    "g:link:client:11|client:27",
-    "g:link:client:13|client:29",
-    "g:link:client:14|client:30"
+    "g:link:client:10|client:25",
+    "g:link:client:11|client:26",
+    "g:link:client:12|client:27"
    ],
    "sample": [
     {
@@ -1887,7 +1887,7 @@
    "stageV3": "e9c884eb",
    "stageGroups": "9f12eb54",
    "rings": "45f1ad8b",
-   "labelsOverview": "99f136cc",
+   "labelsOverview": "4e675591",
    "labelsFocus": "84207973",
    "labelsInsight": "9174c24c",
    "emphasisFocus": "434f114c",
@@ -1895,14 +1895,14 @@
    "insights": [
     "g:subdup:project:32:2",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:201,project:56",
     "g:dup:project:147,project:61",
     "g:dup:project:271,project:78",
     "g:dup:more",
-    "g:link:client:11|client:27",
-    "g:link:client:13|client:29",
-    "g:link:client:14|client:30"
+    "g:link:client:10|client:25",
+    "g:link:client:11|client:26",
+    "g:link:client:12|client:27"
    ],
    "sample": [
     {
@@ -1976,7 +1976,7 @@
    "stageV3": "7793d07d",
    "stageGroups": "4f838a21",
    "rings": "45f1ad8b",
-   "labelsOverview": "99f136cc",
+   "labelsOverview": "4e675591",
    "labelsFocus": "84207973",
    "labelsInsight": "9174c24c",
    "emphasisFocus": "434f114c",
@@ -1984,14 +1984,14 @@
    "insights": [
     "g:subdup:project:32:2",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:201,project:56",
     "g:dup:project:147,project:61",
     "g:dup:project:271,project:78",
     "g:dup:more",
-    "g:link:client:11|client:27",
-    "g:link:client:13|client:29",
-    "g:link:client:14|client:30"
+    "g:link:client:10|client:25",
+    "g:link:client:11|client:26",
+    "g:link:client:12|client:27"
    ],
    "sample": [
     {
@@ -2069,7 +2069,7 @@
    "stageV3": "58e83e4a",
    "stageGroups": "57b9b942",
    "rings": "45f1ad8b",
-   "labelsOverview": "99f136cc",
+   "labelsOverview": "4e675591",
    "labelsFocus": "84207973",
    "labelsInsight": "9174c24c",
    "emphasisFocus": "434f114c",
@@ -2077,14 +2077,14 @@
    "insights": [
     "g:subdup:project:32:2",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:201,project:56",
     "g:dup:project:147,project:61",
     "g:dup:project:271,project:78",
     "g:dup:more",
-    "g:link:client:11|client:27",
-    "g:link:client:13|client:29",
-    "g:link:client:14|client:30"
+    "g:link:client:10|client:25",
+    "g:link:client:11|client:26",
+    "g:link:client:12|client:27"
    ],
    "sample": [
     {
@@ -2381,7 +2381,7 @@
    "stageV3": "0a678284",
    "stageGroups": "85fc9ac0",
    "rings": "45f1ad8b",
-   "labelsOverview": "99f136cc",
+   "labelsOverview": "4e675591",
    "labelsFocus": "84207973",
    "labelsInsight": "9174c24c",
    "emphasisFocus": "434f114c",
@@ -2389,14 +2389,14 @@
    "insights": [
     "g:subdup:project:32:2",
     "g:orphans",
-    "g:dup:client:25,client:9",
+    "g:dup:client:24,client:9",
     "g:dup:project:201,project:56",
     "g:dup:project:147,project:61",
     "g:dup:project:271,project:78",
     "g:dup:more",
-    "g:link:client:11|client:27",
-    "g:link:client:13|client:29",
-    "g:link:client:14|client:30"
+    "g:link:client:10|client:25",
+    "g:link:client:11|client:26",
+    "g:link:client:12|client:27"
    ],
    "sample": [
     {
@@ -2476,15 +2476,15 @@
    "stageV3": "ebb8722e",
    "stageGroups": "891720b0",
    "rings": "a1242f4c",
-   "labelsOverview": "7c0622c2",
-   "labelsFocus": "eeeadb81",
-   "labelsInsight": "fdc6e98a",
+   "labelsOverview": "ea3548c0",
+   "labelsFocus": "f47dcbca",
+   "labelsInsight": "a33bf940",
    "emphasisFocus": "05e3bde5",
    "emphasisMulti": "1624227c",
    "insights": [
-    "g:link:project:301|project:326",
-    "g:link:client:10|client:26",
-    "g:link:note:389|note:413"
+    "g:link:client:11|client:26",
+    "g:link:client:24|project:45",
+    "g:link:project:301|project:326"
    ],
    "sample": [
     {
@@ -2555,15 +2555,15 @@
    "stageV3": "d95aba8c",
    "stageGroups": "741638a5",
    "rings": "a1242f4c",
-   "labelsOverview": "7c0622c2",
-   "labelsFocus": "eeeadb81",
-   "labelsInsight": "fdc6e98a",
+   "labelsOverview": "ea3548c0",
+   "labelsFocus": "f47dcbca",
+   "labelsInsight": "a33bf940",
    "emphasisFocus": "05e3bde5",
    "emphasisMulti": "1624227c",
    "insights": [
-    "g:link:project:301|project:326",
-    "g:link:client:10|client:26",
-    "g:link:note:389|note:413"
+    "g:link:client:11|client:26",
+    "g:link:client:24|project:45",
+    "g:link:project:301|project:326"
    ],
    "sample": [
     {
@@ -2644,15 +2644,15 @@
    "stageV3": "0b746057",
    "stageGroups": "27155584",
    "rings": "a1242f4c",
-   "labelsOverview": "7c0622c2",
-   "labelsFocus": "eeeadb81",
-   "labelsInsight": "fdc6e98a",
+   "labelsOverview": "ea3548c0",
+   "labelsFocus": "f47dcbca",
+   "labelsInsight": "a33bf940",
    "emphasisFocus": "05e3bde5",
    "emphasisMulti": "1624227c",
    "insights": [
-    "g:link:project:301|project:326",
-    "g:link:client:10|client:26",
-    "g:link:note:389|note:413"
+    "g:link:client:11|client:26",
+    "g:link:client:24|project:45",
+    "g:link:project:301|project:326"
    ],
    "sample": [
     {
@@ -2725,15 +2725,15 @@
    "stageV3": "0b52f057",
    "stageGroups": "b4a00e88",
    "rings": "a1242f4c",
-   "labelsOverview": "7c0622c2",
-   "labelsFocus": "eeeadb81",
-   "labelsInsight": "fdc6e98a",
+   "labelsOverview": "ea3548c0",
+   "labelsFocus": "f47dcbca",
+   "labelsInsight": "a33bf940",
    "emphasisFocus": "05e3bde5",
    "emphasisMulti": "1624227c",
    "insights": [
-    "g:link:project:301|project:326",
-    "g:link:client:10|client:26",
-    "g:link:note:389|note:413"
+    "g:link:client:11|client:26",
+    "g:link:client:24|project:45",
+    "g:link:project:301|project:326"
    ],
    "sample": [
     {
@@ -2804,15 +2804,15 @@
    "stageV3": "d5f55aba",
    "stageGroups": "8ade88e6",
    "rings": "a1242f4c",
-   "labelsOverview": "7c0622c2",
-   "labelsFocus": "eeeadb81",
-   "labelsInsight": "fdc6e98a",
+   "labelsOverview": "ea3548c0",
+   "labelsFocus": "f47dcbca",
+   "labelsInsight": "a33bf940",
    "emphasisFocus": "05e3bde5",
    "emphasisMulti": "1624227c",
    "insights": [
-    "g:link:project:301|project:326",
-    "g:link:client:10|client:26",
-    "g:link:note:389|note:413"
+    "g:link:client:11|client:26",
+    "g:link:client:24|project:45",
+    "g:link:project:301|project:326"
    ],
    "sample": [
     {
@@ -2885,15 +2885,15 @@
    "stageV3": "2e421e22",
    "stageGroups": "3f30c1c3",
    "rings": "a1242f4c",
-   "labelsOverview": "7c0622c2",
-   "labelsFocus": "eeeadb81",
-   "labelsInsight": "fdc6e98a",
+   "labelsOverview": "ea3548c0",
+   "labelsFocus": "f47dcbca",
+   "labelsInsight": "a33bf940",
    "emphasisFocus": "05e3bde5",
    "emphasisMulti": "1624227c",
    "insights": [
-    "g:link:project:301|project:326",
-    "g:link:client:10|client:26",
-    "g:link:note:389|note:413"
+    "g:link:client:11|client:26",
+    "g:link:client:24|project:45",
+    "g:link:project:301|project:326"
    ],
    "sample": [
     {

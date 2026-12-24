@@ -9,21 +9,23 @@
  */
 import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { BlurView } from 'expo-blur';
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '../theme/ThemeProvider';
-import { withAlpha } from '../theme/color-utils';
+import { BarGlass } from '../ui-kit/Glass';
 import { FONT_FAMILY } from '../hooks/useFonts';
 import { tap } from '../utils/haptics';
+import { useDockSpace, useLayout } from '../lib/layout/use-layout';
 
-export const NAV_HEADER_HEIGHT = 52;
+export const NAV_HEADER_HEIGHT = 44;
+const NAV_HEADER_COMPACT = 40; // a phone on its side
 
 export function NavHeader({ navigation, route, options, back }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const { compactHeight } = useLayout();
+  const dock = useDockSpace(); // the landscape rail sits left of a tab's header
   const title =
     typeof options.headerTitle === 'string' ? options.headerTitle
       : typeof options.title === 'string' ? options.title
@@ -44,10 +46,9 @@ export function NavHeader({ navigation, route, options, back }) {
   if (Platform.OS === 'web' && !focused) return null;
 
   return (
-    <View style={[styles.wrap, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
-      <BlurView intensity={Platform.OS === 'android' ? 60 : 78} tint="dark" style={StyleSheet.absoluteFill} />
-      <View style={[StyleSheet.absoluteFill, { backgroundColor: withAlpha(colors.background || '#060406', 0.72) }]} />
-      <View style={styles.bar}>
+    <View style={[styles.wrap, { paddingTop: insets.top, paddingLeft: insets.left + dock.left, paddingRight: insets.right + dock.right }]}>
+      <BarGlass />
+      <View style={[styles.bar, compactHeight && { height: NAV_HEADER_COMPACT }]}>
         {canGoBack ? (
           <Pressable
             onPress={() => { tap(); navigation.goBack(); }}
@@ -66,12 +67,6 @@ export function NavHeader({ navigation, route, options, back }) {
         </Text>
         <View style={styles.right}>{Right ? <Right tintColor={colors.primary} /> : null}</View>
       </View>
-      <LinearGradient
-        colors={['transparent', withAlpha(colors.primary, 0.35), 'transparent']}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 0 }}
-        style={styles.line}
-      />
     </View>
   );
 }
@@ -87,7 +82,6 @@ const styles = StyleSheet.create({
   bar: { height: NAV_HEADER_HEIGHT, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4 },
   btn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   edge: { width: 12 },
-  title: { flex: 1, fontFamily: FONT_FAMILY.semiBold, fontSize: 17, letterSpacing: 0.2, paddingHorizontal: 4 },
+  title: { flex: 1, fontFamily: FONT_FAMILY.semiBold, fontSize: 16, letterSpacing: -0.1, paddingHorizontal: 4 },
   right: { minWidth: 12, paddingRight: 8, flexDirection: 'row', alignItems: 'center' },
-  line: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 1 },
 });

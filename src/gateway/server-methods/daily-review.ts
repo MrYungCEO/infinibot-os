@@ -12,6 +12,7 @@
  * only reads the per-day JSON files.
  */
 import { compactDay, compactRange } from "../../daily-review/compact.js";
+import { readIndex } from "../../daily-review/rollup.js";
 import { getDay, getRange, refreshInChild } from "../../daily-review/service.js";
 import { isDayKey, loadConfig, saveConfig, today } from "../../daily-review/util.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -59,7 +60,7 @@ export const dailyReviewHandlers: GatewayRequestHandlers = {
     try {
       const p = (params ?? {}) as { date?: string; range?: string };
       if (p.range) {
-        respond(true, { text: compactRange(getRange(p.range)) });
+        respond(true, { text: compactRange(getRange(p.range), undefined, readIndex()) });
         return;
       }
       const day = await getDay(p.date);

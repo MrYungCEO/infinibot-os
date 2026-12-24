@@ -129,7 +129,7 @@ export async function linkEntitlementsFromRelay(
     return {
       ok: false,
       reason: "unavailable",
-      error: "This KinglyVault doesn't support linking plugins from KinglyVault Connect yet.",
+      error: "This content service doesn't support plugin licences over the Learn relay yet.",
     };
   }
   if (res.status !== 200 || typeof body.token !== "string") {

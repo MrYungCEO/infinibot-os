@@ -5,6 +5,7 @@
  * panel can follow the agent's tab (browser-viewer.ts subscribes).
  */
 import { EventEmitter } from "node:events";
+import { pageTargetId } from "../pw-session.js";
 
 import type { Browser, BrowserContext, Page } from "playwright-core";
 
@@ -329,9 +330,14 @@ export function agentBrowserSession(
                   throw new Error(`extension claim failed: HTTP ${response.status}`);
               }
             : undefined,
+        backgroundTabs: profile.kind === "relay",
         resolveTargetId:
           profile.kind === "relay"
             ? async (page) => {
+                // Exact id via the relay's CDP session aliases; URL match only
+                // as a fallback (duplicate / SPA-changed URLs picked wrong tabs).
+                const exactId = await pageTargetId(page).catch(() => null);
+                if (exactId) return exactId;
                 const list = (await fetch(`${relayCdpUrl}/json/list`, {
                   signal: AbortSignal.timeout(5_000),
                 }).then((response) => response.json())) as Array<{ id?: string; url?: string }>;

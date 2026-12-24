@@ -23,9 +23,11 @@
  * Deep link: /plugins?plugin=<id>&ptab=<section>.
  */
 
-import "../../components/kv-connect.js";
-import "../../components/kv-connect-card.js";
-import { LitElement, html, nothing, type TemplateResult } from "lit";
+import "../../components/plan-card.js";
+import { startUpgrade } from "../../learn-content/gate.js";
+import { LitElement, html, nothing, unsafeCSS, type TemplateResult } from "lit";
+import { renderPromoInline } from "../../learn-content/promo-inline.js";
+import { PROMO_CSS } from "../../learn-content/styles.js";
 import { customElement, state } from "lit/decorators.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { getGatewayClient } from "../../gateway-client.js";
@@ -93,13 +95,13 @@ import { guidedState, loadGuidedCatalog, subscribeGuided } from "../../../learn/
 import { startTrack } from "../../../learn/guided/engine.js";
 import { MARKET_STYLES } from "./market-styles.js";
 import { PACKAGE_STYLES } from "./package-styles.js";
-import { parseInstallLink, PluginPackages } from "./packages.js";
+import { parseInstallLink, PluginPackages, type InstallReview } from "./packages.js";
+import { isSimpleMode } from "../../controllers/ui-mode.js";
 import {
   loadCloudPricing,
   paidGate,
   vaultForPlugin,
   vaultOffer,
-  VAULT_DOWNLOADS_ACTION,
   VAULT_INCLUDED_LABEL,
   VAULT_UNLOCK_ACTION,
   type CloudPricing,
@@ -112,6 +114,8 @@ import { openUpgrade } from "../../cloud/upgrade.js";
 import { getClerkToken } from "../../saas-clerk.js";
 import { marketplaceApiBase } from "../../marketplace/marketplace-api.js";
 import { PluginPurchases } from "./purchases.js";
+import "../../components/upgrade-gate/upgrade-gate.js";
+import { pluginGateFeature } from "../../components/upgrade-gate/registry.js";
 import { PURCHASE_STYLES } from "./purchase-styles.js";
 
 type Note = { text: string; kind?: "ok" | "warn" | "err" };
@@ -191,9 +195,34 @@ const KIND_ICON: Record<string, string> = {
   channel: "✉",
 };
 
+const ENABLE_NOTE_KEY = (id: string) => `ib.plugins.enableNote.${id}`;
+type StoredEnableNote = { text: string; warn: boolean; at: number };
+function readEnableNote(id: string): StoredEnableNote | null {
+  try {
+    const raw = sessionStorage.getItem(ENABLE_NOTE_KEY(id));
+    return raw ? (JSON.parse(raw) as StoredEnableNote) : null;
+  } catch {
+    return null;
+  }
+}
+function writeEnableNote(id: string, note: StoredEnableNote): void {
+  try {
+    sessionStorage.setItem(ENABLE_NOTE_KEY(id), JSON.stringify(note));
+  } catch {
+    /* private mode: the in-memory note still shows */
+  }
+}
+function clearEnableNote(id: string): void {
+  try {
+    sessionStorage.removeItem(ENABLE_NOTE_KEY(id));
+  } catch {
+    /* ignore */
+  }
+}
+
 @customElement("plugins-view")
 export class PluginsView extends LitElement {
-  static styles = [PLUGINS_STYLES, MARKET_STYLES, PACKAGE_STYLES, PURCHASE_STYLES];
+  static styles = [PLUGINS_STYLES, MARKET_STYLES, PACKAGE_STYLES, PURCHASE_STYLES, unsafeCSS(PROMO_CSS)];
 
   state: AppViewState | null = null;
   client: GatewayBrowserClient | null = null;
@@ -241,7 +270,7 @@ export class PluginsView extends LitElement {
     plugins: () => this.plugins,
     runningSubagents: () => this.runningSubagents,
     countSubagents: () => void this.countRunningSubagents(),
-    // KinglyVault CEO plan labels + links: hosted cloud only (the plan is sold and checked on KinglyVault).
+    // "Included in Pro" labels + Upgrade to Pro: hosted cloud only (the Cloud plan decides access).
     vault: (e) => (isCloudBuild() ? vaultOffer(e) : null),
     markdown: (md) => unsafeHTML(toSanitizedMarkdownHtml(md)),
     openLightbox: (id, images, index, from) => this.openLightbox(id, images, index, from),
@@ -250,7 +279,7 @@ export class PluginsView extends LitElement {
     client: () => this.gwClient(),
   });
 
-  /** Paid plugins: catalog extras, KinglyVault purchases, Buy / Restore. */
+  /** Paid plugins: catalog extras, the plan card, Upgrade to Pro. */
   private readonly pu = new PluginPurchases({
     rpc: (method, params) => this.rpc(method, params),
     update: () => this.requestUpdate(),
@@ -306,14 +335,23 @@ export class PluginsView extends LitElement {
     ><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 9 12 4 2 9l10 5 10-5Z" /><path d="M6 11.5V17c0 1.1 2.7 2.5 6 2.5s6-1.4 6-2.5v-5.5" /></svg><span>Take the tour</span></button>`;
   }
 
+  /** THE plan changed (account switch, focus re-check, checkout, Refresh plan): reload the locks. */
+  private onPlanChanged = (): void => {
+    void this.pu.afterPlanChange();
+  };
+
   override connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener("ib-plan-changed", this.onPlanChanged);
     this.unsubGuided = subscribeGuided(() => this.requestUpdate());
     void loadGuidedCatalog(getGatewayClient());
     const params = new URLSearchParams(window.location.search);
     const wantPlugin = params.get("plugin");
     const wantSection = params.get("ptab");
     if (wantPlugin) this.selectedId = wantPlugin;
+    // ?q=<name> (chat "Install X" setup card): land with the search filled in.
+    const wantQ = params.get("q");
+    if (wantQ && !wantPlugin) this.query = { ...this.query, q: wantQ.slice(0, 80) };
     if (isDetailSection(wantSection)) {
       this.section = wantSection;
       this.pendingScroll = wantSection;
@@ -384,7 +422,7 @@ export class PluginsView extends LitElement {
 
   private gateOf(p: PluginSummary): PaidGate | null {
     if (this.pending.has(p.id) || cloudBlock(p)) return null;
-    // Entitled here (KinglyVault plan / purchase / owner grant): never Buy.
+    // Entitled here (plan / older purchase / owner grant): never Buy.
     if (p.access?.requires.purchase && p.access.loadable) return null;
     return paidGate(p, this.pricing);
   }
@@ -394,25 +432,26 @@ export class PluginsView extends LitElement {
     if (gate.url) window.open(gate.url, "_blank", "noopener,noreferrer");
   }
 
-  /** KinglyVault CEO plan page (new tab): the plan that includes every paid first-party plugin. */
+  /** Upgrade to Pro: the in-app checkout (the pricing page stays as the link for middle-click / no JS). */
   private renderVaultUnlock(p: Pick<PluginSummary, "id" | "name">, cls = "") {
     return html`<a
       class="pm-action primary pm-vault-unlock ${cls}"
       data-vault-unlock=${p.id}
+      data-upgrade-pro=${p.id}
       href=${kinglyVaultUrls().ceoUrl}
       target="_blank"
       rel="noopener noreferrer"
       aria-label=${`${VAULT_UNLOCK_ACTION} — ${p.name} is ${VAULT_INCLUDED_LABEL.toLowerCase()}`}
-      @click=${(e: Event) => e.stopPropagation()}
+      @click=${(e: MouseEvent) => {
+        e.stopPropagation();
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return;
+        e.preventDefault();
+        startUpgrade("pro", `plugins:${p.id}`);
+      }}
     >${VAULT_UNLOCK_ACTION}</a>`;
   }
 
-  private renderVaultDownloads() {
-    return html`<a class="pm-link pm-vault-dl" data-vault-downloads href=${kinglyVaultUrls().downloadsUrl} target="_blank" rel="noopener noreferrer"
-      @click=${(e: Event) => e.stopPropagation()}>${VAULT_DOWNLOADS_ACTION}</a>`;
-  }
-
-  /** "Included in CEO plan" chip for a paid first-party plugin (cloud only). */
+  /** "Included in Pro" chip for a paid first-party plugin (cloud only). */
   private renderVaultBadge(p: PluginSummary) {
     const v = vaultForPlugin(p.id, this.pricing);
     return v ? html`<span class="pm-vault-badge" data-vault-badge>${v.badge}</span>` : nothing;
@@ -420,6 +459,7 @@ export class PluginsView extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    window.removeEventListener("ib-plan-changed", this.onPlanChanged);
     this.unsubGuided?.();
     this.pk.disconnected();
     this.removeEventListener("dragenter", this.pk.onDragEnter);
@@ -561,8 +601,34 @@ export class PluginsView extends LitElement {
       this.landingPluginId = res?.landingPluginId ?? null;
       this.loaded = true;
       this.resolvePending();
+      this.resolveStoredEnableNotes();
     } catch {
       /* keep last-known list through a reconnect */
+    }
+  }
+
+  /**
+   * Turning a plugin on restarts the gateway, which can remount this page:
+   * what enabling did about the version (newest installed / offline) is kept
+   * in sessionStorage and shown once the plugin is back on.
+   */
+  private resolveStoredEnableNotes(): void {
+    for (const p of this.plugins) {
+      const stored = readEnableNote(p.id);
+      if (!stored) continue;
+      if (Date.now() - stored.at > 5 * 60_000) {
+        clearEnableNote(p.id);
+        continue;
+      }
+      if (!p.enabled || this.pending.has(p.id)) continue;
+      clearEnableNote(p.id);
+      this.note(
+        p.id,
+        p.status === "error"
+          ? (p.error ?? "plugin failed to load")
+          : `Turned on — running ${p.version ?? "it"}. ${stored.text}`,
+        p.status === "error" ? "err" : stored.warn ? "warn" : "ok",
+      );
     }
   }
 
@@ -780,7 +846,18 @@ export class PluginsView extends LitElement {
       const p = this.plugins.find((x) => x.id === id);
       if (!p || p.enabled !== want) continue;
       next.delete(id);
-      this.note(id, p.status === "error" ? (p.error ?? "plugin failed to load") : want ? "Turned on." : "Turned off.", p.status === "error" ? "err" : "ok");
+      const extra = want ? this.enableNotes.get(id) : undefined;
+      this.enableNotes.delete(id);
+      clearEnableNote(id);
+      this.note(
+        id,
+        p.status === "error"
+          ? (p.error ?? "plugin failed to load")
+          : want
+            ? `Turned on${p.version ? ` — running ${p.version}` : ""}.${extra ? ` ${extra}` : ""}`
+            : "Turned off.",
+        p.status === "error" ? "err" : extra && /offline|couldn't|can't/i.test(extra) ? "warn" : "ok",
+      );
     }
     if (next.size !== this.pending.size) {
       this.pending = next;
@@ -793,12 +870,48 @@ export class PluginsView extends LitElement {
     }
   }
 
+  /** What enabling did about the version (latest installed / offline fallback), shown once it's on. */
+  private enableNotes = new Map<string, string>();
+
   private async setEnabled(p: PluginSummary, enabled: boolean): Promise<void> {
     if (this.pending.has(p.id)) return;
     this.pending = new Map(this.pending).set(p.id, enabled);
-    this.note(p.id, "Applying — the gateway is restarting to load plugins…", "warn");
+    this.note(
+      p.id,
+      enabled && this.pk.updates?.enableInstallsLatest
+        ? "Getting the newest version, then restarting the gateway to load it…"
+        : "Applying — the gateway is restarting to load plugins…",
+      "warn",
+    );
     try {
-      await this.rpc("plugins.setEnabled", { id: p.id, enabled });
+      const res = await this.rpc<{
+        status?: string;
+        review?: InstallReview;
+        installedLatest?: { from: string | null; version: string; sha256: string } | null;
+        note?: string | null;
+      }>("plugins.setEnabled", { id: p.id, enabled });
+      if (res?.status === "needs-review" && res.review) {
+        // The newest version asks for new permissions: review it; confirming installs + turns it on.
+        const pending = new Map(this.pending);
+        pending.delete(p.id);
+        this.pending = pending;
+        this.note(p.id, `${p.name} ${res.review.plugin.version} asks for new permissions — review them to install and turn it on.`, "warn");
+        this.pk.openReview(res.review);
+        return;
+      }
+      if (res?.installedLatest) {
+        this.enableNotes.set(
+          p.id,
+          `Installed the latest ${p.name} ${res.installedLatest.version} (checksum verified)${res.installedLatest.from ? ` instead of the older ${res.installedLatest.from} that shipped with InfiniBot` : ""}.`,
+        );
+      } else if (res?.note) {
+        this.enableNotes.set(p.id, res.note);
+      }
+      if (this.enableNotes.has(p.id)) {
+        const text = this.enableNotes.get(p.id)!;
+        writeEnableNote(p.id, { text, warn: Boolean(res?.note), at: Date.now() });
+      }
+      if (this.enableNotes.has(p.id)) this.note(p.id, `${this.enableNotes.get(p.id)} Restarting the gateway to load it…`, "warn");
     } catch (err) {
       const pending = new Map(this.pending);
       pending.delete(p.id);
@@ -1151,12 +1264,11 @@ export class PluginsView extends LitElement {
         return;
       case "upgrade":
         void openUpgrade("pro", { source: `plugins:${p.id}` });
+        return;
       case "buy":
-        if (p.access?.status === "expired") {
-          // Reconnect: the detail page's call-out holds the Connect KinglyVault panel.
-          if (this.pu.deviceFlow) void this.select(p.id);
-          else void this.pu.connect(p.id);
-        } else void this.pu.buy(p.id);
+        // Expired saved plan: the detail page's call-out explains the re-check.
+        if (p.access?.status === "expired") void this.select(p.id);
+        else this.pu.buy(p.id);
         return;
       default:
         void this.select(p.id, a.section as DetailSectionId | undefined);
@@ -1194,7 +1306,8 @@ export class PluginsView extends LitElement {
   }
 
   private renderStatus(p: PluginSummary) {
-    const st = cardStatus(p, this.pending.has(p.id));
+    // An update in flight reads "Applying…" (not "Update available") until it finishes.
+    const st = cardStatus(p, this.pending.has(p.id) || this.pk.progress.has(p.id));
     return html`<span class="pm-status s-${st.kind}" title=${st.detail ?? st.label} data-status=${st.kind}><span class="pm-dot"></span>${st.label}</span>`;
   }
 
@@ -1245,19 +1358,8 @@ export class PluginsView extends LitElement {
 
   private renderPrimaryButton(p: PluginSummary, cls = "") {
     const gate = this.gateOf(p);
-    if (gate?.vault) {
-      return html`${this.renderVaultUnlock(p, cls)}<button
-        class="pm-action pm-buy-secondary ${cls}"
-        data-primary="buy"
-        data-market-buy=${p.id}
-        aria-label=${`${gate.label} — ${p.name} only`}
-        ?disabled=${!gate.url}
-        @click=${(e: Event) => {
-          e.stopPropagation();
-          this.buy(gate);
-        }}
-      >${gate.label}</button>`;
-    }
+    // Plan-included (Pro) plugin: ONE action, Upgrade to Pro. No one-time buy.
+    if (gate?.vault) return this.renderVaultUnlock(p, cls);
     if (gate) {
       return html`<button
         class="pm-action primary ${cls}"
@@ -1300,8 +1402,10 @@ export class PluginsView extends LitElement {
       publisher: this.publisherOf(p),
       verified: tierOf(p) !== "community",
       version: p.version,
+      updateTo: p.updateAvailable ?? null,
+      headAction: this.pk.renderHeadUpdate(p),
       tagline: this.taglineOf(p),
-      coverBadges: html`${this.renderTier(p)}${this.pu.renderBadges(p)}${this.pk.renderUpdateBadge(p)}`,
+      coverBadges: html`${this.renderTier(p)}${this.pu.renderBadges(p)}`,
       tags: html`${this.renderVaultBadge(p)}<span class="pm-chip cat">${categoryLabel(categoryOf(p))}</span>${tags.slice(0, 2).map((t) => html`<span class="pm-chip">${t}</span>`)}`,
       footStart: this.renderStatus(p),
       footActions: html`${this.renderTourButton(p)}${this.renderPrimaryButton(p)}`,
@@ -1434,11 +1538,12 @@ export class PluginsView extends LitElement {
               )
             : html`<div class="pm-results-meta" aria-live="polite">${list.length} of ${counts.all} plugins</div><div class="pm-grid">${list.map((p) => this.renderCard(p))}</div>`;
     return html`
+      ${this.pk.renderTopBanner()}
       <header class="pm-hero" data-learn-id="plugins-hero">
         <div class="pm-hero-glow" aria-hidden="true"></div>
         <div class="pm-hero-text">
           <p class="pm-eyebrow">InfiniBot · Plugins</p>
-          <h1 class="pm-hero-title">Plugins</h1>
+          <h1 class="pm-hero-title"><span class="pm-grad">Plugins</span></h1>
           <p class="pm-hero-sub">Add apps, channels and integrations to InfiniBot. Everything runs on your gateway — you choose what each plugin may do.</p>
         </div>
         <dl class="pm-hero-stats" aria-label="Summary">
@@ -1447,14 +1552,15 @@ export class PluginsView extends LitElement {
           <div><dt>Available</dt><dd>${this.loaded ? counts.available : "—"}</dd></div>
         </dl>
       </header>
+      ${renderPromoInline("plugins")}
       ${this.pk.renderTabs()}
       ${this.pu.renderNote()}
       ${this.pk.tab === "marketplace"
         ? this.pk.renderMarketplace()
         : this.pk.tab === "purchases"
           ? this.pu.renderTab()
-          : html`<div class="pm-kv-link" data-learn-id="plugins-kinglyvault"><kv-connect-card mode="card" .client=${this.gwClient()} @kv-changed=${() => void this.pu.afterKvChange()}></kv-connect-card></div>
-            ${this.loaded ? this.pu.renderConnectStrip() : nothing}${this.renderToolbar(counts)}
+          : html`<div class="pm-kv-link" data-learn-id="plugins-plan"><ib-plan-card .client=${this.gwClient()} from="plugins" @plan-changed=${() => void this.pu.afterPlanChange()}></ib-plan-card></div>
+            ${this.renderToolbar(counts)}
             ${this.loaded && grouped && this.layout === "grid" ? html`${this.pu.renderRecommended((p) => this.renderCard(p))}${this.renderShelf()}` : nothing}
             <div class="pm-results" data-results data-learn-id="plugins-results">${body}</div>`}
     `;
@@ -1951,6 +2057,7 @@ export class PluginsView extends LitElement {
     }));
     return html`
       <article class="pm-detail" data-plugin-detail=${p.id} aria-label=${`${p.name} details`}>
+        ${this.pk.renderDetailBanner(p)}
         ${renderDetailHero({
           name: p.name,
           cover,
@@ -1958,7 +2065,7 @@ export class PluginsView extends LitElement {
           icon: this.iconOf(p),
           kicker: categoryLabel(categoryOf(p)),
           tagline: this.taglineOf(p),
-          meta: html`${this.renderTier(p)}${this.pu.renderBadges(p)}${this.renderVaultBadge(p)}<span>${this.publisherOf(p)}</span>${p.version ? html`<span>v${p.version}</span>` : nothing}${this.renderStatus(p)}`,
+          meta: html`${this.renderTier(p)}${this.pu.renderBadges(p)}${this.renderVaultBadge(p)}<span>${this.publisherOf(p)}</span>${p.version ? html`<span data-detail-version>v${p.version}${p.updateAvailable ? html` → <b class="pk-ver-new">${p.updateAvailable}</b>` : nothing}</span>` : nothing}${this.renderStatus(p)}`,
           actions: html`${this.renderTourButton(p, "lg")}
             ${p.enabled || accessBlock(p) ? this.renderPrimaryButton(p, "lg") : nothing}
             ${accessBlock(p) && !p.enabled
@@ -1970,7 +2077,17 @@ export class PluginsView extends LitElement {
 
         ${note ? html`<div class="pp-note ${note.kind ?? ""} pm-dnote" data-plugin-note role="status">${note.text}</div>` : nothing}
         ${this.detailError ? html`<div class="pp-note err pm-dnote">${this.detailError}</div>` : nothing}
-        ${cloudBlock(p)
+        ${cloudBlock(p) && (p.cloud?.status === "locked" || p.cloud?.status === "self-host-only")
+          ? html`<div class="pm-cloud-gate" data-cloud-status=${p.cloud?.status ?? ""}>
+              <ib-upgrade-gate
+                feature=${p.cloud?.status === "locked" ? pluginGateFeature(p.id) : "self-host-plugin"}
+                visual-key=${`plugin:${p.id}`}
+                heading=${p.name}
+                detail=${cloudBlock(p)!.detail ?? ""}
+                .context=${{ capability: "missing", missingReason: p.cloud?.status === "locked" ? "plan" : "machine" }}
+              ></ib-upgrade-gate>
+            </div>`
+          : cloudBlock(p)
           ? html`<div class="pm-cloud-note" data-cloud-status=${p.cloud?.status ?? ""} role="note">
               <div><strong>${cloudBlock(p)!.label}</strong>${cloudBlock(p)!.detail ?? ""}${p.cloud?.status === "locked" && p.cloud.plan ? html` <span class="pp-muted">Current plan: ${p.cloud.plan}.</span>` : nothing}</div>
             </div>`
@@ -1986,11 +2103,11 @@ export class PluginsView extends LitElement {
         ${!p.enabled && !this.pending.has(p.id) && !cloudBlock(p) && !accessBlock(p)
           ? html`<div class="pm-enable-cta">
               ${this.gateOf(p)
-                ? html`<div data-paid-cta><b>${p.name} is a paid plugin (${this.gateOf(p)!.entry.priceLabel}).</b> <span class="pp-muted">${this.gateOf(p)!.kind === "external"
+                ? html`<div data-paid-cta><b>${this.gateOf(p)!.vault ? `${p.name} is a Pro plugin.` : `${p.name} is a paid plugin (${this.gateOf(p)!.entry.priceLabel}).`}</b> <span class="pp-muted">${this.gateOf(p)!.kind === "external"
                     ? `Sold by ${this.gateOf(p)!.entry.publisher.name}: buy it on their page.`
                     : this.gateOf(p)!.vault
-                      ? `${VAULT_INCLUDED_LABEL}: unlock it with every other InfiniBot plugin on KinglyVault, or buy just this one.`
-                      : "Buy it once on the InfiniBot marketplace, then turn it on here."}</span>${this.gateOf(p)!.vault ? html` ${this.renderVaultDownloads()}` : nothing}</div>`
+                      ? `${VAULT_INCLUDED_LABEL}, with every other Pro plugin. Upgrade and turn it on here.`
+                      : "Buy it once on the InfiniBot marketplace, then turn it on here."}</span></div>`
                 : html`<div><b>${p.name} is off.</b> <span class="pp-muted">Turning it on restarts the gateway to load its code (a few seconds).</span></div>`}
               <span class="pm-enable-actions">${this.renderPrimaryButton(p, "lg")}</span>
             </div>`
@@ -2159,7 +2276,7 @@ export class PluginsView extends LitElement {
 
   override render() {
     return html`
-      <div class="pm-page ${this.selectedId || this.marketDetailOpen() ? "is-detail" : "is-browse"}">
+      <div class="pm-page ${this.selectedId || this.marketDetailOpen() ? "is-detail" : "is-browse"} ${isSimpleMode() ? "is-simple" : ""}">
         ${this.selectedId ? this.renderDetail() : this.marketDetailOpen() ? this.pk.renderMarketDetail() : this.renderBrowse()}
       </div>
       ${this.renderLightbox()}

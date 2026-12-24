@@ -42,6 +42,13 @@ const HUB_HTTP_PATHS = [
   "/plugins/business-agency/webhooks/revenue",
   "/plugins/business-agency/book",
   "/plugins/business-agency/book/ics",
+  "/plugins/business-agency/meet",
+  "/plugins/business-agency/meet/embed.js",
+  "/plugins/business-agency/meet/api/event-types",
+  "/plugins/business-agency/meet/api/event",
+  "/plugins/business-agency/meet/api/request",
+  "/plugins/business-agency/meet/api/status",
+  "/plugins/business-agency/meet/api/manage",
 ];
 
 export default function register(api: InfiniBotPluginApi) {

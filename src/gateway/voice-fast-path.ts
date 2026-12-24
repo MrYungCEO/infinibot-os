@@ -7,7 +7,7 @@
 // you", "tell me a joke", "what's recursion") none of that is needed — a plain
 // streaming chat completion answers instantly.
 //
-// This mirrors ROBOVOICE's tool-preflight bypass: dialogue streams straight to
+// Tool-preflight bypass: dialogue streams straight to
 // TTS; only turns that actually need tools pay the agent cost.
 //
 // SAFETY BIAS: we default to the full tool-capable path and only take the fast

@@ -106,7 +106,7 @@ function ModelList({ provider, current, busy, onPick }) {
               value={q}
               onChangeText={setQ}
               placeholder={`Search ${provider.models.length} models`}
-              placeholderTextColor={withAlpha(colors.text, 0.4)}
+              placeholderTextColor={colors.textMuted}
               accessibilityLabel={`Search ${provider.label} models`}
               style={[styles.input, { flex: 1, color: colors.text, borderColor: withAlpha(colors.text, 0.14) }]}
             />
@@ -180,7 +180,7 @@ function AddKey({ provider, options }) {
           setMsg(null);
         }}
         placeholder={provider.keyHint || `${provider.label} API key`}
-        placeholderTextColor={withAlpha(colors.text, 0.4)}
+        placeholderTextColor={colors.textMuted}
         secureTextEntry
         autoCapitalize="none"
         autoCorrect={false}

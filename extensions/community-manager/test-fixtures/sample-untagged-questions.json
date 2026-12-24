@@ -1,0 +1,177 @@
+[
+ {
+  "id": "goal",
+  "label": "What brings you to the community?",
+  "type": "single",
+  "weight": 30,
+  "options": [
+   {
+    "value": "ai",
+    "label": "Use AI to run my business / life",
+    "points": 90,
+    "offer": "app",
+    "role": "interest-app"
+   },
+   {
+    "value": "learn",
+    "label": "Learn skills (free & paid courses)",
+    "points": 75,
+    "offer": "academy",
+    "role": "interest-academy"
+   },
+   {
+    "value": "plugins",
+    "label": "Get Acme App plugins",
+    "points": 85,
+    "offer": "academy",
+    "role": "interest-app"
+   },
+   {
+    "value": "trading",
+    "label": "Trading",
+    "points": 70,
+    "role": "interest-premium"
+   },
+   {
+    "value": "network",
+    "label": "Networking with other founders",
+    "points": 30,
+    "offer": "app"
+   },
+   {
+    "value": "explore",
+    "label": "Just exploring",
+    "points": 40,
+    "offer": "app",
+    "role": "interest-app"
+   }
+  ]
+ },
+ {
+  "id": "age",
+  "label": "Are you 18 or older?",
+  "type": "single",
+  "weight": 10,
+  "options": [
+   {
+    "value": "yes",
+    "label": "Yes, I'm 18+",
+    "points": 100
+   },
+   {
+    "value": "no",
+    "label": "No, I'm under 18",
+    "points": 0,
+    "offer": "academy"
+   }
+  ]
+ },
+ {
+  "id": "trading",
+  "label": "Trading: where are you?",
+  "type": "single",
+  "weight": 15,
+  "options": [
+   {
+    "value": "never",
+    "label": "Not interested / never traded",
+    "points": 20,
+    "offer": "academy"
+   },
+   {
+    "value": "learning-no-capital",
+    "label": "Learning, not ready to fund $100",
+    "points": 20,
+    "offer": "academy"
+   },
+   {
+    "value": "region-unsure",
+    "label": "My country may not be supported / not sure",
+    "points": 30,
+    "offer": "academy"
+   },
+   {
+    "value": "ready-100",
+    "label": "Ready to fund $100+ I can afford to lose (supported country)",
+    "points": 70,
+    "offer": "premium"
+   },
+   {
+    "value": "active",
+    "label": "Active trader (supported country)",
+    "points": 85,
+    "offer": "premium"
+   }
+  ]
+ },
+ {
+  "id": "now",
+  "label": "Where are you right now?",
+  "type": "single",
+  "weight": 15,
+  "options": [
+   {
+    "value": "student",
+    "label": "Student / just starting",
+    "points": 20,
+    "offer": "academy"
+   },
+   {
+    "value": "side",
+    "label": "Side hustle",
+    "points": 50,
+    "offer": "academy"
+   },
+   {
+    "value": "business",
+    "label": "Running a business (with revenue)",
+    "points": 90,
+    "offer": "app"
+   },
+   {
+    "value": "agency",
+    "label": "Agency / freelancer",
+    "points": 100,
+    "offer": "app"
+   }
+  ]
+ },
+ {
+  "id": "budget",
+  "label": "Monthly budget for tools and education?",
+  "type": "single",
+  "weight": 30,
+  "options": [
+   {
+    "value": "0",
+    "label": "$0 (free plans)",
+    "points": 0,
+    "offer": "app"
+   },
+   {
+    "value": "lt20",
+    "label": "Under $20",
+    "points": 25,
+    "offer": "academy"
+   },
+   {
+    "value": "20-50",
+    "label": "$20 \u2013 $50",
+    "points": 50,
+    "offer": "app"
+   },
+   {
+    "value": "50-200",
+    "label": "$50 \u2013 $200",
+    "points": 80,
+    "offer": "app"
+   },
+   {
+    "value": "200+",
+    "label": "$200+",
+    "points": 100,
+    "offer": "app"
+   }
+  ]
+ }
+]

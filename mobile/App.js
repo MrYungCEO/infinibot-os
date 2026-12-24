@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo, useRef, useState, useEffect } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { View, Image, Text, StyleSheet, Platform, TouchableOpacity, ActivityIndicator, Linking } from 'react-native';
+import { View, Text, Platform, TouchableOpacity, Linking } from 'react-native';
 import * as ExpoNotifications from 'expo-notifications';
 import {
   registerForPushNotificationsAsync,
@@ -18,26 +18,20 @@ import { GlassesScreen } from './src/screens/GlassesScreen';
 import { KanbanScreen } from './src/screens/KanbanScreen';
 import AutonomyScreen from './src/screens/AutonomyScreen';
 import TaskActivityScreen from './src/screens/TaskActivityScreen';
-import { NotesScreen } from './src/screens/NotesScreen';
-import { LibraryScreen } from './src/screens/LibraryScreen';
 import { WorkflowsScreen } from './src/screens/WorkflowsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { VideoScreen } from './src/screens/VideoScreen';
-import { ResearchScreen } from './src/screens/ResearchScreen';
 import { ScheduleScreen } from './src/screens/ScheduleScreen';
-import { LeadsScreen } from './src/screens/LeadsScreen';
 import { ClientsScreen } from './src/screens/ClientsScreen';
 import { BusinessCommandCenter } from './src/screens/BusinessCommandCenter';
 import { ExecutiveCommandCenterScreen } from './src/screens/ExecutiveCommandCenterScreen';
 import { OperationsCommandCenterScreen } from './src/screens/OperationsCommandCenterScreen';
 import { OpsAgentsScreen } from './src/screens/OpsAgentsScreen';
-import { DashboardScreen } from './src/screens/DashboardScreen';
 import { AgencyControlCenterScreen } from './src/screens/AgencyControlCenterScreen';
 import { DatabasesScreen } from './src/screens/DatabasesScreen';
 import { CreditsScreen } from './src/screens/CreditsScreen';
 import { BusinessProfileScreen } from './src/screens/BusinessProfileScreen';
 import { IncomeStreamsScreen } from './src/screens/IncomeStreamsScreen';
-import { CustomerProfileScreen } from './src/screens/CustomerProfileScreen';
 import { AgentsScreen } from './src/screens/AgentsScreen';
 import { CronScreen } from './src/screens/CronScreen';
 import { MemoryScreen } from './src/screens/MemoryScreen';
@@ -68,15 +62,16 @@ import { ContentGenerationScreen } from './src/screens/content/ContentGeneration
 import { ContentIntelScreen } from './src/screens/content/ContentIntelScreen';
 import { CMOChatScreen } from './src/screens/content/CMOChatScreen';
 import { TrendsScreen } from './src/screens/content/TrendsScreen';
+import { GrowthScreen } from './src/screens/content/GrowthScreen';
 import GridScreen from './src/screens/GridScreen';
 import WebSurfaceScreen from './src/screens/WebSurfaceScreen';
 import { PluginsScreen } from './src/screens/PluginsScreen';
 import { ApprovalsScreen } from './src/screens/ApprovalsScreen';
+import { useApprovalPush } from './src/approvals/approval-push';
 import { ConnectionsScreen } from './src/screens/ConnectionsScreen';
 import { ConnectionChooserScreen } from './src/screens/ConnectionChooserScreen';
 import { InfiniCallScreen } from './src/screens/InfiniCallScreen';
-import { lockPortrait } from './src/infini/orientation';
-import { IdeasScreen } from './src/screens/IdeasScreen';
+import { allowRotation } from './src/infini/orientation';
 import { KnowledgeGraphScreen } from './src/screens/KnowledgeGraphScreen';
 // Native group-A pages (were web-routed through WebSurfaceModal).
 import { LearnScreen } from './src/screens/learn/LearnScreen';
@@ -84,29 +79,40 @@ import { InboxScreen } from './src/screens/inbox/InboxScreen';
 import { CommsScreen } from './src/screens/comms/CommsScreen';
 import { DocumentsScreen } from './src/screens/documents/DocumentsScreen';
 import { VaultScreen } from './src/screens/vault/VaultScreen';
+import { FilesScreen } from './src/screens/files/FilesScreen';
+import { SecureFilesScreen } from './src/screens/files/SecureFilesScreen';
 import { GoalsPhasesScreen } from './src/screens/goals/GoalsPhasesScreen';
 
 // Connection profiles (cloud / self-hosted), plugins, deep links
 import { CloudAuthProvider } from './src/connection/CloudAuth';
-import { loadProfiles, getActiveProfile, subscribeProfiles, saveAndActivateProfile } from './src/connection/profile-store';
+import { loadProfiles, getActiveProfile, subscribeProfiles, saveAndActivateProfile, activeAuthHeaders } from './src/connection/profile-store';
+import { configureI18nGateway } from './src/i18n';
+import { httpOriginFromWs } from './src/connection/connection-logic';
 import { makeSelfHostedProfile, buildConnectAuth, buildCredentialOffer } from './src/connection/connection-logic';
 import { probeGateway } from './src/connection/probe';
 import { suggestWebConnection, bakedGatewayUrl, bakedGatewaySecret } from './src/connection/web-origin';
 import { ConnectionBanner } from './src/components/ConnectionBanner';
 import { usePluginSync, getPluginList, subscribePlugins } from './src/plugins/plugin-store';
-import { resolveDeepLink, deepLinkFromNotificationData } from './src/navigation/deep-links';
-import { setDeepLinkHandler, openDeepLink } from './src/navigation/deep-link-dispatcher';
+import { resolveDeepLink, resolveDestination, deepLinkFromNotificationData } from './src/navigation/deep-links';
+import { setDeepLinkHandler, openDeepLink, setAlertHandler, openAlert } from './src/navigation/deep-link-dispatcher';
+import {
+  DEFAULT_TAB, launchLinkFromUrl, fallbackRouteForUnknownLink,
+  createPushTapGate, alertFromPushResponse, routeForAlertTap,
+} from './src/navigation/launch-routing';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Components
-import { FloatingDock, DOCK_BOTTOM_SPACE } from './src/components/FloatingDock';
+import { FloatingDock } from './src/components/FloatingDock';
+import { DockLane } from './src/lib/layout/use-layout';
 import { NotificationBanner } from './src/components/NotificationBanner';
 import { Launchpad } from './src/components/Launchpad';
-import { navigateToScreen, openVoice, SCREEN_SECTIONS, flattenScreens } from './src/navigation/screen-registry';
-import { derivePluginSections, mergeCatalogue, NATIVE_PLUGIN_PAGES } from './src/plugins/plugin-nav';
+import { navigateToScreen, openVoice, flattenScreens, APP_UTILITIES } from './src/navigation/screen-registry';
+import { NATIVE_PLUGIN_PAGES } from './src/plugins/plugin-nav';
 import { FederationTransferDrawer } from './src/components/FederationTransferDrawer';
+import { AgentPromptHost } from './src/user-input/AgentPromptHost';
 import { MoreScreen } from './src/screens/MoreScreen';
 import { navHeaderOptions } from './src/navigation/NavHeader';
-import { screenErrorLayout, tabScreenLayout } from './src/components/ScreenErrorBoundary';
+import { screenErrorLayout, tabSceneStyle, tabScreenLayout } from './src/components/ScreenErrorBoundary';
 
 // KIS Phase 1 business objects (Wave M1 parity). These live in the Business
 // stack; the gateway serves opportunity.*/product.*/decision.*/risk.*/
@@ -124,16 +130,21 @@ import { useFonts } from './src/hooks/useFonts';
 
 // Hooks
 import { useGateway } from './src/hooks/useGateway';
+import { useBrowserPanelGateway } from './src/chat/rich/browser-panel-gateway';
 import { useChatSync } from './src/chat/useChatSync';
 import { useNotifications } from './src/hooks/useNotifications';
 import { COLORS } from './src/constants/theme';
-import { ThemeProvider } from './src/theme/ThemeProvider';
+import { ThemeProvider, useTheme } from './src/theme/ThemeProvider';
+import { themedStyles } from './src/theme/themed-styles';
+import { ScreenBackdrop, ScreenFrame } from './src/components/ScreenBackdrop';
+import { BarGlass } from './src/ui-kit/Glass';
+import { ConnectStage } from './src/components/connection/ConnectStage';
 import { AmbientBackground } from './src/components/AmbientBackground';
 import { getNotionApiKey } from './src/utils/storage';
 import { setNotionApiKey as setNotionServiceApiKey } from './src/services/notionApi';
 
-// Portrait everywhere; only the Infini call screen unlocks rotation (see src/infini/orientation.js).
-void lockPortrait();
+// Every screen works in both orientations (see src/infini/orientation.js).
+void allowRotation();
 
 const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
@@ -146,10 +157,10 @@ const Stack = createNativeStackNavigator();
 function DisciplineStackScreen({ gateway }) {
   return (
     <Stack.Navigator
-      screenLayout={screenErrorLayout}
+      screenLayout={stackLayout}
       screenOptions={{
         headerShown: false,
-        contentStyle: { backgroundColor: 'transparent' },
+        contentStyle: SCREEN_BG,
       }}
     >
       <Stack.Screen name="DisciplineMain">
@@ -171,7 +182,7 @@ function DisciplineStackScreen({ gateway }) {
 // Autonomy Stack
 function AutonomyStackScreen({ gateway }) {
   return (
-    <Stack.Navigator screenLayout={screenErrorLayout} screenOptions={{ headerShown: false, contentStyle: { backgroundColor: 'transparent' } }}>
+    <Stack.Navigator screenLayout={stackLayout} screenOptions={{ headerShown: false, contentStyle: SCREEN_BG }}>
       <Stack.Screen name="AutonomyMain">
         {(props) => <AutonomyScreen {...props} gateway={gateway} />}
       </Stack.Screen>
@@ -182,64 +193,20 @@ function AutonomyStackScreen({ gateway }) {
   );
 }
 
-// Dashboard Stack — full Command Center dashboard (replaces the old Business
-// tab). Home is the new DashboardScreen; the legacy BusinessCommandCenter is
-// kept and reachable via the dashboard's "Command" tile so nothing is lost.
-// All the original business sub-screens (CRM, Leads, Budget, etc.) remain
-// registered here so the dashboard's quick-nav tiles still resolve.
-function DashboardStackScreen({ gateway }) {
-  return (
-    <Stack.Navigator
-      screenLayout={screenErrorLayout}
-      screenOptions={{
-        headerShown: true,
-        ...navHeaderOptions,
-        contentStyle: { backgroundColor: 'transparent' },
-      }}
-    >
-      <Stack.Screen name="DashboardHome" options={{ headerTitle: 'Dashboard', headerShown: false }}>
-        {(props) => <DashboardScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-      <Stack.Screen name="BusinessCommandCenter" options={{ headerTitle: 'Command Center', headerShown: false }}>
-        {(props) => <BusinessCommandCenter {...props} gateway={gateway} />}
-      </Stack.Screen>
-      <Stack.Screen name="BusinessProfile" options={{ headerTitle: 'Business Profile' }}>
-        {(props) => <BusinessProfileScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-      <Stack.Screen name="Leads" options={{ headerTitle: 'Lead Generation' }}>
-        {(props) => <LeadsScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-      <Stack.Screen name="Clients" options={{ headerTitle: 'CRM' }}>
-        {(props) => <ClientsScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-      <Stack.Screen name="Schedule" options={{ headerTitle: 'Schedule' }}>
-        {(props) => <ScheduleScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-      <Stack.Screen name="Databases" options={{ headerTitle: 'Notion Databases' }}>
-        {(props) => <DatabasesScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-      <Stack.Screen name="IncomeStreams" options={{ headerTitle: 'Income Streams' }}>
-        {(props) => <IncomeStreamsScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-      <Stack.Screen name="CustomerProfile" options={{ headerTitle: 'Customer Profile' }}>
-        {(props) => <CustomerProfileScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-    </Stack.Navigator>
-  );
-}
-
 // Business Stack — the "Business" tab. Home is the AgencyControlCenter (full
 // Agency Operations control center, 1:1 with the web "Business" nav group).
 // The native agency sub-screens it routes to are registered here so the hub's
 // tiles push in-stack; the heavy web surfaces open via the root WebSurfaceModal.
 function BusinessStackScreen({ gateway }) {
+  useTheme();
   return (
     <Stack.Navigator
-      screenLayout={screenErrorLayout}
+      screenLayout={stackLayout}
       screenOptions={{
         headerShown: true,
         ...navHeaderOptions,
-        contentStyle: { backgroundColor: 'transparent' },
+        headerTransparent: true,
+        contentStyle: SCREEN_BG,
       }}
     >
       <Stack.Screen name="AgencyControlCenter" options={{ headerShown: false }}>
@@ -298,51 +265,31 @@ function BusinessStackScreen({ gateway }) {
   );
 }
 
-// Knowledge Stack (Library, Graph, Notes, Research, Ideas)
-function KnowledgeStackScreen({ gateway }) {
-  return (
-    <Stack.Navigator
-      screenLayout={screenErrorLayout}
-      screenOptions={{ 
-        headerShown: true,
-        ...navHeaderOptions,
-        contentStyle: { backgroundColor: 'transparent' },
-      }}
-    >
-      <Stack.Screen name="KnowledgeHome" options={{ headerTitle: 'Knowledge', headerShown: false }}>
-        {(props) => <LibraryScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-      <Stack.Screen name="Notes" options={{ headerTitle: 'Notes' }}>
-        {(props) => <NotesScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-      <Stack.Screen name="Research" options={{ headerTitle: 'Research' }}>
-        {(props) => <ResearchScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-      <Stack.Screen name="Ideas" options={{ headerTitle: 'Ideas' }}>
-        {(props) => <IdeasScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-      {/* Native knowledge graph (same graph.global.snapshot data as the web
-          /knowledge-graph). Renders its own header + gesture root. */}
-      <Stack.Screen name="KnowledgeGraph" options={{ headerTitle: 'Knowledge Graph', headerShown: false }}>
-        {(props) => <KnowledgeGraphScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-      <Stack.Screen name="Workflows" options={{ headerTitle: 'Workflows', headerShown: false }}>
-        {(props) => <WorkflowsScreen {...props} gateway={gateway} />}
-      </Stack.Screen>
-    </Stack.Navigator>
-  );
-}
-
 // ============================================================
 // Navigation Theme & Icons
 // ============================================================
+
+// Every stack screen paints its own page: an opaque base colour, then the
+// shared background photo (components/ScreenBackdrop). On iOS and Android a
+// native-stack screen is its own native view, so a transparent one shows the
+// white window, never the app behind it. SCREEN_BG covers the first frame.
+// Tab scenes are transparent: they sit inside MainTabs and share its page.
+const SCREEN_BG = { get backgroundColor() { return COLORS.background; } };
+// These hold another stack, whose screens bring their own page.
+const NESTED_STACKS = new Set(['AutonomyModal', 'DisciplineModal']);
+function stackLayout(props) {
+  return (
+    <ScreenFrame route={props.route} options={props.options} bare={NESTED_STACKS.has(props.route.name)}>
+      {screenErrorLayout(props)}
+    </ScreenFrame>
+  );
+}
 
 const navTheme = {
   dark: true,
   colors: {
     primary: COLORS.primary,
-    // Transparent so the app-wide AmbientBackground shows through every
-    // navigator surface. Individual screens supply their own panel chrome.
+    // Transparent so the page behind each screen (ScreenFrame) shows through.
     background: 'transparent',
     card: COLORS.surface,
     text: COLORS.text,
@@ -357,54 +304,46 @@ const navTheme = {
   },
 };
 
+// One gate for every push-tap path (cold-start replay + response listener).
+const pushTapGate = createPushTapGate(AsyncStorage);
+
 // ============================================================
 // Main Tab Navigator
 // ============================================================
 
 function MainTabs({ gateway, notifications }) {
+  useTheme(); // a theme or background change repaints every screen
   return (
+    <DockLane>
     <Tab.Navigator
+      // Cold start always lands on Chat (src/navigation/launch-routing.js).
+      initialRouteName={DEFAULT_TAB}
       // FloatingDock replaces the built-in tab bar entirely
       tabBar={(props) => <FloatingDock {...props} />}
       screenLayout={tabScreenLayout}
-      screenOptions={{
+      screenOptions={(screen) => ({
         // FloatingDock is the tab bar (custom `tabBar`, so no tabBarStyle here:
         // FloatingDock reads tabBarStyle.display === 'none' as "this screen is
         // immersive" — e.g. the Knowledge Graph in landscape — and a global
         // default of 'none' hid the dock on every tab).
+        // Scenes are inset past the landscape side rail and the notch by
+        // tabScreenLayout; each screen leaves useDockSpace().bottom under its
+        // scrolling content.
         ...navHeaderOptions,
-        // Reserve space so tab content isn't hidden under the floating dock
-        contentStyle: { paddingBottom: DOCK_BOTTOM_SPACE },
-      }}
+        sceneStyle: tabSceneStyle(screen),
+      })}
     >
       {/* Chat renders its own header (chats drawer, agent switcher, new chat)
           and manages its own keyboard / composer layout. */}
       <Tab.Screen
         name="Chat"
-        options={{ title: 'Chat', headerShown: false, contentStyle: { paddingBottom: 0 } }}
+        options={{ title: 'Chat', headerShown: false }}
       >
         {(props) => <ChatScreen {...props} gateway={gateway} />}
       </Tab.Screen>
 
-      <Tab.Screen
-        name="Board"
-        options={{ title: 'Board', headerTitle: 'Board' }}
-      >
-        {(props) => <KanbanScreen {...props} gateway={gateway} />}
-      </Tab.Screen>
-      
-      <Tab.Screen
-        name="Dashboard"
-        options={{ title: 'Dashboard', headerShown: false }}
-      >
-        {(props) => <DashboardStackScreen {...props} gateway={gateway} />}
-      </Tab.Screen>
-
-      <Tab.Screen
-        name="Business"
-        options={{ title: 'Business', headerShown: false }}
-      >
-        {(props) => <BusinessStackScreen {...props} gateway={gateway} />}
+      <Tab.Screen name="Agents" options={{ title: 'Agents', headerTitle: 'Agents' }}>
+        {(props) => <AgentsScreen {...props} gateway={gateway} />}
       </Tab.Screen>
 
       {/* Dock voice button (the gold ∞). Route name kept as 'VoiceCall' so saved
@@ -423,20 +362,28 @@ function MainTabs({ gateway, notifications }) {
         {() => null}
       </Tab.Screen>
 
-      <Tab.Screen
-        name="Knowledge"
-        options={{ title: 'Knowledge', headerShown: false }}
-      >
-        {(props) => <KnowledgeStackScreen {...props} gateway={gateway} />}
+      {/* Route name kept as 'Board' so links and pushes still find it. */}
+      <Tab.Screen name="Board" options={{ title: 'Tasks', headerTitle: 'Tasks' }}>
+        {(props) => <KanbanScreen {...props} gateway={gateway} />}
       </Tab.Screen>
-      
+
       <Tab.Screen
         name="More"
         options={{ title: 'More', headerTitle: 'More' }}
       >
         {(props) => <MoreScreen {...props} gateway={gateway} notifications={notifications} />}
       </Tab.Screen>
+
+      {/* Not in the dock by default (see DOCK_DEFAULT in FloatingDock): opened
+          from More, and can be added to the dock by long-pressing it. */}
+      <Tab.Screen
+        name="Business"
+        options={{ title: 'Business', headerShown: false }}
+      >
+        {(props) => <BusinessStackScreen {...props} gateway={gateway} />}
+      </Tab.Screen>
     </Tab.Navigator>
+    </DockLane>
   );
 }
 
@@ -445,14 +392,15 @@ function MainTabs({ gateway, notifications }) {
 // ============================================================
 
 function RootNavigator({ gateway, notifications, onAddConnection, onEditConnection }) {
+  useTheme(); // a theme or background change repaints every screen
   return (
-    <Stack.Navigator screenLayout={screenErrorLayout} screenOptions={{ headerShown: false }}>
+    <Stack.Navigator initialRouteName="MainTabs" screenLayout={stackLayout} screenOptions={{ headerShown: false, contentStyle: SCREEN_BG }}>
       <Stack.Screen name="MainTabs">
         {(props) => <MainTabs {...props} gateway={gateway} notifications={notifications} />}
       </Stack.Screen>
 
       {/* Modal Screens */}
-      <Stack.Group screenOptions={{ presentation: 'modal', headerShown: true, ...navHeaderOptions }}>
+      <Stack.Group screenOptions={{ presentation: 'modal', headerShown: true, ...navHeaderOptions, headerTransparent: true }}>
         <Stack.Screen
           name="TerminalsModal"
           options={{
@@ -473,9 +421,8 @@ function RootNavigator({ gateway, notifications, onAddConnection, onEditConnecti
         <Stack.Screen name="GridModal" options={{ headerShown: false, presentation: 'fullScreenModal' }}>
           {(props) => <GridScreen {...props} gateway={gateway} />}
         </Stack.Screen>
-        {/* Generic full-screen host for web control-UI routes the app has no
-            native screen for (the native pages win via navigation/web-link.js
-            and the deep-link table). Params: { path, title }. */}
+        {/* "Full InfiniBot": the in-app browser on the real web app — every
+            page that is not a core page. Params: { path, title }. */}
         <Stack.Screen name="WebSurfaceModal" options={{ headerShown: false, presentation: 'fullScreenModal' }}>
           {(props) => <WebSurfaceScreen {...props} gateway={gateway} />}
         </Stack.Screen>
@@ -496,8 +443,16 @@ function RootNavigator({ gateway, notifications, onAddConnection, onEditConnecti
         <Stack.Screen name="WorkflowsModal" options={{ headerTitle: 'Workflows', headerShown: false }}>
           {(props) => <WorkflowsScreen {...props} gateway={gateway} />}
         </Stack.Screen>
-        <Stack.Screen name="MemoryModal" options={{ headerTitle: 'Memory' }}>
+        <Stack.Screen name="MemoryModal" options={{ headerTitle: 'Memory', headerShown: false }}>
           {(props) => <MemoryScreen {...props} gateway={gateway} />}
+        </Stack.Screen>
+        {/* Native knowledge graph (same graph.global.snapshot data as the web
+            /knowledge-graph), opened from Memory. Own header + gesture root. */}
+        <Stack.Screen name="KnowledgeGraphModal" options={{ headerShown: false, presentation: 'fullScreenModal', gestureEnabled: false }}>
+          {(props) => <KnowledgeGraphScreen {...props} gateway={gateway} />}
+        </Stack.Screen>
+        <Stack.Screen name="ScheduleModal" options={{ headerShown: false }}>
+          {(props) => <ScheduleScreen {...props} gateway={gateway} />}
         </Stack.Screen>
         <Stack.Screen name="GlassesModal" options={{ headerShown: false }}>
           {(props) => <GlassesScreen {...props} gateway={gateway} />}
@@ -526,7 +481,9 @@ function RootNavigator({ gateway, notifications, onAddConnection, onEditConnecti
         <Stack.Screen name="NotificationsModal" options={{ headerTitle: 'Notifications', headerShown: false }}>
           {(props) => <NotificationsCenterScreen {...props} gateway={gateway} notifications={notifications} />}
         </Stack.Screen>
-        <Stack.Screen name="NotificationDetailModal" options={{ headerTitle: 'Alert Detail', headerShown: false }}>
+        {/* A tapped alert opens in its own full-screen sheet with its own
+            opaque background; closing it returns to Chat. */}
+        <Stack.Screen name="NotificationDetailModal" options={{ headerTitle: 'Alert', headerShown: false, presentation: 'fullScreenModal' }}>
           {(props) => <NotificationDetailScreen {...props} gateway={gateway} pushToken={notifications?.expoPushToken} />}
         </Stack.Screen>
         <Stack.Screen name="NotificationsPrefsModal" options={{ headerTitle: 'Notification Preferences', headerShown: false }}>
@@ -587,6 +544,9 @@ function RootNavigator({ gateway, notifications, onAddConnection, onEditConnecti
         <Stack.Screen name="TrendsModal" options={{ headerShown: false }}>
           {(props) => <TrendsScreen {...props} gateway={gateway} />}
         </Stack.Screen>
+        <Stack.Screen name="GrowthModal" options={{ headerShown: false }}>
+          {(props) => <GrowthScreen {...props} gateway={gateway} />}
+        </Stack.Screen>
         {/* Native group-A pages: Learn, Inbox, Channels, Documents, Vault, Goals & Phases. */}
         <Stack.Screen name="LearnModal" options={{ headerShown: false }}>
           {(props) => <LearnScreen {...props} gateway={gateway} />}
@@ -603,6 +563,12 @@ function RootNavigator({ gateway, notifications, onAddConnection, onEditConnecti
         <Stack.Screen name="VaultModal" options={{ headerShown: false }}>
           {(props) => <VaultScreen {...props} gateway={gateway} />}
         </Stack.Screen>
+        <Stack.Screen name="FilesModal" options={{ headerShown: false }}>
+          {(props) => <FilesScreen {...props} gateway={gateway} />}
+        </Stack.Screen>
+        <Stack.Screen name="SecureFilesModal" options={{ headerShown: false, gestureEnabled: true }}>
+          {(props) => <SecureFilesScreen {...props} gateway={gateway} />}
+        </Stack.Screen>
         <Stack.Screen name="GoalsModal" options={{ headerShown: false }}>
           {(props) => <GoalsPhasesScreen {...props} gateway={gateway} />}
         </Stack.Screen>
@@ -616,7 +582,7 @@ function RootNavigator({ gateway, notifications, onAddConnection, onEditConnecti
  * inset itself (so it never sits under the status bar / notch) and hands the
  * screens below a zero top inset, so their headers do not pad twice.
  */
-function PushBannerLayout({ visible, onDismiss, children }) {
+function PushBannerLayout({ visible, onDismiss, onHeight, children }) {
   const insets = useSafeAreaInsets();
   const below = useMemo(() => ({ ...insets, top: 0 }), [insets]);
   // Same tree shape whether or not the strip shows, so dismissing it never
@@ -625,7 +591,13 @@ function PushBannerLayout({ visible, onDismiss, children }) {
     <View style={{ flex: 1 }}>
       {visible ? (
         <>
-          <View style={[pushStyles.banner, { paddingTop: insets.top + 8, paddingLeft: insets.left + 16, paddingRight: insets.right + 6 }]}>
+          <View
+            style={[pushStyles.banner, { paddingTop: insets.top, paddingLeft: insets.left + 16, paddingRight: insets.right + 6 }]}
+            onLayout={(e) => onHeight?.(e.nativeEvent.layout.height)}
+          >
+            {/* Above every screen, so it brings the page behind it, like a screen does. */}
+            <ScreenBackdrop />
+            <BarGlass />
             <TouchableOpacity
               style={pushStyles.bannerMain}
               onPress={() => openSystemNotificationSettings()}
@@ -634,7 +606,7 @@ function PushBannerLayout({ visible, onDismiss, children }) {
               accessibilityLabel="Push notifications are off. Open system settings"
             >
               <Ionicons name="notifications-off" size={16} color={COLORS.primary} />
-              <Text style={pushStyles.bannerText}>Push notifications are off — tap to enable in Settings</Text>
+              <Text style={pushStyles.bannerText}>Notifications are off. Tap to turn them on.</Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={onDismiss} style={pushStyles.bannerClose} accessibilityRole="button" accessibilityLabel="Dismiss">
               <Ionicons name="close" size={16} color={COLORS.primary} />
@@ -647,23 +619,20 @@ function PushBannerLayout({ visible, onDismiss, children }) {
   );
 }
 
-const pushStyles = StyleSheet.create({
-  bannerMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28 },
-  bannerClose: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+const pushStyles = themedStyles(() => ({
+  bannerMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44 },
+  bannerClose: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingBottom: 4,
-    backgroundColor: COLORS.primaryDim,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.primaryMuted,
+    overflow: 'hidden',
   },
   bannerText: {
     flex: 1,
-    fontSize: 12,
-    color: COLORS.primary,
+    fontSize: 13,
+    color: COLORS.text,
   },
-});
+}));
 
 // ============================================================
 // Main App
@@ -705,6 +674,12 @@ function useStableGateway(live) {
   }, [live.status]);
 }
 
+/** Dark clock and battery icons on the light theme. */
+function ThemeStatusBar() {
+  const { colors } = useTheme();
+  return <StatusBar style={colors.isLight ? 'dark' : 'light'} />;
+}
+
 function AppShell() {
   // null = still loading profiles; false = no active connection → chooser.
   const [isAuthenticated, setIsAuthenticated] = useState(null);
@@ -716,8 +691,9 @@ function AppShell() {
   // The navigator unmounts while the chooser is up; wait for onReady again.
   useEffect(() => { if (chooser.open) setNavReady(false); }, [chooser.open]);
   const [pushDenied, setPushDenied] = useState(false);
+  const [pushStripH, setPushStripH] = useState(0);
   const [inAppItems, setInAppItems] = useState([]);
-  const { fontsLoaded, fontError } = useFonts();
+  const { fontsLoaded } = useFonts();
   const liveGateway = useGateway();
   // The chat model (same sessions as the web chat) lives at the root so it
   // keeps receiving live events while other tabs are open.
@@ -729,6 +705,20 @@ function AppShell() {
   // plugins.list → dynamic More/Launchpad sections; refetched on every
   // (re)connect, cached per gateway for cold-start deep links.
   usePluginSync(gateway, activeProfileKey);
+  // Full-app translation: catalog from the connected gateway + its language preference.
+  useEffect(() => {
+    if (liveGateway.status !== 'connected') return;
+    let alive = true;
+    (async () => {
+      const p = await getActiveProfile();
+      const headers = await activeAuthHeaders().catch(() => ({}));
+      if (!alive || !p?.gatewayUrl) return;
+      await configureI18nGateway({ origin: httpOriginFromWs(p.gatewayUrl), headers, sendReq: liveGateway.sendReq });
+    })();
+    return () => { alive = false; };
+  }, [liveGateway.status, activeProfileKey]);
+  // Live browser panels in chat need the gateway's event stream (frames).
+  useBrowserPanelGateway(gateway);
 
   const handleInAppNotify = useCallback((item) => {
     setInAppItems((prev) => [...prev, item]);
@@ -740,6 +730,8 @@ function AppShell() {
     return subscribeProfiles(async () => {
       const p = await getActiveProfile();
       if (!p) gatewayRef.current?.disconnect?.();
+      // Cloud sign-in is still finding the workspace: its page shows the progress.
+      if (p?.kind === 'cloud' && !p.gatewayUrl) return;
       setActiveProfileKey(p ? `${p.id}|${p.gatewayUrl}` : null);
       setIsAuthenticated(Boolean(p));
     });
@@ -870,7 +862,7 @@ function AppShell() {
 
   const routeDeepLink = useCallback((link) => {
     const nav = navigationRef.current;
-    const target = resolveDeepLink(link, { plugins: getPluginList() });
+    const target = resolveDestination(link, { plugins: getPluginList() });
     if (target.connect) {
       setChooser({ open: true, pairing: target.connect });
       return;
@@ -889,13 +881,15 @@ function AppShell() {
       setTimeout(() => {
         if (pendingPluginLinkRef.current !== link) return;
         pendingPluginLinkRef.current = null;
-        navigateToScreen(navigationRef.current, { webPath: `/${target.pluginId}${target.page ? `?section=${encodeURIComponent(target.page)}` : ''}`, title: target.pluginId, embed: true }, {});
+        navigateToScreen(navigationRef.current, { webPath: `/${target.pluginId}${target.page ? `?section=${encodeURIComponent(target.page)}` : ''}`, title: target.pluginId }, {});
       }, 8000);
       return;
     }
     if (target.unknown) {
+      // An unrecognised link lands on Chat — never on the Alerts list.
       console.log('[deep-link] unhandled', link, target.reason);
-      nav?.navigate('NotificationsModal', { gateway: gatewayRef.current });
+      const home = fallbackRouteForUnknownLink();
+      nav?.navigate(home.name, home.params, { pop: true });
       return;
     }
     navigateToScreen(nav, target, {
@@ -908,10 +902,7 @@ function AppShell() {
   // open any catalogue entry or route without tapping through the UI.
   useEffect(() => {
     if (Platform.OS !== 'web') return undefined;
-    const entries = () => {
-      const list = getPluginList();
-      return flattenScreens(mergeCatalogue(SCREEN_SECTIONS, list ? derivePluginSections(list) : null));
-    };
+    const entries = () => [...flattenScreens(), ...APP_UTILITIES];
     globalThis.__infinibotNav = {
       entries,
       open: (key) => navigateToScreen(
@@ -922,10 +913,27 @@ function AppShell() {
       navigate: (name, params) => navigationRef.current?.navigate(name, params, { pop: true }),
       home: () => navigationRef.current?.navigate('MainTabs', { screen: 'Chat' }, { pop: true }),
       link: (url) => openDeepLink(url),
+      // Same path as a push / banner tap: opens that alert's own sheet.
+      alert: (a) => openAlert({ ...a, returnTo: 'chat' }),
       status: () => gatewayRef.current?.status,
     };
     return () => { delete globalThis.__infinibotNav; };
   }, []);
+
+  // A tapped alert (push or in-app banner) opens its own sheet. Queued like
+  // deep links until the navigator is ready.
+  useEffect(() => {
+    if (!navReady) return undefined;
+    setAlertHandler((alert) => {
+      const r = routeForAlertTap(alert);
+      navigationRef.current?.navigate(r.name, {
+        ...r.params,
+        gateway: gatewayRef.current,
+        returnTo: alert?.returnTo || 'chat',
+      });
+    });
+    return () => setAlertHandler(null);
+  }, [navReady]);
 
   // Replay a pending plugin link as soon as the plugin list arrives.
   useEffect(() => subscribePlugins((st) => {
@@ -957,17 +965,21 @@ function AppShell() {
       // Expo web: the "initial URL" is just the address the app was loaded from.
       // Only its /m/<route> form is a deep link — anything else (/, ?query)
       // used to open a blank web-page host on boot.
-      if (Platform.OS === 'web' && !/^https?:\/\/[^/]+\/m\//i.test(url || '')) return;
-      if (url) openDeepLink(url);
+      // Native: Expo Go / dev-client launch URLs and bare infinibot:// are
+      // not links either — they used to resolve "unknown" → the Alerts list.
+      const link = launchLinkFromUrl(url, { platform: Platform.OS, plugins: getPluginList() });
+      if (link) openDeepLink(link);
     }).catch(() => {});
     const sub = Linking.addEventListener('url', ({ url }) => openDeepLink(url));
     // Cold start from a push tap: the response listener is not attached yet
     // when the OS delivers it, so read the last response once.
+    // getLastNotificationResponseAsync() returns the last push EVER tapped,
+    // on every launch — the gate makes sure only a new tap opens its alert.
     ExpoNotifications.getLastNotificationResponseAsync?.()
-      .then((resp) => {
-        const data = resp?.notification?.request?.content?.data;
-        const link = deepLinkFromNotificationData(data);
-        if (link) openDeepLink(link);
+      .then(async (resp) => {
+        if (!resp || !(await pushTapGate.shouldHandle(resp))) return;
+        openAlert({ ...alertFromPushResponse(resp), returnTo: 'chat' });
+        try { ExpoNotifications.clearLastNotificationResponseAsync?.(); } catch {}
       })
       .catch(() => {});
     return () => sub.remove();
@@ -978,12 +990,31 @@ function AppShell() {
     console.log('Notification received:', notification.request.content);
   }, []);
 
-  // Warm push tap (useNotifications owns the single response listener).
-  const handleNotificationTapped = useCallback((data) => {
-    const link = deepLinkFromNotificationData(data);
-    if (link) openDeepLink(link);
-    else navigationRef.current?.navigate('MainTabs', { screen: 'Chat' }, { pop: true });
+  // Warm push tap (useNotifications owns the single response listener). The
+  // tapped alert opens in its own sheet; its "Open" button follows the link.
+  const handleNotificationTapped = useCallback(async (data, response) => {
+    if (response && !(await pushTapGate.shouldHandle(response))) return;
+    const alert = response ? alertFromPushResponse(response) : { ...data, data: data || {} };
+    if (!alert.deepLink) {
+      const link = deepLinkFromNotificationData(data);
+      if (link) alert.deepLink = link;
+    }
+    openAlert({ ...alert, returnTo: 'chat' });
   }, []);
+
+  // Approve / Deny / Reply buttons on approval pushes, the offline decision
+  // queue and clearing settled approvals from the tray.
+  useApprovalPush(gateway, (id, outcome) => {
+    handleInAppNotify({
+      kind: 'approval',
+      category: 'approval',
+      title: outcome.kind === 'ok' ? outcome.text : 'Approval',
+      body: outcome.kind === 'ok' ? 'Your decision was sent to every surface.' : outcome.text,
+      severity: outcome.kind === 'ok' ? 'success' : outcome.kind === 'queued' ? 'info' : 'warn',
+      deepLink: `infinibot://approvals/${encodeURIComponent(id)}`,
+      ts: Date.now(),
+    });
+  });
 
   const notifications = useNotifications({
     sendToGateway: gateway.sendReq,
@@ -997,10 +1028,9 @@ function AppShell() {
   if (!fontsLoaded || isAuthenticated === null) {
     return (
       <SafeAreaProvider>
-        <View style={{ flex: 1, backgroundColor: COLORS.background, justifyContent: 'center', alignItems: 'center' }}>
-          <Image source={require('./assets/infinibot-logo.png')} style={{ width: 64, height: 64, opacity: 0.6 }} resizeMode="contain" />
-          <ActivityIndicator color={COLORS.primary} size="small" style={{ marginTop: 16 }} />
-        </View>
+        <ThemeProvider gateway={gateway}>
+          <ConnectStage busy testID="launch" />
+        </ThemeProvider>
         <StatusBar style="light" />
       </SafeAreaProvider>
     );
@@ -1010,28 +1040,29 @@ function AppShell() {
   if (!isAuthenticated || chooser.open) {
     return (
       <SafeAreaProvider>
-        <ConnectionChooserScreen
-          onConnected={handleConnected}
-          onCancel={isAuthenticated ? () => setChooser({ open: false, pairing: null }) : undefined}
-          onDeleted={() => setChooser({ open: false, pairing: null })}
-          initialPairing={chooser.pairing}
-          editProfile={chooser.edit || null}
-          authFailure={chooser.failure || null}
-          initialSuggestion={chooser.pairing || chooser.edit ? null : webSuggestion}
-        />
-        <StatusBar style="light" />
+        <ThemeProvider gateway={gateway}>
+          <ConnectionChooserScreen
+            onConnected={handleConnected}
+            onCancel={isAuthenticated ? () => setChooser({ open: false, pairing: null }) : undefined}
+            onDeleted={() => setChooser({ open: false, pairing: null })}
+            initialPairing={chooser.pairing}
+            editProfile={chooser.edit || null}
+            authFailure={chooser.failure || null}
+            initialSuggestion={chooser.pairing || chooser.edit ? null : webSuggestion}
+          />
+          <ThemeStatusBar />
+        </ThemeProvider>
       </SafeAreaProvider>
     );
   }
 
-  // Main app — wrap with ThemeProvider so the master device's palette
-  // flows into every screen, and use AnimatedBackground (driven by the
-  // master's selected background style) in place of TerminalBackground.
+  // Main app — ThemeProvider brings the account's palette, background photo
+  // and glass settings; each screen draws the page itself (ScreenFrame).
   return (
     <SafeAreaProvider>
       <ThemeProvider gateway={gateway}>
         <AmbientBackground>
-          <PushBannerLayout visible={pushDenied} onDismiss={() => setPushDenied(false)}>
+          <PushBannerLayout visible={pushDenied} onDismiss={() => setPushDenied(false)} onHeight={setPushStripH}>
             <NavigationContainer theme={navTheme} ref={navigationRef} onReady={() => setNavReady(true)}>
               <RootNavigator gateway={gateway} notifications={notifications} onAddConnection={() => setChooser({ open: true })}
                 onEditConnection={(p) => setChooser({ open: true, pairing: null, edit: p, failure: null })} />
@@ -1046,12 +1077,14 @@ function AppShell() {
             onEdit={editActiveConnection}
             onRetry={() => gateway.connect()}
             onChange={() => setChooser({ open: true, pairing: null })}
+            topOffset={pushDenied ? pushStripH : 0}
           />
           <NotificationBanner
             gateway={gateway}
             navigationRef={navigationRef}
             extraItems={inAppItems}
             onExtraItemsConsumed={() => setInAppItems([])}
+            topOffset={pushDenied ? pushStripH : 0}
           />
           {/* Search-centric page switcher. Mounted at the root so it can
               overlay any route and drive the root navigator directly. */}
@@ -1061,9 +1094,12 @@ function AppShell() {
             notifications={notifications}
           />
           <FederationTransferDrawer gateway={gateway} />
+          {/* Agent → user prompts (secret / question / approval) from any
+              backend — API agents and every CLI brain — on every screen. */}
+          <AgentPromptHost gateway={gateway} />
         </AmbientBackground>
+        <ThemeStatusBar />
       </ThemeProvider>
-      <StatusBar style="light" />
     </SafeAreaProvider>
   );
 }

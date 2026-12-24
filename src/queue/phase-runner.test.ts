@@ -26,7 +26,7 @@ import { execFileSync } from "node:child_process";
 import { QueueStore } from "./store.js";
 import { QueueOrchestrator } from "./orchestrator.js";
 import { createPhaseRunner, detectAuthError, detectModelError } from "./phase-runner.js";
-import { createAvailabilityCache } from "./backends.js";
+import { createAvailabilityCache, probeBackendAvailability } from "./backends.js";
 import { COMPLETION_CONTRACT_PROMPT } from "../verification/contract.js";
 import type { EnqueueInput } from "./types.js";
 
@@ -106,7 +106,7 @@ function calls(dir: string): Array<{
 
 const judge = async () => '{"verdict":"supported","unsupported_claims":[],"notes":"stub judge"}';
 
-function makeQueue() {
+function makeQueue(probe?: Parameters<typeof createAvailabilityCache>[0]) {
   const store = new QueueStore(mkdtempSync(join(tmpdir(), "queue-it-state-")));
   const runner = createPhaseRunner({
     pipelineDeps: { judge, deliver: () => {}, mirrorReview: () => {}, rerunCommands: false },
@@ -115,7 +115,7 @@ function makeQueue() {
     store,
     {
       runner,
-      availability: createAvailabilityCache(),
+      availability: createAvailabilityCache(probe),
       contractPrompt: COMPLETION_CONTRACT_PROMPT,
       autoApprove: () => true,
     },
@@ -312,7 +312,22 @@ describe("phase runner × real coder backends (fake CLIs)", () => {
     rmSync(join(binDir, "gemini"));
     try {
       const dir = repo({});
-      const q = makeQueue();
+      // Detection also searches the node bin dir / ~/.local/bin etc., so a real
+      // `gemini` on a dev machine would look installed. Probe the real backend,
+      // but treat the removed fake as the only candidate for "gemini".
+      const q = makeQueue(async (backend) =>
+        backend === "gemini"
+          ? {
+              id: backend,
+              installed: false,
+              authState: "not-installed",
+              available: false,
+              reason: "gemini CLI is not installed on the gateway host",
+              fix: "npm i -g @google/gemini-cli",
+              checkedAt: Date.now(),
+            }
+          : probeBackendAvailability(backend),
+      );
       const blocked = q.add({
         workdir: dir,
         phaseSpec: [{ name: "a", brief: "", agent: "gemini" }],

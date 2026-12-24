@@ -43,6 +43,48 @@ type AllowFromStore = {
   allowFrom: string[];
 };
 
+/** A new pending pairing request (fired only when one is created). */
+export type ChannelPairingRequestedEvent = {
+  channel: PairingChannel;
+  request: PairingRequest;
+  accountId?: string;
+};
+type PairingRequestedListener = (event: ChannelPairingRequestedEvent) => void | Promise<void>;
+const PAIRING_LISTENERS = Symbol.for("infinibot.channelPairingListeners");
+function pairingListeners(): Set<PairingRequestedListener> {
+  const g = globalThis as typeof globalThis & {
+    [PAIRING_LISTENERS]?: Set<PairingRequestedListener>;
+  };
+  if (!g[PAIRING_LISTENERS]) g[PAIRING_LISTENERS] = new Set();
+  return g[PAIRING_LISTENERS];
+}
+
+/**
+ * Subscribe to new pairing requests from any channel (Discord, Slack,
+ * Telegram, WhatsApp…). The gateway turns each one into an approval card
+ * (web inbox + chat + Telegram Approve/Deny) so nobody needs the CLI.
+ */
+export function onChannelPairingRequested(listener: PairingRequestedListener): () => void {
+  pairingListeners().add(listener);
+  return () => pairingListeners().delete(listener);
+}
+
+function emitPairingRequested(event: ChannelPairingRequestedEvent): void {
+  for (const listener of pairingListeners()) {
+    try {
+      const out = listener(event);
+      if (out && typeof (out as Promise<void>).catch === "function") {
+        (out as Promise<void>).catch(() => {});
+      }
+    } catch {
+      // listeners must never break the inbound message path
+    }
+  }
+}
+
+/** How long a pending request stays valid (codes expire after this). */
+export const CHANNEL_PAIRING_TTL_MS = PAIRING_PENDING_TTL_MS;
+
 function resolveCredentialsDir(env: NodeJS.ProcessEnv = process.env): string {
   const stateDir = resolveStateDir(env, os.homedir);
   return resolveOAuthDir(env, stateDir);
@@ -326,7 +368,25 @@ export async function upsertChannelPairingRequest(params: {
   env?: NodeJS.ProcessEnv;
   /** Extension channels can pass their adapter directly to bypass registry lookup. */
   pairingAdapter?: ChannelPairingAdapter;
+  accountId?: string;
 }): Promise<{ code: string; created: boolean }> {
+  const result = await upsertChannelPairingRequestInner(params);
+  if (result.created && result.request) {
+    emitPairingRequested({
+      channel: params.channel,
+      request: result.request,
+      ...(params.accountId ? { accountId: params.accountId } : {}),
+    });
+  }
+  return { code: result.code, created: result.created };
+}
+
+async function upsertChannelPairingRequestInner(params: {
+  channel: PairingChannel;
+  id: string | number;
+  meta?: Record<string, string | undefined | null>;
+  env?: NodeJS.ProcessEnv;
+}): Promise<{ code: string; created: boolean; request?: PairingRequest }> {
   const env = params.env ?? process.env;
   const filePath = resolvePairingPath(params.channel, env);
   return await withFileLock(
@@ -411,7 +471,7 @@ export async function upsertChannelPairingRequest(params: {
         version: 1,
         requests: [...reqs, next],
       } satisfies PairingStore);
-      return { code, created: true };
+      return { code, created: true, request: next };
     },
   );
 }
@@ -462,4 +522,94 @@ export async function approveChannelPairingCode(params: {
       return { id: entry.id, entry };
     },
   );
+}
+
+/**
+ * Remove a pending request without allowing the sender (owner said no, or the
+ * card expired). Matches by code or sender id.
+ */
+export async function denyChannelPairingRequest(params: {
+  channel: PairingChannel;
+  code?: string;
+  id?: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<PairingRequest | null> {
+  const env = params.env ?? process.env;
+  const code = String(params.code ?? "")
+    .trim()
+    .toUpperCase();
+  const id = params.id != null ? normalizeId(params.id) : "";
+  if (!code && !id) return null;
+  const filePath = resolvePairingPath(params.channel, env);
+  return await withFileLock(
+    filePath,
+    { version: 1, requests: [] } satisfies PairingStore,
+    async () => {
+      const { value } = await readJsonFile<PairingStore>(filePath, {
+        version: 1,
+        requests: [],
+      });
+      const reqs = Array.isArray(value.requests) ? value.requests : [];
+      const idx = reqs.findIndex(
+        (r) => (code && String(r.code ?? "").toUpperCase() === code) || (id && String(r.id) === id),
+      );
+      if (idx < 0) return null;
+      const [entry] = reqs.splice(idx, 1);
+      await writeJsonFile(filePath, { version: 1, requests: reqs } satisfies PairingStore);
+      return entry ?? null;
+    },
+  );
+}
+
+/**
+ * Read-only snapshot of pending requests WITHOUT taking the file lock (UI
+ * listing). Expired entries are filtered, never written back; writers keep
+ * using the locked paths above.
+ */
+export async function peekChannelPairingRequests(
+  channel: PairingChannel,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<PairingRequest[]> {
+  const filePath = resolvePairingPath(channel, env);
+  const { value } = await readJsonFile<PairingStore>(filePath, { version: 1, requests: [] });
+  const reqs = Array.isArray(value.requests) ? value.requests : [];
+  const nowMs = Date.now();
+  return reqs
+    .filter(
+      (r) =>
+        r &&
+        typeof r.id === "string" &&
+        typeof r.code === "string" &&
+        typeof r.createdAt === "string" &&
+        !isExpired(r, nowMs),
+    )
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/** Channels that have a pairing store file on disk (any channel, loaded or not). */
+export function listChannelsWithPairingStores(env: NodeJS.ProcessEnv = process.env): string[] {
+  try {
+    return fs
+      .readdirSync(resolveCredentialsDir(env))
+      .filter((name) => name.endsWith("-pairing.json"))
+      .map((name) => name.slice(0, -"-pairing.json".length))
+      .filter(Boolean)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+/** Channels that have an approved-senders store file on disk. */
+export function listChannelsWithAllowFromStores(env: NodeJS.ProcessEnv = process.env): string[] {
+  try {
+    return fs
+      .readdirSync(resolveCredentialsDir(env))
+      .filter((name) => name.endsWith("-allowFrom.json"))
+      .map((name) => name.slice(0, -"-allowFrom.json".length))
+      .filter(Boolean)
+      .sort();
+  } catch {
+    return [];
+  }
 }

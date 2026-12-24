@@ -11,6 +11,7 @@
 
 import { channelLockReason, lockedChannelOf } from "../../cloud/plan-channels-model.js";
 import type { PermissionState, PluginSummary } from "./api.js";
+import { pluginTier } from "../../learn-content/targets.js";
 
 export type BrowseFilter = "all" | "installed" | "enabled" | "available";
 export type SortKey = "recommended" | "name" | "status" | "category";
@@ -251,7 +252,7 @@ export function accessBadge(p: PluginSummary): { kind: "paid" | "owned" | "grace
   if (a.status === "grace") return { kind: "grace", label: "Offline grace" };
   if (a.loadable) {
     if (a.source === "admin:owner") return { kind: "owned", label: "Owner" };
-    if (a.source && /^plan:(ceo|gold|owner)$/.test(a.source)) return { kind: "owned", label: "Included with your CEO plan" };
+    if (a.source && /^plan:(ceo|gold|owner)$/.test(a.source)) return { kind: "owned", label: "Included in your Pro plan" };
     return { kind: "owned", label: a.source?.startsWith("plan:") || a.source === "admin" ? "Included" : "Owned" };
   }
   return { kind: "paid", label: a.price ? a.price.label : "Paid" };
@@ -336,7 +337,7 @@ export function primaryAction(p: PluginSummary, pending?: boolean): PrimaryActio
   }
   const gated = accessBlock(p);
   if (gated) {
-    if (gated.kind === "paid") return { kind: "buy", label: p.access?.price ? `Buy · ${p.access.price.label}` : "Buy" };
+    if (gated.kind === "paid") return { kind: "buy", label: pluginTier(p.id) === "pro" ? "Upgrade to Pro" : p.access?.price ? `Buy · ${p.access.price.label}` : "Buy" };
     if (gated.kind === "locked") return { kind: "buy", label: "Restore" };
     return { kind: "details", label: "Details" };
   }

@@ -349,6 +349,17 @@ export class EmailAccountsPage extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     void this.refresh();
+    // ?add=gmail (chat "Connect Gmail" card): jump straight to the Gmail connect form.
+    let addGmail = false;
+    try {
+      addGmail = new URLSearchParams(window.location.search).get("add") === "gmail";
+    } catch {
+      /* no window */
+    }
+    if (addGmail) {
+      this.openWizard();
+      this.selectKind("gmail");
+    }
   }
 
   async refresh(): Promise<void> {

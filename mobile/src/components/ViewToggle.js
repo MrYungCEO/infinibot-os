@@ -1,7 +1,9 @@
 import React from 'react';
-import { View, StyleSheet, TouchableOpacity, Platform } from 'react-native';
+import { View, StyleSheet, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { BlurView } from 'expo-blur';
+import { COLORS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
+import { GlassLayer } from '../ui-kit/Glass';
 
 const MODES = [
   { key: 'board',   icon: 'apps-outline' },
@@ -23,15 +25,10 @@ function alpha(hex, a) {
 // 3-way segmented control: Board / Gallery / List.
 // Self-contained — does not depend on parent styles.
 // Pass `accent` (the active-state color) and `muted` (inactive icon color).
-export function ViewToggle({ viewMode, setViewMode, accent = '#D4AF37', muted = '#71717A', compact = true }) {
+export function ViewToggle({ viewMode, setViewMode, accent = COLORS.primary, muted = '#71717A', compact = true }) {
   return (
     <View style={styles.wrap}>
-      <BlurView intensity={Platform.OS === 'android' ? 30 : 50} tint="dark" style={StyleSheet.absoluteFill} />
-      <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.32)' }]} />
-      <View
-        pointerEvents="none"
-        style={[StyleSheet.absoluteFill, { borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: alpha(accent, 0.22) }]}
-      />
+      <GlassLayer tier="thin" radius={10} />
       <View style={styles.row}>
         {MODES.map(mode => {
           const active = viewMode === mode.key;
@@ -52,7 +49,7 @@ export function ViewToggle({ viewMode, setViewMode, accent = '#D4AF37', muted = 
             >
               <Ionicons
                 name={mode.icon}
-                size={compact ? 14 : 16}
+                size={17}
                 color={active ? accent : muted}
               />
             </TouchableOpacity>
@@ -63,29 +60,30 @@ export function ViewToggle({ viewMode, setViewMode, accent = '#D4AF37', muted = 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   wrap: {
     borderRadius: 10,
     overflow: 'hidden',
   },
   row: {
     flexDirection: 'row',
-    padding: 2,
+    padding: 0,
   },
   btn: {
     paddingHorizontal: 8,
     paddingVertical: 6,
     borderRadius: 8,
-    marginHorizontal: 1,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'transparent',
     alignItems: 'center',
     justifyContent: 'center',
   },
   btnCompact: {
-    paddingHorizontal: 7,
-    paddingVertical: 5,
+    width: 44,
+    height: 44,
+    paddingHorizontal: 0,
+    paddingVertical: 0,
   },
-});
+}));
 
 export default ViewToggle;

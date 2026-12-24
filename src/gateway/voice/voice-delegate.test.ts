@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { clearAcksForTests, DELEGATE_ACKS } from "./voice-ack.js";
 import {
-  activityPhrase,
+  activityEvent,
   startVoiceDelegation,
   watchCallChildren,
   type ChildActivity,
@@ -28,6 +28,7 @@ import {
 } from "./voice-llm-turn.js";
 import { clearBackgroundForTests } from "./voice-pending.js";
 import { spokenSummary, VoiceProgressHub, voiceProgress } from "./voice-progress.js";
+import { containsBannedPhrase, openingWords } from "./voice-update-composer.js";
 import { clearVoiceRoutesForTests, looksLikeRefusal } from "./voice-route.js";
 import { DEFAULT_VOICE_TIMING, resolveVoiceTiming, voiceToolTimeoutMs } from "./voice-timing.js";
 import { executeVoiceToolCalls, sanitizeVoiceToolArgs, DELEGATE_HINT } from "./voice-tools.js";
@@ -144,7 +145,8 @@ describe("delegation to the main agent", () => {
       deps,
     );
     expect(Date.now() - t0).toBeLessThan(200);
-    expect(r.text).toBe("On it. I'll keep you posted.");
+    expect(DELEGATE_ACKS).toContain(r.text);
+    expect(containsBannedPhrase(r.text)).toBe(false);
     expect(r.timings?.path).toBe("fast+delegate");
     expect(r.timings?.routeReason).toContain("model: delegate");
     expect(delegated).toHaveLength(1);
@@ -169,8 +171,10 @@ describe("delegation to the main agent", () => {
     );
     // No prompt line tells the model it lacks the ability to spawn.
     expect(seen[0].system).not.toMatch(/you (?:cannot|can't|can not) spawn/i);
-    // An empty model ack → a pool line that promises an update.
-    expect(DELEGATE_ACKS.some((a) => a.includes("update") || a.includes("posted"))).toBe(true);
+    // An empty model ack → a pool line, never stock filler.
+    expect(DELEGATE_ACKS.every((a) => !containsBannedPhrase(a))).toBe(true);
+    // The brain is told not to produce stock filler itself.
+    expect(seen[0].system).toContain("Never say stock filler or hold lines");
   });
 
   it("guests get no delegation (their requests go to the full agent's guest rules)", () => {
@@ -354,70 +358,110 @@ describe("spoken progress (VoiceProgressHub)", () => {
 
   it("speaks progress no more often than the interval, newest only, never repeated", () => {
     const { hub, advance } = clockHub();
-    hub.callSeen("call", { intervalMs: 18_000, chatSessionKey: "agent:main:main" });
-    const task = hub.startTask("call", "fix the login bug");
-    hub.progress(task.id, "I started a coder on it.");
+    hub.callSeen("call", { intervalMs: 45_000, chatSessionKey: "agent:main:main" });
+    const task = hub.startTask("call", "fix the login bug", { request: "fix the login bug" });
+    hub.progressEvent(task.id, { situation: "started", worker: "coder" });
     advance(5_000);
     expect(hub.take("call")).toEqual([]); // too soon after the confirmation
-    hub.progress(task.id, "Still working: the coder is reading through the code.");
-    advance(13_000);
-    // Only the newest pending line of the task is spoken.
-    expect(hub.take("call")).toEqual(["Still working: the coder is reading through the code."]);
-    hub.progress(task.id, "Still working: the coder is running tests.");
-    advance(10_000);
+    hub.progressEvent(task.id, {
+      situation: "progress",
+      who: "the coder",
+      activity: "reading",
+      target: "auth.ts",
+    });
+    hub.progressEvent(task.id, {
+      situation: "progress",
+      who: "the coder",
+      activity: "editing",
+      target: "auth.ts",
+    });
+    advance(40_000);
+    // Only the newest pending update of the task is spoken.
+    const first = hub.take("call");
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatch(/auth\.ts/);
+    expect(first[0]).toMatch(/edit/i);
+    hub.progressEvent(task.id, {
+      situation: "progress",
+      who: "the coder",
+      activity: "tests",
+      target: "auth",
+    });
+    advance(30_000);
     expect(hub.take("call")).toEqual([]);
-    advance(8_000);
-    expect(hub.take("call")).toEqual(["Still working: the coder is running tests."]);
-    // The same line again is dropped.
-    expect(hub.progress(task.id, "Still working: the coder is running tests.")).toBe(false);
+    advance(16_000);
+    const second = hub.take("call");
+    expect(second).toHaveLength(1);
+    expect(second[0]).toMatch(/auth tests/);
+    expect(openingWords(second[0])).not.toBe(openingWords(first[0]));
+    // The same step again is no news: silence.
+    hub.progressEvent(task.id, {
+      situation: "progress",
+      who: "the coder",
+      activity: "tests",
+      target: "auth",
+    });
     advance(60_000);
     expect(hub.take("call")).toEqual([]);
+    for (const l of [...first, ...second]) expect(containsBannedPhrase(l)).toBe(false);
   });
 
   it("a reply on the call resets the clock (no update right after the agent spoke)", () => {
     const { hub, advance } = clockHub();
-    hub.callSeen("call", { intervalMs: 18_000 });
+    hub.callSeen("call", { intervalMs: 45_000 });
     const task = hub.startTask("call", "x");
-    advance(20_000);
-    hub.progress(task.id, "Still working: the sub-agent is researching.");
+    advance(50_000);
+    hub.progressEvent(task.id, {
+      situation: "progress",
+      who: "the sub-agent",
+      activity: "researching",
+      target: "TTS pricing",
+    });
     hub.callSeen("call", { spoke: true });
     advance(3_000);
     expect(hub.take("call")).toEqual([]);
     // …but the next turn may weave it into its reply.
-    expect(hub.take("call", { inTurn: true })).toEqual([
-      "Still working: the sub-agent is researching.",
-    ]);
+    const inTurn = hub.take("call", { inTurn: true });
+    expect(inTurn).toHaveLength(1);
+    expect(inTurn[0]).toMatch(/TTS pricing/);
   });
 
-  it("merges progress of two tasks into one line", () => {
+  it("two tasks: a line each, different openings", () => {
     const { hub, advance } = clockHub();
-    hub.callSeen("call", { intervalMs: 18_000 });
+    hub.callSeen("call", { intervalMs: 45_000 });
     const a = hub.startTask("call", "a");
     const b = hub.startTask("call", "b");
-    hub.progress(a.id, "Still working: the coder is building.");
-    hub.progress(b.id, "Still working: the sub-agent is researching.");
-    advance(18_000);
-    expect(hub.take("call")).toEqual([
-      "Still working: the sub-agent is researching; Still working: the coder is building.",
-    ]);
+    hub.progressEvent(a.id, { situation: "progress", who: "the coder", activity: "building" });
+    hub.progressEvent(b.id, {
+      situation: "progress",
+      who: "the sub-agent",
+      activity: "researching",
+      target: "Kokoro voices",
+    });
+    advance(46_000);
+    const said = hub.take("call");
+    expect(said).toHaveLength(2);
+    expect(said.join(" ")).toMatch(/build/);
+    expect(said.join(" ")).toMatch(/Kokoro voices/);
+    expect(openingWords(said[0])).not.toBe(openingWords(said[1]));
   });
 
   it("the final result is due at once: a short spoken summary, the full text in the chat", () => {
     const { hub, chat, advance } = clockHub();
-    hub.callSeen("call", { intervalMs: 18_000, chatSessionKey: "agent:main:main" });
+    hub.callSeen("call", { intervalMs: 45_000, chatSessionKey: "agent:main:main" });
     const task = hub.startTask("call", "fix the login bug");
-    hub.progress(task.id, "Still working: the coder is running tests.");
+    hub.progressEvent(task.id, { situation: "progress", who: "the coder", activity: "tests" });
     advance(2_000);
     const full =
       "Done: the PR is ready. The login bug was a stale cookie domain. I changed the cookie scope in auth.ts, added a regression test, and the full suite passes. Commit abc123 on fix/login.";
     hub.finish(task.id, { text: full });
     const said = hub.take("call");
     expect(said).toHaveLength(1);
-    expect(said[0]).toBe(
-      "Done: the PR is ready. The login bug was a stale cookie domain. The full details are in the chat.",
-    );
+    expect(said[0]).toMatch(/the PR is ready\. The login bug was a stale cookie domain/i);
+    expect(said[0]).toMatch(/details are in the chat/);
+    expect(containsBannedPhrase(said[0])).toBe(false);
     // A task's pending progress is dropped once its result is due.
-    expect(said[0]).not.toContain("running tests");
+    expect(said[0]).not.toContain("running the tests");
     expect(chat).toEqual([
       { key: "agent:main:main", text: `Voice task "fix the login bug" finished:\n\n${full}` },
     ]);
@@ -444,8 +488,8 @@ describe("spoken progress (VoiceProgressHub)", () => {
     const { hub, advance } = clockHub();
     hub.callSeen("call", { intervalMs: 18_000 });
     const task = hub.startTask("call", "x");
-    hub.progress(task.id, "Still working: the coder is building.");
-    advance(20_000);
+    hub.progressEvent(task.id, { situation: "progress", activity: "building" });
+    advance(50_000);
     hub.endCall("call");
     expect(hub.take("call")).toEqual([]);
   });
@@ -556,7 +600,10 @@ describe("startVoiceDelegation (main agent + its coder)", () => {
     await sleep(30);
     const first = hub.take(callKey);
     expect(first).toHaveLength(1);
-    expect(first[0]).toMatch(/started a coder/);
+    // The main agent's "I've started a coder to fix the login bug." restates the
+    // request: the caller hears a fresh status line instead (no parroting).
+    expect(first[0]).not.toMatch(/login bug/i);
+    expect(first[0]).toMatch(/coder/i);
     // The coder runs its tests.
     gw.activities.set("child-1", { kind: "Bash", label: "Bash: pnpm vitest run", at: now });
     now += 60;
@@ -564,7 +611,10 @@ describe("startVoiceDelegation (main agent + its coder)", () => {
     expect(hub.take(callKey)).toEqual([]); // throttled
     now += 400;
     await sleep(30);
-    expect(hub.take(callKey)).toEqual(["Still working: the coder is running tests."]);
+    const tests = hub.take(callKey);
+    expect(tests).toHaveLength(1);
+    expect(tests[0]).toMatch(/test/i);
+    expect(tests[0]).not.toBe(first[0]);
     // The coder finishes verified; the main agent summarises it on its session.
     gw.completions.set("child-1", {
       terminal: true,
@@ -593,9 +643,10 @@ describe("startVoiceDelegation (main agent + its coder)", () => {
       data: { phase: "end" },
     });
     await h.done;
-    expect(hub.take(callKey)).toEqual([
-      "Done: the PR is ready. The login fix is verified and the tests pass.",
-    ]);
+    const final = hub.take(callKey);
+    expect(final).toHaveLength(1);
+    expect(final[0]).toMatch(/the PR is ready\. The login fix is verified and the tests pass/i);
+    expect(containsBannedPhrase(final[0])).toBe(false);
     expect(chat).toHaveLength(1);
     expect(chat[0].key).toBe("agent:main:main");
     expect(chat[0].text).toContain("Done: the PR is ready.");
@@ -643,7 +694,8 @@ describe("startVoiceDelegation (main agent + its coder)", () => {
     });
     await h.done;
     const said = hub.take("call-2");
-    expect(said).toEqual(["Done: site check is done and verified. All three sites load."]);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/site check is done and verified\. All three sites load/i);
   });
 
   it("speaks a failed coder's reason and offers a retry", async () => {
@@ -741,24 +793,24 @@ describe("startVoiceDelegation (main agent + its coder)", () => {
       summary: "x",
     });
     await h.done;
-    expect(hub.take("call-5")).toEqual(["Done: the fix is merged."]);
+    expect(hub.take("call-5").join(" ")).toMatch(/the fix is merged/i);
   });
 
   it("registry bookkeeping is not spoken as progress", () => {
     expect(
-      activityPhrase(
+      activityEvent(
         { kind: "progress", label: "", at: 0, message: "Starting: fix-login", status: "starting" },
         "the sub-agent",
       ),
-    ).toBe("");
+    ).toBeNull();
     expect(
-      activityPhrase(
+      activityEvent(
         { kind: "progress", label: "", at: 0, message: "Task completed", status: "finishing" },
         "the sub-agent",
       ),
-    ).toBe("");
+    ).toBeNull();
     expect(
-      activityPhrase(
+      activityEvent(
         {
           kind: "progress",
           label: "",
@@ -768,7 +820,7 @@ describe("startVoiceDelegation (main agent + its coder)", () => {
         },
         "the sub-agent",
       ),
-    ).toBe("Still working: running the test suite");
+    ).toEqual({ situation: "progress", note: "running the test suite", who: "the sub-agent" });
   });
 
   it("a task with no background work speaks the main agent's answer", async () => {
@@ -795,7 +847,7 @@ describe("startVoiceDelegation (main agent + its coder)", () => {
       },
     );
     await h.done;
-    expect(hub.take("call-3")).toEqual(["Posted the video to the TikTok page."]);
+    expect(hub.take("call-3").join(" ")).toMatch(/Posted the video to the TikTok page/i);
   });
 
   it("a main-agent error is reported, not swallowed", async () => {
@@ -822,14 +874,19 @@ describe("startVoiceDelegation (main agent + its coder)", () => {
     expect(hub.take("call-4")[0]).toMatch(/main agent hit an error: model overloaded/);
   });
 
-  it("activity phrases", () => {
-    expect(activityPhrase({ kind: "Edit", label: "Edit src/a.ts", at: 0 }, "the coder")).toBe(
-      "Still working: the coder is editing the code.",
-    );
-    expect(activityPhrase({ kind: "Bash", label: "Bash: pnpm build", at: 0 }, "the coder")).toBe(
-      "Still working: the coder is building.",
-    );
-    expect(activityPhrase(undefined, "x")).toBe("");
+  it("activity events carry the real step", () => {
+    expect(activityEvent({ kind: "Edit", label: "Edit: src/a.ts", at: 0 }, "the coder")).toEqual({
+      situation: "progress",
+      who: "the coder",
+      activity: "editing",
+      target: "a.ts",
+    });
+    expect(
+      activityEvent({ kind: "Bash", label: "Bash: pnpm build", at: 0 }, "the coder"),
+    ).toMatchObject({
+      activity: "building",
+    });
+    expect(activityEvent(undefined, "x")).toBeNull();
   });
 });
 
@@ -843,7 +900,9 @@ describe("update poll", () => {
     const t = voiceProgress.startTask(key, "x", { spoke: false });
     voiceProgress.finish(t.id, { text: "Done: posted." });
     const first = pollVoiceUpdates(req);
-    expect(first.updates).toEqual(["Done: posted."]);
+    expect(first.updates).toHaveLength(1);
+    expect(first.updates[0]).toMatch(/posted/i);
+    expect(first.updates[0]).not.toMatch(/quick update/i);
     expect(pollVoiceUpdates(req).updates).toEqual([]);
     const t2 = voiceProgress.startTask(key, "y", { spoke: false });
     pollVoiceUpdates({ ...req, callEnded: true });

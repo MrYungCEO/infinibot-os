@@ -1,3 +1,5 @@
+import "./components/gpu-mode-chip";
+import "./components/plugin-update-banner";
 import { html, nothing } from "lit";
 import {
   ensureSecureMode,
@@ -10,7 +12,7 @@ import {
   secureActive,
   writeStoredKey,
 } from "./secure-mode";
-import { isTabAvailable, isPluginHostSynced, pluginOwnerOfTab, pluginPageOfTab, pluginScopeOfTab } from "./plugin-host.js";
+import { isTabAvailable, isTabPluginLocked, isPluginHostSynced, pluginOwnerOfTab, pluginPageOfTab, pluginScopeOfTab } from "./plugin-host.js";
 import { gatewayHttpBase, setGatewayHttpCredentials } from "./gateway-http-auth";
 
 import type { GatewayBrowserClient, GatewayHelloOk } from "./gateway";
@@ -29,7 +31,6 @@ import {
   type Tab,
 } from "./navigation";
 import { openAgentIdentityFile } from "./controllers/memory-agents";
-import { isCloudVoiceActive, refreshVoiceProvidersState, VOICE_PROVIDER_EVENT } from "./controllers/voice-provider";
 import { consumeDeepLink, pushEntityUrl } from "./app-settings";
 import { renderTabLensLinks } from "./views/tab-lens";
 import { renderHostSubtabs } from "./views/host-subtabs";
@@ -41,6 +42,7 @@ import { slugify, idFromSlug } from "./lib/slugs";
 // router only routes to it.
 import "./projects/project-detail-page.js";
 import { icons } from "./icons";
+import { isJetOpen, toggleJet } from "./jet/index";
 import type { UiSettings } from "./storage";
 import type { ThemeMode } from "./theme";
 import type { ThemeTransitionContext } from "./theme-transition";
@@ -65,6 +67,12 @@ import { loadSessionContext, saveSessionContext, type SessionContextSettings, ty
 import { renderEnhancedThreadsSidebar, initializeSidebarState } from "./views/threads-sidebar-enhanced";
 import { loadSidebarState } from "./controllers/sidebar-categories";
 import { renderEnhancedNavSidebar, initializeNavSidebarState } from "./views/nav-sidebar-enhanced";
+// Simple / Advanced mode (controllers/ui-mode.ts): the calm ChatGPT-like shell.
+import { isSimpleMode } from "./controllers/ui-mode";
+import { renderModulePinChip, SIMPLE_NAV_OPEN_EVENT } from "./views/simple-mode";
+import { renderPageStrip } from "./views/essentials-chrome";
+import "./views/apps-library";
+import { navHomeForTab } from "../../../src/shared/nav-model.js";
 import { renderSetupBanner } from "./components/setup-banner.js";
 import { renderLaunchpad } from "./views/launchpad";
 import { loadNavSidebarState, saveNavSidebarState } from "./controllers/nav-sidebar";
@@ -76,7 +84,8 @@ import { pluginClockSections } from "./plugin-host.js";
 import "./components/plan-badge";
 import "./components/learn-missions-panel";
 import "./components/learn-topbar-button";
-import "./components/rv-call-dock";
+import { navigateTo } from "../learn/guided/engine";
+import "./components/voice-call-dock";
 import "./components/agent-overlay-layer";
 import { markTouched as markLearnTouched } from "./controllers/learn-missions";
 import {
@@ -85,6 +94,7 @@ import {
   renderDisciplineAlerts,
 } from "./components/discipline-alert";
 import { renderSaveToProjectModal, setSaveModalUpdateCallback } from "./chat/save-to-project";
+import { streamAlreadyPersisted, unpersistedToolMessages } from "./chat/live-turns";
 import { renderConfig } from "./views/config";
 import { renderApiKeys } from "./views/api-keys";
 import { renderChannels } from "./views/channels";
@@ -99,7 +109,7 @@ import { renderLogs } from "./views/logs";
 import { renderNodes } from "./views/nodes";
 import { renderSessions } from "./views/sessions";
 // Every "hey X" wake word and voice button goes through enableLiveActionMode →
-// a local voice call (default) or a Robovoice call (cloud voice) — docs/voice/LOCAL-DEFAULT.md.
+// a voice call through this gateway (local engines or provider keys) — docs/voice/LOCAL-DEFAULT.md.
 import { renderExecApprovalPrompt } from "./views/exec-approval";
 // Side-effect import: registers the <change-notion-db-host> custom element
 // so the markup tag below mounts the global modal listener exactly once.
@@ -153,12 +163,14 @@ import {
   lazyKnowledgeGraph,
   lazyLeadDashboard,
   lazyLearn,
+
   lazyDailyReview,
   lazyLaunchPanel,
   lazyMcp,
   lazyMemory,
   lazyNotes,
   lazyIssues,
+  lazyCdo,
   lazyOpportunities,
   lazyDecisions,
   lazyRisks,
@@ -181,18 +193,19 @@ import {
   lazyTerminals,
   lazyUsers,
   lazyAccessAdmin,
+  lazyBackupTransfer,
   loadWhiteboardPlugin,
   loadMonsoonStudioPlugin,
   lazyWorkflows,
   lazyWorkspace,
   loadContentIntel,
+  loadContentJournal,
   loadMemoryAgents,
   loadWebchat,
   loadContentPages,
   loadCommunity,
   loadHardwareAnalysis,
   loadInficode,
-  loadRobovoice,
   loadVoiceConsole,
   loadOmniclinic,
   loadInfinitrade,
@@ -200,7 +213,9 @@ import {
   loadSolatrixIntel,
   loadPluginEntryPage,
   loadPartScan,
+  loadSolidcraft,
   loadOllamaMonitor,
+  loadLocalModelsHub,
   loadPluginsView,
   loadAgentMesh,
   mountLazyKanbanDeepLink,
@@ -208,9 +223,11 @@ import {
 import { mountAgentsDrawerIntent } from "./lib/agents-drawer-intent";
 // Plugin topbar controls (the Business & Agency plugin's agency selector, …).
 import { renderTopbarSlots } from "./components/topbar-slots";
+import "./components/mobile-nav";
 import { isBusinessAgencyTab } from "./business-agency-gate";
 import { renderCoreHome } from "./views/core-home";
 import { renderCredits } from "./views/credits";
+import { renderStorage } from "./views/storage";
 import { renderAppearance } from "./views/appearance";
 import {
   BRAND_DEFAULT_SUBTITLE,
@@ -274,7 +291,8 @@ import {
 // never trigger this import, so pixi-vendor.js stays out of their heap.
 // (No static import here; see the lazy trigger inside the grid render block.)
 import "./components/agent-chat-sidebar";
-import { renderAgentSidebarButton } from "./components/agent-chat-sidebar";
+import "./components/topbar-mega-nav";
+import type { MegaNavPanelItem } from "./components/topbar-mega-nav";
 import { createMasonryGridState, addPanel, loadSessionsIntoPanels } from "./controllers/masonry-grid";
 import type { KanbanViewProps } from "./views/kanban";
 import {
@@ -304,8 +322,8 @@ import {
   saasReauthenticate,
 } from "./saas-clerk";
 import { isCloudBuild } from "./cloud/cloud-env";
-import { renderSelfHostOnly } from "./views/self-host-only";
 import { renderSaasAccountMenu, renderSaasConnectScreen } from "./saas-auth-views";
+import "./components/account-switcher";
 import { renderSaasOnboardingGate } from "./saas-onboarding-gate";
 import { getAccountsProbe, probeUserAccounts } from "./controllers/login-accounts";
 import {
@@ -332,7 +350,6 @@ import {
   isFirstRunEvaluating,
 } from "./controllers/first-run";
 import { renderFirstRunChecklist, type FirstRunHost } from "./views/first-run-checklist";
-import { markOnboardingAutoOpened, shouldAutoOpenOnboarding } from "./onboarding/profile";
 import { renderProfileGate } from "./views/profile-gate";
 import { isGateEnabled, isGatePassed, markGatePassed, setLastPicked } from "./profiles";
 import {
@@ -360,8 +377,9 @@ import {
   reconnectTelegram,
 } from "./controllers/autonomy";
 import { loadApiKeys, upsertApiKey, deleteApiKey, testApiKey, createInitialApiKeysState } from "./controllers/api-keys";
-import { renderActivityPanel, renderActivityPanelButton } from "./views/activity-panel";
-import { renderNotificationOverlay, renderNotificationBell, injectNotificationStyles } from "./views/notifications";
+import { renderActivityPanel, toggleActivityPanel, activityPanelSummary } from "./views/activity-panel";
+import { renderNotificationOverlay, renderNotificationPanel, notificationBadgeCount, injectNotificationStyles } from "./views/notifications";
+import { toggleNotificationHistory } from "./controllers/notifications";
 // Side-effect import: registers the <live-action-toast> custom element so
 // the global mount near the end of renderApp() can use it. Cheap; the
 // component is idle until UIControlBus emits action lifecycle events.
@@ -369,6 +387,19 @@ import "./components/live-action-toast";
 // Side-effect import: registers <plan-limit-modal> (hosted plan-cap upgrade
 // dialog). Idle until a `plan.limit` gateway event arrives.
 import "./components/plan-limit-modal";
+// Side-effect import: registers <ib-upgrade-gate> (the one upgrade / "not
+// available here" prompt; components/upgrade-gate).
+import "./components/upgrade-gate/upgrade-gate";
+import { pluginGateFeature } from "./components/upgrade-gate/registry";
+// Side-effect import: registers <ib-user-input-modal> + <ib-user-input-chip>
+// (agent → user questions and secure secret requests).
+import "./user-input/user-input-modal";
+// Side-effect import: registers <ib-schedule-modal> + <ib-schedule-cards>
+// (schedule cards in chat + the confirm/edit schedule modal).
+import "./schedules/schedule-modal";
+// Side-effect import: registers <ib-setup-offer-modal> + <ib-setup-offer-cards>
+// (inline "Let InfiniBot use X" cards in chat + the full setup modal behind them).
+import "./setup-offers/setup-offer-cards";
 import { appAssetUrl } from "./app-base";
 // Side-effect import: registers <approvals-inbox> — topbar badge + panel for
 // the unified approval registry (same requests the operator gets on Telegram).
@@ -378,12 +409,14 @@ import "./components/approvals-inbox";
 // canvas walkthrough. Without this, the host tag silently renders nothing
 // and proactive media falls back to the legacy toast.
 import "./components/proactive-overlay-host";
+// Global hand control: always-available Hand toggle + overlay (off by default, camera only while on).
+import "./hand-control/hand-control-layer.js";
+import "./holo-hud/holo-hud-layer.js";
+// SolidCraft CAD: tiny always-on host for the floating holographic CAD viewer (three.js loads on open).
+import "../../../extensions/solidcraft/ui/holo-host.js";
 // Side-effect import: registers <chat-panel-host>, the global host for
 // agent-invokable chat panel modals (show_panel tool → chat.panel.show).
 import "./chat-panels/chat-panel-host";
-// Side-effect import: registers <kv-connect-approval>, the global "KinglyVault
-// wants to connect" prompt (kinglyvault-relay plugin, one-click pairing).
-import "./components/kv-connect-approval";
 // Side-effect import: registers <agent-chat-modal>, the universal agent chat
 // modal. Mounted globally so it's reachable from any route.
 import "./components/agent-chat-modal";
@@ -391,7 +424,7 @@ import "./components/agent-chat-modal";
 import "./components/chat-follow-pill";
 import { renderCoderBackendPill } from "./components/coder-backend-pill.js";
 import { renderDevicesButton, renderFederationTabPills } from "./components/federation-tab-pills.js";
-import { renderChatControls, renderTab, renderLanguageToggle, renderRestartButton, renderNewWindowButton } from "./app-render.helpers";
+import { renderChatControls, renderTab, renderLanguageToggle, renderLanguageSelect, renderRestartButton, renderNewWindowButton } from "./app-render.helpers";
 import { loadChannels } from "./controllers/channels";
 import { loadPresence } from "./controllers/presence";
 import { deleteSession, loadSessions, patchSession } from "./controllers/sessions";
@@ -608,11 +641,9 @@ function getOnboardingHandlers(state: AppViewState): OnboardingHandlers {
  * <tab>", compound, window, assistant name), the project "Quick voice call"
  * and the topbar Voice pill — lands here:
  *
- *   local voice (default)  start a local voice call (Voice page shows it
- *                          live); "hey <tab>" (stay) keeps you on that tab
- *   cloud voice, linked    start a Robovoice call, same rules
- *   cloud voice, unlinked  open the Voice page, which is the Connect state
- *   topbar                 just open the Voice page
+ *   wake word / button  start a voice call (Voice page shows it live);
+ *                       "hey <tab>" (stay) keeps you on that tab
+ *   topbar              just open the Voice page
  */
 function enableLiveActionMode(
   state: AppViewState,
@@ -620,9 +651,9 @@ function enableLiveActionMode(
   opts: { agentId?: string; sessionKey?: string; stay?: boolean } = {},
 ): void {
   if (source !== "topbar") playWakeChime();
-  void routeVoiceToRobovoice(state, source, opts);
+  void routeVoiceCall(state, source, opts);
 }
-async function routeVoiceToRobovoice(
+async function routeVoiceCall(
   state: AppViewState,
   source: string,
   opts: { agentId?: string; sessionKey?: string; stay?: boolean },
@@ -632,10 +663,10 @@ async function routeVoiceToRobovoice(
     return;
   }
   const { requestVoiceCall, VOICE_INTENT_EVENT } = await import("./views/voice-robovoice/console-state.js");
-  const { startRobovoiceCallFromIntent, voiceCallEngine } = await import("./views/voice-robovoice/call-store.js");
-  if (opts.stay && (voiceCallEngine() === "local" || isTabAvailable("robovoice"))) {
+  const { startVoiceCallFromIntent } = await import("./views/voice-robovoice/call-store.js");
+  if (opts.stay) {
     // A chat surface's call is bound to THAT chat session (turns + transcript land there).
-    const r = await startRobovoiceCallFromIntent(opts.agentId, opts.sessionKey);
+    const r = startVoiceCallFromIntent(opts.agentId, opts.sessionKey);
     if (r === "calling" || r === "in-call") {
       state.requestUpdate?.();
       return;
@@ -651,35 +682,26 @@ function toggleLiveActionMode(state: AppViewState): void {
   enableLiveActionMode(state, "topbar");
 }
 
-/** Load the voice engine choice (local default / cloud Robovoice) once; re-render when it changes. */
-let _voiceProviderListener = false;
-function ensureVoiceProviderState(state: AppViewState): void {
-  if (state.client) void refreshVoiceProvidersState(state.client);
-  if (_voiceProviderListener || typeof window === "undefined") return;
-  _voiceProviderListener = true;
-  window.addEventListener(VOICE_PROVIDER_EVENT, () => state.requestUpdate?.());
-}
-
-/** Voice call phase (local or Robovoice) for the topbar pill + the "call live" return pill. */
-let _rvCallPhase = "idle";
-let _rvCallListener: ((e: Event) => void) | null = null;
-function ensureRobovoiceCallListener(state: AppViewState): void {
-  if (_rvCallListener || typeof window === "undefined") return;
-  _rvCallListener = (e: Event) => {
+/** Voice call phase for the topbar pill + the "call live" return pill. */
+let _voiceCallPhase = "idle";
+let _voiceCallListener: ((e: Event) => void) | null = null;
+function ensureVoiceCallListener(state: AppViewState): void {
+  if (_voiceCallListener || typeof window === "undefined") return;
+  _voiceCallListener = (e: Event) => {
     const phase = (e as CustomEvent<{ phase?: string }>).detail?.phase ?? "idle";
-    if (phase !== _rvCallPhase) {
-      _rvCallPhase = phase;
+    if (phase !== _voiceCallPhase) {
+      _voiceCallPhase = phase;
       state.requestUpdate?.();
     }
   };
-  window.addEventListener("infinibot:robovoice-call", _rvCallListener);
+  window.addEventListener("infinibot:voice-call-state", _voiceCallListener);
 }
-function robovoiceCallLive(): boolean {
-  return _rvCallPhase === "starting" || _rvCallPhase === "connecting" || _rvCallPhase === "active" || _rvCallPhase === "ending";
+function voiceCallLive(): boolean {
+  return _voiceCallPhase === "starting" || _voiceCallPhase === "connecting" || _voiceCallPhase === "active" || _voiceCallPhase === "ending";
 }
 
 /**
- * Audible "I heard you" cue when a wake word starts a Robovoice call, so
+ * Audible "I heard you" cue when a wake word starts a voice call, so
  * the user gets immediate feedback while the call is being set up.
  *
  * Caches the Audio element across triggers (cheap; the file is ~10kB).
@@ -719,9 +741,10 @@ function injectLiveActionStyles(): void {
    itself is on the right. */
 .live-action-toast {
   position: fixed;
+  /* Content's top-left, under the top bar: styles/shell-layers.css. */
   left: 20px;
   top: 20px;
-  z-index: 9100;
+  z-index: var(--z-toast, 9800);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -807,15 +830,9 @@ function renderDashboardOrFirstRun(state: AppViewState) {
   const rerender = () => state.requestUpdate?.();
   if (!getFirstRunStatus()) void evaluateFirstRun(state.client!, rerender);
   if (isFirstRunActive()) {
-    // A brand-new install (web or desktop first run) opens guided onboarding
-    // once; the checklist stays as the home screen afterwards.
-    if (shouldAutoOpenOnboarding()) {
-      markOnboardingAutoOpened();
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent("infinibot:setup-section", { detail: { section: "wizard" } }));
-        state.setTab?.("setup" as never);
-      }, 0);
-    }
+    // Chat-first: a brand-new install is onboarded in the chat (the setup
+    // conversation in /webchat), so the dashboard never pulls anyone into a
+    // separate wizard. The checklist stays here as an overview.
     // Pass the app state itself: the Welcome CTA opens a track on state.learn.
     return renderFirstRunChecklist(state as unknown as FirstRunHost);
   }
@@ -839,10 +856,9 @@ export function renderApp(state: AppViewState) {
   // Inject autonomy dashboard CSS (once)
   injectAutonomyStyles();
 
-  // Robovoice call phase (topbar pill + "call · return") and the live-action
+  // Voice call phase (topbar pill + "call · return") and the live-action
   // toast styles. Idempotent.
-  ensureRobovoiceCallListener(state);
-  ensureVoiceProviderState(state);
+  ensureVoiceCallListener(state);
   injectLiveActionStyles();
 
   // Route-aware popup suppression: flag <body> when on an auth surface
@@ -1248,7 +1264,7 @@ export function renderApp(state: AppViewState) {
     }
 
     // Register the agent-wake dispatcher: "hey <agent name>" starts a
-    // Robovoice call with that agent (or opens Connect Robovoice).
+    // voice call with that agent.
     void import("./controllers/agent-wake.js").then(({ setAgentWakeOpenHandler }) => {
       setAgentWakeOpenHandler((agent) => {
         console.log(`[agent-wake] "hey ${agent?.name ?? agent?.id ?? "?"}" → live action`);
@@ -1257,7 +1273,7 @@ export function renderApp(state: AppViewState) {
     });
 
     // Register the tab-wake dispatcher: "hey <tab title>" navigates to
-    // that tab and starts a Robovoice call that keeps running there.
+    // that tab and starts a voice call that keeps running there.
     void import("./controllers/tab-wake.js").then(({ setTabWakeSwitchHandler, syncTabWakeWords }) => {
       setTabWakeSwitchHandler((tab) => {
         try {
@@ -1334,10 +1350,10 @@ export function renderApp(state: AppViewState) {
     // Project quick-voice-call — the project page's "🎙 Quick voice call"
     // button dispatches infinibot:project-voice-call{projectId,projectName}.
     // We scope the session to that project (via session context) and start
-    // a Robovoice call, so the operator can voice-dump real-world changes
+    // a voice call, so the operator can voice-dump real-world changes
     // and the agent reconciles them against the project.
     // Voice buttons elsewhere (Grid mic, a Grid panel's phone button, the
-    // Grid voice panel) → Robovoice call, or Connect Robovoice when unlinked.
+    // Grid voice panel) → a voice call.
     window.addEventListener("infinibot:voice-call", (ev: Event) => {
       const d = (ev as CustomEvent<{ agentId?: string; sessionKey?: string; source?: string; stay?: boolean }>).detail ?? {};
       enableLiveActionMode(state, d.source ?? "voice-button", { agentId: d.agentId, sessionKey: d.sessionKey, stay: d.stay });
@@ -1413,7 +1429,7 @@ export function renderApp(state: AppViewState) {
   // Any page of a paid / desktop-only plugin that isn't unlocked here gets the
   // same card, which then shows the in-context upsell (renderPluginDisabledPage).
   const lockedPluginTab =
-    !isTabAvailable(_contentTab) && pluginOwnerOfTab(_contentTab)?.access?.loadable === false;
+    isTabPluginLocked(_contentTab);
   const businessOffTab =
     (isBusinessAgencyTab(_contentTab) || lockedPluginTab) && !isTabAvailable(_contentTab) ? _contentTab : null;
   const view = businessOffTab ? ("plugin-off" as Tab) : _contentTab;
@@ -1501,8 +1517,14 @@ export function renderApp(state: AppViewState) {
   };
 
   scheduleControlBarLayout();
+  // Simple mode: no dense topbar, the calm sidebar instead of every section.
+  const _simple = isSimpleMode() && !state.onboarding;
+  // Essentials: module pages not yet in the sidebar get a quiet "Pin to
+  // sidebar" chip (the old "You're in Simple mode" banner is gone).
+  const _simpleBanner = _simple && _simpleBannerDismissedFor !== state.tab;
   return html`
-    <div class="shell ${_secShellClass} ${isChat ? "shell--chat" : ""} ${chatFocus ? "shell--chat-focus" : ""} ${state.settings.navCollapsed ? "shell--nav-collapsed" : ""} ${state.onboarding ? "shell--onboarding" : ""} ${gridFullscreen ? "shell--grid-fullscreen" : ""} ${notesFullscreen ? "shell--grid-fullscreen" : ""}">
+    <div class="shell ${_simple ? "shell--simple" : ""} ${_secShellClass} ${isChat ? "shell--chat" : ""} ${chatFocus ? "shell--chat-focus" : ""} ${state.settings.navCollapsed && !_simple ? "shell--nav-collapsed" : ""} ${state.onboarding ? "shell--onboarding" : ""} ${gridFullscreen ? "shell--grid-fullscreen" : ""} ${notesFullscreen ? "shell--grid-fullscreen" : ""}">
+      ${_simple ? renderSimpleChrome(state) : html`
       <header class="topbar" data-cb>
         <div class="topbar-left">
           <button
@@ -1585,6 +1607,7 @@ export function renderApp(state: AppViewState) {
             <span class="mono">${state.connected ? "OK" : "Offline"}</span>
           </div>
           <ib-secure-badge class="topbar-secure-badge" .sessionKey=${_secChatKey ?? ""}></ib-secure-badge>
+          <gpu-mode-chip class="topbar-gpu-mode" data-ib-target="control:topbar/gpu-mode"></gpu-mode-chip>
           <span class="cb-slot" data-cb-item="agency">${renderTopbarSlots(state)}</span>
           ${_instanceName ? html`
           <div class="pill topbar-instance-pill" data-cb-item="instance" title="Instance: ${_instanceName}">
@@ -1667,22 +1690,22 @@ export function renderApp(state: AppViewState) {
         <div class="topbar-status">
           <button
             data-cb-item="live"
-            class="pill ${robovoiceCallLive() ? "active" : ""}"
-            style="cursor:pointer; border:none; ${robovoiceCallLive() ? "background: var(--c-accent, var(--g-primary)); color: #000;" : ""}"
+            class="pill ${voiceCallLive() ? "active" : ""}"
+            style="cursor:pointer; border:none; ${voiceCallLive() ? "background: var(--c-accent, var(--g-primary)); color: #000;" : ""}"
             @click=${() => toggleLiveActionMode(state)}
-            title="${robovoiceCallLive() ? "Voice call in progress — open Voice" : isCloudVoiceActive() ? "Voice (cloud: Robovoice)" : "Voice (local)"}"
-            aria-pressed="${robovoiceCallLive() ? "true" : "false"}"
+            title="${voiceCallLive() ? "Voice call in progress — open Voice" : "Voice"}"
+            aria-pressed="${voiceCallLive() ? "true" : "false"}"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0;">
               <rect x="9" y="2" width="6" height="12" rx="3"/>
               <path d="M5 10a7 7 0 0 0 14 0"/>
               <line x1="12" y1="17" x2="12" y2="22"/>
             </svg>
-            <span class="cb-label">${robovoiceCallLive() ? "On call" : "Voice"}</span>
+            <span class="cb-label">${voiceCallLive() ? "On call" : "Voice"}</span>
           </button>
           ${/* Learn — missions. Compact graduation-cap trigger for
                 <learn-missions-panel>; replaces the old floating sticky pill. */ ""}
-          <learn-topbar-button data-cb-item="learn" .tab=${state.tab}></learn-topbar-button>
+          ${html`<learn-topbar-button data-cb-item="learn" .tab=${state.tab}></learn-topbar-button>`}
           ${/* Chat — toggles the <agent-chat-modal> right-hand sidebar (universal agent switcher). Replaces the
                 old CMO-only button; ⌘⇧M, window.agentChat / window.cmoChat and the
                 "infinibot:agent-chat" / "infinibot:cmo-chat" events also open it. */ ""}
@@ -1698,6 +1721,24 @@ export function renderApp(state: AppViewState) {
             </svg>
             <span>Chat</span>
           </button>
+          ${/* Jet — the flying InfiniBot guide (ui/src/ui/jet). Summons / dismisses
+                the floating helper; its open state persists. Separate character —
+                the bar and sidebar keep the InfiniBot logo. */ ""}
+          <button
+            class="topbar-glass-btn jet-summon ${isJetOpen() ? "active" : ""}"
+            data-cb-item="jet"
+            data-ib-target="control:topbar/jet"
+            aria-pressed=${isJetOpen() ? "true" : "false"}
+            @click=${() => {
+              toggleJet();
+              state.requestUpdate?.();
+            }}
+            title=${isJetOpen() ? "Send Jet home" : "Summon Jet, your InfiniBot guide"}
+            aria-label=${isJetOpen() ? "Dismiss Jet, your InfiniBot guide" : "Summon Jet, your InfiniBot guide"}
+          >
+            ${icons.jet}
+            <span class="cb-label">Jet</span>
+          </button>
           ${/* Single-Chat toggle removed — the standalone /chat page is deprecated; the grid IS the chat surface. */ ""}
           <span class="cb-slot" data-cb-item="chart">${renderChartButton(_solanaChartState, () => {
             _solanaChartState = { ..._solanaChartState, isOpen: !_solanaChartState.isOpen };
@@ -1707,29 +1748,35 @@ export function renderApp(state: AppViewState) {
             _canvasOverlayState = { ..._canvasOverlayState, isOpen: !_canvasOverlayState.isOpen, isLoading: true };
             state.requestUpdate?.();
           })}</span>` : nothing}
-          <span class="cb-slot" data-cb-item="agent">${state.autopilotState
-            ? renderAgentSidebarButton({
-                autopilot: state.autopilotState,
-                onToggle: () => {
-                  if (!state.autopilotState) return;
-                  state.autopilotState.sidebarOpen = !state.autopilotState.sidebarOpen;
-                  state.requestUpdate?.();
-                },
-              })
-            : nothing}</span>
-          <span class="cb-slot" data-cb-item="activity">${renderActivityPanelButton(state)}</span>
           <span class="cb-slot" data-cb-item="plugin-right">${renderTopbarSlots(state, "right")}</span>
-          <span class="cb-slot" data-cb-item="approvals"><approvals-inbox .client=${state.client}></approvals-inbox></span>
-          <div style="position:relative;">${renderNotificationBell(state)}</div>
+          ${/* Panels & modes mega-nav: Agent sidebar, Activity, Approvals and
+                Notifications (formerly four round icon buttons) plus Hand control
+                and Holo mode (formerly floating launchers). Pinned: never folds
+                into the overflow menu. Each entry runs its old button's handler. */ ""}
+          <ib-topbar-mega-nav class="topbar-mega-nav" .panels=${megaNavPanels(state)}></ib-topbar-mega-nav>
           <span class="cb-slot" data-cb-item="restart">${renderRestartButton(state)}</span>
           <span class="cb-slot" data-cb-item="language">${renderLanguageToggle(state)}</span>
           <span class="cb-slot" data-cb-item="newwindow">${renderNewWindowButton()}</span>
           <div class="cb-more" data-cb-more></div>
           ${isSaasMode()
             ? renderSaasAccountMenu({ client: state.client, requestUpdate: () => state.requestUpdate?.() })
-            : nothing}
+            : html`<ib-account-switcher class="topbar-account" .client=${state.client}></ib-account-switcher>`}
         </div>
-      </header>
+      </header>`}
+      ${html`<ib-mobile-nav .currentTab=${state.tab} .simple=${_simple} ?onboarding=${!!state.onboarding}
+            .notifCount=${notificationBadgeCount(state)}
+            .onNotifications=${() => toggleNotificationHistory(state)}>
+            <ib-mode-switch slot="mode"></ib-mode-switch>
+            ${state.onboarding
+              ? nothing
+              : html`<ib-topbar-mega-nav slot="top-action" compact .panels=${_simple ? [] : megaNavPanels(state)}></ib-topbar-mega-nav>`}
+            <span slot="language">${renderLanguageToggle(state)}</span>
+            ${isSaasMode() && (!_simple || state.onboarding)
+              ? html`<span slot="account">${renderSaasAccountMenu({ client: state.client, requestUpdate: () => state.requestUpdate?.() })}</span>`
+              : !isSaasMode() && !state.onboarding
+                ? html`<span slot="account"><ib-account-switcher variant="compact" .client=${state.client}></ib-account-switcher></span>`
+                : nothing}
+          </ib-mobile-nav>`}
       ${renderSolanaChartOverlay(
         _solanaChartState,
         () => {
@@ -1753,7 +1800,7 @@ export function renderApp(state: AppViewState) {
           state.requestUpdate?.();
         }
       ) : nothing}
-      ${renderEnhancedNavSidebar({
+      ${_simple ? nothing : html`${renderEnhancedNavSidebar({
         currentTab: state.tab,
         basePath: state.basePath,
         collapsed: state.settings.navCollapsed,
@@ -1810,8 +1857,19 @@ export function renderApp(state: AppViewState) {
           allow.add("users");
           return (tab: string) => allow.has(tab as string);
         })(),
-      })}
+      })}`}
       <main class="content ${isChat ? "content--chat" : state.tab === "grid" ? "content--grid" : state.tab === "autonomy" ? "content--autonomy" : state.tab === "research" ? "content--research" : view === "knowledge-graph" ? "content--knowledge-graph" : view === "terminals" ? "content--terminals" : view === "mesh" ? "content--mesh" : state.tab === "webchat" ? "content--webchat" : view.startsWith("solatrix") && view !== "solatrix-map" && isTabAvailable(view) ? "content--solatrix" : view === "droid-swarm" && isTabAvailable("droid-swarm") ? "content--plugin-bleed" : ""}">
+        ${_simpleBanner && !isTabPluginLocked(_contentTab)
+          ? (renderModulePinChip(state.tab, () => {
+              _simpleBannerDismissedFor = state.tab;
+              state.requestUpdate?.();
+            }) ?? nothing)
+          : nothing}
+        ${_simple || navHomeForTab(state.tab)?.kind === "settings"
+          ? renderPageStrip(state.tab, (t) => state.setTab(t))
+          : nothing}
+        ${state.tab === "modules" ? html`<ib-apps-library></ib-apps-library>` : nothing}
+        ${state.tab === "settings" ? html`<ib-settings-home></ib-settings-home>` : nothing}
         ${renderAccessUserBar(getAccessMe(), {
           onSignOut: () => {
             const token = state.settings.token;
@@ -1844,6 +1902,14 @@ export function renderApp(state: AppViewState) {
         </section>
         ` : nothing}
 
+        ${(() => {
+          // A plugin's own page: a sticky "newer version available — Update now" strip on top.
+          if (isChat || state.tab === "plugins") return nothing;
+          const pid = pluginScopeOfTab(view) ?? pluginScopeOfTab(state.tab);
+          if (!pid || !state.connected) return nothing;
+          const owner = pluginOwnerOfTab(view) ?? pluginOwnerOfTab(state.tab);
+          return html`<plugin-update-banner .client=${state.client} plugin-id=${pid} plugin-name=${owner?.pluginName ?? ""} ?simple=${isSimpleMode()}></plugin-update-banner>`;
+        })()}
         ${voiceTabShown || isChat || !isTabAvailable(state.tab) ? nothing : renderSetupBanner({
           tab: state.tab,
           view: state.hostView?.[state.tab],
@@ -1863,15 +1929,16 @@ export function renderApp(state: AppViewState) {
           isPageAllowed: (tab) => isTabAvailable(tab),
         })}
 
-        ${/* Voice page = the Robovoice console. The call itself lives in a
-              module-level store (views/voice-robovoice/call-store.ts), so
-              navigating away mid-call keeps the LiveKit room up. */
+        ${/* Voice page. The call itself lives in a module-level store
+              (views/voice-robovoice/call-store.ts), so navigating away
+              mid-call keeps it up. */
           voiceTabShown
             ? (loadVoiceConsole(),
-              html`<div class="plugin-scope" data-plugin-scope="robovoice">
-                <voice-robovoice-console .client=${state.client}
-                  @voice-navigate=${() => state.setTab("robovoice")}></voice-robovoice-console>
-              </div>`)
+              html`<voice-robovoice-console .client=${state.client}
+                @voice-navigate=${() => {
+                  state.setTab("setup");
+                  window.dispatchEvent(new CustomEvent("infinibot:setup-section", { detail: { section: "voice" } }));
+                }}></voice-robovoice-console>`)
             : nothing}
 
         ${view === "channels"
@@ -2342,6 +2409,10 @@ export function renderApp(state: AppViewState) {
       ? lazyIssues((m) => m.renderIssues(state, state.client!), () => state.requestUpdate?.())
       : nothing}
 
+        ${state.tab === "cdo" && state.client
+      ? lazyCdo((m) => m.renderCdo(state, state.client!), () => state.requestUpdate?.())
+      : nothing}
+
         ${view === "prompt-templates" && state.client
       ? lazyPromptTemplates((m) => m.renderPromptTemplates(state, state.client!), () => state.requestUpdate?.())
       : nothing}
@@ -2610,6 +2681,10 @@ export function renderApp(state: AppViewState) {
       ? renderCredits(state, state.client)
       : nothing}
 
+        ${view === "storage" && state.client
+      ? renderStorage(state, state.client)
+      : nothing}
+
         ${view === "discipline" && state.client
       ? renderDisciplinePluginPage(state, "discipline")
       : nothing}
@@ -2620,6 +2695,9 @@ export function renderApp(state: AppViewState) {
 
         ${state.tab === "access" && state.client
       ? lazyAccessAdmin((m) => m.renderAccessAdmin(state, state.client!), () => state.requestUpdate?.())
+      : nothing}
+        ${state.tab === "transfer" && state.client
+      ? lazyBackupTransfer((m) => m.renderBackupTransfer(state, state.client!), () => state.requestUpdate?.())
       : nothing}
         ${state.tab === "users" && state.client
       ? lazyUsers((m) => m.renderUsers(state, state.client!), () => state.requestUpdate?.())
@@ -2765,7 +2843,7 @@ export function renderApp(state: AppViewState) {
       ? (loadHardwareAnalysis(), html`<hardware-analysis></hardware-analysis>`)
       : nothing}
 
-        ${view === "content-pages" || view === "content-intel"
+        ${view === "content-pages" || view === "content-intel" || view === "content-journal"
       ? renderContentStudioPage(state, view)
       : nothing}
 
@@ -2774,7 +2852,7 @@ export function renderApp(state: AppViewState) {
       : nothing}
 
         ${state.tab === "webchat"
-      ? (loadWebchat(), html`<webchat-view .client=${state.client} .connected=${state.connected} .navCollapsed=${Boolean(state.settings.navCollapsed)}></webchat-view>`)
+      ? (loadWebchat(), html`<webchat-view .client=${state.client} .connected=${state.connected} .appHost=${state} .navCollapsed=${Boolean(state.settings.navCollapsed)}></webchat-view>`)
       : nothing}
 
         ${view === "inficode"
@@ -2786,20 +2864,11 @@ export function renderApp(state: AppViewState) {
         : renderPluginDisabledPage(state, "inficode")
       : nothing}
 
-        ${view === "robovoice"
-      ? isTabAvailable("robovoice")
-        ? (loadRobovoice(),
-          html`<div class="plugin-scope" data-plugin-scope=${pluginScopeOfTab("robovoice") ?? "robovoice"}>
-            <robovoice-view .state=${state} .client=${state.client}></robovoice-view>
-          </div>`)
-        : renderPluginDisabledPage(state, "robovoice")
-      : nothing}
-
         ${view === "omniclinic" || view === "oc-research" || view === "oc-databases"
       ? renderOmniclinicPage(state, view)
       : nothing}
 
-        ${view === "infinitrade" || view === "infinitrade-knowledge" || view === "infinitrade-calendar" || view === "infinitrade-scanner" || view === "infinitrade-signals" || view === "infinitrade-journal" || view === "infinitrade-accounts" || view === "infinitrade-toolkit" || view === "infinitrade-indicators" || view === "infinitrade-personal" || view === "infinitrade-research" || view === "infinitrade-settings"
+        ${view === "infinitrade" || view === "infinitrade-knowledge" || view === "infinitrade-calendar" || view === "infinitrade-scanner" || view === "infinitrade-signals" || view === "infinitrade-copier" || view === "infinitrade-live" || view === "infinitrade-livedesk" || view === "infinitrade-journal" || view === "infinitrade-accounts" || view === "infinitrade-toolkit" || view === "infinitrade-indicators" || view === "infinitrade-personal" || view === "infinitrade-research" || view === "infinitrade-settings"
       ? isTabAvailable(view)
         ? (loadInfinitrade(),
           html`<div class="plugin-scope" data-plugin-scope=${pluginScopeOfTab(view) ?? "infinitrade"}>
@@ -2824,6 +2893,20 @@ export function renderApp(state: AppViewState) {
             <solatrix-page .state=${state} .client=${state.client} .page=${view}></solatrix-page>
           </div>`)
         : renderPluginDisabledPage(state, view)
+      : nothing}
+
+        ${view === "blackvault"
+      ? isTabAvailable("blackvault") && pluginPageOfTab("blackvault")?.entry
+        ? (loadPluginEntryPage(),
+          html`<div class="plugin-scope" data-plugin-scope=${pluginScopeOfTab("blackvault") ?? "blackvault"}>
+            <plugin-entry-page
+              bleed
+              plugin-id=${pluginScopeOfTab("blackvault") ?? "blackvault"}
+              entry=${pluginPageOfTab("blackvault")?.entry ?? ""}
+              .client=${state.client}
+            ></plugin-entry-page>
+          </div>`)
+        : renderPluginDisabledPage(state, "blackvault")
       : nothing}
 
         ${view === "flypic"
@@ -2863,6 +2946,15 @@ export function renderApp(state: AppViewState) {
         : renderPluginDisabledPage(state, "part-scan")
       : nothing}
 
+        ${view === "solidcraft"
+      ? isTabAvailable("solidcraft")
+        ? (loadSolidcraft(),
+          html`<div class="plugin-scope" data-plugin-scope=${pluginScopeOfTab("solidcraft") ?? "solidcraft"}>
+            <solidcraft-page .client=${state.client}></solidcraft-page>
+          </div>`)
+        : renderPluginDisabledPage(state, "solidcraft")
+      : nothing}
+
         ${view === "plugins"
       ? (loadPluginsView(), html`<plugins-view .state=${state} .client=${state.client}></plugins-view>`)
       : nothing}
@@ -2886,6 +2978,11 @@ export function renderApp(state: AppViewState) {
         html`<ollama-command-center .client=${state.client}></ollama-command-center>`)
       : nothing}
 
+        ${view === "local-models"
+      ? (loadLocalModelsHub(),
+        html`<ib-local-models-hub .client=${state.client}></ib-local-models-hub>`)
+      : nothing}
+
         ${view === "focus" && state.client
       ? renderDisciplinePluginPage(state, "focus")
       : nothing}
@@ -2894,18 +2991,7 @@ export function renderApp(state: AppViewState) {
       ? lazyFiles((m) => m.renderFiles(state, state.client!), () => state.requestUpdate?.())
       : nothing}
 
-        ${state.tab === "workspace" && state.client && (isSaasMode() || isCloudBuild())
-      ? renderSelfHostOnly({
-        title: "Workspace runs on self-hosted InfiniBot",
-        lead: "The Workspace studio starts dev servers and live previews from project folders, which needs to run programs on the machine. InfiniBot Cloud doesn't run those for workspaces yet.",
-        points: [
-          "Documents, Kanban, agents and chat work here as usual.",
-          "Your coding agents can still work in your cloud workspace from Setup › Coders.",
-          "Install InfiniBot on your own computer or server to use Workspace with live previews.",
-        ],
-        docsHref: "https://infinibotos.com/download",
-      })
-      : state.tab === "workspace" && state.client
+        ${state.tab === "workspace" && state.client
       ? (() => {
         startWorkspacePolling(state, state.client);
         return lazyWorkspace((m) => m.renderWorkspace(state, state.client!), () => state.requestUpdate?.());
@@ -2975,8 +3061,10 @@ export function renderApp(state: AppViewState) {
         compactionStatus: state.compactionStatus,
         assistantAvatarUrl: chatAvatarUrl,
         messages: state.chatMessages,
-        toolMessages: state.chatToolMessages,
-        stream: state.chatStream,
+        // A chat re-opened mid-turn has the turn's finished steps in history
+        // too: never render them twice.
+        toolMessages: unpersistedToolMessages(state.chatMessages, state.chatToolMessages ?? []),
+        stream: streamAlreadyPersisted(state.chatMessages, state.chatStream) ? "" : state.chatStream,
         streamStartedAt: state.chatStreamStartedAt,
         thinkingStartedAt: (state as any).chatThinkingStartedAt,
         draft: state.chatMessage,
@@ -3315,6 +3403,9 @@ export function renderApp(state: AppViewState) {
       : nothing}
 
         ${view === "setup" && state.client
+      ? html`<div class="ib-lang-row" style="display:flex;justify-content:flex-end;padding:8px 16px 0;">${renderLanguageSelect(state, "lang-select lang-select--page", true)}</div>`
+      : nothing}
+        ${view === "setup" && state.client
       ? lazySetupView((m) => m.renderSetup(state, state.client!), () => state.requestUpdate?.())
       : nothing}
 
@@ -3528,14 +3619,17 @@ export function renderApp(state: AppViewState) {
       })
       : nothing}
       </main>
-      ${/* Robovoice call running while you're on another page: one tap back. */
-        robovoiceCallLive() && !voiceTabShown
-          ? html`<rv-call-dock .client=${state.client} @call-return=${() => state.setTab("voice")}></rv-call-dock>`
+      ${/* Voice call running while you're on another page: one tap back. */
+        voiceCallLive() && !voiceTabShown
+          ? html`<voice-call-dock .client=${state.client} @call-return=${() => state.setTab("voice")}></voice-call-dock>`
           : nothing}
       ${/* Task sidebar disabled - was causing visibility issues on grid
       renderTaskSidebar(state, state.client)
       */ nothing}
       ${renderExecApprovalPrompt(state)}
+      <ib-user-input-modal></ib-user-input-modal>
+      <ib-schedule-modal></ib-schedule-modal>
+      <ib-setup-offer-modal></ib-setup-offer-modal>
       <change-notion-db-host></change-notion-db-host>
       <email-composer-host></email-composer-host>
       <!-- Live Action Toast: top-left pill that narrates every agent
@@ -3549,10 +3643,19 @@ export function renderApp(state: AppViewState) {
       <!-- App-wide Proactive Overlay: one global host so pop-ups surface on
            every route (grid / chat / agents / voice / …), not just dashboard. -->
       <proactive-overlay-host .client=${state.client}></proactive-overlay-host>
+      <!-- Approvals panel (Advanced): opened from the top-bar mega-nav; no trigger of its own.
+           Mounted here, not in the topbar, so it also opens on phones (the topbar is hidden there). -->
+      ${isSimpleMode() && !state.onboarding ? nothing : html`<approvals-inbox headless .client=${state.client}></approvals-inbox>`}
+      <!-- Global hand control (webcam, on-device): toggle orb bottom-right (hidden while the
+           top-bar mega-nav lists it), overlay while on. -->
+      <hand-control-layer .client=${state.client}></hand-control-layer>
+      <!-- Holographic HUD: hand-control AR mode (camera full screen + floating data panels). -->
+      <holo-hud-layer .client=${state.client}></holo-hud-layer>
+      <!-- SolidCraft CAD: floating transparent holographic viewer for live MCP builds. -->
+      <solidcraft-holo-host .client=${state.client}></solidcraft-holo-host>
       <!-- App-wide agent chat panels: show_panel(display:"modal") and inline
            card "Expand" open live panel modals from any surface. -->
       <chat-panel-host .client=${state.client}></chat-panel-host>
-      <kv-connect-approval .client=${state.client}></kv-connect-approval>
       <!-- Universal agent chat modal (topbar Chat button), reachable on every
            route (⌘⇧M / window.agentChat.open({ agentId })). -->
       <agent-chat-modal .client=${state.client}></agent-chat-modal>
@@ -3560,6 +3663,7 @@ export function renderApp(state: AppViewState) {
       <chat-follow-pill .client=${state.client}></chat-follow-pill>
       ${renderActivityPanel(state, state.client)}
       ${renderNotificationOverlay(state)}
+      ${renderNotificationPanel(state)}
       ${renderSaveToProjectModal()}
       ${state.client ? renderBrandingModal(state, state.client) : nothing}
       <!-- Unified modal + card system. initModalService is idempotent — safe
@@ -3663,7 +3767,118 @@ export function renderApp(state: AppViewState) {
         return html`<learn-missions-panel></learn-missions-panel>`;
       })()}
       <agent-overlay-layer .gateway=${state.client}></agent-overlay-layer>
+      <ib-explore-more></ib-explore-more>
     </div>
+  `;
+}
+
+/** Banner dismissed for this tab (per page load; reappears on another page). */
+let _simpleBannerDismissedFor: Tab | null = null;
+
+/**
+ * Simple-mode chrome: the calm sidebar (New chat, history, Projects,
+ * Documents, Files, Explore, mode switch, Settings) and, below 900 px, a
+ * floating menu button on pages without their own (Chat has one).
+ */
+/**
+ * Panels for the top-bar mega-nav. Every handler is the exact one the old
+ * round topbar button ran (agent sidebar, activity panel, approvals inbox,
+ * notifications), so behaviour is unchanged. Hand control + Holo mode are
+ * added by the component itself.
+ */
+function megaNavPanels(state: AppViewState): MegaNavPanelItem[] {
+  const items: MegaNavPanelItem[] = [];
+  const ap = state.autopilotState;
+  if (ap) {
+    const runs = ap.activeRuns.size;
+    items.push({
+      id: "agent",
+      label: "Agent sidebar",
+      description: ap.autopilotOn ? "Chat with any agent · Autopilot on" : "Chat with any agent beside the page",
+      icon: "star",
+      active: ap.sidebarOpen,
+      badge: runs || undefined,
+      badgeTone: "gold",
+      hint: runs ? `${runs} running` : undefined,
+      onSelect: () => {
+        if (!state.autopilotState) return;
+        state.autopilotState.sidebarOpen = !state.autopilotState.sidebarOpen;
+        state.requestUpdate?.();
+      },
+    });
+  }
+  const act = activityPanelSummary(state);
+  items.push({
+    id: "activity",
+    label: "Activity feed",
+    description: act.active
+      ? `${act.active} active · ${act.subagents} sub-agent${act.subagents === 1 ? "" : "s"}${act.doneToday ? ` · ${act.doneToday} done today` : ""}`
+      : act.doneToday
+        ? `${act.doneToday} run${act.doneToday === 1 ? "" : "s"} finished today`
+        : "Live view of what your agents are doing",
+    icon: "activity",
+    active: !!state.activityPanelOpen,
+    badge: act.active || act.doneToday || undefined,
+    badgeTone: act.active ? "gold" : "cyan",
+    onSelect: () => void toggleActivityPanel(state),
+  });
+  items.push({
+    id: "approvals",
+    label: "Approvals",
+    description: "Nothing waiting on you",
+    icon: "shieldCheck",
+    onSelect: () => {
+      const inbox = (window as unknown as { approvalsInbox?: { open?: () => void; close?: () => void } }).approvalsInbox;
+      inbox?.open?.();
+    },
+  });
+  const notif = notificationBadgeCount(state);
+  items.push({
+    id: "notifications",
+    label: "Notifications",
+    description: notif ? `${notif} new · alerts, toasts and agent pings` : "Alerts, toasts and agent pings",
+    icon: "bell",
+    active: !!state.notificationHistoryOpen,
+    badge: notif || undefined,
+    badgeTone: "red",
+    onSelect: () => toggleNotificationHistory(state),
+  });
+  return items;
+}
+
+function renderSimpleChrome(state: AppViewState) {
+  const _brand = state.appBrandingState?.payload?.branding ?? readCachedBranding()?.branding ?? null;
+  const _name = (_brand?.appName ?? "").trim();
+  const brand = !_name || _name.toUpperCase() === BRAND_DEFAULT_TITLE ? "InfiniBot" : _name;
+  return html`
+    <ib-simple-sidebar
+      .client=${state.client ?? null}
+      .connected=${state.connected}
+      .currentTab=${state.tab}
+      .brand=${brand}
+      .logo=${resolveBrandLogoUrl(_brand)}
+      .onVoice=${() => toggleLiveActionMode(state)}
+      .onNotifications=${() => toggleNotificationHistory(state)}
+      .notifCount=${notificationBadgeCount(state)}
+      ?notif-open=${state.notificationHistoryOpen}
+      ?voice-live=${voiceCallLive()}
+    >
+      ${/* GPU mode chip lives in the full menu; Simple view stays essentials-only. */ ""}
+      ${isSaasMode()
+        ? html`<span slot="account">${renderSaasAccountMenu({ client: state.client, requestUpdate: () => state.requestUpdate?.() })}</span>`
+        : html`<span slot="account"><ib-account-switcher variant="avatar" menu-up .client=${state.client}></ib-account-switcher></span>`}
+    </ib-simple-sidebar>
+    <ib-simple-back-to-chat .currentTab=${state.tab}></ib-simple-back-to-chat>
+    ${state.tab === "webchat"
+      ? nothing
+      : html`<button
+          class="simple-menu-fab"
+          type="button"
+          aria-label="Open menu"
+          @click=${() => window.dispatchEvent(new CustomEvent(SIMPLE_NAV_OPEN_EVENT))}
+        >
+          ${icons.menu}
+        </button>`}
   `;
 }
 
@@ -3833,6 +4048,9 @@ function renderProjectsTab(state: AppViewState) {
     state.kanbanGalleryView = false;
     // A project deep-link supersedes any pinned task page.
     state.kanbanOpenTaskId = null;
+    // /projects?project=<id>&tab=spec → land on that board tab (deep-link-query.ts).
+    const section = state.deepLink?.section;
+    if (section) void import("./views/kanban").then((m) => m.showKanbanBoardTab(section as Parameters<typeof m.showKanbanBoardTab>[0]));
   } else {
     const taskRef = consumeDeepLink(
       dlHost,
@@ -3935,6 +4153,15 @@ function renderProjectsTab(state: AppViewState) {
     onUpdateProject: (id, patch) => {
       void kanbanUpdateProject(state, id, patch).then(() => state.requestUpdate?.());
     },
+    onOpenWorkspace: async (project) => {
+      const { openProjectWorkspace } = await import("./projects/project-workspace");
+      try {
+        await openProjectWorkspace(state, client, project);
+      } catch (err) {
+        state.kanbanError = `Couldn't open the workspace: ${String((err as Error)?.message ?? err)}`;
+        state.requestUpdate?.();
+      }
+    },
     onSelectTask: () => {
       // task-detail panel is managed internally by the view
       state.requestUpdate?.();
@@ -4025,33 +4252,58 @@ function renderPluginDisabledPage(state: AppViewState, tab: string) {
       state.setTab("plugins" as Tab);
       setTimeout(() => window.dispatchEvent(new CustomEvent("infinibot:plugins-open", { detail: { plugin: owner.pluginId } })), 60);
     };
-    return html`
-      <section class="card plugin-disabled-page plugin-locked-page" data-plugin-locked=${owner.pluginId} style="box-sizing:border-box;width:calc(100% - 24px);max-width:600px;margin:48px auto;padding:30px clamp(18px,4vw,28px);text-align:center;border:1px solid color-mix(in srgb, var(--accent, #fbbf24) 45%, transparent);background:radial-gradient(120% 120% at 50% 0%, color-mix(in srgb, var(--accent, #fbbf24) 14%, transparent), transparent 60%), var(--card, #0b0b0b);">
-        <div aria-hidden="true" style="width:48px;height:48px;margin:0 auto 14px;border-radius:14px;display:grid;place-items:center;color:#0a0a0a;background:linear-gradient(135deg,#fde68a,#fbbf24 55%,#d97706);">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
-        </div>
-        <div class="card-title" style="margin-bottom:8px;">Unlock ${name}</div>
-        <div class="card-sub" style="margin-bottom:18px;">${access.reason ?? ""}</div>
-        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
-          <button class="btn primary" data-locked-buy=${owner.pluginId} @click=${openDetail}>${access.price ? `Buy · ${access.price.label}` : "Buy"}</button>
-          <button class="btn" @click=${openDetail}>See what ${name} adds</button>
-        </div>
-      </section>
-    `;
+    // Paid plugin without its entitlement: the shared upgrade gate (Pro includes
+    // every Pro plugin); buying just this plugin stays one click away.
+    return html`<div class="plugin-disabled-page plugin-locked-page" data-plugin-locked=${owner.pluginId}>
+      <ib-upgrade-gate
+        feature=${pluginGateFeature(owner.pluginId)}
+        heading=${name}
+        detail=${access.reason ?? ""}
+        visual-key=${`plugin:${owner.pluginId}`}
+        .context=${{ capability: "missing", missingReason: "plan" }}
+        .secondary=${{ label: access.price ? `Buy just ${name} · ${access.price.label}` : `See what ${name} adds`, onClick: openDetail }}
+        @ib-gate-setup=${(e: Event) => {
+          // A plan that already includes it gets "turn it on", not an upsell: open the plugin.
+          e.preventDefault();
+          openDetail();
+        }}
+      ></ib-upgrade-gate>
+    </div>`;
   }
-  return html`
-    <section class="card plugin-disabled-page" data-plugin-disabled=${tab} style="max-width:560px;margin:48px auto;padding:28px;text-align:center;">
-      <div class="card-title" style="margin-bottom:8px;">
-        ${synced ? (owner ? `${name} is turned off` : `${name} isn't installed`) : "Checking plugins…"}
-      </div>
-      <div class="card-sub" style="margin-bottom:18px;">
-        ${owner
-          ? html`This page comes from the <strong>${name}</strong> plugin. Turn it on in Plugins to use it.`
-          : html`This page comes from a plugin that isn't installed on this gateway.`}
-      </div>
-      <button class="btn primary" @click=${() => state.setTab("plugins" as Tab)}>Open Plugins</button>
-    </section>
-  `;
+  // Hosted cloud: the gateway refuses the plugin on this plan, or on Cloud at all.
+  // Never "it's just switched off": show the plan that has it, with the normal checkout.
+  const cloud = owner?.cloud;
+  if (owner && cloud && !cloud.loadable && (cloud.status === "locked" || cloud.status === "self-host-only")) {
+    const planLock = cloud.status === "locked";
+    return html`<div class="plugin-disabled-page plugin-locked-page" data-plugin-locked=${owner.pluginId} data-cloud-status=${cloud.status}>
+      <ib-upgrade-gate
+        feature=${planLock ? pluginGateFeature(owner.pluginId) : "self-host-plugin"}
+        heading=${name}
+        detail=${cloud.reason ?? ""}
+        visual-key=${`plugin:${owner.pluginId}`}
+        .context=${{ capability: "missing", missingReason: planLock ? "plan" : "machine" }}
+      ></ib-upgrade-gate>
+    </div>`;
+  }
+  if (!synced) {
+    return html`<div class="plugin-disabled-page" data-plugin-disabled=${tab}><ib-upgrade-gate feature="plugin" state="loading"></ib-upgrade-gate></div>`;
+  }
+  // Installed but switched off (or not installed): the fix, not an upsell.
+  return html`<div class="plugin-disabled-page" data-plugin-disabled=${tab}>
+    <ib-upgrade-gate
+      feature="plugin"
+      heading=${name}
+      detail=${owner
+        ? `This page comes from the ${name} plugin. Turn it on in Plugins to use it.`
+        : "This page comes from a plugin that isn't installed on this gateway."}
+      .context=${{ capability: "missing", missingReason: "off" }}
+      .setupAction=${{ label: "Open Plugins" }}
+      @ib-gate-setup=${(e: Event) => {
+        e.preventDefault();
+        state.setTab("plugins" as Tab);
+      }}
+    ></ib-upgrade-gate>
+  </div>`;
 }
 
 /**
@@ -4074,11 +4326,18 @@ function renderDisciplinePluginPage(state: AppViewState, tab: "discipline" | "fo
  * (pipeline board, Ideas, Channels = the content-pages hub) and Content ›
  * Intelligence. Plugin-gated: off → the "turned off" card.
  */
-function renderContentStudioPage(state: AppViewState, tab: "content-pages" | "content-intel") {
+function renderContentStudioPage(
+  state: AppViewState,
+  tab: "content-pages" | "content-intel" | "content-journal",
+) {
   if (!isTabAvailable(tab)) return renderPluginDisabledPage(state, tab);
   const page =
     tab === "content-intel"
       ? (loadContentIntel(), html`<content-intel-view></content-intel-view>`)
+      : tab === "content-journal"
+        ? state.client
+          ? (loadContentJournal(), html`<content-journal-view .client=${state.client}></content-journal-view>`)
+          : nothing
       : state.client
         ? (loadContentPages(), html`<content-studio-shell .client=${state.client}></content-studio-shell>`)
         : nothing;

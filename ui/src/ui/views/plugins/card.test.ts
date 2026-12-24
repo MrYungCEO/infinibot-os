@@ -134,32 +134,7 @@ const card = (pk: PluginPackages, id: string) => {
 };
 
 describe("marketplace card states", () => {
-  const vault = (e: MarketEntry) => vaultOffer(e, { ceoUrl: "https://kv.example/ceo", downloadsUrl: "https://kv.example/dl" });
-
-  it("paid first-party on the cloud: CEO badge, Unlock with Vault first, Buy secondary, KinglyVault download link", () => {
-    const { pk } = packages([flypic], { vault });
-    const c = card(pk, "flypic");
-    expect(c).toContain('data-vault-badge>Included in CEO plan</span>');
-    expect(c).toMatch(/class="pm-action primary pm-vault-unlock[^"]*" data-vault-unlock="flypic" href="https:\/\/kv.example\/ceo" target="_blank"/);
-    expect(c).toMatch(/class="pm-action pm-buy-secondary[^"]*" data-market-buy="flypic"/);
-    expect(c).toContain(">Buy · $19.00</button>");
-    expect(c.indexOf("data-vault-unlock")).toBeLessThan(c.indexOf("data-market-buy"));
-    expect(c).toContain('data-vault-downloads href="https://kv.example/dl"');
-    expect(c).toContain("CEO member? Download on KinglyVault");
-    // Price chip on the cover, tier pill like the Installed tab.
-    expect(c).toContain('<span class="pk-price paid" data-price>$19.00</span>');
-    expect(c).toContain('class="pm-tier t-first-party"');
-    // Real listing art.
-    expect(c).toContain('src="https://reg.example/demo/cover.svg"');
-    expect(c).toContain('class="pm-icon md has-img"');
-  });
-
-  it("paid without a Vault offer (local gateway): Buy is the primary action, no CEO badge", () => {
-    const { pk } = packages([flypic]);
-    const c = card(pk, "flypic");
-    expect(c).not.toContain("data-vault");
-    expect(c).toMatch(/class="pm-action primary\s*" data-market-buy="flypic"/);
-  });
+  const vault = (e: MarketEntry) => vaultOffer(e, { ceoUrl: "https://pricing.example/pro" });
 
   it("free: Free chip + Install; installed: Installed state + Open; update: chip + Update to", () => {
     const { pk } = packages([
@@ -168,7 +143,7 @@ describe("marketplace card states", () => {
       entry({ id: "old-one", installed: { version: "1.0.0", origin: "global", package: true, updateAvailable: true } }),
     ]);
     const free = card(pk, "free-one");
-    expect(free).toContain('<span class="pk-price free" data-price>Free</span>');
+    expect(free).toContain('<span class="pk-price free" data-price data-plan-tier="free">Free</span>');
     expect(free).toContain('data-market-install="free-one"');
     expect(free).toContain(">Install</button>");
     const have = card(pk, "have-it");
@@ -227,40 +202,6 @@ describe("marketplace detail page", () => {
     versions: [{ version: "1.2.0", releasedAt: "2026-10-04T10:31:57.795Z", changelog: "Motion swap." }],
   };
 
-  it("loads plugins.marketplace.get and renders hero, gallery, markdown, permissions, facts and the action panel", async () => {
-    const rpc = vi.fn(async (m: string) => (m === "plugins.marketplace.get" ? { plugin: detail } : {}));
-    const md = vi.fn((s: string) => `MD(${s})`);
-    const { pk } = packages([flypic], { rpc: rpc as PackagesHost["rpc"], markdown: md, vault: (e) => vaultOffer(e, { ceoUrl: "https://kv.example/ceo", downloadsUrl: "https://kv.example/dl" }) });
-    pk.openDetail("flypic");
-    await vi.waitFor(() => expect(pk.detailLoading).toBe(false));
-    expect(rpc).toHaveBeenCalledWith("plugins.marketplace.get", { id: "flypic" });
-    const out = squash(pk.renderMarketDetail());
-    expect(out).toContain('data-market-detail-page="flypic"');
-    expect(out).toContain('<div class="pm-dhero">');
-    expect(out).toContain('class="pm-icon xl has-img"');
-    expect(out).toContain('<h1 class="pm-dname">FlyPic</h1>');
-    expect(out).toContain('data-vault-badge>Included in CEO plan</span>');
-    // Gallery with captions.
-    expect(out).toContain("data-gallery");
-    expect(out).toContain("<figcaption>Studio</figcaption>");
-    expect(out).toContain("<figcaption>Library</figcaption>");
-    // Full markdown description through the page's sanitizer.
-    expect(md).toHaveBeenCalledWith("## FlyPic\nLong **markdown**.");
-    // Permissions in plain English.
-    expect(out).toContain("Uses the secret FLYPIC_API_KEY");
-    expect(out).toContain("Connects to flypic.ai");
-    // Facts: version, size, sha, host version.
-    expect(out).toContain("data-market-sha>66b7fd39b6cb…</span>");
-    expect(out).toContain("2026.6.30 or newer");
-    // Action panel: Unlock with Vault + Buy + KinglyVault downloads.
-    const panel = out.slice(out.indexOf("data-market-actions"), out.indexOf("pm-dgrid"));
-    expect(panel).toContain("data-vault-unlock");
-    expect(panel).toContain(">Buy · $19.00</button>");
-    expect(panel).toContain("CEO member? Download on KinglyVault");
-    // The list's install state is kept over the detail payload.
-    expect(pk.marketEntry()?.installed).toBeNull();
-  });
-
   it("serverless / older gateway: reads the public registry detail instead", async () => {
     const rpc = vi.fn(async () => {
       throw new Error("unknown method: plugins.marketplace.get");
@@ -299,5 +240,93 @@ describe("listing permissions in plain English", () => {
     expect(lines.map((l) => l.key)).toEqual(["exec", "gated", "network", "fs"]);
     expect(lines.find((l) => l.key === "network")?.text).toBe("Connects to a.com and b.com");
     expect(lines[0]?.risk).toBe("high");
+  });
+});
+
+describe("updates are at the top and obvious", () => {
+  const plugin = (over: Record<string, unknown> = {}) =>
+    ({
+      id: "infinitrade",
+      name: "InfiniTrade",
+      version: "2026.9.28",
+      origin: "bundled",
+      source: "",
+      enabled: true,
+      status: "loaded",
+      updateAvailable: "2026.11.7",
+      ...over,
+    }) as never;
+  function rig(plugins: unknown[]) {
+    const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const host: PackagesHost = {
+      rpc: async <T,>(method: string, params?: Record<string, unknown>) => {
+        calls.push({ method, params });
+        return { status: "updated", version: "2026.11.7", reloaded: "hot" } as T;
+      },
+      update: () => undefined,
+      refresh: async () => undefined,
+      open: () => undefined,
+      plugins: () => plugins as never,
+      runningSubagents: () => null,
+      countSubagents: () => undefined,
+    };
+    const pk = new PluginPackages(host);
+    pk.updates = { checkedAt: "x", registryUrl: null, error: null, available: plugins.length, hotReload: true, autoAll: true };
+    return { pk, calls };
+  }
+
+  it("card header: version reads 2026.9.28 → 2026.11.7 and an Update button sits next to the name", () => {
+    const { pk } = rig([plugin()]);
+    const out = squash(renderPluginCard(spec({ kind: "plugin", id: "infinitrade", version: "2026.9.28", updateTo: "2026.11.7", headAction: pk.renderHeadUpdate(plugin()) })));
+    expect(out).toContain('data-version-arrow="infinitrade"');
+    expect(out).toContain("v2026.9.28 → <b>2026.11.7</b>");
+    expect(out).toContain('class="pm-update-line"');
+    // In the header, not the footer or the cover.
+    const head = out.slice(out.indexOf('class="pm-card-head"'), out.indexOf('class="pm-desc"'));
+    expect(head).toContain('data-card-update="infinitrade"');
+    expect(head).toContain("Update");
+  });
+
+  it("top banner: N updates available, Update all, per-plugin arrow + Update, Keep all toggle", () => {
+    const { pk } = rig([plugin(), plugin({ id: "discipline", name: "Discipline", version: "1.0.0", updateAvailable: "1.1.0" })]);
+    const out = squash(pk.renderTopBanner());
+    expect(out).toContain('data-updates-banner');
+    expect(out).toContain("2 updates available");
+    expect(out).toContain("Update all (2)");
+    expect(out).toContain('data-top-update="infinitrade"');
+    expect(out).toContain('<span class="old">2026.9.28</span> → <b class="new">2026.11.7</b>');
+    expect(out).toContain("Keep all plugins up to date");
+  });
+
+  it("no banner when nothing is out of date", () => {
+    const { pk } = rig([]);
+    expect(pk.renderTopBanner()).toBe(nothing);
+  });
+
+  it("paid plugin under Keep all: asks before auto-updating it", () => {
+    const { pk } = rig([plugin({ access: { requires: { purchase: true } }, autoUpdateOwn: null })]);
+    const out = squash(pk.renderTopBanner());
+    expect(out).toContain("data-ask-paid-auto");
+    expect(out).toContain("Keep <b>InfiniTrade</b> (paid) up to date automatically?");
+  });
+
+  it("a rolled-back update offers Retry in the card header, the banner and the detail strip", () => {
+    const p = plugin({ updateFailure: "register() threw" });
+    const { pk } = rig([p]);
+    expect(squash(pk.renderHeadUpdate(p))).toContain("Retry");
+    expect(squash(pk.renderTopBanner())).toContain("Retry");
+    const strip = squash(pk.renderDetailBanner(p));
+    expect(strip).toContain('data-detail-update-banner="infinitrade"');
+    expect(strip).toContain("Retry update to 2026.11.7");
+    expect(strip).toContain("register() threw");
+  });
+
+  it("one click from the card header calls plugins.update with the target version", async () => {
+    const p = plugin();
+    const { pk, calls } = rig([p]);
+    await pk.runUpdate(p, "2026.11.7");
+    expect(calls.map((c) => c.method)).toEqual(["plugins.update"]);
+    expect(calls[0]!.params).toEqual({ id: "infinitrade", version: "2026.11.7" });
+    expect(pk.notice?.text).toMatch(/updated to 2026\.11\.7 — it's running the new version now, no restart needed/);
   });
 });

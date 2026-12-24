@@ -9,6 +9,15 @@ import type { GatewayHelloOk } from "./gateway";
 import { parseAgentSessionKey } from "../../../src/sessions/session-key-utils.js";
 import type { InfiniBotApp } from "./app";
 import type { ChatAttachment, ChatQueueItem } from "./ui-types";
+import {
+  applyChatQueueEvent,
+  enqueueChatMessage as enqueueOnGateway,
+  gatewayHasQueue,
+  type ChatQueueEventPayload,
+  type ChatQueueState,
+  type GatewayQueueItem,
+} from "./controllers/chat-queue";
+import type { ChatState } from "./controllers/chat";
 
 type ChatHost = {
   connected: boolean;
@@ -27,18 +36,65 @@ export function isChatBusy(host: ChatHost) {
   return host.chatSending || Boolean(host.chatRunId);
 }
 
-export function isChatStopCommand(text: string) {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  const normalized = trimmed.toLowerCase();
-  if (normalized === "/stop") return true;
-  return (
-    normalized === "stop" ||
-    normalized === "esc" ||
-    normalized === "abort" ||
-    normalized === "wait" ||
-    normalized === "exit"
+export { isChatStopCommand } from "./controllers/chat-queue";
+import { isChatStopCommand } from "./controllers/chat-queue";
+
+// ── Gateway message queue (src/gateway/chat-queue.ts) ─────────────────────
+// With a queue-capable gateway, `chatQueue` mirrors the gateway queue (plus an
+// optimistic echo); older gateways keep the client-only queue below.
+
+function toLegacyItem(item: GatewayQueueItem): ChatQueueItem {
+  return { id: item.id, text: item.message, createdAt: item.createdAt, pending: item.pending };
+}
+
+function gatewayQueueOf(host: ChatHost): ChatQueueState {
+  return {
+    paused: Boolean((host as { chatQueuePaused?: boolean }).chatQueuePaused),
+    items: host.chatQueue.map((i) => ({
+      id: i.id,
+      sessionKey: host.sessionKey,
+      message: i.text,
+      mode: "queue",
+      createdAt: i.createdAt,
+      pending: i.pending,
+    })),
+  };
+}
+
+function setGatewayQueue(host: ChatHost, q: ChatQueueState) {
+  host.chatQueue = q.items.map(toLegacyItem);
+  (host as { chatQueuePaused?: boolean }).chatQueuePaused = q.paused;
+}
+
+/** `chat.queue` event → the legacy chat tab's queue (+ adopt a started item). */
+export function handleChatQueueEvent(host: ChatHost, payload: unknown): boolean {
+  const next = applyChatQueueEvent(
+    host as unknown as ChatState,
+    gatewayQueueOf(host),
+    payload as ChatQueueEventPayload,
   );
+  if (!next) return false;
+  if ((payload as ChatQueueEventPayload).dispatched) {
+    resetToolStream(host as unknown as Parameters<typeof resetToolStream>[0]);
+    scheduleChatScroll(host as unknown as Parameters<typeof scheduleChatScroll>[0]);
+  }
+  setGatewayQueue(host, next);
+  return true;
+}
+
+export async function loadGatewayChatQueue(host: ChatHost) {
+  const app = host as unknown as InfiniBotApp;
+  if (!app.client || !host.connected || !gatewayHasQueue(app as unknown as ChatState)) return;
+  try {
+    const res = (await app.client.request("chat.queue.list", {
+      sessionKey: host.sessionKey,
+    })) as ChatQueueEventPayload;
+    if (res?.sessionKey === host.sessionKey || !res?.sessionKey) {
+      setGatewayQueue(host, { items: res?.items ?? [], paused: Boolean(res?.paused) });
+    }
+  } catch {
+    // older gateway / offline — keep what we have
+  }
 }
 
 export async function handleAbortChat(host: ChatHost) {
@@ -98,6 +154,8 @@ async function sendChatMessageNow(
 }
 
 async function flushChatQueue(host: ChatHost) {
+  // The gateway drains its own queue (and tells us via `chat.queue`).
+  if (gatewayHasQueue(host as unknown as ChatState)) return;
   if (!host.connected || isChatBusy(host)) return;
   const [next, ...rest] = host.chatQueue;
   if (!next) return;
@@ -110,6 +168,12 @@ async function flushChatQueue(host: ChatHost) {
 
 export function removeQueuedMessage(host: ChatHost, id: string) {
   host.chatQueue = host.chatQueue.filter((item) => item.id !== id);
+  const app = host as unknown as InfiniBotApp;
+  if (app.client && gatewayHasQueue(app as unknown as ChatState)) {
+    void app.client
+      .request("chat.queue.remove", { sessionKey: host.sessionKey, id })
+      .catch(() => undefined);
+  }
 }
 
 export async function handleSendChat(
@@ -166,6 +230,28 @@ export async function handleSendChat(
   }
 
   if (isChatBusy(host)) {
+    if (gatewayHasQueue(host as unknown as ChatState)) {
+      // Mid-turn: the gateway queues it (persisted, shared with every surface).
+      const res = await enqueueOnGateway(
+        host as unknown as ChatState,
+        gatewayQueueOf(host),
+        message,
+        {
+          attachments: attachmentsToSend,
+          onEcho: (q) => setGatewayQueue(host, q),
+        },
+      );
+      // Keep anything a chat.queue event added meanwhile; drop a failed echo.
+      if (res.status === "error") {
+        host.chatQueue = host.chatQueue.filter((i) => !(i.pending && !res.queue.items.some((x) => x.id === i.id)));
+        (host as unknown as InfiniBotApp).lastError = res.error;
+      } else {
+        host.chatQueue = host.chatQueue.map((i) =>
+          i.id === res.runId ? { ...i, pending: res.status === "queued" ? false : i.pending } : i,
+        ).filter((i) => !(i.id === res.runId && res.status !== "queued"));
+      }
+      return;
+    }
     enqueueChatMessage(host, message, attachmentsToSend);
     return;
   }
@@ -190,6 +276,7 @@ export async function refreshChat(host: ChatHost) {
     skipChatHistory ? Promise.resolve() : loadChatHistory(app),
     loadSessions(app),
     refreshChatAvatar(host),
+    loadGatewayChatQueue(host),
   ]);
   scheduleChatScroll(host as unknown as Parameters<typeof scheduleChatScroll>[0], true);
 }

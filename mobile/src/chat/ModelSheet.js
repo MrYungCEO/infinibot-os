@@ -12,13 +12,17 @@
  * member, the create sheet); reusable for any chat surface.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useChatTokens } from './chat-tokens';
 import { CheckIcon, ChipIcon, CloseIcon, SearchIcon, BrainIcon } from '../infini/icons';
 import { modelRows, needsAllowlistAdd, thinkingOptions, thinkingPatchValue, THINKING_LABELS } from './group/composer-logic';
 import { tap } from '../utils/haptics';
+import { cliBrainRows } from './cli-route';
+import { themedStyles } from '../theme/themed-styles';
+import { ModalGlass } from '../ui-kit/Glass';
 
 function splitRef(ref) {
   const s = String(ref || '');
@@ -45,11 +49,15 @@ export function ModelSheet({
   const [error, setError] = useState(null);
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState(null);
+  const [cliStatus, setCliStatus] = useState(null);
 
   const load = useCallback(async () => {
     if (typeof sendReq !== 'function') return;
     setLoading(true);
     setError(null);
+    // Subscription CLIs (Claude Code, Codex, Gemini, Grok, OpenCode) are
+    // brains too — list them with the API models. Optional on old gateways.
+    sendReq('cliRouting.status', {}).then(setCliStatus).catch(() => {});
     try {
       setCatalog(await sendReq('models.list', {}));
     } catch (err) {
@@ -65,12 +73,20 @@ export function ModelSheet({
   }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rows = useMemo(() => modelRows(catalog, query), [catalog, query]);
+  const cliRows = useMemo(() => {
+    const ids = [...rows.local, ...rows.mine, ...rows.groups.flatMap((g) => g.models)].map((r) => r.id);
+    return cliBrainRows(cliStatus, ids, query);
+  }, [cliStatus, rows, query]);
   const provider = splitRef(value).provider;
   const levels = thinkingOptions(provider);
 
   const pick = useCallback(async (row) => {
     tap();
-    if (row && needsAllowlistAdd(row)) {
+    if (row?.cli && !row.usable) {
+      setError(`${row.name}: ${row.state.toLowerCase()} on the gateway — sign in from Setup › AI brain first.`);
+      return;
+    }
+    if (row && !row.cli && needsAllowlistAdd(row)) {
       setPending(row.id);
       try {
         await sendReq('models.allowlist.add', { model: row.id });
@@ -97,9 +113,10 @@ export function ModelSheet({
       >
         <View style={styles.rowText}>
           <Text numberOfLines={1} style={{ color: on ? t.accent : t.textStrong, fontSize: 14, fontFamily: t.font.semiBold }}>{row.name}</Text>
-          <Text numberOfLines={1} style={{ color: t.muted, fontSize: 11.5, fontFamily: t.font.mono }}>{row.provider || row.id}</Text>
+          <Text numberOfLines={1} style={{ color: t.muted, fontSize: 12, fontFamily: t.font.mono }}>{row.provider || row.id}</Text>
         </View>
-        {row.free ? <Text style={[styles.tag, { color: t.ok, borderColor: t.borderNeutral }]}>{row.free === 'local' ? 'Local' : 'Free'}</Text> : null}
+        {row.cli ? <Text style={[styles.tag, { color: row.usable ? t.ok : t.muted, borderColor: t.borderNeutral }]}>{row.state}</Text> : null}
+        {row.local || row.free ? <Text style={[styles.tag, { color: t.ok, borderColor: t.borderNeutral }]}>{row.local || row.free === 'local' ? 'Local' : 'Free'}</Text> : null}
         {row.reasoning ? <Text style={[styles.tag, { color: t.muted, borderColor: t.borderNeutral }]}>Reasoning</Text> : null}
         {pending === row.id ? <ActivityIndicator size="small" color={t.accent} /> : on ? <CheckIcon size={16} color={t.accent} strokeWidth={2.4} /> : null}
       </Pressable>
@@ -109,7 +126,8 @@ export function ModelSheet({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close" />
-      <View testID={testID} style={[styles.sheet, { backgroundColor: t.side, borderColor: t.borderStrong, paddingBottom: Math.max(insets.bottom, 12) }]}>
+      <View testID={testID} style={[styles.sheet, { borderColor: 'transparent', paddingBottom: Math.max(insets.bottom, 12) }]}>
+        <ModalGlass sheet radius={22} />
         <View style={[styles.grab, { backgroundColor: t.borderStrong }]} />
         <View style={styles.head}>
           <ChipIcon size={18} color={t.accent} />
@@ -142,13 +160,17 @@ export function ModelSheet({
             >
               <View style={styles.rowText}>
                 <Text style={{ color: !value ? t.accent : t.textStrong, fontSize: 14, fontFamily: t.font.semiBold }}>Agent default</Text>
-                <Text numberOfLines={1} style={{ color: t.muted, fontSize: 11.5 }}>{defaultLabel}</Text>
+                <Text numberOfLines={1} style={{ color: t.muted, fontSize: 12 }}>{defaultLabel}</Text>
               </View>
               {!value ? <CheckIcon size={16} color={t.accent} strokeWidth={2.4} /> : null}
             </Pressable>
           ) : null}
           {loading && !catalog ? <ActivityIndicator style={{ marginVertical: 18 }} color={t.accent} /> : null}
           {error ? <Text style={[styles.err, { color: t.danger, backgroundColor: t.dangerSubtle }]}>{error}</Text> : null}
+          {cliRows.length ? <Text style={[styles.section, { color: t.muted }]}>SUBSCRIPTIONS (CLI)</Text> : null}
+          {cliRows.map((r) => <Row key={r.id} row={r} />)}
+          {rows.local.length ? <Text style={[styles.section, { color: t.muted }]} testID={`${testID}-local`}>ON THIS COMPUTER</Text> : null}
+          {rows.local.map((r) => <Row key={r.id} row={r} />)}
           {rows.mine.length ? <Text style={[styles.section, { color: t.muted }]}>YOUR MODELS</Text> : null}
           {rows.mine.map((r) => <Row key={r.id} row={r} />)}
           {rows.groups.map((g) => (
@@ -190,21 +212,21 @@ export function ModelSheet({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.55)' },
-  sheet: { position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '84%', borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: 1, borderBottomWidth: 0, paddingHorizontal: 12, alignSelf: 'center', width: '100%', maxWidth: 720 },
+  sheet: { position: 'absolute', bottom: 0, alignSelf: 'center', width: '100%', maxWidth: 640, maxHeight: '84%', borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: 1, borderBottomWidth: 0, paddingHorizontal: 12, alignSelf: 'center', width: '100%', maxWidth: 720 },
   grab: { width: 40, height: 4, borderRadius: 2, alignSelf: 'center', marginTop: 8, marginBottom: 6 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 6, paddingVertical: 6 },
   search: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 12, paddingHorizontal: 10, marginHorizontal: 4, marginBottom: 6, minHeight: 42 },
   searchInput: { flex: 1, fontSize: 14, paddingVertical: 8, outlineStyle: 'none' },
   list: { flexGrow: 0 },
-  section: { fontSize: 10.5, letterSpacing: 1.2, marginTop: 10, marginBottom: 2, paddingHorizontal: 10 },
+  section: { fontSize: 12, letterSpacing: 1.2, marginTop: 10, marginBottom: 2, paddingHorizontal: 10 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 50, paddingHorizontal: 10, borderRadius: 10 },
   rowText: { flex: 1, minWidth: 0 },
-  tag: { fontSize: 10, borderWidth: 1, borderRadius: 999, paddingHorizontal: 6, paddingVertical: 1, overflow: 'hidden' },
+  tag: { fontSize: 12, borderWidth: 1, borderRadius: 999, paddingHorizontal: 6, paddingVertical: 1, overflow: 'hidden' },
   err: { fontSize: 12.5, padding: 10, borderRadius: 10, marginVertical: 8 },
   think: { borderTopWidth: 1, paddingTop: 10, marginTop: 6 },
   thinkHead: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 6, marginBottom: 8 },
   thinkChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingHorizontal: 4, paddingBottom: 4 },
-  chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, minHeight: 34, justifyContent: 'center' },
-});
+  chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 14, minHeight: 44, justifyContent: 'center' },
+}));

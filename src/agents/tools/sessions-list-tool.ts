@@ -12,6 +12,11 @@ import {
 import { findRemoteSessionBySessionKey } from "../../federation/remote-session-registry.js";
 import { callGateway } from "../../gateway/call.js";
 import { isSubagentSessionKey, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
+import {
+  getSubagentRunBySessionKey,
+  isSubagentRunActive,
+  type SubagentRunRecord,
+} from "../subagent-registry.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, readStringArrayParam, readStringParam } from "./common.js";
 import {
@@ -35,6 +40,33 @@ const SessionsListToolSchema = Type.Object({
   includeFederated: Type.Optional(Type.Boolean()),
 });
 
+/** "What is this session about" fields: the sub-agent run it hosts, else its title. */
+export function summarizeSessionWork(
+  key: string,
+  entry: Record<string, unknown>,
+  lookupRun: (sessionKey: string) => SubagentRunRecord | undefined = getSubagentRunBySessionKey,
+): { title?: string; runId?: string; task?: string; runLive?: boolean; runLabel?: string } {
+  const title =
+    typeof entry.derivedTitle === "string" && entry.derivedTitle.trim()
+      ? entry.derivedTitle.trim()
+      : undefined;
+  let run: SubagentRunRecord | undefined;
+  try {
+    run = lookupRun(key);
+  } catch {
+    run = undefined;
+  }
+  if (!run) return title ? { title } : {};
+  const task = run.task.replace(/\s+/g, " ").trim();
+  return {
+    ...(title ? { title } : {}),
+    runId: run.runId,
+    ...(run.label ? { runLabel: run.label } : {}),
+    task: task.length > 160 ? `${task.slice(0, 159)}…` : task,
+    runLive: isSubagentRunActive(run),
+  };
+}
+
 function resolveSandboxSessionToolsVisibility(cfg: ReturnType<typeof loadConfig>) {
   return cfg.agents?.defaults?.sandbox?.sessionToolsVisibility ?? "spawned";
 }
@@ -47,7 +79,7 @@ export function createSessionsListTool(opts?: {
     label: "Sessions",
     name: "sessions_list",
     description:
-      "List sessions with optional filters and last messages. Use node parameter to list sessions on a specific remote node, or includeFederated=true to list sessions across all connected nodes.",
+      'List chat/agent sessions (chat windows, channels, MCP connections, sub-agent sessions) with optional filters and last messages. Each row carries a title and, for a sub-agent session, the run\'s runId/runLabel/task/runLive. NOT the answer to "which agents are running / what are they working on" — use subagents_list for that (it covers every coder/sub-agent run from any requester). Use node parameter to list sessions on a specific remote node, or includeFederated=true to list sessions across all connected nodes.',
     parameters: SessionsListToolSchema,
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
@@ -142,6 +174,9 @@ export function createSessionsListTool(opts?: {
           includeGlobal: !restrictToSpawned,
           includeUnknown: !restrictToSpawned,
           spawnedBy: restrictToSpawned ? requesterInternalKey : undefined,
+          // Titles (stored auto-title / first user message, cached) so each
+          // row says what the session is about instead of just its key.
+          includeDerivedTitles: true,
         },
       })) as {
         path?: string;
@@ -282,6 +317,7 @@ export function createSessionsListTool(opts?: {
           transcriptPath,
           node: nodeValue,
           remote: remoteValue,
+          ...summarizeSessionWork(key, entry),
         };
 
         if (messageLimit > 0) {

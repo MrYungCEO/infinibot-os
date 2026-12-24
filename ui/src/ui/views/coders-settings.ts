@@ -4,6 +4,9 @@ import { customElement, state } from "lit/decorators.js";
 import { awaitGatewayClient, getGatewayClient } from "../gateway-client.js";
 import "./cli-routing-settings.js";
 import "../components/provider-logo.js";
+import "../components/brain-error-details.js";
+import { icon } from "../icons";
+import type { BrainErrorInfo } from "../../../../src/shared/brain-errors.js";
 
 /**
  * Setup › Coders — install, sign in and configure CLI coding agents
@@ -37,7 +40,7 @@ interface CatalogEntry {
 }
 
 interface Job {
-  action: "install" | "update" | "uninstall";
+  action: "install" | "update" | "uninstall" | "repair" | "self-update";
   phase: string;
   ok?: boolean;
   error?: string;
@@ -63,7 +66,35 @@ interface CoderStatus {
   installBlocked?: { code: string; message: string; url?: string };
   job?: Job;
   error?: string;
+  health?: "ok" | "outdated" | "broken" | "not-installed";
+  healthReason?: string;
+  updateRoute?: "managed" | "self" | "managed-install" | "none";
 }
+
+interface SelfTest {
+  ok: boolean;
+  ms: number;
+  reply?: string;
+  error?: BrainErrorInfo;
+  log: string[];
+}
+
+interface AutoUpdate {
+  enabled: boolean;
+  lastRunAt?: number;
+  everyHours?: number;
+}
+
+/** Rough % for each install phase (the bar fills as the job moves on). */
+const PHASE_PCT: Record<string, number> = {
+  queued: 4,
+  checking: 12,
+  removing: 22,
+  downloading: 45,
+  linking: 72,
+  verifying: 88,
+  done: 100,
+};
 
 interface StatusPayload {
   coders: CoderStatus[];
@@ -126,6 +157,9 @@ export class CodersSettings extends LitElement {
   @state() private busy: Record<string, string> = {};
   @state() private openLog: Record<string, boolean> = {};
   @state() private highlight = "";
+  @state() private tests: Record<string, SelfTest> = {};
+  @state() private auto: AutoUpdate | null = null;
+  @state() private updatingAll = false;
   // Sign-in modal
   @state() private login: { coder: CatalogEntry; view: LoginView | null; code: string; err: string } | null = null;
   // API-key modal
@@ -205,6 +239,9 @@ export class CodersSettings extends LitElement {
       );
       if (withUpdates) this.checkedUpdates = true;
       this.error = "";
+      if (!this.auto) {
+        this.auto = await c.request<AutoUpdate>("coders.autoUpdate.get", {}).catch(() => null);
+      }
     } catch (e) {
       this.error = this.msg(e);
     }
@@ -236,7 +273,8 @@ export class CodersSettings extends LitElement {
     }
   }
 
-  private async job(entry: CatalogEntry, action: "install" | "update" | "uninstall") {
+  private async job(entry: CatalogEntry, action: "install" | "update" | "uninstall" | "repair") {
+    if (action === "repair" && !confirm(`Reinstall ${entry.name}? Its sign-in and keys are kept.`)) return;
     if (action === "uninstall" && !confirm(`Uninstall ${entry.name}? Its sign-in and keys are kept.`)) return;
     await this.run(entry.id, action, async () => {
       this.setNotice(entry.id, true, "");
@@ -246,13 +284,59 @@ export class CodersSettings extends LitElement {
     });
   }
 
+  /** Self-test: a tiny real prompt ("reply OK") through the CLI and its account. */
   private async test(entry: CatalogEntry) {
     await this.run(entry.id, "test", async () => {
-      const r = await client()!.request<{ ok: boolean; version?: string; ms?: number; error?: string }>("coders.test", {
-        id: entry.id,
-      });
-      this.setNotice(entry.id, r.ok, r.ok ? `Runs: ${r.version} (${r.ms} ms)` : (r.error ?? "Test failed"));
+      this.setNotice(entry.id, true, "");
+      const { [entry.id]: _drop, ...rest } = this.tests;
+      this.tests = rest;
+      try {
+        const r = await client()!.request<SelfTest>("coders.selftest", { id: entry.id }, { timeoutMs: 150_000 });
+        this.tests = { ...this.tests, [entry.id]: r };
+      } catch (e) {
+        // Older gateway without coders.selftest: fall back to the --version check.
+        if (!/unknown method/i.test(this.msg(e))) throw e;
+        const r = await client()!.request<{ ok: boolean; version?: string; ms?: number; error?: string }>("coders.test", { id: entry.id });
+        this.setNotice(entry.id, r.ok, r.ok ? `Runs: ${r.version} (${r.ms} ms)` : (r.error ?? "Test failed"));
+      }
     });
+  }
+
+  private async updateAll() {
+    this.updatingAll = true;
+    try {
+      const t0 = Date.now() - 2000;
+      const r = await client()!.request<{ plan: Array<{ id: string }> }>("coders.updateAll", { includeBroken: true });
+      // Jobs run one after another on the gateway; poll until each planned
+      // coder has a job that started after the click and has finished.
+      let idle = 0;
+      for (let i = 0; i < 900 && r.plan.length; i++) {
+        await new Promise((res) => setTimeout(res, 1500));
+        await this.refresh();
+        const pending = r.plan.some((p) => {
+          const j = this.st(p.id)?.job;
+          return !j || j.startedAt < t0 || !j.finishedAt;
+        });
+        if (!pending) break;
+        // A coder that never got a job (busy / blocked): stop after ~15 s of nothing running.
+        idle = this.status?.coders.some((c) => c.job && !c.job.finishedAt) ? 0 : idle + 1;
+        if (idle > 10) break;
+      }
+      this.checkedUpdates = false;
+      await this.refresh();
+    } catch (e) {
+      this.error = this.msg(e);
+    } finally {
+      this.updatingAll = false;
+    }
+  }
+
+  private async setAuto(enabled: boolean) {
+    try {
+      this.auto = await client()!.request<AutoUpdate>("coders.autoUpdate.set", { enabled });
+    } catch (e) {
+      this.error = this.msg(e);
+    }
   }
 
   private async setDefault(entry: CatalogEntry) {
@@ -347,14 +431,15 @@ export class CodersSettings extends LitElement {
     const job = s?.job;
     if (job && !job.finishedAt) {
       return html`<span class="chip busy"><span class="dot pulse"></span>${
-        job.action === "uninstall" ? "Removing" : PHASE_LABEL[job.phase] ?? job.phase
+        job.action === "uninstall" ? "Removing" : job.action === "self-update" ? "Updating" : PHASE_LABEL[job.phase] ?? job.phase
       }…</span>`;
     }
     if (!s?.installed) {
       if (entry.install.every((m) => m.kind === "manual")) return html`<span class="chip muted">Manual install</span>`;
       return html`<span class="chip muted">Not installed</span>`;
     }
-    if (s.updateAvailable) return html`<span class="chip warn">Update ${s.latestVersion}</span>`;
+    if (s.health === "broken") return html`<span class="chip err">${icon("alert")}Needs repair</span>`;
+    if (s.updateAvailable) return html`<span class="chip warn" data-testid="coder-update-chip">${icon("download")}Update available</span>`;
     if (s.auth === "signed-out") {
       const oauth = entry.auth.some((a) => a.kind === "oauth-login");
       return html`<span class="chip warn">${oauth ? "Needs sign-in" : "Needs API key"}</span>`;
@@ -372,6 +457,63 @@ export class CodersSettings extends LitElement {
       "n/a": "",
     };
     return map[s.auth];
+  }
+
+  private renderTest(entry: CatalogEntry) {
+    const t = this.tests[entry.id];
+    if (!t) return nothing;
+    if (t.ok) {
+      return html`<div class="test ok" data-testid="coder-test-ok">${icon("checkCircle")}<span>Works. Answered in ${(t.ms / 1000).toFixed(1)} s.</span></div>`;
+    }
+    const e = t.error;
+    return html`<div class="test err" data-testid="coder-test-err" data-kind=${e?.kind ?? "unknown"}>
+      <div class="test-head">${icon("alertCircle")}<strong>${e?.title ?? "Test failed"}</strong></div>
+      <p>${e?.message ?? ""}</p>
+      ${e?.actions.includes("update_cli")
+        ? html`<button class="btn primary sm" @click=${() => this.job(entry, "update")}>${icon("download")}Update ${entry.name}</button>`
+        : e?.actions.includes("sign_in")
+          ? html`<button class="btn primary sm" @click=${() => this.startLogin(entry)}>Sign in again</button>`
+          : nothing}
+      <ib-brain-error-details .raw=${[e?.raw ?? "", ...(t.log ?? [])].filter(Boolean).join("\n")}></ib-brain-error-details>
+    </div>`;
+  }
+
+  /** Top of the page: how many CLIs are outdated / broken, Update all, auto-update. */
+  private renderUpdates() {
+    const st = this.status;
+    if (!st) return nothing;
+    const names = (id: string) => this.catalog.find((e) => e.id === id)?.name ?? id;
+    const outdated = st.coders.filter((c) => c.installed && c.updateAvailable && c.updateRoute !== "none");
+    const broken = st.coders.filter((c) => c.installed && c.health === "broken");
+    const n = outdated.length + broken.length;
+    const busyJobs = st.coders.filter((c) => c.job && !c.job.finishedAt);
+    const auto = this.auto;
+    return html`<div class="updates ${n ? "has" : ""}" data-testid="coders-updates">
+      <div class="upd-main">
+        <span class="upd-icon">${icon(n ? "download" : "checkCircle")}</span>
+        <div class="upd-text">
+          ${n
+            ? html`<strong data-testid="coders-update-count">${n} ${n === 1 ? "update" : "updates"} available</strong>
+                <span class="upd-list">${[
+                  ...outdated.map((c) => html`<span class="pill">${names(c.id)} <em>v${shortVersion(c)} → v${c.latestVersion}</em></span>`),
+                  ...broken.map((c) => html`<span class="pill bad">${names(c.id)} <em>needs repair</em></span>`),
+                ]}</span>`
+            : html`<strong>All AI CLIs are up to date</strong><span class="upd-sub">Checked against the latest releases.</span>`}
+        </div>
+        ${n
+          ? html`<button class="btn primary" data-testid="coders-update-all" ?disabled=${this.updatingAll || busyJobs.length > 0} @click=${() => void this.updateAll()}>
+              ${this.updatingAll ? html`<span class="spin"></span>Updating ${busyJobs.length ? names(busyJobs[0]!.id) : ""}…` : html`${icon("download")}Update all`}
+            </button>`
+          : nothing}
+      </div>
+      ${auto
+        ? html`<label class="auto" data-testid="coders-auto-update">
+            <input type="checkbox" role="switch" .checked=${auto.enabled} @change=${(e: Event) => void this.setAuto((e.target as HTMLInputElement).checked)} />
+            <span class="sw" aria-hidden="true"></span>
+            <span>Update automatically <small>every ${auto.everyHours ?? 6} h, one at a time${auto.lastRunAt ? ` · last check ${new Date(auto.lastRunAt).toLocaleString()}` : ""}</small></span>
+          </label>`
+        : nothing}
+    </div>`;
   }
 
   private renderCard(entry: CatalogEntry) {
@@ -405,7 +547,11 @@ export class CodersSettings extends LitElement {
           : html`<span class="tag">Terminal only</span>`}
         ${s?.isDefault ? html`<span class="tag gold solid">Default coder</span>` : nothing}
         ${s?.installed && (s.managedVersion || s.version)
-          ? html`<span class="tag" title=${s.version ?? ""}>v${shortVersion(s)}</span>`
+          ? html`<span class="tag ver ${s.updateAvailable ? "old" : ""}" title=${s.version ?? ""} data-testid="coder-version">v${shortVersion(s)}${s.updateAvailable && s.latestVersion
+              ? html`<span class="arrow">${icon("chevronRight")}</span><b>v${s.latestVersion}</b>`
+              : s.latestVersion
+                ? html` · latest`
+                : nothing}</span>`
           : nothing}
         ${s?.installed ? html`<span class="tag">${s.managed ? "Installed by InfiniBot" : "System install"}</span>` : nothing}
         ${!s?.installed && !manual ? html`<span class="tag">~${entry.approxSizeMb} MB</span>` : nothing}
@@ -414,8 +560,15 @@ export class CodersSettings extends LitElement {
         ? html`<div class="auth ${s.auth === "signed-out" ? "warn" : ""}">${this.authLine(entry, s)}</div>`
         : nothing}
       ${running
-        ? html`<div class="progress" role="progressbar" aria-label="${entry.name} ${job!.phase}"><span></span></div>`
+        ? html`<div class="progress det" role="progressbar" aria-label="${entry.name} ${job!.phase}" aria-valuemin="0" aria-valuemax="100" aria-valuenow=${PHASE_PCT[job!.phase] ?? 10}>
+              <span style=${`width:${PHASE_PCT[job!.phase] ?? 10}%`}></span>
+            </div>
+            <div class="phase" aria-live="polite">${PHASE_LABEL[job!.phase] ?? job!.phase}… ${PHASE_PCT[job!.phase] ?? 10}%</div>`
         : nothing}
+      ${s?.health === "broken" && !running
+        ? html`<div class="note err" data-testid="coder-broken">${entry.name} is installed but won't start${s.healthReason ? html`: <span class="mono-t">${s.healthReason.split("\n")[0]}</span>` : "."} Repair reinstalls it.</div>`
+        : nothing}
+      ${this.renderTest(entry)}
       ${job?.finishedAt && job.ok === false
         ? html`<div class="note err">${job.error ?? "Install failed"}</div>`
         : nothing}
@@ -433,8 +586,13 @@ export class CodersSettings extends LitElement {
         ${manual && !s?.installed
           ? html`<a class="btn primary" href=${manual.url!} target="_blank" rel="noopener">Install guide ${uiIcons.external}</a>`
           : nothing}
-        ${s?.installed && s.managed && s.updateAvailable
-          ? html`<button class="btn primary" ?disabled=${disabled} @click=${() => this.job(entry, "update")}>Update</button>`
+        ${s?.installed && s.updateAvailable && s.updateRoute !== "none"
+          ? html`<button class="btn primary" data-testid="coder-update" ?disabled=${disabled} @click=${() => this.job(entry, "update")}>
+              ${icon("download")}${running && (job?.action === "update" || job?.action === "self-update") ? "Updating…" : `Update${s.latestVersion ? ` to v${s.latestVersion}` : ""}`}
+            </button>`
+          : nothing}
+        ${s?.installed && s.health === "broken" && !manual
+          ? html`<button class="btn primary" data-testid="coder-repair" ?disabled=${disabled} @click=${() => this.job(entry, "repair")}>${icon("wrench")}Repair</button>`
           : nothing}
         ${s?.installed && hasOauth && s.auth !== "signed-in"
           ? html`<button class="btn ${s.auth === "signed-out" ? "primary" : ""}" ?disabled=${disabled} @click=${() => this.startLogin(entry)}>Sign in</button>`
@@ -448,14 +606,19 @@ export class CodersSettings extends LitElement {
           ? html`<button class="btn" ?disabled=${disabled} @click=${() => this.setDefault(entry)}>Set default</button>`
           : nothing}
         ${s?.installed
-          ? html`<button class="btn ghost" ?disabled=${disabled} @click=${() => this.test(entry)}>${busy === "test" ? "Testing…" : "Test"}</button>`
+          ? html`<button class="btn ghost" data-testid="coder-test" ?disabled=${disabled} @click=${() => this.test(entry)} title="Sends a tiny prompt and checks the answer">
+              ${busy === "test" ? html`<span class="spin"></span>Testing…` : html`${icon("play")}Test`}
+            </button>`
+          : nothing}
+        ${s?.installed && s.health !== "broken" && !manual && entry.install.some((m) => m.kind !== "manual")
+          ? html`<button class="btn ghost" data-testid="coder-repair" ?disabled=${disabled} @click=${() => this.job(entry, "repair")} title="Reinstall from scratch">${icon("wrench")}Repair</button>`
           : nothing}
         ${s?.installed && s.managed
           ? html`<button class="btn ghost danger" ?disabled=${disabled} @click=${() => this.job(entry, "uninstall")}>Uninstall</button>`
           : nothing}
         ${job
           ? html`<button class="btn link" @click=${() => (this.openLog = { ...this.openLog, [entry.id]: !this.openLog[entry.id] })}>
-              ${logOpen ? "Hide log" : "Log"}
+              ${logOpen ? "Hide details" : "Details"}
             </button>`
           : nothing}
       </div>
@@ -629,6 +792,8 @@ export class CodersSettings extends LitElement {
           : nothing}
         ${this.error ? html`<div class="banner err">${this.error}</div>` : nothing}
 
+        ${this.renderUpdates()}
+
         <cli-routing-settings .onInstalled=${() => void this.refresh()}></cli-routing-settings>
 
         ${!this.catalog.length && !this.error
@@ -732,6 +897,62 @@ export class CodersSettings extends LitElement {
     .tag.gold.solid { color: var(--bg); background: var(--gold); border-color: var(--gold); font-weight: 600; }
     .auth { font-size: 12px; color: var(--ok); }
     .auth.warn { color: var(--warn); }
+    .updates {
+      display: grid; gap: 12px; padding: 14px 16px; margin: 0 0 18px; border-radius: 16px;
+      border: 1px solid var(--line); background: var(--gs-1);
+    }
+    .updates.has {
+      border-color: color-mix(in srgb, var(--gold) 45%, transparent);
+      background: linear-gradient(135deg, color-mix(in srgb, var(--gold) 12%, var(--gs-1)), var(--gs-1) 70%);
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--gold) 10%, transparent), 0 10px 30px -18px color-mix(in srgb, var(--gold) 60%, transparent);
+    }
+    .upd-main { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .upd-icon {
+      width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; flex: none; color: var(--gold);
+      border: 1px solid color-mix(in srgb, var(--gold) 40%, transparent); background: color-mix(in srgb, var(--gold) 10%, transparent);
+    }
+    .upd-icon svg { width: 18px; height: 18px; }
+    .updates:not(.has) .upd-icon { color: var(--ok, #3fb37f); border-color: color-mix(in srgb, var(--ok, #3fb37f) 35%, transparent); background: color-mix(in srgb, var(--ok, #3fb37f) 8%, transparent); }
+    .upd-text { display: grid; gap: 6px; flex: 1 1 260px; min-width: 0; }
+    .upd-text strong { font-size: 15px; }
+    .upd-sub { font-size: 12.5px; color: var(--muted); }
+    .upd-list { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill {
+      font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--gold) 30%, transparent);
+      background: color-mix(in srgb, var(--gold) 6%, transparent); white-space: nowrap;
+    }
+    .pill em { font-style: normal; color: var(--muted); }
+    .pill.bad { border-color: color-mix(in srgb, var(--danger, #e5484d) 45%, transparent); }
+
+    .auto small { display: block; color: var(--muted); font-size: 11.5px; }
+    .auto input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+    .sw { width: 38px; height: 22px; border-radius: 999px; flex: none; position: relative; background: color-mix(in srgb, var(--text) 14%, transparent); transition: background 0.2s; }
+    .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--text); transition: transform 0.2s; }
+    .auto input:checked + .sw { background: var(--gold); }
+    .auto input:checked + .sw::after { transform: translateX(16px); background: #111; }
+    .auto input:focus-visible + .sw { outline: 2px solid var(--gold); outline-offset: 2px; }
+    .tag.ver { display: inline-flex; align-items: center; gap: 4px; }
+    .tag.ver .arrow svg { width: 11px; height: 11px; }
+    .tag.ver b { color: var(--gold); font-weight: 600; }
+    .chip svg { width: 12px; height: 12px; flex: none; }
+    .chip.err { color: var(--danger, #e5484d); border-color: color-mix(in srgb, var(--danger, #e5484d) 40%, transparent); background: color-mix(in srgb, var(--danger, #e5484d) 8%, transparent); }
+    .btn svg { width: 14px; height: 14px; flex: none; }
+    .btn.sm { min-height: 34px; padding: 0 12px; font-size: 12.5px; width: fit-content; }
+    .phase { font-size: 12px; color: var(--muted); margin-top: -4px; }
+    .progress.det span { animation: none; transform: none; transition: width 0.5s; background: var(--gold); }
+    .test { display: grid; gap: 6px; padding: 10px 12px; border-radius: 12px; font-size: 13px; }
+    .test svg { width: 16px; height: 16px; flex: none; }
+    .test.ok { display: flex; align-items: center; gap: 8px; color: var(--ok, #3fb37f); border: 1px solid color-mix(in srgb, var(--ok, #3fb37f) 35%, transparent); background: color-mix(in srgb, var(--ok, #3fb37f) 8%, transparent); }
+    .test.err { border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); background: color-mix(in srgb, var(--warn) 7%, transparent); }
+    .test.err p { margin: 0; color: var(--muted); }
+    .test-head { display: flex; align-items: center; gap: 8px; }
+    .test-head svg { color: var(--warn); }
+    .mono-t { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; }
+    .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid color-mix(in srgb, currentColor 30%, transparent); border-top-color: currentColor; animation: cs-spin 0.8s linear infinite; display: inline-block; }
+    @keyframes cs-spin { to { transform: rotate(360deg); } }
+    @media (max-width: 520px) {
+      .upd-main .btn { flex: 1 1 100%; justify-content: center; }
+    }
     .progress { height: 4px; border-radius: 4px; overflow: hidden; background: color-mix(in srgb, var(--text) 6%, transparent); }
     .progress span {
       display: block; height: 100%; width: 35%; border-radius: 4px;
@@ -798,6 +1019,16 @@ export class CodersSettings extends LitElement {
     }
     input:focus, select:focus { outline: none; border-color: var(--gold); }
     label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+    /* after the modal's generic label rule so the switch row stays a row */
+    label.auto {
+      flex-direction: row; align-items: center; gap: 10px; margin: 0; padding-left: 50px; justify-self: start;
+      font-size: 13px; color: var(--text); cursor: pointer; min-height: 40px; text-align: left;
+    }
+    .btn { gap: 7px; }
+    .btn svg { margin-left: 0; }
+    .pill { font-size: 12.5px; padding: 4px 10px; }
+    .pill em { color: color-mix(in srgb, var(--text) 72%, transparent); }
+    @media (max-width: 520px) { label.auto { padding-left: 0; } }
     .modal footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
     .muted { color: var(--muted); }
     .small { font-size: 12px; line-height: 1.45; }

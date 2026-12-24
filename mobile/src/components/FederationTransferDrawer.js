@@ -29,13 +29,16 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
-  Modal,
+
   Pressable,
   ScrollView,
 } from 'react-native';
+import { Modal, useDockSpace } from '../lib/layout/use-layout';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
-import { DOCK_BOTTOM_SPACE } from './FloatingDock';
+import { themedStyles } from '../theme/themed-styles';
+import { ModalGlass } from '../ui-kit/Glass';
 
 const MAX_ROWS = 20;
 const POLL_INTERVAL_MS = 1500;
@@ -102,14 +105,16 @@ function overallPct(t) {
 
 const STATUS_META = {
   queued: { label: 'queued', color: '#a1a1aa' },
-  'in-flight': { label: 'sending', color: '#60a5fa' },
-  done: { label: 'done', color: '#4ade80' },
-  failed: { label: 'failed', color: '#f87171' },
+  'in-flight': { label: 'sending', get color() { return COLORS.info; } },
+  done: { label: 'done', get color() { return COLORS.success; } },
+  failed: { label: 'failed', get color() { return COLORS.error; } },
 };
 
 // ── Component ────────────────────────────────────────────────────────────────
 
 export function FederationTransferDrawer({ gateway }) {
+  const dock = useDockSpace();
+  const insets = useSafeAreaInsets();
   const [rows, setRows] = useState([]);
   const [open, setOpen] = useState(false);
   const rowsRef = useRef([]);
@@ -322,7 +327,7 @@ export function FederationTransferDrawer({ gateway }) {
     <>
       {/* Status pill above the tab bar */}
       <TouchableOpacity
-        style={styles.pill}
+        style={[styles.pill, { bottom: dock.bottom + 8, right: 16 + insets.right }]}
         activeOpacity={0.85}
         onPress={() => setOpen(true)}
       >
@@ -351,6 +356,7 @@ export function FederationTransferDrawer({ gateway }) {
             onPress={() => setOpen(false)}
           />
           <View style={styles.sheet}>
+            <ModalGlass sheet radius={20} />
             <View style={styles.sheetHandle} />
             <View style={styles.sheetHeader}>
               <Text style={styles.sheetTitle}>Federation Transfers</Text>
@@ -473,25 +479,23 @@ FederationTransferDrawer.startTransfer = startTransfer;
 
 export default FederationTransferDrawer;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   pill: {
     position: 'absolute',
     right: 16,
-    bottom: DOCK_BOTTOM_SPACE + 8,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
     paddingVertical: 8,
     paddingHorizontal: 13,
     borderRadius: 999,
-    backgroundColor: 'rgba(18,18,24,0.92)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
+    borderColor: COLORS.border,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.4,
     shadowRadius: 12,
-    elevation: 8,
     zIndex: 50,
   },
   dot: {
@@ -531,11 +535,11 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.55)',
   },
   sheet: {
-    backgroundColor: COLORS.background,
+    backgroundColor: 'transparent',
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     borderTopWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: 'transparent',
     paddingHorizontal: 14,
     paddingTop: 10,
     paddingBottom: 28,
@@ -570,7 +574,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
+    borderColor: COLORS.border,
   },
   headerBtnText: {
     fontSize: 11,
@@ -593,10 +597,10 @@ const styles = StyleSheet.create({
   },
   row: {
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: COLORS.border,
     borderRadius: 12,
     padding: 11,
-    backgroundColor: 'rgba(0,0,0,0.25)',
+    backgroundColor: COLORS.glassThin,
     gap: 8,
   },
   rowTop: {
@@ -642,7 +646,7 @@ const styles = StyleSheet.create({
   track: {
     height: 5,
     borderRadius: 3,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: COLORS.glassThin,
     overflow: 'hidden',
   },
   fill: {
@@ -661,7 +665,7 @@ const styles = StyleSheet.create({
   },
   errText: {
     fontSize: 11,
-    color: '#f87171',
+    color: COLORS.error,
     flex: 1,
   },
   rowActions: {
@@ -673,7 +677,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 11,
     borderRadius: 7,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
+    borderColor: COLORS.border,
   },
   smallBtnText: {
     fontSize: 11,
@@ -684,6 +688,6 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(239,68,68,0.4)',
   },
   smallBtnDangerText: {
-    color: '#f87171',
+    color: COLORS.error,
   },
-});
+}));

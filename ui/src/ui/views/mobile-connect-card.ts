@@ -7,7 +7,7 @@
  */
 import { html, nothing } from "lit";
 import { sgIcon } from "./system-glass";
-import { buildMobilePairingPayload, pickPairingGatewayUrl } from "../mobile-pairing";
+import { buildMobilePairingPayload, pairingAltUrls, pickPairingGatewayUrl } from "../mobile-pairing";
 import { renderQrSvg } from "../qr-svg";
 import type { MobileState } from "../controllers/mobile";
 
@@ -58,17 +58,18 @@ export function renderConnectPhoneCard(host: ConnectHost) {
   const ms = host.mobile;
   const { password, token } = currentSecret(host);
   checkServe(host, password || token);
-  const gatewayUrl = pickPairingGatewayUrl({
+  const addresses = {
     override: ms?.config?.gatewayUrlOverride ?? null,
     serveUrl,
     tailnetHostname: ms?.suggested?.tailnetHostname ?? null,
     tailscaleAddress: ms?.suggested?.tailscaleAddress ?? null,
     gatewayUrl: ms?.suggested?.gatewayUrl ?? null,
     port: gatewayPort(ms),
-  });
+  };
+  const gatewayUrl = pickPairingGatewayUrl(addresses);
   const kind = password ? "password" : token ? "token" : null;
   const revealed = revealedUntil > Date.now();
-  const payload = gatewayUrl && kind ? buildMobilePairingPayload({ gatewayUrl, password, token }) : "";
+  const payload = gatewayUrl && kind ? buildMobilePairingPayload({ gatewayUrl, password, token, alt: pairingAltUrls(addresses) }) : "";
   if (payload && revealed && qrCache?.payload !== payload) {
     try {
       qrCache = { payload, svg: renderQrSvg(payload) };

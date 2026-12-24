@@ -50,7 +50,7 @@ the agent walks to that plugin's room, sits at a workstation and works there.
 | --- | --- | --- |
 | `generic` | console + desk + holo table | (default) |
 | `fleet` | server racks, big display, robo arm | InfiniCode |
-| `voice-studio` | waveform wall, mic booths, mixing console | Robovoice |
+| `voice-studio` | waveform wall, mic booths, mixing console | — (unused since the Robovoice plugin was removed) |
 | `clinic` | lab benches, scanner arch, patient beds | OmniClinic |
 | `media-studio` | camera rig, softboxes, big display | FlyPic |
 | `trading-floor` | ticker board with candles, console rows | Infinitrade |

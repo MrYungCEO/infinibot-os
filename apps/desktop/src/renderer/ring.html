@@ -1,0 +1,91 @@
+<!doctype html>
+<!--
+  Action ring (desktop orb, Skydive-style). Click-through, transparent window
+  covering one display; draws an animated gold ring around what the agent is
+  acting on. Display-local coordinates; nothing is captured or stored.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>InfiniBot action ring</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; pointer-events: none; }
+  .ring {
+    position: fixed; box-sizing: border-box; border-radius: 14px;
+    border: 2px solid rgba(232, 197, 106, 0.95);
+    box-shadow: 0 0 0 1px rgba(10, 9, 8, 0.55), 0 0 22px 2px rgba(217, 182, 87, 0.45), inset 0 0 18px rgba(217, 182, 87, 0.18);
+    background: rgba(217, 182, 87, 0.05);
+    opacity: 0; transform: scale(1.08);
+    transition: opacity 180ms ease-out, transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      left 260ms cubic-bezier(0.22, 1, 0.36, 1), top 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      width 260ms cubic-bezier(0.22, 1, 0.36, 1), height 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform, opacity;
+  }
+  .ring.on { opacity: 1; transform: scale(1); }
+  .ring.point { border-radius: 999px; }
+  .ring::after {
+    content: ""; position: absolute; inset: -8px; border-radius: inherit;
+    border: 1.5px solid rgba(232, 197, 106, 0.55);
+    animation: pulse 1.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  }
+  .ring .tag {
+    position: absolute; left: 0; top: -34px; max-width: 360px; padding: 5px 12px; border-radius: 999px;
+    font: 600 12px Inter, "Segoe UI", system-ui, sans-serif; color: #f6f0e2; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+    background: linear-gradient(180deg, rgba(24, 21, 16, 0.92), rgba(10, 9, 8, 0.92));
+    box-shadow: inset 0 0 0 1px rgba(217, 182, 87, 0.75), 0 6px 18px rgba(0, 0, 0, 0.45);
+  }
+  .ring.below .tag { top: auto; bottom: -34px; }
+  .ring.point .tag { left: 50%; transform: translateX(-50%); }
+  @keyframes pulse { 0% { opacity: 0.9; transform: scale(0.96); } 100% { opacity: 0; transform: scale(1.14); } }
+  .rm .ring, .rm .ring::after { transition: opacity 120ms linear; animation: none; transform: none; }
+  @media (prefers-reduced-motion: reduce) { .ring, .ring::after { transition: opacity 120ms linear; animation: none; transform: none; } }
+</style>
+</head>
+<body>
+<script>
+(() => {
+  const rings = new Map();
+  function clear(id) {
+    const ids = id ? [id] : [...rings.keys()];
+    for (const k of ids) {
+      const el = rings.get(k);
+      if (!el) continue;
+      rings.delete(k);
+      el.classList.remove("on");
+      setTimeout(() => el.remove(), 220);
+    }
+  }
+  function show(m) {
+    document.body.classList.toggle("rm", !!m.reducedMotion);
+    let el = rings.get(m.id);
+    const fresh = !el;
+    if (!el) {
+      el = document.createElement("div");
+      el.className = "ring";
+      el.appendChild(document.createElement("span")).className = "tag";
+      document.body.appendChild(el);
+      rings.set(m.id, el);
+    }
+    const pad = m.point ? 0 : 6;
+    el.classList.toggle("point", !!m.point);
+    el.classList.toggle("below", m.rect.y < 44);
+    Object.assign(el.style, {
+      left: `${m.rect.x - pad}px`, top: `${m.rect.y - pad}px`,
+      width: `${m.rect.width + pad * 2}px`, height: `${m.rect.height + pad * 2}px`,
+    });
+    const tag = el.querySelector(".tag");
+    // The orb's action line, docked right next to the ring, carries the words.
+    tag.textContent = "";
+    tag.style.display = "none";
+    el.setAttribute("aria-label", m.label || "");
+    if (fresh) requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("on")));
+    else el.classList.add("on");
+  }
+  window.__ring = { show, clear };
+  window.infinibotRing?.onMessage((m) => (m.type === "show" ? show(m) : clear(m.id)));
+})();
+</script>
+</body>
+</html>

@@ -85,10 +85,11 @@ export const DEFAULT_PREFS = {
   quality: 'auto',
   // The web's renderer toggle: '3d' galaxy or the '2d' flat map.
   renderer: '3d',
-  // Filter legend: 'open' (the web strip) or 'closed' to one summary row.
-  legend: 'open',
   dismissed: [],
 };
+
+/** A project scope starts with the saved layers plus the project's own work. */
+const scopeLayers = (kinds) => [...new Set([...kinds, 'task', 'run', 'file', 'report', 'note'])];
 
 export function cleanPrefs(raw) {
   const p = raw && typeof raw === 'object' ? raw : {};
@@ -104,7 +105,6 @@ export function cleanPrefs(raw) {
     motion: MOTION_PREFS.includes(p.motion) ? p.motion : 'system',
     quality: QUALITY_PREFS.includes(p.quality) ? p.quality : 'auto',
     renderer: p.renderer === '2d' ? '2d' : '3d',
-    legend: p.legend === 'closed' ? 'closed' : 'open',
     dismissed: Array.isArray(p.dismissed) ? p.dismissed.filter((x) => typeof x === 'string').slice(-300) : [],
   };
 }
@@ -201,6 +201,7 @@ export class KgController {
     this.hudOpen = false;
     this.hudTab = 'signals';
     this.settingsOpen = false;
+    this.filtersOpen = false;
     this.linkMode = false;
     this.selectMode = false;
     this.linkTapFrom = null;
@@ -923,8 +924,44 @@ export class KgController {
     return this.can3d === false ? '2d' : this.prefs.renderer;
   }
 
-  setLegendOpen(open) {
-    this.savePrefs({ legend: open ? 'open' : 'closed' });
+  /** The Filters sheet shares its place with Display and Signals: one at a time. */
+  toggleFilters() {
+    this.filtersOpen = !this.filtersOpen;
+    if (this.filtersOpen) {
+      this.settingsOpen = false;
+      this.hudOpen = false;
+    }
+    this.emit();
+  }
+
+  toggleSettings() {
+    this.settingsOpen = !this.settingsOpen;
+    if (this.settingsOpen) this.filtersOpen = false;
+    this.emit();
+  }
+
+  baseKinds() {
+    return this.projectScope ? scopeLayers(this.prefs.kinds) : DEFAULT_PREFS.kinds;
+  }
+
+  /** How many filters differ from the starting set (the Filters badge). */
+  filterChanges() {
+    const diff = (on, base) => on.filter((x) => !base.includes(x)).length + base.filter((x) => !on.includes(x)).length;
+    // Picks, not what is shown: Secure Mode adds its own layers, a project shows every status.
+    const kinds = diff((this.projectScope && this.scopeKinds) || this.prefs.kinds, this.baseKinds());
+    const health = this.projectScope ? 0 : diff(this.prefs.health, DEFAULT_PREFS.health);
+    return kinds + health + (this.showConsolidated ? 1 : 0);
+  }
+
+  resetFilters() {
+    const kinds = this.baseKinds();
+    // Inside a project only its own layers reset; the saved filters stay.
+    if (this.projectScope) this.scopeKinds = [...kinds];
+    else this.savePrefs({ kinds: [...kinds], health: [...DEFAULT_PREFS.health] });
+    this.showConsolidated = false;
+    const have = this.snapshot?.kinds ?? [];
+    if (kinds.some((k) => !have.includes(k))) void this.refresh();
+    else this.rebuild();
     this.emit();
   }
 
@@ -951,6 +988,7 @@ export class KgController {
 
   toggleHud() {
     this.hudOpen = !this.hudOpen;
+    if (this.hudOpen) this.filtersOpen = false;
     this.emit();
   }
 
@@ -1113,6 +1151,7 @@ export class KgController {
       this.dialog = null;
     } else if (this.ai) this.ai = null;
     else if (this.settingsOpen) this.settingsOpen = false;
+    else if (this.filtersOpen) this.filtersOpen = false;
     else if (this.hudOpen) this.hudOpen = false;
     else if (this.linkMode || this.selectMode) return this.setModes(false, false), true;
     else if (this.peekId || this.detailId || this.selection.size || this.selectedId || this.activeInsight) {
@@ -1134,7 +1173,7 @@ export class KgController {
     const hops = clampScopeHops(sc.hops);
     const cur = this.projectScope;
     if (cur && cur.id === id && cur.hops === hops) return;
-    if (!cur) this.scopeKinds = [...new Set([...this.prefs.kinds, 'task', 'run', 'file', 'report', 'note'])];
+    if (!cur) this.scopeKinds = scopeLayers(this.prefs.kinds);
     this.projectScope = { id, name: sc.name || (cur?.id === id ? cur.name : null), hops };
     this.resetForScope(cur?.id !== id);
     void this.refresh(true);

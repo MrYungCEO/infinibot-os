@@ -98,7 +98,8 @@ export function ensureContrast(color, backdrop, min = 4.5) {
   }
 
   // Mix toward whichever pole is further from the backdrop.
-  const target = luminance(solidBg) < 0.5 ? 255 : 0;
+  // (White and black tie at luminance 0.18, not at 0.5.)
+  const target = luminance(solidBg) < 0.179 ? 255 : 0;
   let best = toRgbString(solidFg);
   for (let step = 1; step <= 24; step += 1) {
     const t = step / 24;
@@ -132,11 +133,26 @@ export function ensureContrast(color, backdrop, min = 4.5) {
  * background, or it will over-estimate its own contrast.
  */
 export function surfaceBackdrop(colors) {
+  // Over a photo the glass solver knows the worst grey exactly.
+  if (typeof colors?.glassGrey === 'number') {
+    const g = Math.round(colors.glassGrey * 255);
+    return { r: g, g, b: g, a: 1 };
+  }
   return composite(
     { ...(parseColor(colors?.primary) || { r: 255, g: 255, b: 255 }), a: 0.1 },
     parseColor(colors?.background) || { r: 10, g: 10, b: 14, a: 1 },
   );
 }
+
+/** A fixed colour (a brand, a status) made readable as text on the current page. */
+export const legible = (colors, color, min = 4.5) => ensureContrast(color, surfaceBackdrop(colors), min);
+
+/**
+ * Fill for a small status pill whose label is in the tone colour. A wash of the
+ * same tone lifts the backdrop and costs the label its contrast over a bright
+ * photo, so the pill is a neutral plate and the tone stays in border and text.
+ */
+export const pillPlate = (colors) => (colors?.isLight ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.34)');
 
 /**
  * `surfaceBackdrop` with a tone wash of `alpha` composited on top.

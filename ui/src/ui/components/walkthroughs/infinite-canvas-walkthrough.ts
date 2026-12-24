@@ -254,8 +254,7 @@ export class InfiniteCanvasWalkthroughOverlay
     const autoAdvance = this.payload?.autoAdvance !== false;
 
     // No baked narration audio → captions only: hold for durationMs then
-    // advance. (Voice runs on Robovoice; there is no local text-to-speech to
-    // live-synthesize `ttsText`.)
+    // advance. (`ttsText` is not live-synthesized.)
     if (!nar || !nar.audioUrl) {
       this.startBeatLoop(scene, null);
       if (autoAdvance && !this.paused)

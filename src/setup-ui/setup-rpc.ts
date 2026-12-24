@@ -115,7 +115,7 @@ export const setupHandlers: GatewayRequestHandlers = {
         providers: listSetupProviders(config),
         primaryModel: primary || null,
         channels: channelSummary(config),
-        robovoice: { linked: voiceStep?.state === "complete" },
+        voice: { configured: voiceStep?.state === "complete" },
         satellite: {
           masterUrl: str(fed.masterUrl) || null,
           nodeName: str(fed.nodeName) || null,

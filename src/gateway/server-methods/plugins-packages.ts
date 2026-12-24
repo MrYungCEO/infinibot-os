@@ -31,7 +31,11 @@ import path from "node:path";
 
 import type { InfinibotConfig } from "../../config/config.js";
 import { normalizePluginsConfig, resolveEnableState } from "../../plugins/config-state.js";
-import { buildPluginRecordFromManifest, supersededPluginRoots } from "../../plugins/loader.js";
+import {
+  buildPluginRecordFromManifest,
+  rebindActivePluginRegistry,
+  supersededPluginRoots,
+} from "../../plugins/loader.js";
 import { loadPluginManifestRegistry } from "../../plugins/manifest-registry.js";
 import { PACKAGE_LIMITS, isAllowedPackageUrl } from "../../plugins/packages/format.js";
 import {
@@ -57,21 +61,34 @@ import {
 } from "../../plugins/packages/store.js";
 import {
   checkPluginUpdates,
+  isRegistryManaged,
   marketplaceRegistryUrl,
   prepareRegistryInstall,
+  registryUrlForPlugin,
   setAutoUpdateInConfig,
+  updateTrustRefusal,
   type InstalledPluginRef,
+  type UpdateContext,
 } from "../../plugins/packages/updates.js";
+import { compareSemver, isValidSemver } from "../../plugins/packages/semver.js";
 import { resolveGithubPackageUrl } from "../../plugins/packages/github-source.js";
 import { PackageError } from "../../plugins/packages/zip-read.js";
 import { pluginAccessDecision } from "../../plugins/entitlements/access.js";
+import { kinglyVaultWebUrl } from "../../plugins/entitlements/store.js";
+import { hotReloadBlocker, hotReloadPlugin } from "../../plugins/hot-reload.js";
 import { loadConfig } from "../../config/config.js";
 import { appendPluginLog } from "../../plugins/plugin-logs.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { cloudPluginDecision, isFleetTenantMachine } from "../../saas/fleet-plugins.js";
 import { VERSION } from "../../version.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
-import { bad, readConfigFileSnapshot, scheduleRestart, writeConfig } from "./plugins.js";
+import {
+  bad,
+  readConfigFileSnapshot,
+  scheduleRestart,
+  writeConfig,
+  writeConfigFile,
+} from "./plugins.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 
 type Respond = GatewayRequestHandlerOptions["respond"];
@@ -111,20 +128,121 @@ function expire(): void {
   for (const [id, r] of reviews) if (now - r.at > SESSION_TTL_MS) reviews.delete(id);
 }
 
+/** "plan:ceo" → "CEO", "purchase" → "Purchased"; null when unknown. */
+export function planLabel(source: string | null | undefined): string | null {
+  if (!source) return null;
+  const m = /^plan:(.+)$/i.exec(source);
+  if (m) return m[1].trim().toUpperCase();
+  if (/^purchase/i.test(source)) return "Purchased";
+  return source;
+}
+
+/**
+ * Why a paid download was refused, from what this install knows:
+ * rejected = the local KinglyVault token covers the plugin (valid/grace) but
+ *            the registry still said 402 (bad/expired signature, registry bug);
+ * expired  = the plan/purchase or the token has ended;
+ * none     = this device has no KinglyVault access for the plugin.
+ */
+export function paymentReason(err: PaymentRequiredError): "rejected" | "expired" | "none" {
+  // Cloud workspace: the registry says what it found. A workspace with the CEO
+  // bundle that still got 402, or a registry that didn't recognise the workspace
+  // (older Functions), is our problem — never "your plan doesn't include it".
+  if (err.entitlement?.cloud) {
+    if (!err.workspace || err.workspace.ceo) return "rejected";
+    return "none";
+  }
+  const st = err.entitlement?.state;
+  if (st === "valid" || st === "grace") return "rejected";
+  if (st === "expired") return "expired";
+  return "none";
+}
+
+/**
+ * Machine-readable error details the Plugins page turns into one clear next
+ * step: buy / unlock on KinglyVault, update InfiniBot, retry when online.
+ */
+export function packageErrorDetails(err: unknown): Record<string, unknown> {
+  if (err instanceof PaymentRequiredError) {
+    const ent = err.entitlement;
+    return {
+      code: "payment_required",
+      // "rejected": this install HAS access (its KinglyVault token covers the
+      // plugin) but the store refused it — a token or registry problem, never
+      // "your plan doesn't include it". "none"/"expired": no live access here.
+      reason: paymentReason(err),
+      action: paymentReason(err) === "rejected" ? "retry" : "unlock",
+      retryable: true,
+      purchaseUrl: err.purchaseUrl,
+      pluginId: err.pluginId,
+      serverError: err.serverError,
+      entitlementSent: ent?.sent ?? false,
+      entitlementState: ent?.state ?? "none",
+      plan: err.workspace?.label ?? (err.workspace?.ceo ? "CEO" : null) ?? planLabel(ent?.source),
+      cloud: ent?.cloud === true,
+      workspacePlan: err.workspace?.plan ?? null,
+      planUntil: ent?.until ?? null,
+      tokenExpiresAt: ent?.tokenExpiresAt ?? null,
+      // Paid first-party plugins are unlocked by a KinglyVault plan (CEO = all).
+      upgradeUrl: `${kinglyVaultWebUrl()}/infinibot-plugins`,
+    };
+  }
+  const code = err instanceof PackageError ? err.code : "error";
+  const message = err instanceof Error ? err.message : String(err);
+  const details: Record<string, unknown> = { code, detail: message, retryable: false };
+  if (code === "host") {
+    const m = /needs InfiniBot (\S+) or newer/.exec(message);
+    details.action = "update-host";
+    details.minHostVersion = m?.[1] ?? null;
+    details.hostVersion = VERSION;
+  } else if (code === "network") {
+    details.action = "retry";
+    details.retryable = true;
+    details.offline =
+      /could not reach|fetch failed|ENOTFOUND|ECONNREFUSED|EAI_AGAIN|timed? ?out|aborted/i.test(
+        message,
+      );
+  } else if (code === "checksum") {
+    details.action = "retry";
+    details.retryable = true;
+  }
+  return details;
+}
+
+/** One honest sentence for a registry 402 (see paymentReason). */
+export function paymentMessage(err: PaymentRequiredError): string {
+  const reason = paymentReason(err);
+  const plan = planLabel(err.entitlement?.source);
+  if (err.entitlement?.cloud) {
+    const label = err.workspace?.label ?? (err.workspace?.ceo ? "CEO" : null);
+    if (reason === "rejected") {
+      return `The plugin store didn't accept this Cloud workspace's access for ${err.pluginId}${label ? ` (your plan: ${label})` : ""} just now. That's on our side, not your plan. Retry in a moment; your current version keeps working.`;
+    }
+    return `${err.message}. This Cloud workspace's plan (${err.workspace?.plan ?? "current plan"}) doesn't include it: a KinglyVault CEO plan unlocks every InfiniBot plugin, then retry.`;
+  }
+  if (reason === "rejected") {
+    return `The plugin store didn't accept this device's KinglyVault access for ${err.pluginId}${plan ? ` (your plan: ${plan})` : ""}. That's a store or sign-in problem, not your plan. Retry in a moment; if it keeps happening, reconnect KinglyVault.`;
+  }
+  if (reason === "expired") {
+    return `${err.message}. Your KinglyVault access for it has ended on this device: renew or reconnect KinglyVault, then retry.`;
+  }
+  return `${err.message}. This device has no KinglyVault access for it: connect KinglyVault (or unlock it there), then retry.`;
+}
+
 function fail(respond: Respond, err: unknown): void {
   if (err instanceof PaymentRequiredError) {
     respond(
       false,
       undefined,
-      errorShape(ErrorCodes.INVALID_REQUEST, err.message, {
-        details: { code: "payment_required", purchaseUrl: err.purchaseUrl, pluginId: err.pluginId },
+      errorShape(ErrorCodes.INVALID_REQUEST, paymentMessage(err), {
+        details: packageErrorDetails(err),
       }),
     );
     return;
   }
   const code = err instanceof PackageError ? err.code : "error";
   const message = err instanceof Error ? err.message : String(err);
-  bad(respond, plainPackageError(code, message), { code, detail: message });
+  bad(respond, plainPackageError(code, message), packageErrorDetails(err));
 }
 
 /**
@@ -205,7 +323,23 @@ export function refreshPluginRecordFromDisk(id: string, config: InfinibotConfig)
   record.status = "disabled";
   record.error = state.enabled ? "restart the gateway to load it" : state.reason;
   registry.plugins.push(record);
+  // The install record (version, sha256) is part of the loader's cache key:
+  // without this, the next plugin lookup (every agent run) re-loads every
+  // plugin into a new registry, or a rollback re-activates an old cached one
+  // that still lists the previous version.
+  rebindActivePluginRegistry(registry, config);
   return true;
+}
+
+/** Why applying a change to a RUNNING plugin needs a gateway restart (null: it reloads in place). */
+function restartNote(id: string): string | null {
+  const registry = getActivePluginRegistry();
+  const record = registry?.plugins.find((p) => p.id === id && p.status === "loaded");
+  if (!registry || !record) return null;
+  const why = hotReloadBlocker(record, registry);
+  return why
+    ? `This plugin needs a gateway restart to load a new version (${why}). You'll be asked before it restarts; your session stays signed in.`
+    : null;
 }
 
 function reviewPayload(review: Review) {
@@ -254,9 +388,11 @@ function reviewPayload(review: Review) {
       enable:
         "Installing does not turn the plugin on. Turn it on in Setup › Plugins when you are ready.",
       gated: "High-risk permissions stay off until you grant them one by one.",
-      restart: isLoaded(i.manifest.id)
-        ? "This plugin is running: applying the change restarts the gateway (open connections reconnect, running sub-agents stop)."
-        : null,
+      restart: restartNote(i.manifest.id),
+      live:
+        isLoaded(i.manifest.id) && !restartNote(i.manifest.id)
+          ? "This plugin is running: the new version is swapped in place, with no gateway restart. If it doesn't start, the current version is put back automatically."
+          : null,
     },
   };
 }
@@ -296,25 +432,92 @@ function remember(inspection: PackageInspection): Review {
   return review;
 }
 
-/** Persist a commit/rollback: write config (undo the disk change if that fails), then reload or re-list. */
+/** Stages of one update, broadcast as `plugins.update.progress` for the Plugins page. */
+export type UpdateStage =
+  | "downloading"
+  | "verifying"
+  | "installing"
+  | "reloading"
+  | "rolling-back"
+  | "done"
+  | "failed"
+  | "needs-review";
+
+export const UPDATE_PROGRESS_EVENT = "plugins.update.progress";
+/** Fired when the cached update state changes (the sidebar badge re-reads plugins.catalog). */
+export const UPDATES_CHANGED_EVENT = "plugins.updates.changed";
+
+type Broadcast = GatewayRequestHandlerOptions["context"]["broadcast"] | undefined;
+
+function emit(broadcast: Broadcast, event: string, payload: Record<string, unknown>): void {
+  try {
+    broadcast?.(event, payload, { dropIfSlow: true });
+  } catch {
+    /* progress is best effort */
+  }
+}
+
+/** Progress reporter for one plugin update: stage changes + throttled download bytes. */
+function progressFor(broadcast: Broadcast, id: string, version?: string) {
+  let lastPct = -1;
+  const send = (stage: UpdateStage, extra: Record<string, unknown> = {}) =>
+    emit(broadcast, UPDATE_PROGRESS_EVENT, {
+      id,
+      version: version ?? null,
+      stage,
+      ts: Date.now(),
+      ...extra,
+    });
+  return {
+    stage: send,
+    bytes: (received: number, total: number | null) => {
+      const pct = total ? Math.min(100, Math.floor((received / total) * 100)) : null;
+      if (pct !== null && pct - lastPct < 5 && pct < 100) return;
+      lastPct = pct ?? lastPct;
+      send("downloading", { received, total, pct });
+    },
+  };
+}
+
+type PersistOutcome = {
+  restart?: ReturnType<typeof scheduleRestart>;
+  restartRequired: boolean;
+  /** Why a restart is needed (only when restartRequired). */
+  restartReason?: string;
+  /** "hot": the running plugin was swapped in place; "listed": it isn't running. */
+  reloaded?: "hot" | "listed";
+  reloadMs?: number;
+};
+
+/**
+ * Persist a commit/rollback: write config (undo the disk change if that
+ * fails), then swap the running plugin in place — no gateway restart. When
+ * the new code fails to load, the old files AND the old config go back and
+ * the old version keeps running (auto-rollback); the caller gets an error.
+ * Only plugins that can't be swapped in place (channels, model providers,
+ * the memory slot) need a restart — reported, never forced.
+ */
 async function persist(
   respond: Respond,
-  result: Pick<CommitResult, "config" | "undo"> & { id: string },
+  result: Pick<CommitResult, "config" | "undo"> & { id: string; version?: string },
   reason: string,
-): Promise<{ restart?: ReturnType<typeof scheduleRestart>; restartRequired: boolean } | undefined> {
+  previous: InfinibotConfig,
+  onStage?: (stage: UpdateStage) => void,
+): Promise<PersistOutcome | undefined> {
   const wasLoaded = isLoaded(result.id);
   let written: InfinibotConfig | undefined;
+  const pluginsBlock = (cfg: InfinibotConfig, from: InfinibotConfig): InfinibotConfig => ({
+    ...cfg,
+    plugins: {
+      ...cfg.plugins,
+      installs: from.plugins?.installs,
+      entries: from.plugins?.entries,
+    },
+  });
   try {
     // Apply only the plugins block the installer produced onto the CURRENT
     // file (another write may have landed since the review started).
-    written = await writeConfig(respond, (cfg) => ({
-      ...cfg,
-      plugins: {
-        ...cfg.plugins,
-        installs: result.config.plugins?.installs,
-        entries: result.config.plugins?.entries,
-      },
-    }));
+    written = await writeConfig(respond, (cfg) => pluginsBlock(cfg, result.config));
   } catch (err) {
     result.undo();
     fail(respond, err);
@@ -326,16 +529,205 @@ async function persist(
   }
   // The cached "update available" for this plugin is stale now.
   const state = readUpdateState();
+  const cachedUpdate = state.plugins[result.id];
   if (state.plugins[result.id] || state.pendingRestart?.[result.id]) {
     delete state.plugins[result.id];
     if (state.pendingRestart) delete state.pendingRestart[result.id];
     writeUpdateState(state);
   }
-  if (wasLoaded) {
-    return { restart: scheduleRestart(reason), restartRequired: true };
+  if (!wasLoaded) {
+    refreshPluginRecordFromDisk(result.id, written);
+    return { restartRequired: false, reloaded: "listed" };
   }
-  refreshPluginRecordFromDisk(result.id, written);
-  return { restartRequired: false };
+  onStage?.("reloading");
+  const hot = await hotReloadPlugin(result.id, written);
+  if (hot.mode === "hot") {
+    return { restartRequired: false, reloaded: "hot", reloadMs: hot.tookMs };
+  }
+  if (hot.mode === "restart") {
+    // Files and config are in place; the running copy is the old one until
+    // the owner restarts (one prompt on the Plugins page — never forced).
+    const next = readUpdateState();
+    next.pendingRestart = { ...next.pendingRestart, [result.id]: result.version ?? "new" };
+    writeUpdateState(next);
+    appendPluginLog(result.id, "info", `installed; ${hot.reason}`);
+    return { restartRequired: true, restartReason: hot.reason };
+  }
+  // The new code failed to load: put the previous files and config back.
+  onStage?.("rolling-back");
+  // The update is still out there (Retry stays one click away), with why it failed.
+  if (cachedUpdate) {
+    const again = readUpdateState();
+    again.plugins[result.id] = { ...cachedUpdate, lastFailure: hot.error };
+    writeUpdateState(again);
+  }
+  try {
+    result.undo();
+  } catch (err) {
+    appendPluginLog(result.id, "error", `rollback of files failed: ${String(err)}`);
+  }
+  try {
+    await writeConfigFile(pluginsBlock((await readConfigFileSnapshot()).config, previous));
+  } catch (err) {
+    appendPluginLog(result.id, "error", `rollback of config failed: ${String(err)}`);
+  }
+  appendPluginLog(result.id, "warn", `update rolled back automatically: ${hot.error}`);
+  respond(
+    false,
+    undefined,
+    errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      `The new version didn't start, so InfiniBot put the previous version back. It is running as before. (${hot.error})`,
+      { details: { code: "load_failed", action: "retry", rolledBack: true, detail: hot.error } },
+    ),
+  );
+  return undefined;
+}
+
+/**
+ * What turning a plugin on did about its version (plugins.setEnabled).
+ *   installed  a newer registry version was downloaded, sha256-verified and
+ *              installed over the older copy that ships with InfiniBot
+ *   current    the copy on disk is already the newest (or not registry-managed)
+ *   offline    the registry couldn't be reached: the copy on disk is used
+ *   kept       a newer version exists but can't be installed now (paid without
+ *              an unlock, needs a newer InfiniBot, publisher mismatch...)
+ *   review     the newer version asks for new permissions: the owner reviews it
+ */
+export type EnableLatestOutcome =
+  | { kind: "current"; version?: string }
+  | {
+      kind: "installed";
+      from?: string;
+      version: string;
+      sha256: string;
+      commit: CommitResult;
+      config: InfinibotConfig;
+    }
+  | { kind: "offline" | "kept"; version?: string; latestVersion?: string; note: string }
+  | {
+      kind: "review";
+      version?: string;
+      latestVersion: string;
+      review: ReturnType<typeof reviewPayload>;
+    };
+
+const ENABLE_REGISTRY_TIMEOUT_MS = 12_000;
+
+/**
+ * Before a plugin is turned on: make sure the copy that will load is the
+ * newest compatible one in the registry. Bundled copies lag the registry
+ * between InfiniBot releases (desktop installers, cloud images), and turning
+ * one on used to load that older copy as-is.
+ */
+export async function resolveLatestForEnable(
+  id: string,
+  config: InfinibotConfig,
+  opts: {
+    broadcast?: Broadcast;
+    ctx?: Partial<UpdateContext>;
+    refs?: InstalledPluginRef[];
+  } = {},
+): Promise<EnableLatestOutcome> {
+  const ref = (opts.refs ?? installedPluginRefs()).find((r) => r.id === id);
+  if (!ref || !isRegistryManaged(ref, config)) return { kind: "current", version: ref?.version };
+  const ctx: UpdateContext = { config, ...opts.ctx };
+  const registryUrl = registryUrlForPlugin(ref, ctx);
+  const disk = ref.version;
+  const offline = (detail: string): EnableLatestOutcome => ({
+    kind: "offline",
+    version: disk,
+    note: `Turned on the ${ref.origin === "bundled" ? "bundled" : "installed"} ${disk ?? "copy"} — the plugin registry couldn't be reached (${detail}), so InfiniBot couldn't check for a newer version. Update from the Plugins page when you're online.`,
+  });
+  let entry;
+  try {
+    const client = createRegistryClient({
+      registryUrl,
+      fetchImpl: ctx.fetchImpl,
+      timeoutMs: ENABLE_REGISTRY_TIMEOUT_MS,
+    });
+    entry = (await client.index()).plugins.find((e) => e.id === id);
+  } catch (err) {
+    return offline(err instanceof Error ? err.message : String(err));
+  }
+  if (!entry || entry.distribution === "external") return { kind: "current", version: disk };
+  if (disk && isValidSemver(disk) && isValidSemver(entry.version)) {
+    if (compareSemver(entry.version, disk) <= 0) return { kind: "current", version: disk };
+  }
+  const refusal = updateTrustRefusal(ref, entry);
+  if (refusal) {
+    return {
+      kind: "kept",
+      version: disk,
+      latestVersion: entry.version,
+      note: `Kept ${disk}: ${refusal}.`,
+    };
+  }
+  const progress = progressFor(opts.broadcast, id, entry.version);
+  progress.stage("downloading", {
+    received: 0,
+    total: entry.sizeBytes ?? null,
+    pct: 0,
+    enabling: true,
+  });
+  try {
+    const { inspection, pkg } = await prepareRegistryInstall(
+      { id, registryUrl, onProgress: progress.bytes },
+      ctx,
+    );
+    progress.stage("verifying", { sha256: inspection.sha256 });
+    if (inspection.action === "already-installed" || inspection.action === "reinstall") {
+      progress.stage("done", { reloaded: null, restartRequired: false });
+      return { kind: "current", version: disk };
+    }
+    if (inspection.action === "downgrade") {
+      progress.stage("done", { reloaded: null, restartRequired: false });
+      return { kind: "current", version: disk };
+    }
+    if (inspection.newPermissions.length || inspection.needsOverrideConfirmation) {
+      progress.stage("needs-review");
+      return {
+        kind: "review",
+        version: disk,
+        latestVersion: pkg.version.version,
+        review: reviewPayload(remember(inspection)),
+      };
+    }
+    progress.stage("installing");
+    const commit = await commitPluginPackage(inspection, {
+      config,
+      acceptedPermissions: [],
+      ...(ctx.paths ? { paths: ctx.paths } : {}),
+    });
+    progress.stage("done", { reloaded: null, restartRequired: false });
+    return {
+      kind: "installed",
+      from: disk,
+      version: commit.version,
+      sha256: inspection.sha256,
+      commit,
+      config: commit.config,
+    };
+  } catch (err) {
+    const details = packageErrorDetails(err);
+    progress.stage("failed", { code: details.code ?? null });
+    const why = err instanceof Error ? err.message : String(err);
+    if (details.code === "network" && details.offline) return offline(why);
+    if (err instanceof PaymentRequiredError) {
+      return {
+        kind: "kept",
+        version: disk,
+        latestVersion: entry.version,
+        note: `Turned on ${disk ?? "the copy you have"}. ${entry.version} is out, but this install can't download it yet (paid plugin: link your KinglyVault plan, then Update).`,
+      };
+    }
+    return {
+      kind: "kept",
+      version: disk,
+      latestVersion: entry.version,
+      note: `Turned on ${disk ?? "the copy you have"}; ${entry.version} couldn't be installed: ${why}`,
+    };
+  }
 }
 
 let marketCache: { url: string; at: number; payload: unknown } | null = null;
@@ -497,7 +889,12 @@ export const pluginPackageHandlers: GatewayRequestHandlers = {
       return fail(respond, err);
     }
     reviews.delete(review.id);
-    const done = await persist(respond, commit, `plugins.install ${commit.id}@${commit.version}`);
+    const done = await persist(
+      respond,
+      commit,
+      `plugins.install ${commit.id}@${commit.version}`,
+      snapshot.config,
+    );
     if (!done) return;
     appendPluginLog(
       commit.id,
@@ -531,7 +928,7 @@ export const pluginPackageHandlers: GatewayRequestHandlers = {
     respond(true, readUpdateState());
   },
 
-  "plugins.updates.check": async ({ params, respond }) => {
+  "plugins.updates.check": async ({ params, respond, context }) => {
     const force = (params as { force?: unknown }).force === true;
     const cached = readUpdateState();
     if (
@@ -544,6 +941,9 @@ export const pluginPackageHandlers: GatewayRequestHandlers = {
     const snapshot = await readConfigFileSnapshot();
     try {
       const state = await checkPluginUpdates(installedPluginRefs(), { config: snapshot.config });
+      emit(context?.broadcast as Broadcast, UPDATES_CHANGED_EVENT, {
+        available: Object.values(state.plugins).filter((x) => x.updateAvailable).length,
+      });
       respond(true, { ...state, cached: false });
     } catch (err) {
       fail(respond, err);
@@ -553,14 +953,36 @@ export const pluginPackageHandlers: GatewayRequestHandlers = {
   "plugins.updates.setAuto": async ({ params, respond }) => {
     const p = params as { id?: unknown; auto?: unknown };
     const id = typeof p.id === "string" ? p.id.trim() : "";
-    if (!id || typeof p.auto !== "boolean") return bad(respond, "expected { id, auto: boolean }");
+    // auto: true / false, or null = follow "Keep all plugins up to date".
+    if (!id || (typeof p.auto !== "boolean" && p.auto !== null))
+      return bad(respond, "expected { id, auto: boolean | null }");
     if (!installedPluginRefs().some((r) => r.id === id))
       return bad(respond, `unknown plugin "${id}"`);
-    const auto = p.auto;
+    const auto = p.auto as boolean | null;
     const written = await writeConfig(respond, (cfg) => setAutoUpdateInConfig(cfg, id, auto));
     if (!written) return;
-    appendPluginLog(id, "info", `auto-update turned ${auto ? "on" : "off"}`);
+    appendPluginLog(
+      id,
+      "info",
+      `auto-update ${auto === null ? "follows Keep all plugins up to date" : `turned ${auto ? "on" : "off"}`}`,
+    );
     respond(true, { ok: true, id, auto });
+  },
+
+  /** "Keep all plugins up to date": free plugins update themselves (paid ones ask first). */
+  "plugins.updates.setAutoAll": async ({ params, respond }) => {
+    const p = params as { enabled?: unknown };
+    if (typeof p.enabled !== "boolean") return bad(respond, "expected { enabled: boolean }");
+    const enabled = p.enabled;
+    const written = await writeConfig(respond, (cfg) => ({
+      ...cfg,
+      plugins: {
+        ...cfg.plugins,
+        updates: { ...cfg.plugins?.updates, autoAll: enabled },
+      },
+    }));
+    if (!written) return;
+    respond(true, { ok: true, autoAll: enabled });
   },
 
   /**
@@ -568,7 +990,8 @@ export const pluginPackageHandlers: GatewayRequestHandlers = {
    * When the new version asks for permissions the owner has not seen, nothing
    * is installed: the reply carries a review to confirm via install.commit.
    */
-  "plugins.update": async ({ params, respond }) => {
+  "plugins.update": async ({ params, respond, context }) => {
+    const broadcast = context?.broadcast as Broadcast;
     const p = params as { id?: unknown; version?: unknown; token?: unknown };
     const id = typeof p.id === "string" ? p.id.trim() : "";
     if (!id) return bad(respond, "expected { id }");
@@ -579,17 +1002,30 @@ export const pluginPackageHandlers: GatewayRequestHandlers = {
       return bad(respond, "config file is invalid; fix it before updating plugins");
     const cached = readUpdateState().plugins[id];
     const entitlement = typeof p.token === "string" && p.token.trim() ? p.token.trim() : undefined;
+    const target = typeof p.version === "string" ? p.version : cached?.latestVersion;
+    const progress = progressFor(broadcast, id, target);
+    progress.stage("downloading", { received: 0, total: cached?.sizeBytes ?? null, pct: 0 });
     try {
       const { inspection } = await prepareRegistryInstall(
         {
           id,
-          version: typeof p.version === "string" ? p.version : cached?.latestVersion,
+          version: target,
           token: entitlement,
           registryUrl: cached?.registryUrl,
+          onProgress: progress.bytes,
         },
         { config: snapshot.config },
       );
-      if (inspection.action === "reinstall" || inspection.action === "already-installed") {
+      // prepareRegistryInstall verified the sha256 the registry published + the manifest.
+      progress.stage("verifying", { sha256: inspection.sha256 });
+      const rebuild =
+        inspection.action === "reinstall" &&
+        cached?.rebuild === true &&
+        cached.sha256?.toLowerCase() === inspection.sha256;
+      if (
+        (inspection.action === "reinstall" && !rebuild) ||
+        inspection.action === "already-installed"
+      ) {
         return respond(true, {
           ok: true,
           status: "up-to-date",
@@ -604,18 +1040,35 @@ export const pluginPackageHandlers: GatewayRequestHandlers = {
         );
       }
       if (inspection.newPermissions.length || inspection.needsOverrideConfirmation) {
+        progress.stage("needs-review");
         return respond(true, {
           ok: true,
           status: "needs-review",
           review: reviewPayload(remember(inspection)),
         });
       }
+      progress.stage("installing");
       const commit = await commitPluginPackage(inspection, {
         config: snapshot.config,
         acceptedPermissions: [],
+        allowReinstall: rebuild,
       });
-      const done = await persist(respond, commit, `plugins.update ${id}@${commit.version}`);
-      if (!done) return;
+      const done = await persist(
+        respond,
+        commit,
+        `plugins.update ${id}@${commit.version}`,
+        snapshot.config,
+        (stage) => progress.stage(stage),
+      );
+      emit(broadcast, UPDATES_CHANGED_EVENT, { id });
+      if (!done) {
+        progress.stage("failed", { rolledBack: true });
+        return;
+      }
+      progress.stage("done", {
+        reloaded: done.reloaded ?? null,
+        restartRequired: done.restartRequired,
+      });
       appendPluginLog(id, "info", `updated ${commit.previousVersion ?? "?"} → ${commit.version}`);
       respond(true, {
         ok: true,
@@ -627,11 +1080,12 @@ export const pluginPackageHandlers: GatewayRequestHandlers = {
         ...done,
       });
     } catch (err) {
+      progress.stage("failed", { code: packageErrorDetails(err).code ?? null });
       fail(respond, err);
     }
   },
 
-  "plugins.rollback": async ({ params, respond }) => {
+  "plugins.rollback": async ({ params, respond, context }) => {
     const id =
       typeof (params as { id?: unknown }).id === "string"
         ? String((params as { id: string }).id).trim()
@@ -641,7 +1095,13 @@ export const pluginPackageHandlers: GatewayRequestHandlers = {
     if (!snapshot.valid) return bad(respond, "config file is invalid; fix it before rolling back");
     try {
       const result = rollbackPluginPackage({ id, config: snapshot.config });
-      const done = await persist(respond, result, `plugins.rollback ${id}@${result.version}`);
+      const done = await persist(
+        respond,
+        result,
+        `plugins.rollback ${id}@${result.version}`,
+        snapshot.config,
+      );
+      emit(context?.broadcast as Broadcast, UPDATES_CHANGED_EVENT, { id });
       if (!done) return;
       appendPluginLog(id, "warn", `rolled back ${result.from} → ${result.version}`);
       respond(true, {

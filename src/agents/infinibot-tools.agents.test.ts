@@ -29,7 +29,7 @@ describe("agents_list", () => {
     };
   });
 
-  it("defaults to the requester agent only", async () => {
+  it("with no allowlist offers the requester plus any configured agent (orchestration by default)", async () => {
     const tool = createInfiniBotTools({
       agentSessionKey: "main",
     }).find((candidate) => candidate.name === "agents_list");
@@ -38,7 +38,7 @@ describe("agents_list", () => {
     const result = await tool.execute("call1", {});
     expect(result.details).toMatchObject({
       requester: "main",
-      allowAny: false,
+      allowAny: true,
     });
     const agents = (result.details as { agents?: Array<{ id: string }> }).agents;
     expect(agents?.map((agent) => agent.id)).toEqual(["main"]);

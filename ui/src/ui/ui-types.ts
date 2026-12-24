@@ -25,6 +25,8 @@ export type ChatQueueItem = {
   text: string;
   createdAt: number;
   attachments?: ChatAttachment[];
+  /** Optimistic echo not yet confirmed by the gateway queue. */
+  pending?: boolean;
 };
 
 export const CRON_CHANNEL_LAST = "last";

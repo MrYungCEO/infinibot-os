@@ -17,6 +17,7 @@
       "@react-native-async-storage/async-storage": "<rootDir>/src/__tests__/__mocks__/async-storage.js",
       "expo-notifications": "<rootDir>/src/__tests__/__mocks__/expo-notifications.js",
       "react-native": "<rootDir>/src/__tests__/__mocks__/react-native.js",
+      "\\.(jpg|jpeg|png|webp)$": "<rootDir>/src/__tests__/__mocks__/image.js",
       "^(\\.{1,2}/.+)\\.js$": "$1"
     },
     "transformIgnorePatterns": [
@@ -50,14 +51,17 @@
     "expo-crypto": "~58.0.7",
     "expo-dev-client": "~58.0.15",
     "expo-device": "~58.0.5",
+    "expo-document-picker": "~58.0.4",
     "expo-file-system": "~58.0.11",
     "expo-font": "~58.0.10",
     "expo-gl": "~58.0.3",
     "expo-haptics": "~58.0.7",
     "expo-image-picker": "~58.0.10",
     "expo-linear-gradient": "~58.0.3",
+    "expo-local-authentication": "~58.0.2",
     "expo-media-library": "~58.0.12",
     "expo-notifications": "~58.1.6",
+    "expo-screen-capture": "~58.0.6",
     "expo-screen-orientation": "~58.0.3",
     "expo-secure-store": "~58.0.2",
     "expo-sharing": "~58.0.20",
@@ -88,7 +92,6 @@
     "@xterm/xterm": "^6.0.0",
     "jest": "~30.5.2",
     "jest-environment-jsdom": "^30.5.2",
-    "react-test-renderer": "19.3.0",
-    "sharp": "^0.34.5"
+    "react-test-renderer": "19.3.0"
   }
 }

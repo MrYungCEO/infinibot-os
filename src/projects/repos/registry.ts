@@ -289,7 +289,7 @@ export function mainRootForKey(key: string): string {
   return path.basename(key) === ".git" ? path.dirname(key) : key;
 }
 
-/** Filesystem-safe repo slug: "flypic", "IB-live-release"... */
+/** Filesystem-safe repo slug: "flypic", "live-release"... */
 export function repoSlug(rec: Pick<RepoRecord, "name" | "key">): string {
   const base = (rec.name || path.basename(mainRootForKey(rec.key)) || "repo")
     .replace(/[^A-Za-z0-9._-]+/g, "-")

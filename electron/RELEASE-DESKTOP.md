@@ -7,6 +7,7 @@ the config with `infinibot onboard --non-interactive`.
 ```bash
 export PATH=~/.nvm/versions/node/v22.23.1/bin:$PATH          # Node >= 22.12
 pnpm install --frozen-lockfile && pnpm build && pnpm ui:build
+pnpm mobile:web:build   # phone web app → mobile/dist; stage-bundle copies it to resources/app/mobile-web (served at /mobile-web/)
 (cd electron && NODE_ENV=development npm install --include=dev)
 V=2026.10.8; EV=$(node -p "require('./electron/node_modules/electron/package.json').version")
 # Per-target PRODUCTION bundle with that OS's native modules (better-sqlite3 for Electron's ABI, etc.)

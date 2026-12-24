@@ -18,6 +18,7 @@ import * as path from "node:path";
 import { STATE_DIR, resolveStateDir } from "../../config/paths.js";
 import { isSaasTenantScope } from "../../saas/tenant-config.js";
 import type { VoiceSetupConfig } from "../../voice/schema.js";
+import { lookupVoiceKey } from "./voice-keys.js";
 
 export type VoiceMode = "cloud" | "native" | "docker";
 
@@ -33,7 +34,7 @@ export type VoiceMode = "cloud" | "native" | "docker";
 export type VoiceNode = "local" | "master";
 
 export type SttProviderId = "groq" | "deepgram" | "openai" | "native";
-export type TtsProviderId = "elevenlabs" | "openai" | "cartesia" | "native";
+export type TtsProviderId = "elevenlabs" | "openai" | "cartesia" | "deepgram" | "native";
 
 export interface VoiceSttConfig {
   provider: SttProviderId;
@@ -45,11 +46,19 @@ export interface VoiceSttConfig {
   binary?: string;
   /** Absolute path to the native STT model file (.bin), written by the installer. */
   modelPath?: string;
+  /** Local (Speaches) Whisper model override, e.g. a smaller one when the GPU is busy. */
+  localModel?: string;
+  /** Spoken language for local Whisper (ISO code, e.g. "en"); "auto" = detect. Unset = detect. */
+  language?: string;
+  /** Extra names/terms to bias local Whisper toward (added to the built-in product vocabulary). */
+  vocabulary?: string[];
 }
 
 export interface VoiceTtsConfig {
   provider: TtsProviderId;
   voice?: string;
+  /** Provider model id (e.g. eleven_flash_v2_5, aura-2, sonic-3.6); unset = the provider default. */
+  model?: string;
   apiKey?: string;
   /** Absolute path to the native TTS voice file (piper .onnx), written by the
    *  installer when piper is the native engine. kokoro-js downloads its own
@@ -79,6 +88,8 @@ export interface VoiceConfig {
   voiceNode?: VoiceNode;
   /** Set by the one-shot infinibot.json→voice.json migrator (ISO timestamp). */
   migratedAt?: string;
+  /** Start the local voice pipeline when the gateway starts. Default true. */
+  autoStart?: boolean;
 }
 
 export const VOICE_CONFIG_PATH = path.join(STATE_DIR, "voice.json");
@@ -95,15 +106,25 @@ export const DEFAULT_CLOUD_CONFIG: VoiceConfig = {
   tts: { provider: "elevenlabs", voice: "onwK4e9ZLuTAKqWW03F9" },
 };
 
-/** Default native stack: whisper.cpp base.en + Kokoro am_puck. */
+/** Default native stack: whisper.cpp base.en + Kokoro af_heart. */
 export const DEFAULT_NATIVE_CONFIG: VoiceConfig = {
   mode: "native",
   stt: { provider: "native", model: "ggml-base.en" },
-  tts: { provider: "native", voice: "am_puck" },
+  tts: { provider: "native", voice: "af_heart" },
 };
 
+/** Names older configs/wizards used for local voice (and the removed cloud plugin). */
+const STT_LOCAL_ALIASES = new Set(["speaches", "local", "whisper", "docker", "robovoice"]);
+const TTS_LOCAL_ALIASES = new Set(["kokoro", "local", "piper", "speaches", "docker", "robovoice"]);
+
 const STT_PROVIDERS = new Set<SttProviderId>(["groq", "deepgram", "openai", "native"]);
-const TTS_PROVIDERS = new Set<TtsProviderId>(["elevenlabs", "openai", "cartesia", "native"]);
+const TTS_PROVIDERS = new Set<TtsProviderId>([
+  "elevenlabs",
+  "openai",
+  "cartesia",
+  "deepgram",
+  "native",
+]);
 
 /** Read voice.json. Returns null when the file is absent (→ legacy Docker path). */
 export function loadVoiceConfig(): VoiceConfig | null {
@@ -123,13 +144,16 @@ export function normalizeVoiceConfig(raw: unknown): VoiceConfig {
   const o = (raw ?? {}) as Partial<VoiceConfig> & Record<string, any>;
   const mode: VoiceMode =
     o.mode === "native" || o.mode === "docker" || o.mode === "cloud" ? o.mode : "cloud";
-  const base = mode === "native" ? DEFAULT_NATIVE_CONFIG : DEFAULT_CLOUD_CONFIG;
+  // Docker and the built-in engine are both local voice: unknown providers default to local.
+  const base = mode === "cloud" ? DEFAULT_CLOUD_CONFIG : DEFAULT_NATIVE_CONFIG;
 
-  const sttProvider: SttProviderId = STT_PROVIDERS.has(o.stt?.provider as SttProviderId)
-    ? (o.stt!.provider as SttProviderId)
+  const rawStt = STT_LOCAL_ALIASES.has(String(o.stt?.provider)) ? "native" : o.stt?.provider;
+  const rawTts = TTS_LOCAL_ALIASES.has(String(o.tts?.provider)) ? "native" : o.tts?.provider;
+  const sttProvider: SttProviderId = STT_PROVIDERS.has(rawStt as SttProviderId)
+    ? (rawStt as SttProviderId)
     : base.stt.provider;
-  const ttsProvider: TtsProviderId = TTS_PROVIDERS.has(o.tts?.provider as TtsProviderId)
-    ? (o.tts!.provider as TtsProviderId)
+  const ttsProvider: TtsProviderId = TTS_PROVIDERS.has(rawTts as TtsProviderId)
+    ? (rawTts as TtsProviderId)
     : base.tts.provider;
 
   const input: VoiceInputConfig | undefined =
@@ -151,16 +175,35 @@ export function normalizeVoiceConfig(raw: unknown): VoiceConfig {
       apiKey: typeof o.stt?.apiKey === "string" ? o.stt.apiKey : undefined,
       ...(typeof o.stt?.binary === "string" ? { binary: o.stt.binary } : {}),
       ...(typeof o.stt?.modelPath === "string" ? { modelPath: o.stt.modelPath } : {}),
+      ...(typeof o.stt?.localModel === "string" && o.stt.localModel.trim()
+        ? { localModel: o.stt.localModel.trim() }
+        : {}),
+      ...(typeof o.stt?.language === "string" &&
+      /^(?:auto|[a-z]{2,3}(?:-[A-Za-z]{2})?)$/.test(o.stt.language.trim())
+        ? { language: o.stt.language.trim() }
+        : {}),
+      ...(Array.isArray(o.stt?.vocabulary)
+        ? {
+            vocabulary: (o.stt.vocabulary as unknown[])
+              .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+              .map((v) => v.trim().slice(0, 60))
+              .slice(0, 40),
+          }
+        : {}),
     },
     tts: {
       provider: ttsProvider,
       voice: o.tts?.voice ?? base.tts.voice,
+      ...(typeof o.tts?.model === "string" && /^[\w.:-]{1,64}$/.test(o.tts.model)
+        ? { model: o.tts.model }
+        : {}),
       apiKey: typeof o.tts?.apiKey === "string" ? o.tts.apiKey : undefined,
       ...(typeof o.tts?.voicePath === "string" ? { voicePath: o.tts.voicePath } : {}),
     },
     ...(input ? { input } : {}),
     ...(o.voiceNode === "local" || o.voiceNode === "master" ? { voiceNode: o.voiceNode } : {}),
     ...(typeof o.migratedAt === "string" ? { migratedAt: o.migratedAt } : {}),
+    ...(typeof o.autoStart === "boolean" ? { autoStart: o.autoStart } : {}),
   };
 }
 
@@ -306,6 +349,7 @@ export const TTS_ENV_KEYS: Record<TtsProviderId, string[]> = {
   elevenlabs: ["ELEVENLABS_API_KEY", "XI_API_KEY"],
   openai: ["OPENAI_API_KEY"],
   cartesia: ["CARTESIA_API_KEY"],
+  deepgram: ["DEEPGRAM_API_KEY"],
   native: [],
 };
 
@@ -446,14 +490,28 @@ function pickEnv(names: string[]): string | undefined {
   return undefined;
 }
 
+export type VoiceKeySource = "voice.json" | "infinibot" | "env";
+
+/** Where a provider's key comes from: voice.json (legacy) → InfiniBot API keys → env. */
+export function resolveVoiceKey(
+  provider: string,
+  configKey: string | undefined,
+  envNames: string[],
+): { key: string; source: VoiceKeySource } | undefined {
+  if (provider === "native") return undefined;
+  if (configKey && configKey.trim()) return { key: configKey.trim(), source: "voice.json" };
+  const saved = lookupVoiceKey(provider);
+  if (saved) return { key: saved, source: "infinibot" };
+  const env = pickEnv(envNames);
+  return env ? { key: env, source: "env" } : undefined;
+}
+
 export function resolveSttApiKey(cfg: VoiceSttConfig): string | undefined {
-  if (cfg.apiKey && cfg.apiKey.trim()) return cfg.apiKey.trim();
-  return pickEnv(STT_ENV_KEYS[cfg.provider] ?? []);
+  return resolveVoiceKey(cfg.provider, cfg.apiKey, STT_ENV_KEYS[cfg.provider] ?? [])?.key;
 }
 
 export function resolveTtsApiKey(cfg: VoiceTtsConfig): string | undefined {
-  if (cfg.apiKey && cfg.apiKey.trim()) return cfg.apiKey.trim();
-  return pickEnv(TTS_ENV_KEYS[cfg.provider] ?? []);
+  return resolveVoiceKey(cfg.provider, cfg.apiKey, TTS_ENV_KEYS[cfg.provider] ?? [])?.key;
 }
 
 /** True when ANY cloud provider key is present in the environment. */

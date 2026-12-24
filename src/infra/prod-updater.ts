@@ -30,6 +30,7 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { VERSION } from "../version.js";
 import { compareSemverStrings, fetchNpmTagVersion } from "./update-check.js";
 import { resolveInfiniBotPackageRoot } from "./infinibot-root.js";
+import { describeBackupAbort, ensureBackupBeforeUpdate } from "./update-backup.js";
 
 const log = createSubsystemLogger("updater");
 
@@ -54,6 +55,7 @@ export type UpdateErrorKind =
   | "version-not-found"
   | "disk"
   | "registry"
+  | "backup"
   | "unknown";
 
 export type ProdUpdateCheck = {
@@ -447,6 +449,10 @@ export async function runInstall(opts: {
   onProgress?: (p: InstallProgress) => void;
   /** Hard cap; global installs are usually < 2 min. */
   timeoutMs?: number;
+  /** Tests: replace the backup gate. Must throw to refuse the install. */
+  backup?: () => Promise<unknown>;
+  /** The user copied the data folder by hand and confirmed it (manual-backup.ts). */
+  manualBackupConfirmed?: boolean;
 }): Promise<InstallResult> {
   const manager = detectInstallManager();
   const bin = resolveManagerBinary(manager);
@@ -454,6 +460,25 @@ export async function runInstall(opts: {
   const args = buildInstallArgs(manager, spec);
   const commandLine = [bin, ...args].join(" ");
   const onProgress = opts.onProgress ?? (() => {});
+
+  // Verified backup of ~/.infinibot first; without it the install never starts.
+  if (opts.manualBackupConfirmed) {
+    log.warn("installing without a verified backup: the user confirmed their own copy", { spec });
+  } else {
+    onProgress({ kind: "phase", phase: "Backing up your data", pct: 2 });
+    try {
+      await (
+        opts.backup ??
+        (() =>
+          ensureBackupBeforeUpdate({ reason: "npm-update", targetVersion: opts.version ?? null }))
+      )();
+    } catch (err) {
+      const hint = describeBackupAbort(err);
+      log.warn("install refused: backup failed", { error: String(err) });
+      onProgress({ kind: "line", line: hint, stream: "stderr" });
+      return { ok: false, exitCode: null, manager, spec, commandLine, errorKind: "backup", hint };
+    }
+  }
 
   log.info("install start", { manager, spec, commandLine });
   onProgress({ kind: "phase", phase: "Starting", pct: 5 });
@@ -550,6 +575,8 @@ export function describeErrorKind(kind: UpdateErrorKind | undefined): string {
       return "Version not found";
     case "disk":
       return "Not enough disk space";
+    case "backup":
+      return "Update cancelled: could not make a verified backup of your data first";
     case "registry":
       return "Registry error";
     default:

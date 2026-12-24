@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { assertLocalEndpoint } from "../../ocr/local-only.js";
+import { speachesSttModel } from "../speaches-stt-model.js";
 import { round3 } from "./sampling.js";
 import type { TranscriptSegment } from "./types.js";
 
@@ -56,7 +57,7 @@ export function resolveSttConfig(env: NodeJS.ProcessEnv = process.env): SttConfi
   return {
     url,
     urlRefused,
-    model: env.INFINIBOT_VIDEO_STT_MODEL?.trim() || "deepdml/faster-whisper-large-v3-turbo-ct2",
+    model: env.INFINIBOT_VIDEO_STT_MODEL?.trim() || speachesSttModel(env),
     python: env.INFINIBOT_VIDEO_PYTHON?.trim() || "python3",
     whisperModel: env.INFINIBOT_VIDEO_WHISPER_MODEL?.trim() || null,
   };

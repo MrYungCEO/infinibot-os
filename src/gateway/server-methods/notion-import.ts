@@ -23,6 +23,13 @@
 import { listAccessibleDatabases } from "../../databases/notion-wizard.js";
 import { getAllBusinessNotionDbIds } from "./business.js";
 import {
+  NOTION_KEY_INVALID_CODE,
+  NOTION_NOT_CONNECTED_CODE,
+  NotionKeyError,
+  noteNotionAuthFailure,
+  notionRpcError,
+} from "../../databases/notion-key-check.js";
+import {
   getAllBindings,
   getBinding,
   getBindingsByRole,
@@ -199,7 +206,7 @@ export const notionImportHandlers: GatewayRequestHandlers = {
   "notion.import.listDatabases": async ({ params, respond }) => {
     const apiKey = getNotionApiKeyForImport();
     if (!apiKey) {
-      respond(false, undefined, { code: "NOT_CONFIGURED", message: "Notion not configured" });
+      respond(false, undefined, notionRpcError(new NotionKeyError(NOTION_NOT_CONNECTED_CODE)));
       return;
     }
     try {
@@ -246,6 +253,16 @@ export const notionImportHandlers: GatewayRequestHandlers = {
             : /429|rate.?limit/i.test(msg)
               ? "NOTION_RATE_LIMITED"
               : "NOTION_API_ERROR";
+        if (code === "NOTION_AUTH_FAILED") {
+          // Record it so the "connected" badge / setup card flips to Reconnect.
+          respond(
+            false,
+            undefined,
+            notionRpcError(new NotionKeyError(NOTION_KEY_INVALID_CODE), apiKey),
+          );
+          noteNotionAuthFailure(apiKey);
+          return;
+        }
         respond(false, undefined, { code, message: `Notion: ${msg}` });
         return;
       }
@@ -296,7 +313,7 @@ export const notionImportHandlers: GatewayRequestHandlers = {
   "notion.import.probeDatabase": async ({ params, respond }) => {
     const apiKey = getNotionApiKeyForImport();
     if (!apiKey) {
-      respond(false, undefined, { code: "NOT_CONFIGURED", message: "Notion not configured" });
+      respond(false, undefined, notionRpcError(new NotionKeyError(NOTION_NOT_CONNECTED_CODE)));
       return;
     }
     const dbId = typeof params?.dbId === "string" ? params.dbId.trim() : "";
@@ -447,7 +464,7 @@ export const notionImportHandlers: GatewayRequestHandlers = {
     }
     const apiKey = getNotionApiKeyForImport();
     if (!apiKey) {
-      respond(false, undefined, { code: "NOT_CONFIGURED", message: "Notion not configured" });
+      respond(false, undefined, notionRpcError(new NotionKeyError(NOTION_NOT_CONNECTED_CODE)));
       return;
     }
     try {
@@ -987,7 +1004,7 @@ export const notionImportHandlers: GatewayRequestHandlers = {
     }
     const apiKey = getNotionApiKeyForImport();
     if (!apiKey) {
-      respond(false, undefined, { code: "NOT_CONFIGURED", message: "Notion not configured" });
+      respond(false, undefined, notionRpcError(new NotionKeyError(NOTION_NOT_CONNECTED_CODE)));
       return;
     }
     const maxPages = typeof params?.maxPages === "number" ? Math.min(params.maxPages, 1000) : 500;

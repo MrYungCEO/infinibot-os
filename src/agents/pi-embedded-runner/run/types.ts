@@ -105,4 +105,10 @@ export type EmbeddedRunAttemptResult = {
   cloudCodeAssistFormatError: boolean;
   /** Client tool call detected (OpenResponses hosted tools). */
   clientToolCall?: { name: string; params: Record<string, unknown> };
+  /** The attempt ended on a context-overflow error and held back its
+   * lifecycle "end" for a compact-and-retry that may not have happened. */
+  deferredLifecycleEnd?: boolean;
+  /** Set when the loop guard withheld tools to force an answer. */
+  loopGuarded?: string;
+  toolCallCount?: number;
 };

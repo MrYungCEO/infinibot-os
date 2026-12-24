@@ -22,6 +22,7 @@
  */
 
 import { CLI_LABELS, folderName, messageCli } from './cli-route';
+import { sameChatSession } from '../user-input/user-input-model';
 
 export const SESSION_PREFIX = 'webchat-';
 export const SESSIONS_PAGE_SIZE = 60;
@@ -236,14 +237,33 @@ const UNEXPECTED_PARAM = /unexpected property|additional propert|invalid .* para
 
 /** Per-connection memo of which paging params this gateway accepts. */
 export function makePagingCaps() {
-  return { sessionsOffset: null, historyBefore: null, sessionPrefixes: null };
+  return { sessionsOffset: null, historyBefore: null, sessionPrefixes: null, pinnedFirst: null };
 }
 
 /**
  * One page of chat sessions. Returns `{ rows, hasMore, total, defaults }`.
  * `rows` is always the page ALONE (callers append) whichever path ran.
  */
-export async function fetchSessionsPage(sendReq, { offset = 0, limit = SESSIONS_PAGE_SIZE, caps = makePagingCaps() } = {}) {
+export async function fetchSessionsPage(rawSendReq, { offset = 0, limit = SESSIONS_PAGE_SIZE, caps = makePagingCaps() } = {}) {
+  // Pinned anchoring: ask the gateway to order pinned chats first BEFORE it
+  // pages, so every pinned chat is on page one and the "Pinned" group sits at
+  // the top of the sidebar no matter how stale it is (the web gets the same
+  // result by loading 300 rows at once). A gateway without `pinnedFirst`
+  // rejects the unknown param — drop it once, remember, and retry; the list
+  // then falls back to plain newest-first paging.
+  const sendReq = async (method, params) => {
+    if (caps.pinnedFirst === false) return rawSendReq(method, params);
+    try {
+      const res = await rawSendReq(method, { ...params, pinnedFirst: true });
+      caps.pinnedFirst = true;
+      return res;
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (caps.pinnedFirst === true || !(UNEXPECTED_PARAM.test(msg) && /pinnedFirst/.test(msg))) throw err;
+      caps.pinnedFirst = false;
+      return rawSendReq(method, params);
+    }
+  };
   const only = (res) => (Array.isArray(res?.sessions) ? res.sessions : []).filter((r) => isChatSessionKey(r?.key));
   // `sessionPrefixes` (webchat + group chats in one list) needs a gateway from
   // 2026-10; an older one rejects it, so fall back to the webchat-only search.
@@ -485,20 +505,25 @@ export function buildTurns(messages, live = null) {
     if (role === 'user') {
       const text = cleanUserText(extractText(m) ?? '');
       const images = imageUris(m);
-      if (!text.trim() && images.length === 0) return;
-      turns.push({ role: 'user', id, text, images, ts, pending: Boolean(m.pending), failed: Boolean(m.failed) });
+      if (!text.trim() && images.length === 0 && !(Array.isArray(m.content) && m.content.some((b) => b?.type === 'file'))) return;
+      const files = Array.isArray(m.content)
+        ? m.content.filter((b) => b && b.type === 'file').map((b) => ({ fileName: String(b.fileName || 'file'), mimeType: b.mimeType || '' }))
+        : [];
+      turns.push({ role: 'user', id, text, images, ...(files.length ? { files } : {}), ts, pending: Boolean(m.pending), failed: Boolean(m.failed) });
       return;
     }
     if (isToolResultMsg(m)) {
       const callId = typeof m.toolCallId === 'string' ? m.toolCallId : '';
       if (callId && consumed.has(callId)) return;
       const name = m.toolName || m.tool_name || 'tool';
-      assistantTurn(id, ts).blocks.push(toolBlock({ id: callId || id, name, result: toolResultText(m) }, m));
+      assistantTurn(id, ts).blocks.push(toolBlock({ id: callId || id, name, result: toolResultText(m), ...(m.isError || m.is_error ? { isError: true } : {}) }, m));
       return;
     }
     if (role !== 'assistant') return;
     const turn = assistantTurn(id, ts);
     // "infinibot/*" rows are gateway-synthesized (delivery mirrors), not a model.
+    // A turn-timeout notice gets the web's "Continue" button.
+    if (m.provider === 'infinibot' && m.model === 'turn-timeout') turn.timeoutNotice = true;
     if (typeof m.model === 'string' && m.model && m.provider !== 'infinibot') {
       turn.model = typeof m.provider === 'string' && m.provider ? `${m.provider}/${m.model}` : m.model;
     }
@@ -555,6 +580,7 @@ export function buildTurns(messages, live = null) {
   if (live && live.runId) {
     const turn = assistantTurn(`live-${live.runId}`, Date.now());
     turn.streaming = true;
+    if (live.startedAt) turn.startedAt = live.startedAt;
     const liveCli = messageCli(live);
     if (liveCli) turn.model = `${CLI_LABELS[liveCli]} · CLI`;
     for (const t of live.tools || []) turn.blocks.push(toolBlock({ ...t }, null));
@@ -584,7 +610,7 @@ export function emptyLive() {
  *   null       — not for this session / nothing to do
  */
 export function reduceChatEvent(live, payload, activeKey) {
-  if (!payload || !activeKey || payload.sessionKey !== activeKey) return { live, effect: null };
+  if (!payload || !activeKey || !sameChatSession(payload.sessionKey, activeKey)) return { live, effect: null };
   const { runId, state } = payload;
 
   // A different run finishing in this session (e.g. a sub-agent announce).
@@ -616,7 +642,9 @@ export function reduceChatEvent(live, payload, activeKey) {
  */
 export function reduceToolEvent(live, payload, activeKey) {
   if (!payload || payload.stream !== 'tool') return live;
-  if (payload.sessionKey && payload.sessionKey !== activeKey) return live;
+  // Alias-aware: a CLI brain's tool events (src/agents/cli-runner/tool-events.ts)
+  // can carry the canonical agent:<id>:<key> while the thread holds the alias.
+  if (payload.sessionKey && !sameChatSession(payload.sessionKey, activeKey)) return live;
   if (live.runId && payload.runId && payload.runId !== live.runId) return live;
   const data = payload.data || {};
   const id = String(data.toolCallId || '');
@@ -624,7 +652,7 @@ export function reduceToolEvent(live, payload, activeKey) {
   const tools = [...(live.tools || [])];
   let i = tools.findIndex((t) => t.id === id);
   if (i < 0) {
-    tools.push({ id, name: String(data.name || 'tool'), args: data.args, pending: true });
+    tools.push({ id, name: String(data.name || 'tool'), args: data.args, pending: true, startedAt: Date.now() });
     i = tools.length - 1;
   }
   const out = data.phase === 'result' ? data.result : data.partialResult;
@@ -635,6 +663,7 @@ export function reduceToolEvent(live, payload, activeKey) {
     args: data.args ?? tools[i].args,
     result: text ?? tools[i].result,
     pending: data.phase !== 'result',
+    ...(data.phase === 'result' ? { endedAt: Date.now(), isError: Boolean(data.isError || data.error) } : {}),
   };
   return { ...live, runId: live.runId || payload.runId || null, tools };
 }
@@ -654,8 +683,8 @@ function safeJson(v) {
 export function reduceActivity(activity, payload, activeKey) {
   const key = payload?.sessionKey;
   if (!key || !isChatSessionKey(key)) return activity;
-  const unread = { ...(activity?.unread || {}) };
-  const streaming = { ...(activity?.streaming || {}) };
+  const unread = { ...activity?.unread };
+  const streaming = { ...activity?.streaming };
   if (payload.state === 'delta') {
     streaming[key] = payload.runId || true;
   } else if (payload.state === 'final' || payload.state === 'aborted' || payload.state === 'error') {
@@ -679,7 +708,7 @@ export function reduceAgentActivity(activity, payload) {
   const starting = (payload.stream === 'lifecycle' && phase === 'start') || payload.stream === 'tool';
   const ending = payload.stream === 'lifecycle' && (phase === 'end' || phase === 'error');
   if (starting && !activity?.streaming?.[key]) {
-    return { unread: activity?.unread || {}, streaming: { ...(activity?.streaming || {}), [key]: payload.runId || true } };
+    return { unread: activity?.unread || {}, streaming: { ...activity?.streaming, [key]: payload.runId || true } };
   }
   if (ending && activity?.streaming?.[key]) {
     const streaming = { ...activity.streaming };

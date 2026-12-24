@@ -1,4 +1,9 @@
 import { COMPLETION_CONTRACT_PROMPT } from "../verification/contract.js";
+import {
+  announceFindingsLine,
+  announceStatusFor,
+  buildSubagentAnnounceMarker,
+} from "./subagent-announce-marker.js";
 import crypto from "node:crypto";
 import path from "node:path";
 
@@ -387,6 +392,15 @@ export function isVoiceCallSession(sessionKey: string | undefined): boolean {
 }
 
 /** One-paragraph verdict line for announce messages (never "verified" unless it is). */
+async function verificationStateForRun(runId: string): Promise<string | null> {
+  try {
+    const { getRecord } = await import("../verification/store.js");
+    return getRecord(runId)?.state ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function verificationLineForRun(runId: string): Promise<string | null> {
   try {
     const { getRecord } = await import("../verification/store.js");
@@ -506,7 +520,21 @@ export async function runSubagentAnnounceFlow(params: {
       headlineParts.push(`Runtime: ${runtimeHuman}.`);
     }
     const verificationLine = await verificationLineForRun(params.childRunId);
+    // Hidden first line: lets the chat UI hide this turn and queue a compact
+    // completion alert instead (no session keys, transcript paths or stats).
+    const announceMarker = buildSubagentAnnounceMarker({
+      runId: params.childRunId,
+      title: taskLabel,
+      status: announceStatusFor({
+        outcome: outcome.status,
+        verificationState: await verificationStateForRun(params.childRunId),
+      }),
+      findings: announceFindingsLine(reply),
+      runtime: runtimeHuman || undefined,
+      endedAt: typeof params.endedAt === "number" ? params.endedAt : Date.now(),
+    });
     const triggerMessage = [
+      announceMarker,
       ...headlineParts,
       ...(verificationLine ? ["", verificationLine] : []),
       "",
@@ -516,6 +544,8 @@ export async function runSubagentAnnounceFlow(params: {
       statsLine,
       "",
       "Summarize this naturally for the user. Keep it brief (1-2 sentences). Flow it into the conversation naturally.",
+      // Spoken aloud on voice calls: the summary must carry the actual outcome, never a hold line.
+      "Lead with the concrete outcome (what was done or found: the file, page, number or result). Never stock filler or hold lines such as 'quick update', 'sorry', 'a little longer', 'I'll get back to you', 'hang tight', 'one moment', 'still working on it'.",
       "Do not mention technical details like tokens, stats, or that this was a background task.",
       "You can respond with NO_REPLY if no announcement is needed (e.g., internal task with no user-facing result).",
     ].join("\n");
@@ -552,16 +582,17 @@ export async function runSubagentAnnounceFlow(params: {
     // the group transcript, where every member and the user sees it.
     if (/:gcmember-/.test(params.requesterSessionKey)) {
       try {
-        const { recordGroupMemberRunResult } = await import(
-          "../gateway/server-methods/group-chat.js"
-        );
+        const { recordGroupMemberRunResult } =
+          await import("../gateway/server-methods/group-chat.js");
         const findings = (reply || "").trim();
         const posted = recordGroupMemberRunResult(
           params.requesterSessionKey,
           [
             `Run update (${params.childRunId}): ${headlineParts.join(" ")}`,
             verificationLine ?? "Verification: (no verdict recorded)",
-            findings ? `Findings: ${findings.length > 600 ? `${findings.slice(0, 599)}…` : findings}` : "",
+            findings
+              ? `Findings: ${findings.length > 600 ? `${findings.slice(0, 599)}…` : findings}`
+              : "",
           ]
             .filter(Boolean)
             .join("\n"),

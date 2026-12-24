@@ -5,6 +5,7 @@ import type { DiscordStatus } from "../types";
 import type { ChannelsProps } from "./channels.types";
 import { deriveConnectionState, renderChannelCard } from "./channels.card";
 import { renderChannelConfigSection } from "./channels.config";
+import "../components/channel-access";
 
 export function renderDiscordCard(params: {
   props: ChannelsProps;
@@ -53,6 +54,10 @@ export function renderDiscordCard(params: {
           Probe ${discord.probe.ok ? "ok" : "failed"} ·
           ${discord.probe.status ?? ""} ${discord.probe.error ?? ""}
         </div>`
+      : nothing}
+
+    ${discord?.configured
+      ? html`<channel-dm-access channel="discord" show-community></channel-dm-access>`
       : nothing}
 
     ${renderChannelConfigSection({ channelId: "discord", props })}

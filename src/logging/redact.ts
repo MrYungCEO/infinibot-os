@@ -33,6 +33,8 @@ const DEFAULT_REDACT_PATTERNS: string[] = [
   String.raw`\b(AIza[0-9A-Za-z\-_]{20,})\b`,
   String.raw`\b(pplx-[A-Za-z0-9_-]{10,})\b`,
   String.raw`\b(npm_[A-Za-z0-9]{10,})\b`,
+  // Vector Games connect codes / PATs / request codes / OAuth tokens (vgk_, vgp_, vgq_, vgo_, vgt_, vgor_ …).
+  String.raw`\b(vg[kpqot]r?_[A-Za-z0-9_-]{16,})\b`,
   String.raw`\b(\d{6,}:[A-Za-z0-9_-]{20,})\b`,
 ];
 

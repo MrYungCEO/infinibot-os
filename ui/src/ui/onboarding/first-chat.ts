@@ -134,11 +134,20 @@ export function firstChatDone(): boolean {
   }
 }
 
-export function prepareFirstChat(opts: { account: string | null; useCases: readonly string[]; courses: readonly string[]; pendingPath?: boolean }): FirstChatHandoff {
+export function prepareFirstChat(opts: {
+  account: string | null;
+  useCases: readonly string[];
+  courses: readonly string[];
+  pendingPath?: boolean;
+  /** The first-win job picked in onboarding: shown first. */
+  first?: FirstChatStarter | null;
+}): FirstChatHandoff {
+  const base = startersFor(opts.useCases);
+  const starters = opts.first ? [opts.first, ...base.filter((x) => x.title !== opts.first!.title)].slice(0, Math.max(base.length, 1)) : base;
   const h: FirstChatHandoff = {
     v: 1,
     account: opts.account,
-    starters: startersFor(opts.useCases),
+    starters,
     pendingPath: opts.pendingPath ?? true,
     courses: [...opts.courses],
     useCases: [...opts.useCases],

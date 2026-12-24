@@ -1,4 +1,6 @@
-export type ToolProfileId = "minimal" | "coding" | "messaging" | "full" | "doc-agent";
+import { GUIDE_TOOLS, UI_ACTION_TOOLS } from "../verification/tool-names.js";
+
+export type ToolProfileId = "minimal" | "coding" | "messaging" | "full" | "doc-agent" | "owner";
 
 type ToolProfilePolicy = {
   allow?: string[];
@@ -23,14 +25,28 @@ const WEB_TOOLS = [
 
 export const TOOL_GROUPS: Record<string, string[]> = {
   // NOTE: Keep canonical (lowercase) tool names here.
-  "group:memory": ["memory_search", "memory_get"],
+  // knowledge_graph = the user's knowledge graph (search/read/manage nodes and
+  // links); it is memory, so every agent that lists memory can use it.
+  "group:memory": ["memory_search", "memory_get", "knowledge_graph"],
+  // Only instantiated for agent:*:workspace-<id> sessions (workspace-preview-tool.ts).
+  "group:workspace-preview": [
+    "preview_reload",
+    "preview_navigate",
+    "preview_highlight",
+    "preview_click",
+    "preview_type",
+    "preview_scroll",
+    "preview_screenshot",
+    "preview_console",
+    "preview_dom",
+  ],
   "group:web": WEB_TOOLS,
   // Roster agents (main, archivist, content/business/infinitrade plugin agents)
   // list a bare "web"; no tool has that name, so treat it as the web group.
   web: WEB_TOOLS,
   // Same for a bare "memory" (main, ops, finance, ...): the memory tools are
   // memory_search/memory_get, and the plugin ids are memory-core/memory-lancedb.
-  memory: ["memory_search", "memory_get"],
+  memory: ["memory_search", "memory_get", "knowledge_graph"],
   // Basic workspace/file tools
   "group:fs": ["read", "write", "edit", "apply_patch"],
   // Host/runtime execution tools
@@ -49,16 +65,49 @@ export const TOOL_GROUPS: Record<string, string[]> = {
     "subagent_message",
     "subagent_inbox",
   ],
+  // Spawn other agents + every installed CLI coder and follow up on the runs.
+  // Granted to every agent by default (src/agents/orchestration-access.ts).
+  "group:orchestration": [
+    "agents_list",
+    "sessions_spawn",
+    "sessions_send",
+    "sessions_list",
+    "claude_coder",
+    "codex_coder",
+    "opencode_coder",
+    "grok_coder",
+    "subagents_list",
+    "subagents_wait",
+    "subagents_events",
+    "subagent_message",
+    "subagent_inbox",
+    // Backup & Transfer (move/back up the instance). Refuses in shared rooms;
+    // import/send/undo ask for approval.
+    "instance_transfer",
+    // Workspace storage (cloud): status / free_up / buy (approval card first).
+    "cloud_storage",
+  ],
   // UI helpers (browser, agent-driven UI control plane). Canvas is now
   // exclusively the MCP excalidraw surface (extensions/mcp-excalidraw),
   // so it is no longer in the native tool group.
-  "group:ui": ["browser", "ui_control", "show_panel", "infinibot_help", "infinibot_state"],
+  "group:ui": [
+    "browser",
+    "ui_control",
+    "show_panel",
+    // Desktop orb: the user's shared screen during a voice call (opt-in per call).
+    "desktop_screen",
+    "overlay_cards",
+    "infinibot_help",
+    "infinibot_state",
+    ...GUIDE_TOOLS,
+    ...UI_ACTION_TOOLS,
+  ],
   // Automation + infra
   "group:automation": ["cron", "gateway"],
   // Messaging surface
   "group:messaging": ["message"],
   // Nodes + device tools
-  "group:nodes": ["nodes"],
+  "group:nodes": ["nodes", "fleet"],
   // Hyprland / Linux desktop control. Linux/Hyprland sessions only — tools
   // self-detect platform and return structured errors elsewhere.
   "group:hyprland": [
@@ -70,12 +119,15 @@ export const TOOL_GROUPS: Record<string, string[]> = {
     "hyprland_pick",
     "hyprland_highlight",
     "overlay_notify",
+    "desktop_screen",
+    "overlay_cards",
     "infinibot_terminal",
   ],
   // OS-level desktop control (Windows + Hyprland).
   "group:desktop": [
     "desktop_app",
     "desktop_ui",
+    "desktop_operator",
     "screen_analyze",
     "hyprland_window",
     "hyprland_workspace",
@@ -85,6 +137,8 @@ export const TOOL_GROUPS: Record<string, string[]> = {
     "hyprland_pick",
     "hyprland_highlight",
     "overlay_notify",
+    "desktop_screen",
+    "overlay_cards",
     "infinibot_terminal",
   ],
   // All InfiniBot native tools (excludes provider plugins).
@@ -94,6 +148,7 @@ export const TOOL_GROUPS: Record<string, string[]> = {
     "browser",
     "discipline",
     "nodes",
+    "fleet",
     "cron",
     "message",
     "gateway",
@@ -117,10 +172,14 @@ export const TOOL_GROUPS: Record<string, string[]> = {
     "image",
     "ui_control",
     "show_panel",
+    "office",
     "infinibot_help",
     "infinibot_state",
+    ...GUIDE_TOOLS,
+    ...UI_ACTION_TOOLS,
     "desktop_app",
     "desktop_ui",
+    "desktop_operator",
     "screen_analyze",
     "hyprland_window",
     "hyprland_workspace",
@@ -130,6 +189,8 @@ export const TOOL_GROUPS: Record<string, string[]> = {
     "hyprland_pick",
     "hyprland_highlight",
     "overlay_notify",
+    "desktop_screen",
+    "overlay_cards",
     "infinibot_terminal",
   ],
 };
@@ -139,7 +200,14 @@ const TOOL_PROFILES: Record<ToolProfileId, ToolProfilePolicy> = {
     allow: ["session_status"],
   },
   coding: {
-    allow: ["group:fs", "group:runtime", "group:sessions", "group:memory", "image"],
+    allow: [
+      "group:fs",
+      "group:runtime",
+      "group:sessions",
+      "group:memory",
+      "group:workspace-preview",
+      "image",
+    ],
   },
   messaging: {
     allow: [
@@ -151,6 +219,11 @@ const TOOL_PROFILES: Record<ToolProfileId, ToolProfilePolicy> = {
     ],
   },
   full: {},
+  // owner: every registered tool (plugin tools included, now and later) for
+  // the owner's own chat agents; the agent's allow list is ignored in owner
+  // sessions and its deny still wins. Risky calls ask for approval instead of
+  // being refused — src/agents/owner-access.ts.
+  owner: {},
   // doc-agent: scoped profile for the in-page document agent panel.
   // The session is bound to a specific document (note row, db row,
   // workflow, project page, content page, storyboard, whiteboard, video

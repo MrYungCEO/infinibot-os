@@ -47,11 +47,11 @@ Yes. [InfiniBot Cloud](https://cloud.infinibotos.com) runs in your browser. The 
 
 ### Does InfiniBot have voice?
 
-Yes. Voice runs locally by default. On the desktop app, **Set up voice for me** installs the built-in voice engine in one click, no Docker needed. Robovoice is the optional cloud voice for live calls, and it's free. Usage is measured to keep cloud voice fair; if it's ever busy, switch to local voice in one click.
+Yes. Voice runs locally by default. On the desktop app, **Set up voice for me** installs the built-in voice engine in one click, no Docker needed. Prefer cloud voices? Paste your own OpenAI, Groq, Deepgram, ElevenLabs or Cartesia key in **Setup › Voice**; keys are tested before they're saved, and you can mix local and cloud (for example local listening with an ElevenLabs voice).
 
 ### How do plugins work?
 
-Open the **Plugins** page in the app. Free plugins (Business & Agency, Canvas Library (HoloCanvas), Content Studio, Discipline, Whiteboard, Robovoice) are included. Paid plugins are a one-time purchase that unlocks on the Plugins page: Infinitrade, Solatrix, OmniClinic and Droid Swarm are $49; InfiniCode and Products are $29; FlyPic is $19.
+Open the **Plugins** page in the app. Free plugins (Business & Agency, Canvas Library (HoloCanvas), Content Studio, Discipline, Whiteboard) are included. Paid plugins are a one-time purchase that unlocks on the Plugins page: Infinitrade, Solatrix, OmniClinic and Droid Swarm are $49; InfiniCode and Products are $29; FlyPic is $19.
 
 ### Can my team use it too?
 

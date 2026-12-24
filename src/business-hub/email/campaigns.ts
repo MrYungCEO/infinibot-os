@@ -12,7 +12,7 @@
 import { getContact, type Contact } from "../contacts.js";
 import type { HubDb } from "../db.js";
 import { hubId, normalizeEmail, str } from "../util.js";
-import { resolveBaseUrl } from "./config.js";
+import { resolvePublicEmailBase } from "./config.js";
 import { getSegment, saveSegment, segmentContactIds, type SegmentFilter } from "./segments.js";
 import { resolveSender, type SenderRef } from "./senders.js";
 import { isSuppressed } from "./suppression.js";
@@ -376,9 +376,9 @@ export function startEmailCampaign(
     kind: c.sender.kind,
     accountId: c.sender.accountId,
   });
-  if (!resolveBaseUrl(db))
+  if (!resolvePublicEmailBase(db))
     throw new Error(
-      "set the public base URL in Email settings first — unsubscribe and tracking links must be reachable by recipients",
+      "set a public base URL in Email settings first (not Tailscale / localhost) — unsubscribe and tracking links must be reachable by recipients",
     );
   let enrolled = 0;
   const firstDelay = c.steps[0].delayMinutes * 60_000;

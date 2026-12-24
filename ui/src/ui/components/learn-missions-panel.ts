@@ -43,6 +43,20 @@ export function starterMissions(): MissionItem[] {
     .filter((x): x is MissionItem => Boolean(x));
 }
 
+/** Full-screen canvas surfaces (agent mesh, office, maps): the missions card must never cover them. */
+export function isCanvasRoute(route: string): boolean {
+  return /^\/(mesh|office|map|agents\/map|grid|canvas|whiteboard|terminals|infinitrade|trade)(\/|\?|$)/.test(route);
+}
+
+/** Local mirror of the one-time auto-pop flag (the gateway pref write can fail on desktop). */
+function autoPoppedLocally(): boolean {
+  try {
+    return localStorage.getItem("infinibot:learn:autoPopped") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function missionsDismissed(): boolean {
   return Boolean(pref<boolean>("missionsDismissed"));
 }
@@ -277,7 +291,8 @@ export class LearnMissionsPanel extends LitElement {
   /** First-run auto-pop: once, and only where it can't cover what the user came for. */
   private scheduleAutoPop(attempt: number): void {
     setTimeout(async () => {
-      if (pref("autoPopped") || missionsDismissed()) return;
+      if (pref("autoPopped") || autoPoppedLocally() || missionsDismissed()) return;
+      if (isCanvasRoute(currentRoute())) return; // never pop over the mesh / office / map
       if (isFirstRunActive()) return; // the checklist already links the tour
       if (getFirstRunStatus() === null && attempt < 4) {
         this.scheduleAutoPop(attempt + 1);
@@ -287,7 +302,12 @@ export class LearnMissionsPanel extends LitElement {
       const gs = guidedState();
       const anyProgress = Object.keys(gs.progress.walkthroughs).length > 0;
       if (anyProgress || pref("autoPopped") || missionsDismissed()) return;
-      if (currentRoute().startsWith("/learn")) return;
+      if (currentRoute().startsWith("/learn") || isCanvasRoute(currentRoute())) return;
+      try {
+        localStorage.setItem("infinibot:learn:autoPopped", "1");
+      } catch {
+        /* storage off: pref below still records it */
+      }
       void setPref("autoPopped", true);
       this.open = true;
     }, attempt === 0 ? 1800 : 1200);

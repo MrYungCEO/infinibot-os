@@ -9,6 +9,7 @@
  * The audio never leaves the machine: the clip goes to this gateway only.
  * Pure-ish state machine + a tiny driver; the view just renders `MicTestState`.
  */
+import { transcribeWavOnDevice } from "../lib/stt/stt-service.js";
 import { gatewayHttpBase } from "../gateway-http-auth.js";
 import { clipToWav } from "../lib/to-wav.js";
 
@@ -86,6 +87,9 @@ export interface MicTestDeps {
 async function transcribeOnGateway(recorded: Blob): Promise<string> {
   // WAV works with every local engine (the built-in one needs no ffmpeg).
   const clip = await clipToWav(recorded);
+  // Shared speech-to-text: free on-device Whisper when its model is loaded.
+  const onDevice = clip.type.includes("wav") ? await transcribeWavOnDevice(clip) : null;
+  if (onDevice !== null) return onDevice;
   const form = new FormData();
   const ext = clip.type.includes("wav") ? "wav" : clip.type.includes("ogg") ? "ogg" : clip.type.includes("mp4") ? "m4a" : "webm";
   form.append("file", clip, `mic-check.${ext}`);

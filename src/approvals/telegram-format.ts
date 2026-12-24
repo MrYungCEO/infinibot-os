@@ -195,7 +195,7 @@ function statusHeadline(rec: ApprovalRecord, timeZone?: string, operatorLabel?: 
   const who =
     rec.decidedVia === "telegram"
       ? `by you${operatorLabel ?? (rec.decidedBy ? ` (${escapeHtml(rec.decidedBy)})` : "")}`
-      : `by ${escapeHtml(rec.decidedBy ?? "operator")} via ${rec.decidedVia === "ui" ? "web UI" : (rec.decidedVia ?? "?")}`;
+      : `by ${escapeHtml(rec.decidedBy ?? "operator")} via ${rec.decidedVia === "ui" ? "web UI" : rec.decidedVia === "mobile" ? "InfiniBot app" : (rec.decidedVia ?? "?")}`;
   return `${verb} ${who} at ${at}`;
 }
 

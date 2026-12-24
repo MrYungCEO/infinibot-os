@@ -1,7 +1,10 @@
+import { discordApiBase } from "../vault/discord.js";
 import { resolveFetch } from "../infra/fetch.js";
 import { normalizeDiscordToken } from "./token.js";
 
-const DISCORD_API_BASE = "https://discord.com/api/v10";
+// INFINIBOT_DISCORD_API_BASE (loopback only) points this at a local fake Discord
+// for e2e runs, same rule as src/vault/discord.ts.
+const DISCORD_API_BASE = discordApiBase();
 
 export type DiscordProbe = {
   ok: boolean;
@@ -178,4 +181,22 @@ export async function fetchDiscordApplicationId(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Channel start: the application id lookup with growing timeouts. Right after
+ * a gateway restart the event loop is busy loading plugins, so a single 4 s
+ * try timed out and the bot exited ("Failed to resolve Discord application
+ * id") even with a valid token. A rejected token still fails fast each try.
+ */
+export async function resolveDiscordApplicationIdWithRetry(
+  token: string,
+  timeoutsMs: readonly number[] = [4000, 8000, 15000],
+  fetcher: typeof fetch = fetch,
+): Promise<string | undefined> {
+  for (const timeoutMs of timeoutsMs) {
+    const id = await fetchDiscordApplicationId(token, timeoutMs, fetcher);
+    if (id) return id;
+  }
+  return undefined;
 }

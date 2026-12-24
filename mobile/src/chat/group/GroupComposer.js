@@ -12,7 +12,7 @@
  *     thinking, per-member overrides).
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useChatTokens } from '../chat-tokens';
@@ -23,6 +23,8 @@ import { slashSuggestions, supportsComposerParity } from './composer-logic';
 import { useImageAttach } from '../useImageAttach';
 import { CloseIcon, PaperclipIcon, SlidersIcon, TerminalIcon } from '../../infini/icons';
 import { success, tap } from '../../utils/haptics';
+import { themedStyles } from '../../theme/themed-styles';
+import { GlassLayer } from '../../ui-kit/Glass';
 
 export function GroupComposer({ members, group, busy, sending, disabled, onSend, onStop, onHeightChange, initialDraft = '', onOpenSettings, settingsLabel, secure = false }) {
   const t = useChatTokens();
@@ -107,7 +109,7 @@ export function GroupComposer({ members, group, busy, sending, disabled, onSend,
               <TerminalIcon size={16} color={t.accent} />
               <View style={{ flex: 1, minWidth: 0, paddingVertical: 4 }}>
                 <Text numberOfLines={1} style={{ color: t.textStrong, fontSize: 12.5, fontFamily: t.font.mono }}>{c.usage}</Text>
-                <Text numberOfLines={1} style={{ color: t.muted, fontSize: 11.5 }}>{c.description}</Text>
+                <Text numberOfLines={1} style={{ color: t.muted, fontSize: 12 }}>{c.description}</Text>
               </View>
             </Pressable>
           ))}
@@ -160,7 +162,9 @@ export function GroupComposer({ members, group, busy, sending, disabled, onSend,
         </ScrollView>
       ) : null}
 
-      <View style={[styles.box, { borderRadius: t.radius.composer, borderColor: secure ? secureColor : focused ? t.accent : t.borderStrong, ...(secure ? { borderWidth: 2 } : null), backgroundColor: t.side, shadowColor: secure ? secureColor : focused ? t.accent : '#000' }]}>
+      <View style={[styles.box, { borderRadius: t.radius.composer, borderColor: secure ? secureColor : focused ? t.accent : t.borderStrong, ...(secure ? { borderWidth: 2 } : null) }]}>
+        {/* inset by the border */}
+        <GlassLayer tier="thick" flush radius={t.radius.composer - 1} />
         {images.length ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.atts} testID="group-attachments">
             {images.map((img) => (
@@ -186,6 +190,7 @@ export function GroupComposer({ members, group, busy, sending, disabled, onSend,
             </Pressable>
           ) : <View style={{ width: 8 }} />}
           <TextInput
+          disableFullscreenUI
             ref={inputRef}
             testID="group-input"
             value={text}
@@ -276,20 +281,20 @@ export function GroupComposer({ members, group, busy, sending, disabled, onSend,
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   sugg: { borderWidth: 1, borderRadius: 14, paddingVertical: 4, marginBottom: 6, overflow: 'hidden' },
   suggRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44, paddingHorizontal: 12 },
   quick: { gap: 6, paddingBottom: 6, paddingHorizontal: 2 },
   qchip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, minHeight: 30, justifyContent: 'center' },
-  box: { borderWidth: 1, paddingLeft: 6, paddingRight: 8, paddingVertical: 6, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.35, shadowRadius: 16, elevation: 8 },
+  box: { borderWidth: 1, paddingLeft: 6, paddingRight: 8, paddingVertical: 6, boxShadow: '0px 8px 24px -8px rgba(0,0,0,0.45)' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   input: { flex: 1, minHeight: 38, maxHeight: 140, paddingTop: 8, paddingBottom: 8, paddingHorizontal: 2, outlineStyle: 'none' },
   stop: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, height: 34 },
   send: { borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
-  hint: { fontSize: 11, textAlign: 'center', marginTop: 5 },
+  hint: { fontSize: 12, textAlign: 'center', marginTop: 5 },
   tool: { width: 36, height: 38, alignItems: 'center', justifyContent: 'center' },
   setChip: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   atts: { gap: 10, paddingLeft: 8, paddingTop: 8, paddingBottom: 4, paddingRight: 8 },
   att: { width: 56, height: 56, borderRadius: 10, borderWidth: 1 },
   attX: { position: 'absolute', top: -6, right: -6, width: 20, height: 20, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-});
+}));

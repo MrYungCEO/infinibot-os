@@ -9,8 +9,16 @@
  *   content.pages.link / intel
  *   content.pages.series.list / upsert / delete
  *   content.pages.board / stage.advance
+ *   content.pages.journal / journal.set (Content Journal, see content/journal.ts)
  */
 
+import {
+  JournalError,
+  journalEntry,
+  listJournalEntries,
+  upsertJournal,
+  type JournalUpsertInput,
+} from "../../content/journal.js";
 import { getContentPagesStore } from "../../content/pages-store.js";
 import { getConnectionsGraph, getInsightsAsync } from "../../content/pages-insights.js";
 import {
@@ -682,6 +690,63 @@ export const contentPagesHandlers: GatewayRequestHandlers = {
       });
       respond(true, { result });
     } catch (e) {
+      respond(false, undefined, { code: "INTERNAL_ERROR", message: extractErrorMessage(e) });
+    }
+  },
+
+  // ── Content Journal (niche notebook over features.journal) ──
+
+  "content.pages.journal": async ({ params, respond }) => {
+    try {
+      const store = getContentPagesStore(stateDir());
+      const pageId = typeof params.pageId === "string" ? params.pageId.trim() : "";
+      if (pageId) {
+        const page = store.get(pageId);
+        if (!page || page.deletedAt) {
+          respond(false, undefined, { code: "NOT_FOUND", message: "Page not found" });
+          return;
+        }
+        respond(true, { entries: [journalEntry(store, page)] });
+        return;
+      }
+      respond(true, { entries: listJournalEntries(store) });
+    } catch (e) {
+      respond(false, undefined, { code: "INTERNAL_ERROR", message: extractErrorMessage(e) });
+    }
+  },
+
+  "content.pages.journal.set": async ({ params, respond }) => {
+    try {
+      const store = getContentPagesStore(stateDir());
+      const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+      const input: JournalUpsertInput = {
+        pageId: str(params.pageId),
+        name: str(params.name),
+        surface: str(params.surface),
+        handle: str(params.handle),
+        businessId: str(params.businessId),
+      };
+      for (const k of [
+        "niche",
+        "audience",
+        "angle",
+        "pillars",
+        "hooks",
+        "lesson",
+        "courseId",
+        "courseSlug",
+        "lessonId",
+        "lessonTitle",
+      ] as const) {
+        if (params[k] !== undefined) input[k] = params[k];
+      }
+      const { page, entry, created } = upsertJournal(store, input);
+      respond(true, { page, entry, created });
+    } catch (e) {
+      if (e instanceof JournalError) {
+        respond(false, undefined, { code: e.code, message: e.message });
+        return;
+      }
       respond(false, undefined, { code: "INTERNAL_ERROR", message: extractErrorMessage(e) });
     }
   },

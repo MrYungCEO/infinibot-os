@@ -306,3 +306,38 @@ describe("ui-control targeted delivery (guide actions)", () => {
     expect(uiClientActivity("conn-act")).toMatchObject({ focused: true, route: "/apikeys" });
   });
 });
+
+describe("ui-control broadcast: a tab without the view does not win the race", () => {
+  it("skips 'view not registered' from another tab and resolves with the tab that has the view", async () => {
+    const { dispatchToUI } = await import("./ui-control.js");
+    const broadcasts: Array<{ requestId: string }> = [];
+    const orb = makeUiClient("conn-orb", "inst-orb");
+    const workspace = makeUiClient("conn-ws", "inst-ws");
+    setUIControlBroadcaster({
+      clients: new Set([orb, workspace]),
+      broadcaster: {
+        broadcast: (_e: string, payload: unknown) =>
+          void broadcasts.push(payload as { requestId: string }),
+      },
+    });
+    const pending = dispatchToUI("workspace_preview", "screenshot", {}, { timeoutMs: 1000 });
+    const requestId = broadcasts[0]!.requestId;
+    const answer = (params: Record<string, unknown>) =>
+      uiControlHandlers["ui.response"]?.({
+        req: { params: { requestId, ...params } },
+        params: {},
+        respond: () => undefined,
+      } as unknown as GatewayRequestHandlerOptions);
+    // The orb window answers first: it has no Workspace page mounted.
+    await answer({
+      ok: false,
+      error: "view not registered: workspace_preview. Available: nav, chat",
+    });
+    // The Workspace tab answers with the screenshot.
+    await answer({ ok: true, payload: { dataUrl: "data:image/png;base64,AAAA" } });
+    await expect(pending).resolves.toMatchObject({
+      ok: true,
+      payload: { dataUrl: "data:image/png;base64,AAAA" },
+    });
+  });
+});

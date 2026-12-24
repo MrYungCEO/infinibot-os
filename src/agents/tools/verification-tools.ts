@@ -15,6 +15,7 @@
 
 import { Type } from "@sinclair/typebox";
 
+import { describePendingSpawn, getPendingSpawn } from "../spawn-accept.js";
 import { getSubagentRun, getSubagentRunBySessionKey } from "../subagent-registry.js";
 import {
   currentCursor,
@@ -30,6 +31,63 @@ import { type AnyAgentTool, jsonResult, readStringParam } from "./common.js";
 export const SUBAGENTS_WAIT_MAX_SEC = 600;
 
 /** Compact, orchestrator-facing view of a completion record. */
+type FedTaskLike = {
+  id: string;
+  state: string;
+  spec: { title: string; baseSha: string; run: { kind: string; backend?: string } };
+  attempts: {
+    n: number;
+    nodeName: string;
+    branch: string;
+    outcome?: string;
+    error?: string;
+    checkpoints: number;
+  }[];
+  finalBranch?: string;
+  finalSha?: string;
+  lastError?: string;
+  queueReason?: string;
+  sync?: { ok: boolean; ref?: string; sha?: string; error?: string };
+};
+
+function isFedTerminal(t: FedTaskLike): boolean {
+  if (t.state === "failed" || t.state === "cancelled") return true;
+  // done = pushed; wait briefly for the fetch-back so the caller sees the local ref.
+  return t.state === "done" && Boolean(t.sync);
+}
+
+function describeFedTask(t: FedTaskLike) {
+  const a = t.attempts[t.attempts.length - 1];
+  const verdict =
+    t.state === "done"
+      ? "SATELLITE_DONE"
+      : t.state === "failed" || t.state === "cancelled"
+        ? "FAILED"
+        : undefined;
+  return {
+    runId: t.id,
+    placement: "satellite",
+    state: t.state,
+    ...(verdict ? { verdict } : {}),
+    title: t.spec.title,
+    node: a?.nodeName,
+    attempts: t.attempts.length,
+    checkpoints: a?.checkpoints ?? 0,
+    baseSha: t.spec.baseSha,
+    resultBranch: t.finalBranch ?? a?.branch,
+    resultSha: t.finalSha,
+    fetchedRef: t.sync?.ok ? t.sync.ref : undefined,
+    ...(t.sync && !t.sync.ok ? { fetchError: t.sync.error } : {}),
+    ...(t.lastError ? { error: t.lastError } : {}),
+    ...(t.queueReason && t.state === "queued" ? { queueReason: t.queueReason } : {}),
+    ...(t.state === "done"
+      ? {
+          note: "Finished on a satellite and pushed. Not reviewed by the local verifier: inspect the branch (git log/diff base..ref) before relaying it as verified work.",
+        }
+      : {}),
+  };
+}
+
 export function describeRecord(rec: CompletionRecord) {
   return {
     runId: rec.runId,
@@ -56,7 +114,12 @@ export function describeRecord(rec: CompletionRecord) {
 /** Runs the registry knows about but the pipeline never saw (legacy / pre-upgrade). */
 function registryFallback(runId: string): CompletionRecord | "running" | "unknown" {
   const entry = getSubagentRun(runId);
-  if (!entry) return "unknown";
+  if (!entry) {
+    // Accepted by a fast-accept spawn and still launching (gates, kanban, CLI
+    // start). A failed launch settles a completion record, found above us.
+    const pending = getPendingSpawn(runId);
+    return pending && pending.phase !== "failed" ? "running" : "unknown";
+  }
   if (!entry.endedAt) return "running";
   const now = entry.endedAt;
   return {
@@ -128,19 +191,59 @@ export function createSubagentsWaitTool(): AnyAgentTool {
       const mode = params.mode === "any" ? "any" : "all";
       const raw = typeof params.timeoutSec === "number" ? params.timeoutSec : 50;
       const timeoutSec = Math.max(0, Math.min(SUBAGENTS_WAIT_MAX_SEC, raw));
-      const res = await waitForRuns({
-        runIds,
-        mode,
-        timeoutMs: timeoutSec * 1000,
-        fallback: registryFallback,
-      });
+      const fedIds = runIds.filter((id) => id.startsWith("fedw-"));
+      const localIds = runIds.filter((id) => !id.startsWith("fedw-"));
+      let res: Awaited<ReturnType<typeof waitForRuns>>;
+      let fedDone: ReturnType<typeof describeFedTask>[] = [];
+      let fedPending: ReturnType<typeof describeFedTask>[] = [];
+      let fedUnknown: string[] = [];
+      if (!fedIds.length) {
+        res = await waitForRuns({
+          runIds,
+          mode,
+          timeoutMs: timeoutSec * 1000,
+          fallback: registryFallback,
+        });
+      } else {
+        // Satellite runs (federation work scheduler): poll alongside local runs.
+        const fed = await import("../../gateway/server-methods/federation-work.js");
+        const deadline = Date.now() + timeoutSec * 1000;
+        for (;;) {
+          fedDone = [];
+          fedPending = [];
+          fedUnknown = [];
+          for (const id of fedIds) {
+            const t = fed.getFederationWorkTask(id);
+            if (!t) fedUnknown.push(id);
+            else (isFedTerminal(t) ? fedDone : fedPending).push(describeFedTask(t));
+          }
+          const left = deadline - Date.now();
+          res = await waitForRuns({
+            runIds: localIds,
+            mode,
+            timeoutMs: localIds.length ? Math.max(0, Math.min(2000, left)) : 0,
+            fallback: registryFallback,
+          });
+          const doneCount = fedDone.length + res.done.length;
+          const allDone = fedPending.length === 0 && res.pending.length === 0;
+          if (allDone || (mode === "any" && doneCount > 0) || Date.now() >= deadline) break;
+          if (!localIds.length) await new Promise((r) => setTimeout(r, Math.min(2000, left)));
+        }
+        res.timedOut = fedPending.length > 0 || res.pending.length > 0;
+        if (mode === "any" && fedDone.length + res.done.length > 0) res.timedOut = false;
+      }
       return jsonResult({
-        done: res.done.map(describeRecord),
+        done: [...res.done.map(describeRecord), ...fedDone],
+        ...(fedPending.length ? { pendingSatellite: fedPending } : {}),
         pending: res.pending.map((id) => {
           const rec = getRecord(id);
+          const launching = !rec ? getPendingSpawn(id) : undefined;
+          if (launching && launching.phase !== "launched") {
+            return { runId: id, ...describePendingSpawn(launching), attempts: 0 };
+          }
           return { runId: id, state: rec?.state ?? "running", attempts: rec?.attempts.length ?? 1 };
         }),
-        unknown: res.unknown,
+        unknown: [...res.unknown, ...fedUnknown],
         timedOut: res.timedOut,
         cursor: currentCursor(),
       });

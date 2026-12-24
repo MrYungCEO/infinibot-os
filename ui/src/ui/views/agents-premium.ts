@@ -16,6 +16,7 @@
  * `editors` bridge from views/agents-management.ts.
  */
 
+import { trFmt } from "../i18n/runtime.js";
 import { html, nothing, svg, type SVGTemplateResult, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
 import type { AppViewState } from "../app-view-state";
@@ -82,6 +83,22 @@ import {
 import { getAgentVoiceSlot, onAgentVoiceSlotChange } from "./agents-voice-slot";
 import { takeAgentDrawerIntent } from "../lib/agents-drawer-intent";
 import { getCoderBackendIcon } from "../lib/coder-backend-brand";
+import {
+  AGENT_ICONS,
+  bindAgentEditor,
+  confirmArchive,
+  confirmDelete,
+  duplicateAgent,
+  isBulkSelected,
+  isSelectMode,
+  openAgentEditor,
+  openNewAgentGallery,
+  agentEditorPageState,
+  renderAgentEditorLayer,
+  renderEditorToolbar,
+  toggleBulkSelected,
+} from "./agent-editor";
+import { downloadJson, editorRpc, HEX_RE } from "../controllers/agent-editor";
 
 // ─── Bridge to the legacy editors in agents-management.ts ────────────────
 
@@ -120,11 +137,18 @@ const ui = {
   /** Constellation renderer: 3D (three.js, default when WebGL works) or the 2D canvas engine. */
   renderer: (localStorage.getItem("agp.cx") as "3d" | "2d") || "3d",
   group: "all",
-  status: "all" as AgentLiveState | "all",
+  status: "all" as AgentLiveState | "all" | "archived",
+  /** Extra rail filters (agents.editor fields). */
+  dept: "all",
+  brain: "all",
+  /** Card whose "more" menu is open. */
+  menuFor: null as string | null,
   query: "",
   selected: null as string | null,
   tab: "overview" as DrawerTab,
   railOpen: false,
+  /** Phone header overflow (⋯) sheet: Secure Mode, defaults, Select, Import, Export. */
+  moreOpen: false,
   composer: null as null | "assign" | "spawn",
   composerText: "",
   busy: false,
@@ -147,6 +171,16 @@ let clockTimer: ReturnType<typeof setInterval> | null = null;
 
 function rerender() {
   lastState?.requestUpdate?.();
+}
+
+// Escape closes the phone ⋯ sheet wherever focus is (a tap may leave focus on <body>).
+if (typeof document !== "undefined") {
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && ui.moreOpen) {
+      ui.moreOpen = false;
+      rerender();
+    }
+  });
 }
 
 function select(id: string | null, tab?: DrawerTab) {
@@ -187,6 +221,12 @@ const I = {
   gateway: icon(svg`<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01"/>`, 13),
   terminal: icon(svg`<path d="M4 8l5 4-5 4M12 16h7"/>`, 13),
   plug: icon(svg`<path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5"/>`, 13),
+  edit: icon(svg`<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>`, 14),
+  copy: icon(svg`<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>`, 14),
+  download: icon(svg`<path d="M12 4v12M6 10l6 6 6-6M4 20h16"/>`, 14),
+  archive: icon(svg`<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>`, 14),
+  trash: icon(svg`<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>`, 14),
+  more: icon(svg`<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>`, 16),
 };
 
 // ─── Entry ───────────────────────────────────────────────────────────────
@@ -239,7 +279,29 @@ export function renderAgentsPremium(props: AgentsPremiumProps) {
   const edges = buildEdges(views, agentsLive.runs, now);
   const kpis = computeKpis(views, agentsLive.runs, now, agentsLive.spendToday);
   const groups = summarizeGroups(views);
-  const filtered = sortRoster(filterRoster(views, { group: ui.group, state: ui.status, query: ui.query }));
+  bindAgentEditor({ state, client, rerender, select: (id) => select(id) });
+  // Deep link: /agents?edit=<id>[&section=tools] opens the editor (guides, mesh, chat cards).
+  try {
+    const url = new URL(window.location.href);
+    const editId = url.searchParams.get("edit");
+    if (editId) {
+      url.searchParams.delete("edit");
+      const section = url.searchParams.get("section");
+      url.searchParams.delete("section");
+      window.history.replaceState(window.history.state, "", url.toString());
+      ui.selected = editId;
+      void openAgentEditor(editId, (section || "identity") as Parameters<typeof openAgentEditor>[1]);
+    }
+  } catch { /* non-browser */ }
+  const filtered = sortRoster(
+    filterRoster(views, { group: ui.group, state: ui.status === "archived" ? "all" : ui.status, query: ui.query }),
+  ).filter((v) => {
+    const archived = isArchived(v.id);
+    if (ui.status === "archived" ? !archived : archived) return false;
+    if (ui.dept !== "all" && departmentOf(v) !== ui.dept) return false;
+    if (ui.brain !== "all" && brainOf(v).key !== ui.brain) return false;
+    return true;
+  });
   const selected = ui.selected ? views.find((v) => v.id === ui.selected) ?? null : null;
   if (ui.selected && !selected && mgmt && !mgmt.loading && views.length) ui.selected = null;
 
@@ -251,9 +313,13 @@ export function renderAgentsPremium(props: AgentsPremiumProps) {
 
   return html`
     <div
-      class="agp-root ${selected ? "has-drawer" : ""} ${ui.railOpen ? "rail-open" : ""} ${sec.on ? "agp-root--secure" : ""}"
+      class="agp-root ${isSelectMode() ? "is-selecting" : ""} ${selected ? "has-drawer" : ""} ${ui.railOpen ? "rail-open" : ""} ${sec.on ? "agp-root--secure" : ""}"
       data-view=${ui.view}
       ${ref(rootRef)}
+      @click=${(e: Event) => {
+        if (ui.menuFor && !(e.target as Element)?.closest?.(".agp-card-menu")) { ui.menuFor = null; rerender(); }
+        if (ui.moreOpen && !(e.target as Element)?.closest?.(".agp-more, .agp-more-btn")) { ui.moreOpen = false; rerender(); }
+      }}
     >
       <style>${AGP_CSS}</style>
       ${editors.styles()}
@@ -276,15 +342,37 @@ export function renderAgentsPremium(props: AgentsPremiumProps) {
           ${kpiTile("Spend today", fmtUsd(kpis.spendToday), kpis.tokensToday === null ? (agentsLive.sourceErrors.spend ? "usage unavailable" : "—") : `${fmtTokens(kpis.tokensToday)} tokens`)}
         </div>
         <div class="agp-actions">
-          <ib-secure-toggle compact data-secure-surface="agents"></ib-secure-toggle>
           <button class="agp-btn agp-only-mobile" @click=${() => { ui.railOpen = !ui.railOpen; rerender(); }} aria-expanded=${ui.railOpen}>${I.filter}<span>Filters</span></button>
           <div class="agp-seg" role="tablist" aria-label="View">
-            <button role="tab" aria-selected=${ui.view === "constellation"} class=${ui.view === "constellation" ? "on" : ""} @click=${() => setView("constellation")}>${I.constellation}<span>Constellation</span></button>
-            <button role="tab" aria-selected=${ui.view === "grid"} class=${ui.view === "grid" ? "on" : ""} @click=${() => setView("grid")}>${I.grid}<span>Cards</span></button>
+            <button role="tab" aria-selected=${ui.view === "constellation"} aria-label="Constellation" class=${ui.view === "constellation" ? "on" : ""} @click=${() => setView("constellation")}>${I.constellation}<span>Constellation</span></button>
+            <button role="tab" aria-selected=${ui.view === "grid"} aria-label="Cards" class=${ui.view === "grid" ? "on" : ""} @click=${() => setView("grid")}>${I.grid}<span>Cards</span></button>
           </div>
           <button class="agp-btn agp-icon" title="Refresh" aria-label="Refresh" ?disabled=${agentsLive.loading || mgmt?.loading} @click=${async () => { await Promise.all([loadAgentsList(state, client), loadAgentsLive(client)]); rerender(); }}>${I.refresh}</button>
-          <button class="agp-btn agp-icon" title="Agent defaults" aria-label="Agent defaults" @click=${() => { editors.openConfigPopup(); rerender(); }}>${I.gear}</button>
-          <button class="agp-btn agp-primary" @click=${() => { editors.openCreate(); rerender(); }}>${I.plus}<span>New agent</span></button>
+          <button
+            class="agp-btn agp-icon agp-only-mobile agp-more-btn ${ui.moreOpen ? "on" : ""}"
+            type="button"
+            title="More actions"
+            aria-label="More actions: Secure Mode, defaults, select, import, export"
+            aria-haspopup="true"
+            aria-expanded=${ui.moreOpen}
+            aria-controls="agp-more"
+            data-agents-more
+            @click=${() => { ui.moreOpen = !ui.moreOpen; rerender(); }}
+          >${I.more}</button>
+          <!-- Desktop: display:contents (same row as before). Phone: one overflow sheet. -->
+          <div class="agp-more ${ui.moreOpen ? "is-open" : ""}" id="agp-more" role="group" aria-label="More actions"
+            @click=${(e: Event) => {
+              // Close after an action; the Secure Mode switch and Import file input keep it open.
+              const t = e.target as Element;
+              if (ui.moreOpen && t?.closest?.("button.agp-btn") && !t.closest("ib-secure-toggle")) { ui.moreOpen = false; rerender(); }
+            }}
+            @change=${() => { if (ui.moreOpen) { ui.moreOpen = false; rerender(); } }}
+          >
+            <ib-secure-toggle compact data-secure-surface="agents"></ib-secure-toggle>
+            <button class="agp-btn agp-icon agp-more-gear" title="Agent defaults" aria-label="Agent defaults" @click=${() => { editors.openConfigPopup(); rerender(); }}>${I.gear}<span class="agp-more-label">Agent defaults</span></button>
+            ${renderEditorToolbar()}
+          </div>
+          <button class="agp-btn agp-primary" data-agents-new aria-label="New agent" @click=${() => newAgent(editors)}>${I.plus}<span>New agent</span></button>
         </div>
       </header>
 
@@ -302,9 +390,13 @@ export function renderAgentsPremium(props: AgentsPremiumProps) {
         ${loadingFirst
           ? html`<div class="agp-empty"><div class="agp-spinner"></div><p>Loading agents…</p></div>`
           : views.length === 0
-            ? html`<div class="agp-empty"><h3>No agents yet</h3><p>Create an agent, or enable a plugin pack that contributes agents.</p><button class="agp-btn agp-primary" @click=${() => { editors.openCreate(); rerender(); }}>${I.plus}<span>New agent</span></button></div>`
+            ? html`<div class="agp-empty"><h3>No agents yet</h3><p>Create an agent, or enable a plugin pack that contributes agents.</p><button class="agp-btn agp-primary" @click=${() => newAgent(editors)}>${I.plus}<span>New agent</span></button></div>`
             : ui.view === "constellation"
-              ? renderConstellation(filtered.length, views.length)
+              ? renderConstellation(
+                  filtered.length,
+                  // Archived agents are hidden by default, not "filtered out".
+                  views.filter((v) => (ui.status === "archived") === isArchived(v.id)).length,
+                )
               : renderGrid(filtered, now)}
       </main>
 
@@ -313,6 +405,7 @@ export function renderAgentsPremium(props: AgentsPremiumProps) {
 
       ${mgmt?.showCreateDialog ? editors.createDialog() : nothing}
       ${editors.configPopup()}
+      ${renderAgentEditorLayer()}
     </div>
   `;
 }
@@ -328,6 +421,71 @@ function maybeReloadRoster(state: AppViewState, client: GatewayBrowserClient, no
   if (!empty || now - lastRosterReload < 4_000) return;
   lastRosterReload = now;
   void loadAgentsList(state, client).then(rerender);
+}
+
+// ─── Editor fields on the roster (department / brain / archived / look) ──
+
+function metaOf(id: string): AgentListEntry | undefined {
+  return lastState?.agentsManagementState?.agents.find((a) => a.id === id);
+}
+
+function isArchived(id: string): boolean {
+  return metaOf(id)?.archived === true;
+}
+
+function departmentOf(v: AgentView): string {
+  const d = metaOf(v.id)?.department?.trim();
+  if (d) return d;
+  return v.cluster.key.startsWith("team:") ? v.cluster.label : "";
+}
+
+function brainOf(v: AgentView): { key: string; label: string } {
+  if (v.backend) return { key: `cli:${v.backend}`, label: BACKEND_LABEL[v.backend] ?? v.backend };
+  const m = metaOf(v.id)?.model ?? "";
+  if (!m || m === "default") return { key: "default", label: "Default model" };
+  const provider = m.includes("/") ? m.split("/")[0] : m;
+  return { key: `p:${provider}`, label: provider };
+}
+
+/** New agent: the templates gallery (agents.editor.create); the legacy dialog on older gateways. */
+function newAgent(editors: AgentsLegacyEditors) {
+  if (agentEditorPageState().unsupported) {
+    editors.openCreate();
+    rerender();
+    return;
+  }
+  void openNewAgentGallery().then(() => {
+    // Gateway without agents.editor.*: fall back to the legacy create dialog.
+    if (agentEditorPageState().unsupported) {
+      agentEditorPageState().gallery = false;
+      editors.openCreate();
+    }
+    rerender();
+  });
+}
+
+async function exportOne(id: string) {
+  if (!lastClient) return;
+  try {
+    const doc = await editorRpc.exportAgents(lastClient, [id]);
+    downloadJson(`agent-${id}-${new Date().toISOString().slice(0, 10)}.json`, doc);
+  } catch (err) {
+    ui.notice = { kind: "err", text: err instanceof Error ? err.message : String(err) };
+    rerender();
+  }
+}
+
+/** Customize / Duplicate / Export / Archive / Delete for one agent. */
+function agentMenuItems(v: AgentView) {
+  const meta = metaOf(v.id);
+  const close = () => { ui.menuFor = null; };
+  return html`
+    <button role="menuitem" @click=${() => { close(); select(v.id); void openAgentEditor(v.id); }}>${I.edit}<span>Customize</span></button>
+    <button role="menuitem" @click=${() => { close(); void duplicateAgent(v.id); }}>${I.copy}<span>Duplicate</span></button>
+    <button role="menuitem" @click=${() => { close(); void exportOne(v.id); }}>${I.download}<span>Export JSON</span></button>
+    <button role="menuitem" @click=${() => { close(); confirmArchive(v.id, v.name, meta?.archived === true); }}>${I.archive}<span>${meta?.archived ? "Restore" : "Archive"}</span></button>
+    <button role="menuitem" class="is-danger" ?disabled=${v.isDefault} title=${v.isDefault ? "The default agent can't be deleted" : ""}
+      @click=${() => { close(); confirmDelete(v.id, v.name, v.isDefault); }}>${I.trash}<span>Delete</span></button>`;
 }
 
 function setView(v: "constellation" | "grid") {
@@ -394,8 +552,21 @@ function mountRoot(el: HTMLElement | undefined, state: AppViewState, client: Gat
 
 // ─── Rail ────────────────────────────────────────────────────────────────
 
-function renderRail(views: AgentView[], groups: ReturnType<typeof summarizeGroups>) {
+function renderRail(allViews: AgentView[], groups: ReturnType<typeof summarizeGroups>) {
+  const views = allViews.filter((v) => !isArchived(v.id));
+  const archivedCount = allViews.length - views.length;
   const byState = (s: AgentLiveState) => views.filter((v) => v.state === s).length;
+  const deptCounts = new Map<string, number>();
+  const brainCounts = new Map<string, { label: string; n: number }>();
+  for (const v of views) {
+    const d = departmentOf(v);
+    deptCounts.set(d, (deptCounts.get(d) ?? 0) + 1);
+    const b = brainOf(v);
+    brainCounts.set(b.key, { label: b.label, n: (brainCounts.get(b.key)?.n ?? 0) + 1 });
+  }
+  const depts = [...deptCounts.entries()].sort(([a], [b]) => (a ? (b ? a.localeCompare(b) : -1) : 1));
+  if (depts.length === 1 && depts[0][0] === "") depts.length = 0;
+  const brains = [...brainCounts.entries()].sort(([, a], [, b]) => b.n - a.n);
   const kinds: Array<{ kind: string; label: string; icon: TemplateResult }> = [
     { kind: "core", label: "Core roster", icon: I.gateway },
     { kind: "plugin", label: "Plugin packs", icon: I.plug },
@@ -434,13 +605,29 @@ function renderRail(views: AgentView[], groups: ReturnType<typeof summarizeGroup
       <div class="agp-rail-h">Status</div>
       <div class="agp-status-chips">
         ${(["all", "working", "blocked", "error", "idle", "disabled"] as const).map((s) => {
-          const n = s === "all" ? views.length : byState(s);
+          const n = s === "all" ? views.filter((v) => !isArchived(v.id)).length : byState(s);
           if (s === "disabled" && n === 0) return nothing;
           return html`<button class="agp-chip ${ui.status === s ? "on" : ""}" aria-pressed=${ui.status === s}
             @click=${() => { ui.status = s; rerender(); }}>
             ${s !== "all" ? html`<span class="agp-dot agp-dot--${s}"></span>` : nothing}${s === "all" ? "All" : STATE_LABEL[s]}<b>${n}</b></button>`;
         })}
+        ${archivedCount ? html`<button class="agp-chip ${ui.status === "archived" ? "on" : ""}" aria-pressed=${ui.status === "archived"} title="Archived agents are hidden unless you pick this"
+          @click=${() => { ui.status = ui.status === "archived" ? "all" : "archived"; rerender(); }}>Archived<b>${archivedCount}</b></button>` : nothing}
       </div>
+    </div>
+    ${depts.length ? html`<div class="agp-rail-sec">
+      <div class="agp-rail-h">Department</div>
+      <select class="agp-rail-select" aria-label="Filter by department" .value=${ui.dept} @change=${(e: Event) => { ui.dept = (e.target as HTMLSelectElement).value; rerender(); }}>
+        <option value="all" ?selected=${ui.dept === "all"}>All departments</option>
+        ${depts.map(([d, n]) => html`<option value=${d} ?selected=${ui.dept === d}>${d || "No department"} (${n})</option>`)}
+      </select>
+    </div>` : nothing}
+    <div class="agp-rail-sec">
+      <div class="agp-rail-h">Brain</div>
+      <select class="agp-rail-select" aria-label="Filter by brain" .value=${ui.brain} @change=${(e: Event) => { ui.brain = (e.target as HTMLSelectElement).value; rerender(); }}>
+        <option value="all" ?selected=${ui.brain === "all"}>All brains</option>
+        ${brains.map(([k, b]) => html`<option value=${k} ?selected=${ui.brain === k}>${b.label} (${b.n})</option>`)}
+      </select>
     </div>
     <div class="agp-rail-sec agp-legend">
       <div class="agp-rail-h">Legend</div>
@@ -587,7 +774,7 @@ function renderConstellation(shown: number, total: number) {
         ? html`<div class="agp-cx-filter">3D view unavailable here · showing the 2D map</div>`
         : nothing}
       ${shown !== total
-        ? html`<div class="agp-cx-filter">Showing ${shown} of ${total} · <button class="agp-link" @click=${() => { ui.group = "all"; ui.status = "all"; ui.query = ""; rerender(); }}>clear filters</button></div>`
+        ? html`<div class="agp-cx-filter">Showing ${shown} of ${total} · <button class="agp-link" @click=${() => { ui.group = "all"; ui.status = "all"; ui.query = ""; ui.dept = "all"; ui.brain = "all"; rerender(); }}>clear filters</button></div>`
         : nothing}
     </div>
   `;
@@ -596,8 +783,11 @@ function renderConstellation(shown: number, total: number) {
 // ─── Card grid ───────────────────────────────────────────────────────────
 
 function avatar(v: AgentView, size: "sm" | "md" | "lg" = "md") {
-  return html`<span class="agp-av agp-av--${size} agp-av--${v.state}" aria-hidden="true">
-    ${v.avatarUrl ? html`<img src=${v.avatarUrl} alt="" loading="lazy" />` : html`<span>${v.monogram}</span>`}
+  const meta = metaOf(v.id);
+  const color = meta?.identityColor && HEX_RE.test(meta.identityColor) ? meta.identityColor : "";
+  const glyph = meta?.identityIcon ? AGENT_ICONS[meta.identityIcon] : undefined;
+  return html`<span class="agp-av agp-av--${size} agp-av--${v.state} ${color ? "agp-av--tinted" : ""}" style=${color ? `--agp-av-c:${color}` : ""} aria-hidden="true">
+    ${v.avatarUrl ? html`<img src=${v.avatarUrl} alt="" loading="lazy" />` : glyph ? icon(glyph, size === "lg" ? 22 : size === "sm" ? 13 : 17) : html`<span>${v.monogram}</span>`}
   </span>`;
 }
 
@@ -639,10 +829,21 @@ function renderCard(v: AgentView, now: number) {
   const cur = v.stats.currentRun;
   const last = v.stats.lastRun;
   const detail = cur ? agentsLive.liveDetails.get(cur.runId) : undefined;
+  const selecting = isSelectMode() && !v.virtual;
+  const picked = selecting && isBulkSelected(v.id);
+  const activate = () => (selecting ? toggleBulkSelected(v.id) : select(v.id));
   return html`
-    <article class="agp-card agp-card--${v.state} ${ui.selected === v.id ? "on" : ""}" tabindex="0" role="button"
-      aria-label="${v.name}, ${STATE_LABEL[v.state]}. Open details"
-      @click=${() => select(v.id)} @keydown=${(e: KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(v.id); } }}>
+    <article class="agp-card agp-card--${v.state} ${ui.selected === v.id ? "on" : ""} ${picked ? "is-picked" : ""} ${isArchived(v.id) ? "is-archived" : ""}" tabindex="0" role="button"
+      data-agent-card=${v.id}
+      aria-label="${v.name}, ${STATE_LABEL[v.state]}. ${selecting ? (picked ? "Selected" : "Select") : "Open details"}"
+      aria-pressed=${selecting ? String(picked) : nothing}
+      @click=${activate} @keydown=${(e: KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); activate(); } }}>
+      ${selecting ? html`<span class="agp-card-check ${picked ? "on" : ""}" aria-hidden="true">${picked ? icon(svg`<path d="M5 12l5 5L20 7"/>`, 12) : nothing}</span>` : nothing}
+      ${!v.virtual && !selecting ? html`<div class="agp-card-menu" @click=${stopEvent} @keydown=${stopEvent}>
+        <button class="agp-card-more" aria-label="More actions for ${v.name}" aria-haspopup="menu" aria-expanded=${ui.menuFor === v.id}
+          data-agent-menu=${v.id} @click=${() => { ui.menuFor = ui.menuFor === v.id ? null : v.id; rerender(); }}>${I.more}</button>
+        ${ui.menuFor === v.id ? html`<div class="agp-menu" role="menu">${agentMenuItems(v)}</div>` : nothing}
+      </div>` : nothing}
       <div class="agp-card-head">
         ${avatar(v)}
         <div class="agp-card-id">
@@ -739,9 +940,9 @@ async function openSecureSessionFor(agentId: string): Promise<string> {
 function secureBanner(sec: SecSummary) {
   return html`<div class="agp-banner agp-banner--secure" role="status" data-secure-agents-summary>
     <span class="agp-sm-banner-ico">${icons.shieldCheck}</span>
-    <span><b>Secure Mode is on.</b> ${sec.ready} ${sec.ready === 1 ? "agent is" : "agents are"} Secure-ready (local model).
-      ${sec.blocked ? html`${sec.blocked} on hosted models or CLI backends ${sec.blocked === 1 ? "is" : "are"} blocked until switched to a local model.` : nothing}
-      ${sec.checking ? html`Checking ${sec.checking}…` : nothing}</span>
+    <span><b>Secure Mode is on.</b> ${sec.ready === 1 ? trFmt("{n} agent is Secure-ready (local model).", { n: sec.ready }) : trFmt("{n} agents are Secure-ready (local model).", { n: sec.ready })}
+      ${sec.blocked ? (sec.blocked === 1 ? trFmt("{n} on hosted models or CLI backends is blocked until switched to a local model.", { n: sec.blocked }) : trFmt("{n} on hosted models or CLI backends are blocked until switched to a local model.", { n: sec.blocked })) : nothing}
+      ${sec.checking ? trFmt("Checking {n}…", { n: sec.checking }) : nothing}</span>
     ${ui.view === "constellation"
       ? html`<button class="agp-btn agp-btn--secure" @click=${() => setView("grid")}>${I.grid}<span>Show per agent</span></button>`
       : nothing}
@@ -900,8 +1101,17 @@ function renderDrawer(v: AgentView, views: AgentView[], edges: AgentEdge[], prop
             <code class="agp-tag agp-tag--mono">${v.id}</code>
           </div>
         </div>
-        <button class="agp-btn agp-icon agp-dr-close" aria-label="Close details" @click=${() => select(null)}>${I.close}</button>
+        <div class="agp-dr-headbtns">
+          ${!v.virtual && legacy ? html`<button class="agp-btn agp-primary agp-dr-customize" data-agent-customize=${v.id} title="Edit everything about this agent" @click=${() => void openAgentEditor(v.id)}>${I.edit}<span>Customize</span></button>
+            <div class="agp-card-menu agp-dr-menu">
+              <button class="agp-btn agp-icon" aria-label="More actions" aria-haspopup="menu" aria-expanded=${ui.menuFor === `dr:${v.id}`}
+                @click=${() => { ui.menuFor = ui.menuFor === `dr:${v.id}` ? null : `dr:${v.id}`; rerender(); }}>${I.more}</button>
+              ${ui.menuFor === `dr:${v.id}` ? html`<div class="agp-menu" role="menu">${agentMenuItems(v)}</div>` : nothing}
+            </div>` : nothing}
+          <button class="agp-btn agp-icon agp-dr-close" aria-label="Close details" @click=${() => select(null)}>${I.close}</button>
+        </div>
       </div>
+      ${isArchived(v.id) ? html`<div class="agp-banner agp-dr-archived">Archived — hidden from the roster and the spawn list; spawning it is refused. <button class="agp-link" @click=${() => confirmArchive(v.id, v.name, true)}>Restore</button></div>` : nothing}
       ${renderQuickActions(v, props)}
       ${renderSecureSection(v, props)}
       <nav class="agp-tabs" role="tablist" aria-label="Agent detail sections">
@@ -1024,7 +1234,7 @@ function renderQuickActions(v: AgentView, props: AgentsPremiumProps) {
           <label for="agp-composer-text">${secureLane
             ? html`<span class="agp-sm-inline">${icons.lock}Secure session · ${ui.composer === "assign" ? `task for ${v.name}` : `run as ${v.name}`}</span>`
             : ui.composer === "assign" ? `Task for ${v.name}` : `Spawn a run${v.virtual ? ` on ${v.name}` : ` as ${v.name}`}`}</label>
-          <textarea id="agp-composer-text" rows="3" placeholder=${ui.composer === "assign" ? "What should this agent do?" : "Describe the task for the sub-agent…"}
+          <textarea id="agp-composer-text" data-ib-composer="agents-assign" rows="3" placeholder=${ui.composer === "assign" ? "What should this agent do?" : "Describe the task for the sub-agent…"}
             .value=${ui.composerText} @input=${(e: Event) => { ui.composerText = (e.target as HTMLTextAreaElement).value; }}
             @keydown=${(e: KeyboardEvent) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(); } }}></textarea>
           <div class="agp-composer-row">
@@ -1282,6 +1492,10 @@ function renderSettings(v: AgentView, legacy: AgentListEntry | null, props: Agen
   const block = (title: string, body: unknown, open = false) =>
     html`<details class="agp-set" ?open=${open}><summary>${title}</summary><div class="agp-set-body">${body}</div></details>`;
   return html`
+    <div class="agp-set agp-set--voice agp-set--customize">
+      <div><b>Customize everything</b><p class="agp-muted">Identity, prompt versions, brain + fallbacks, tool policy with live preview, channels, delegation, limits and history.</p></div>
+      <button class="agp-btn agp-primary" @click=${() => void openAgentEditor(legacy.id)}>${I.edit}<span>Customize</span></button>
+    </div>
     <div class="agp-set-grid">
       <div><span>Type</span>${editors.typeSelector(legacy)}</div>
       ${isNative ? html`<div><span>Model</span>${editors.modelSelector(legacy)}</div>` : html`<div><span>CLI</span><code>${legacy.cliCommand || "not set"}</code></div>`}
@@ -1299,12 +1513,8 @@ function renderSettings(v: AgentView, legacy: AgentListEntry | null, props: Agen
     </div>
     <div class="agp-danger">
       ${!legacy.isDefault ? html`<button class="agp-btn" @click=${async () => { await editors.setDefault(legacy.id); rerender(); }}>Make default agent</button>` : html`<span class="agp-muted">Default agent</span>`}
-      <button class="agp-btn agp-btn--danger" @click=${async () => {
-        if (confirm(`Delete agent "${legacy.id}"?\n\nThis removes it from config but keeps workspace files.`)) {
-          await editors.remove(legacy.id);
-          select(null);
-        }
-      }}>Delete agent</button>
+      <button class="agp-btn" @click=${() => confirmArchive(legacy.id, legacy.name, legacy.archived === true)}>${legacy.archived ? "Restore agent" : "Archive agent"}</button>
+      <button class="agp-btn agp-btn--danger" @click=${() => confirmDelete(legacy.id, legacy.name, legacy.isDefault)}>Delete agent</button>
     </div>
   `;
 }
@@ -1383,7 +1593,7 @@ const AGP_CSS = `
 .agp-top { grid-area: top; display: flex; align-items: center; gap: 18px; padding: 14px 18px 12px; border-bottom: 1px solid var(--agp-border);
   background: linear-gradient(180deg, color-mix(in srgb, var(--agp-gold) 7%, transparent), transparent); }
 .agp-title { min-width: 180px; }
-.agp-eyebrow { font-size: 10px; letter-spacing: .22em; text-transform: uppercase; color: var(--agp-gold-text); font-weight: 700; }
+.agp-eyebrow { font-size: 11px; letter-spacing: .22em; text-transform: uppercase; color: var(--agp-gold-text); font-weight: 700; }
 .agp-title h1 { margin: 2px 0 2px; font-size: 20px; font-weight: 700; letter-spacing: -.01em; color: var(--agp-fg); }
 .agp-sub { font-size: 12px; color: var(--agp-dim); }
 .agp-kpis { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; min-width: 0; }
@@ -1392,10 +1602,15 @@ const AGP_CSS = `
 .agp-kpi--ok::after { background: linear-gradient(90deg, transparent, var(--agp-ok), transparent); }
 .agp-kpi--warn::after { background: linear-gradient(90deg, transparent, var(--agp-warn), transparent); }
 .agp-kpi--bad::after { background: linear-gradient(90deg, transparent, var(--agp-bad), transparent); }
-.agp-kpi-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: .12em; color: var(--agp-dim); display: flex; align-items: center; gap: 6px; }
+.agp-kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: .12em; color: var(--agp-dim); display: flex; align-items: center; gap: 6px; }
 .agp-kpi-value { font-size: 24px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; color: var(--agp-fg); }
 .agp-kpi-sub { font-size: 11px; color: var(--agp-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.agp-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.agp-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; position: relative; }
+/* Overflow group: on desktop its children sit in the action row exactly as before
+   (Secure Mode first via order), on phones it becomes the ⋯ sheet. */
+.agp-more { display: contents; }
+.agp-more > ib-secure-toggle { order: -1; }
+.agp-more-label { display: none; }
 
 /* Buttons, chips, pills */
 .agp-btn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--agp-border);
@@ -1426,7 +1641,7 @@ const AGP_CSS = `
 .agp-dot--disabled { background: var(--agp-neutral); }
 .agp-live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--agp-ok); display: inline-block; flex: none; animation: agp-breathe 1.8s ease-in-out infinite; }
 @keyframes agp-breathe { 0%,100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--agp-ok) 55%, transparent); } 50% { box-shadow: 0 0 0 5px transparent; } }
-.agp-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap;
+.agp-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap;
   color: var(--agp-gold-text); background: color-mix(in srgb, var(--agp-gold) 12%, transparent); border: 1px solid color-mix(in srgb, var(--agp-gold) 26%, transparent); }
 .agp-pill--working { color: var(--agp-ok); background: color-mix(in srgb, var(--agp-ok) 12%, transparent); border-color: color-mix(in srgb, var(--agp-ok) 35%, transparent); }
 .agp-pill--blocked { color: var(--agp-warn); background: color-mix(in srgb, var(--agp-warn) 12%, transparent); border-color: color-mix(in srgb, var(--agp-warn) 35%, transparent); }
@@ -1441,7 +1656,7 @@ const AGP_CSS = `
 .agp-tag--btn { cursor: pointer; font: inherit; font-size: 11px; font-weight: 600; }
 .agp-tag--btn:hover { border-color: var(--agp-gold); }
 .agp-tag--btn b { color: var(--agp-gold-text); } .agp-tag--btn i { color: var(--agp-faint); font-style: normal; font-weight: 500; }
-.agp-badge { margin-left: 6px; font-size: 9.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; padding: 1px 6px; border-radius: 5px; color: var(--agp-gold-text); border: 1px solid color-mix(in srgb, var(--agp-gold) 35%, transparent); vertical-align: 2px; }
+.agp-badge { margin-left: 6px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; padding: 1px 6px; border-radius: 5px; color: var(--agp-gold-text); border: 1px solid color-mix(in srgb, var(--agp-gold) 35%, transparent); vertical-align: 2px; }
 .agp-emoji { margin-right: 6px; }
 .agp-muted { color: var(--agp-dim); font-weight: 400; }
 .agp-hint { color: var(--agp-faint); font-size: 11.5px; }
@@ -1454,7 +1669,7 @@ const AGP_CSS = `
 .agp-search:focus-within { border-color: var(--agp-gold); }
 .agp-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--agp-fg); font: inherit; font-size: 13px; }
 .agp-rail-sec { display: flex; flex-direction: column; gap: 2px; }
-.agp-rail-h { font-size: 10px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: var(--agp-faint); padding: 0 8px 6px; }
+.agp-rail-h { font-size: 11px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: var(--agp-dim); padding: 0 8px 6px; }
 .agp-rail-item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 0 8px; border: 0; border-radius: 9px; background: transparent; color: var(--agp-fg); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 .agp-rail-item:hover { background: var(--agp-hover); }
 .agp-rail-item.on { background: color-mix(in srgb, var(--agp-gold) 14%, transparent); color: var(--agp-gold-text); box-shadow: inset 2px 0 0 var(--agp-gold); }
@@ -1463,7 +1678,7 @@ const AGP_CSS = `
 .agp-rail-ico { display: inline-flex; color: var(--agp-gold-text); opacity: .85; }
 .agp-rail-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agp-rail-count { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--agp-faint); }
-.agp-rail-live { font-size: 10px; font-weight: 700; padding: 0 6px; border-radius: 999px; color: var(--agp-ok); background: color-mix(in srgb, var(--agp-ok) 14%, transparent); }
+.agp-rail-live { font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 999px; color: var(--agp-ok); background: color-mix(in srgb, var(--agp-ok) 14%, transparent); }
 .agp-status-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 4px; }
 .agp-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--agp-border); background: var(--agp-surface); color: var(--agp-fg); font: inherit; font-size: 12px; cursor: pointer; }
 .agp-chip b { font-weight: 600; color: var(--agp-faint); font-variant-numeric: tabular-nums; }
@@ -1502,11 +1717,11 @@ const AGP_CSS = `
 .agp-cx-tip.is-on { opacity: 1; }
 .agp-cx-tip-head { display: flex; align-items: center; gap: 8px; }
 .agp-cx-tip-head strong { flex: 1; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agp-cx-tip-head .agp-pill { height: 18px; font-size: 9.5px; }
+.agp-cx-tip-head .agp-pill { height: 18px; font-size: 11px; }
 .agp-cx-tip-role { color: var(--agp-dim); margin: 4px 0 8px; line-height: 1.35; }
 .agp-cx-tip-grid { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; }
 .agp-cx-tip-grid dt { color: var(--agp-faint); } .agp-cx-tip-grid dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agp-cx-tip-hint { margin-top: 8px; font-size: 10.5px; color: var(--agp-gold-text); letter-spacing: .04em; }
+.agp-cx-tip-hint { margin-top: 8px; font-size: 11px; color: var(--agp-gold-text); letter-spacing: .04em; }
 .agp-tone--ok { color: var(--agp-ok); } .agp-tone--warn { color: var(--agp-warn); } .agp-tone--bad { color: var(--agp-bad); } .agp-tone--live { color: var(--agp-info); } .agp-tone--muted { color: var(--agp-dim); }
 
 /* Card grid */
@@ -1530,12 +1745,12 @@ const AGP_CSS = `
 .agp-progress { width: 100%; height: 4px; border-radius: 99px; background: var(--agp-surface-2); overflow: hidden; }
 .agp-progress i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--agp-ok), color-mix(in srgb, var(--agp-ok) 50%, var(--agp-gold))); transition: width .6s ease; }
 .agp-progress--lg { height: 6px; margin: 8px 0 6px; }
-.agp-verdict { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; font-size: 10.5px; font-weight: 700; letter-spacing: .03em; white-space: nowrap; background: color-mix(in srgb, currentColor 11%, transparent); border: 1px solid color-mix(in srgb, currentColor 28%, transparent); }
+.agp-verdict { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; font-size: 11px; font-weight: 700; letter-spacing: .03em; white-space: nowrap; background: color-mix(in srgb, currentColor 11%, transparent); border: 1px solid color-mix(in srgb, currentColor 28%, transparent); }
 .agp-card-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding-top: 10px; border-top: 1px solid var(--agp-border); }
 .agp-card-stats div { display: flex; flex-direction: column; min-width: 0; }
 .agp-card-stats b { font-size: 14px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agp-card-stats span { font-size: 11px; color: var(--agp-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agp-card-foot { display: flex; align-items: center; gap: 8px; font-size: 10px; color: var(--agp-faint); text-transform: uppercase; letter-spacing: .06em; }
+.agp-card-foot { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--agp-faint); text-transform: uppercase; letter-spacing: .06em; }
 .agp-spark { width: 96px; height: 20px; flex: none; }
 .agp-spark rect { fill: color-mix(in srgb, var(--agp-gold) 55%, transparent); } .agp-spark rect.zero { fill: var(--agp-border); } .agp-spark rect.today { fill: var(--agp-gold); }
 
@@ -1577,7 +1792,7 @@ const AGP_CSS = `
 .agp-tabs button:hover { color: var(--agp-fg); }
 .agp-tabs button.on { color: var(--agp-gold-text); }
 .agp-tabs button.on::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--agp-gold); }
-.agp-tabs b { font-size: 10px; padding: 0 5px; border-radius: 99px; background: var(--agp-surface-2); color: var(--agp-dim); }
+.agp-tabs b { font-size: 11px; padding: 0 5px; border-radius: 99px; background: var(--agp-surface-2); color: var(--agp-dim); }
 .agp-dr-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px 28px; display: flex; flex-direction: column; gap: 16px; font-size: 13px; }
 .agp-sec h4 { margin: 0 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--agp-dim); }
 .agp-sec h4 .agp-muted { text-transform: none; letter-spacing: 0; font-weight: 500; }
@@ -1592,7 +1807,7 @@ const AGP_CSS = `
 .agp-feed li, .agp-log li { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--agp-border); font-size: 12.5px; align-items: baseline; }
 .agp-feed time, .agp-log time { flex: none; width: 64px; color: var(--agp-faint); font-size: 11px; font-variant-numeric: tabular-nums; }
 .agp-feed--spawn span:last-child { color: var(--agp-gold-text); } .agp-feed--complete span:last-child { color: var(--agp-ok); } .agp-feed--error span:last-child { color: var(--agp-bad); }
-.agp-log-kind { flex: none; width: 72px; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--agp-dim); }
+.agp-log-kind { flex: none; width: 72px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--agp-dim); }
 .agp-runs { gap: 8px; }
 .agp-run { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border-radius: 11px; border: 1px solid var(--agp-border); background: var(--agp-surface); }
 .agp-run-main { flex: 1; min-width: 0; }
@@ -1604,12 +1819,12 @@ const AGP_CSS = `
 .agp-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .agp-tiles > div { padding: 10px 12px; border-radius: 12px; border: 1px solid var(--agp-border); background: var(--agp-surface); display: flex; flex-direction: column; min-width: 0; }
 .agp-tiles b { font-size: 18px; font-variant-numeric: tabular-nums; }
-.agp-tiles span { font-size: 10.5px; color: var(--agp-faint); text-transform: uppercase; letter-spacing: .06em; }
+.agp-tiles span { font-size: 11px; color: var(--agp-faint); text-transform: uppercase; letter-spacing: .06em; }
 .agp-bars { display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 5px; height: 130px; align-items: end; }
 .agp-bar { height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; }
 .agp-bar i { width: 100%; border-radius: 5px 5px 2px 2px; background: linear-gradient(180deg, color-mix(in srgb, var(--agp-gold) 85%, transparent), color-mix(in srgb, var(--agp-gold) 35%, transparent)); transition: height .5s ease; }
 .agp-bar.today i { background: linear-gradient(180deg, var(--agp-ok), color-mix(in srgb, var(--agp-ok) 40%, transparent)); }
-.agp-bar span { font-size: 10px; color: var(--agp-faint); }
+.agp-bar span { font-size: 11px; color: var(--agp-faint); }
 .agp-mix { display: flex; height: 12px; border-radius: 99px; overflow: hidden; gap: 2px; background: var(--agp-surface-2); }
 .agp-mix i, .agp-mix-legend i { display: block; } .agp-mix i.ok, .agp-mix-legend i.ok { background: var(--agp-ok); } .agp-mix i.warn, .agp-mix-legend i.warn { background: color-mix(in srgb, var(--agp-warn) 70%, var(--agp-gold)); }
 .agp-mix i.blocked, .agp-mix-legend i.blocked { background: var(--agp-warn); } .agp-mix i.bad, .agp-mix-legend i.bad { background: var(--agp-bad); } .agp-mix i.muted, .agp-mix-legend i.muted { background: var(--agp-neutral); }
@@ -1619,7 +1834,7 @@ const AGP_CSS = `
 .agp-list { gap: 6px; }
 .agp-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--agp-border); background: var(--agp-surface); font-size: 12.5px; }
 .agp-list li .agp-muted { flex-basis: 100%; font-size: 11.5px; }
-.agp-src { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; padding: 1px 6px; border-radius: 5px; color: var(--agp-dim); border: 1px solid var(--agp-border); }
+.agp-src { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; padding: 1px 6px; border-radius: 5px; color: var(--agp-dim); border: 1px solid var(--agp-border); }
 .agp-src--ok { color: var(--agp-ok); border-color: color-mix(in srgb, var(--agp-ok) 35%, transparent); }
 .agp-src--error, .agp-src--offline { color: var(--agp-bad); border-color: color-mix(in srgb, var(--agp-bad) 35%, transparent); }
 .agp-access { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -1633,7 +1848,7 @@ const AGP_CSS = `
 .agp-domain b { font-size: 11px; color: var(--agp-dim); font-variant-numeric: tabular-nums; }
 .agp-set-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .agp-set-grid > div { display: flex; flex-direction: column; gap: 4px; padding: 10px; border-radius: 10px; border: 1px solid var(--agp-border); background: var(--agp-surface); min-width: 0; }
-.agp-set-grid span { font-size: 10.5px; color: var(--agp-faint); text-transform: uppercase; letter-spacing: .08em; }
+.agp-set-grid span { font-size: 11px; color: var(--agp-faint); text-transform: uppercase; letter-spacing: .08em; }
 .agp-set-grid code { font-size: 11.5px; overflow-wrap: anywhere; color: var(--agp-fg); }
 .agp-set { border: 1px solid var(--agp-border); border-radius: 12px; background: var(--agp-surface); overflow: hidden; }
 .agp-set > summary { padding: 11px 14px; font-weight: 700; font-size: 13px; cursor: pointer; }
@@ -1720,10 +1935,26 @@ const AGP_CSS = `
   .agp-title h1 { font-size: 18px; }
   .agp-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .agp-kpi { padding: 8px 10px; } .agp-kpi-value { font-size: 19px; }
-  .agp-actions { flex-basis: 100%; justify-content: flex-start; }
+  .agp-actions { flex-basis: 100%; justify-content: flex-start; flex-wrap: nowrap; gap: 6px; }
   .agp-actions .agp-seg span, .agp-actions .agp-primary span { display: none; }
-  .agp-actions .agp-primary { width: 34px; padding: 0; justify-content: center; }
-  .agp-actions .agp-seg { flex: 1; } .agp-seg button { flex: 1; justify-content: center; }
+  .agp-actions > .agp-btn { height: 44px; min-width: 44px; flex: none; }
+  .agp-actions .agp-icon, .agp-actions .agp-primary { width: 44px; padding: 0; justify-content: center; }
+  .agp-actions .agp-seg { flex: 1; min-width: 0; } .agp-seg button { flex: 1; justify-content: center; height: 38px; }
+  /* ⋯ sheet: Secure Mode, defaults, Select, Import, Export in one place. */
+  .agp-more { display: none; }
+  .agp-more.is-open {
+    display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+    position: absolute; right: 0; top: calc(100% + 8px); z-index: 34; width: min(280px, calc(100vw - 24px));
+    padding: 8px; border-radius: 20px;
+    background: var(--glass-thick-fill, color-mix(in srgb, var(--g-bg) 92%, transparent));
+    -webkit-backdrop-filter: var(--glass-thick-blur, blur(24px) saturate(1.4)); backdrop-filter: var(--glass-thick-blur, blur(24px) saturate(1.4));
+    border: 1px solid var(--agp-border-2);
+    box-shadow: 0 18px 44px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .12);
+    animation: agp-rise .18s ease-out;
+  }
+  .agp-more.is-open > .agp-btn { width: 100%; height: 44px; justify-content: flex-start; padding: 0 14px; gap: 10px; }
+  .agp-more.is-open > ib-secure-toggle { order: 0; display: block; padding: 0 4px; }
+  .agp-more-label { display: inline; }
   .agp-only-mobile { display: inline-flex; }
   /* In-page layers (not position:fixed): the content pane is its own stacking
      context, so fixed layers would slide under the app's top bar. */
@@ -1748,4 +1979,38 @@ const AGP_CSS = `
 @media (prefers-reduced-motion: reduce) {
   .agp-root *, .agp-root *::before, .agp-root *::after { animation: none !important; transition: none !important; }
 }
+/* Agent editor hooks: card menu, select mode, rail selects, drawer Customize */
+.agp-card-menu { position: absolute; top: 8px; right: 8px; z-index: 3; }
+.agp-card-more { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--agp-faint); cursor: pointer; opacity: 0; transition: opacity .15s; }
+.agp-card:hover .agp-card-more, .agp-card:focus-within .agp-card-more, .agp-card-more[aria-expanded="true"] { opacity: 1; }
+.agp-card-more:hover, .agp-card-more[aria-expanded="true"] { color: var(--agp-gold-text); border-color: var(--agp-border-2); background: var(--agp-surface-2); }
+@media (hover: none) { .agp-card-more { opacity: 1; } }
+.agp-card:has(.agp-card-menu) .agp-pill { margin-right: 26px; }
+.agp-menu { position: absolute; right: 0; top: calc(100% + 4px); min-width: 170px; padding: 5px; border-radius: 12px; border: 1px solid var(--agp-border-2);
+  background: color-mix(in srgb, var(--g-bg) 96%, transparent); box-shadow: 0 16px 36px rgba(0,0,0,.45); display: flex; flex-direction: column; z-index: 20; backdrop-filter: blur(10px); }
+.agp-menu button { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 8px; border: 0; background: transparent; color: var(--agp-fg); font: inherit; font-size: 12.5px; cursor: pointer; text-align: left; }
+.agp-menu button:hover:not(:disabled) { background: var(--agp-hover); color: var(--agp-gold-text); }
+.agp-menu button.is-danger { color: var(--agp-bad); }
+.agp-menu button:disabled { opacity: .45; cursor: not-allowed; }
+.agp-card-check { position: absolute; top: 10px; right: 10px; width: 20px; height: 20px; border-radius: 6px; border: 1.5px solid var(--agp-border-2); display: grid; place-items: center; background: var(--agp-surface); color: var(--g-bg); z-index: 2; }
+.agp-card-check.on { background: var(--agp-gold); border-color: var(--agp-gold); }
+.agp-card:has(.agp-card-check) .agp-pill { margin-right: 26px; }
+.agp-card.is-picked { border-color: var(--agp-gold); box-shadow: 0 0 0 1px color-mix(in srgb, var(--agp-gold) 50%, transparent); }
+.agp-card.is-archived { opacity: .62; }
+.agp-rail-select { width: 100%; height: 32px; padding: 0 8px; border-radius: 9px; border: 1px solid var(--agp-border); background: var(--agp-surface); color: var(--agp-fg); font: inherit; font-size: 12.5px; }
+.agp-dr-headbtns { display: flex; gap: 6px; align-items: center; flex: none; position: relative; }
+.agp-dr-menu { position: relative; top: auto; right: auto; }
+.agp-dr-customize { height: 32px; }
+.agp-dr-archived { margin: 0 16px 8px; }
+.agp-av--tinted { background: radial-gradient(circle at 30% 25%, color-mix(in srgb, var(--agp-av-c) 42%, transparent), color-mix(in srgb, var(--agp-av-c) 12%, var(--g-bg))) !important;
+  color: color-mix(in srgb, var(--agp-av-c) 75%, white) !important; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agp-av-c) 55%, transparent); }
+.agp-set--customize { border-color: color-mix(in srgb, var(--agp-gold) 35%, transparent); background: color-mix(in srgb, var(--agp-gold) 6%, transparent); margin-bottom: 12px; }
+@media (max-width: 760px) {
+  .agp-dr-customize span { display: none; }
+  .agp-dr-customize { width: 34px; padding: 0; justify-content: center; }
+}
+
+.agp-root.is-selecting .agp-grid { padding-bottom: 96px; }
+@media (max-width: 760px) { .agp-root.is-selecting .agp-grid { padding-bottom: 200px; } }
+
 `;

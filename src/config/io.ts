@@ -80,6 +80,7 @@ const SHELL_ENV_EXPECTED_KEYS = [
 
 const CONFIG_BACKUP_COUNT = 5;
 const loggedInvalidConfigs = new Set<string>();
+const loggedConfigWarnings = new Set<string>();
 
 export type ParseConfigJson5Result = { ok: true; parsed: unknown } | { ok: false; error: string };
 
@@ -329,7 +330,13 @@ export function createConfigIO(overrides: ConfigIoDeps = {}) {
         const details = validated.warnings
           .map((iss) => `- ${iss.path || "<root>"}: ${iss.message}`)
           .join("\n");
-        deps.logger.warn(`Config warnings:\\n${details}`);
+        // Once per distinct warning set: this used to fire on every cold
+        // loadConfig() (957× on 2026-11-04), each line costing log I/O.
+        const warnKey = `${configPath}\u0000${details}`;
+        if (!loggedConfigWarnings.has(warnKey)) {
+          loggedConfigWarnings.add(warnKey);
+          deps.logger.warn(`Config warnings:\\n${details}`);
+        }
       }
       warnIfConfigFromFuture(validated.config, deps.logger);
       const cfg = applyModelDefaults(
@@ -614,12 +621,26 @@ export function createConfigIO(overrides: ConfigIoDeps = {}) {
 // NOTE: These wrappers intentionally do *not* cache the resolved config path at
 // module scope. `INFINIBOT_CONFIG_PATH` (and friends) are expected to work even
 // when set after the module has been imported (tests, one-off scripts, etc.).
-const DEFAULT_CONFIG_CACHE_MS = 200;
+// 2026-12-13 gateway load: the config is ~530 KB (JSON5 + env substitution +
+// schema validation per load); a 200 ms TTL was shorter than one parse under
+// load, so ~22% of gateway CPU re-parsed it. Keep it 2 s, but drop the cache as
+// soon as the file's mtime/size changes so external edits apply immediately.
+const DEFAULT_CONFIG_CACHE_MS = 2000;
 let configCache: {
   configPath: string;
   expiresAt: number;
   config: InfinibotConfig;
+  fileSig?: string;
 } | null = null;
+
+function configFileSig(configPath: string): string | undefined {
+  try {
+    const st = fs.statSync(configPath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return undefined;
+  }
+}
 
 function resolveConfigCacheMs(env: NodeJS.ProcessEnv): number {
   const raw = env.INFINIBOT_CONFIG_CACHE_MS?.trim();
@@ -655,10 +676,16 @@ function loadSharedConfig(): InfinibotConfig {
   const now = Date.now();
   if (shouldUseConfigCache(process.env)) {
     const cached = configCache;
-    if (cached && cached.configPath === configPath && cached.expiresAt > now) {
+    if (
+      cached &&
+      cached.configPath === configPath &&
+      cached.expiresAt > now &&
+      cached.fileSig === configFileSig(configPath)
+    ) {
       return cached.config;
     }
   }
+  const fileSig = configFileSig(configPath);
   const config = createConfigIO({ configPath }).loadConfig();
   if (shouldUseConfigCache(process.env)) {
     const cacheMs = resolveConfigCacheMs(process.env);
@@ -667,6 +694,7 @@ function loadSharedConfig(): InfinibotConfig {
         configPath,
         expiresAt: now + cacheMs,
         config,
+        fileSig,
       };
     }
   }

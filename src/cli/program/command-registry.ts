@@ -13,6 +13,7 @@ import { registerVoiceCli } from "../voice-cli.js";
 import { registerVoiceDoctorCommand } from "../../commands/voice-doctor.js";
 import { registerAgentCommands } from "./register.agent.js";
 import { registerBackupCommands } from "./register.backup.js";
+import { registerTransferCommands } from "./register.transfer.js";
 import { registerConfigureCommand } from "./register.configure.js";
 import { registerMaintenanceCommands } from "./register.maintenance.js";
 import { registerMessageCommands } from "./register.message.js";
@@ -195,6 +196,12 @@ export const commandRegistry: CommandRegistration[] = [
   {
     id: "backup",
     register: ({ program }) => registerBackupCommands(program),
+  },
+  {
+    // `infinibot export` / `import` / `transfer` — .ibbundle instance transfer
+    // (src/transfer, docs/transfer/INSTANCE_TRANSFER.md).
+    id: "transfer",
+    register: ({ program }) => registerTransferCommands(program),
   },
 ];
 

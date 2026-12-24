@@ -18,30 +18,36 @@
  *        onDeleted?() — after editProfile was deleted.
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, ActivityIndicator,
-  KeyboardAvoidingView, Platform, Image, Modal,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { LinearGradient } from 'expo-linear-gradient';
+import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { CameraView, useCameraPermissions } from 'expo-camera';
-import { COLORS } from '../constants/theme';
+import { useCameraPermissions } from 'expo-camera';
 import {
-  GATEWAY_DEFAULT_PORT, normalizeGatewayUrl, makeSelfHostedProfile, buildConnectAuth, parsePairingPayload, isTailscaleHost,
+  GATEWAY_DEFAULT_PORT, gatewayHost, normalizeGatewayUrl, makeSelfHostedProfile, buildConnectAuth, parsePairingPayload, isTailscaleHost,
 } from '../connection/connection-logic';
 import { saveAndActivateProfile, removeProfile } from '../connection/profile-store';
-import { probeGateway } from '../connection/probe';
+import { findGateway, probeGateway } from '../connection/probe';
+import { gatewayUrlCandidates } from '../connection/gateway-candidates';
+import { isPrivateHost } from '../connection/secure-address';
 import { loginWorkspaceUser } from '../connection/access-login';
 import { getCloudConfig } from '../connection/cloud-config';
 import { CloudSignIn } from '../connection/CloudAuth';
+import { LEGAL_LINKS } from '../account/account-api';
+import { ConnectStage, Rise } from '../components/connection/ConnectStage';
+import { IconTile, Notice, OrLine, Panel } from '../components/connection/parts';
+import { PairingScanner } from '../components/connection/PairingScanner';
+import { Button, Field, GlassLayer, InsideGlass, RADIUS, SPACE, SegmentedControl, useUIKit } from '../ui-kit';
+import { BrandTheme } from '../theme/ThemeProvider';
+import { withAlpha } from '../theme/color-utils';
 
-const GOLD = '#D4AF37';
+export function ConnectionChooserScreen(props) {
+  return <BrandTheme><Chooser {...props} /></BrandTheme>;
+}
 
-export function ConnectionChooserScreen({
+function Chooser({
   onConnected, onCancel, onDeleted, initialPairing, initialSuggestion, editProfile, authFailure,
 }) {
   const cloud = getCloudConfig();
+  const { colors, type } = useUIKit();
   const editing = editProfile && editProfile.kind === 'self-hosted' ? editProfile : null;
   const suggested = editing
     ? { gatewayUrl: editing.gatewayUrl, secret: editing.secret, authMode: authFailure?.authMode || editing.authMode }
@@ -56,13 +62,14 @@ export function ConnectionChooserScreen({
   const [code, setCode] = useState('');
   const [needsCode, setNeedsCode] = useState(false);
   const [label, setLabel] = useState(editing ? editing.label : suggested?.source === 'origin' ? 'This gateway' : '');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(null); // null | 'Looking for your computer…' | 'Signing in…'
   const [error, setError] = useState(suggested?.error || null);
   const [showSecret, setShowSecret] = useState(false);
   // What the gateway said it expects (from the failed connect / test).
   const [expectedMode, setExpectedMode] = useState(authFailure?.authMode || null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [cameraOff, setCameraOff] = useState(false);
   const [perm, requestPerm] = useCameraPermissions();
 
   useEffect(() => {
@@ -73,10 +80,16 @@ export function ConnectionChooserScreen({
     if (p) applyPairing(p);
   }, [initialPairing]);
 
-  const normalized = useMemo(() => normalizeGatewayUrl(address), [address]);
+  // Other addresses of the same gateway, from the pairing QR or the saved profile.
+  const [altUrls, setAltUrls] = useState(editing?.altUrls || []);
+  const candidates = useMemo(() => (normalizeGatewayUrl(address) ? gatewayUrlCandidates(address) : []), [address]);
+  const onTailnet = candidates.some((u) => isTailscaleHost(u));
+  // iPhone only opens web pages without https on the user's own network.
+  const openNet = candidates.length > 0 && candidates.every((u) => u.startsWith('ws://') && !isPrivateHost(gatewayHost(u)));
 
   function applyPairing(p) {
     setAddress(p.gatewayUrl);
+    setAltUrls(p.altUrls || []);
     if (p.secret) {
       setSecret(p.secret);
       setAuthMode(p.authMode);
@@ -90,32 +103,44 @@ export function ConnectionChooserScreen({
     setScanning(false);
     const p = parsePairingPayload(data);
     if (p) applyPairing(p);
-    else setError('That QR code is not an InfiniBot pairing code.');
+    else { setMode('self'); setError('That isn’t an InfiniBot pairing code. Open Setup › Mobile on your computer and scan the code there.'); }
   };
 
   const startScan = async () => {
     if (!perm?.granted) {
       const r = await requestPerm();
       if (!r.granted) {
-        setError('Camera permission is needed to scan the pairing QR.');
+        setCameraOff(true);
+        setMode('self');
         return;
       }
     }
+    setCameraOff(false);
+    setError(null);
     setScanning(true);
   };
 
   const connectSelfHosted = async () => {
+    if (busy) return;
     setError(null);
     let profile;
     let credential = secret;
+    if (!candidates.length) {
+      setError(`Enter your computer’s address, for example 192.168.1.20 or my-pc.tailnet.ts.net. The usual port is ${GATEWAY_DEFAULT_PORT}.`);
+      return;
+    }
+    // First find an address that answers (no credential sent), then sign in once.
+    setBusy('Looking for your computer…');
+    const found = await findGateway(gatewayUrlCandidates(address, altUrls));
+    setBusy(null);
+    if (!found.ok) {
+      setError(found.error);
+      return;
+    }
     if (authMode === 'user') {
-      if (!normalizeGatewayUrl(address)) {
-        setError(`Enter your gateway address, e.g. 192.168.1.20 or ws://my-pc:${GATEWAY_DEFAULT_PORT}`);
-        return;
-      }
-      setBusy(true);
-      const login = await loginWorkspaceUser({ gatewayUrl: address, username, password: secret, code: needsCode ? code : undefined });
-      setBusy(false);
+      setBusy('Signing in…');
+      const login = await loginWorkspaceUser({ gatewayUrl: found.url, username, password: secret, code: needsCode ? code : undefined });
+      setBusy(null);
       if (!login.ok) {
         setError(login.error);
         if (login.needsCode) setNeedsCode(true);
@@ -124,15 +149,17 @@ export function ConnectionChooserScreen({
       credential = login.token;
     }
     try {
-      profile = makeSelfHostedProfile({ gatewayUrl: address, secret: credential, authMode, label, username });
+      profile = makeSelfHostedProfile({
+        gatewayUrl: found.url, secret: credential, authMode, label, username, altUrls: [...found.alive, ...altUrls],
+      });
     } catch (e) {
       setError(e.message);
       return;
     }
     if (editing) profile = { ...profile, id: editing.id };
-    setBusy(true);
+    setBusy('Signing in…');
     const res = await probeGateway(profile.gatewayUrl, buildConnectAuth(profile));
-    setBusy(false);
+    setBusy(null);
     if (!res.ok) {
       setError(res.error);
       if (res.failure?.authMode) {
@@ -152,249 +179,237 @@ export function ConnectionChooserScreen({
     onDeleted?.();
   };
 
+  const scanner = <PairingScanner visible={scanning} onScanned={onScanned} onClose={() => setScanning(false)} />;
+
+  if (mode === 'cloud' && cloud.enabled) {
+    return (
+      <CloudSignIn onConnected={onConnected} onBack={() => setMode('choose')} onSelfHosted={() => { setMode('self'); setError(null); }} />
+    );
+  }
+
+  if (mode === 'choose') {
+    const first = !onCancel;
+    return (
+      <>
+        <ConnectStage
+          onBack={onCancel}
+          backLabel="Cancel"
+          eyebrow={first ? undefined : 'Connections'}
+          title={first ? 'Welcome to InfiniBot' : 'Add a connection'}
+          subtitle={first ? 'Your AI team, wherever you are.' : 'Where does this InfiniBot run?'}
+          footer={<Legal />}
+          testID="connect-chooser"
+        >
+          <Rise index={1}>
+            <CloudCard enabled={cloud.enabled} onPress={() => setMode('cloud')} />
+          </Rise>
+          <Rise index={2}>
+            <OrLine />
+            <OwnComputerRow onPress={() => setMode('self')} onScan={startScan} />
+          </Rise>
+        </ConnectStage>
+        {scanner}
+      </>
+    );
+  }
+
+  const secretName = authMode === 'token' ? 'Token' : 'Password';
   return (
-    <View style={s.root}>
-      <LinearGradient colors={['#070707', '#101010', '#070707']} style={StyleSheet.absoluteFill} />
-      <View style={s.glow} />
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
-        <SafeAreaView style={{ flex: 1 }}>
-          <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled">
-            <View style={s.brand}>
-              <Image source={require('../../assets/infinibot-logo.png')} style={s.logo} resizeMode="contain" />
-              <Text style={s.title}>Connect InfiniBot</Text>
-              <Text style={s.subtitle}>
-                {mode === 'choose' ? 'Where does your InfiniBot run?' : mode === 'cloud' ? 'Sign in to InfiniBot Cloud' : editing ? `Edit “${editing.label}”` : 'Your own gateway'}
+    <>
+      <ConnectStage
+        compact
+        busy={Boolean(busy)}
+        onBack={editing ? onCancel : () => { setMode('choose'); setError(null); setCameraOff(false); }}
+        backLabel={editing ? 'Cancel' : 'Back'}
+        eyebrow="Your computer"
+        title={editing ? `Edit ${editing.label}` : 'Connect your computer'}
+        subtitle={editing ? 'Fix the address or password, then save.' : 'Scan its code, or type its address.'}
+        testID="connect-self"
+      >
+        {editing && authFailure ? (
+          <Rise index={1} style={{ marginBottom: SPACE.md }}>
+            <Notice testID="gw-auth-note" title={`Your saved ${authFailure.authMode || editing.authMode || 'password'} wasn’t accepted`} body="Enter it again below. Tap the eye to check what you type." />
+          </Rise>
+        ) : null}
+
+        {editing || suggested?.source === 'origin' ? null : (
+          <Rise index={1}>
+            <Pressable onPress={startScan} accessibilityRole="button" accessibilityLabel="Scan pairing code" accessibilityHint="Opens the camera" testID="gw-scan"
+              style={({ pressed }) => [st.scan, { boxShadow: '0px 16px 36px -12px rgba(0,0,0,0.5)' }, pressed && st.pressed]}>
+              <GlassLayer tier="regular" radius={RADIUS.xl} tone={colors.primary} />
+              <IconTile icon="qr-code-outline" size={52} />
+              <View style={{ flex: 1 }}>
+                <Text style={[type.bodyStrong, { color: colors.text }]}>Scan pairing code</Text>
+                <Text style={[type.small, { color: colors.textSecondary, marginTop: 2 }]}>On your computer, open InfiniBot › Setup › Mobile.</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
+            </Pressable>
+            {cameraOff ? (
+              <Notice style={{ marginTop: SPACE.md }} tone="warning" icon="camera-outline" title="The camera is off for InfiniBot" body="Allow it in Settings to scan, or type the address below."
+                actions={Platform.OS === 'web' ? [] : [{ label: 'Open Settings', variant: 'secondary', onPress: () => Linking.openSettings?.() }]} />
+            ) : null}
+            <OrLine label="or type it in" />
+          </Rise>
+        )}
+
+        <Rise index={2}>
+          <Panel>
+            {suggested?.source === 'origin' ? (
+              <Text style={[type.small, { color: colors.textSecondary }]} testID="gw-origin-hint">
+                This page comes from your InfiniBot at {suggested.gatewayUrl}. Enter the password you use for its web app. It stays on this device.
               </Text>
+            ) : null}
+            <View>
+              <Field
+                size="lg" icon="laptop-outline" label="Computer address" value={address} inputTestID="gw-address"
+                onChangeText={(v) => { setAddress(v); setAltUrls([]); setError(null); }}
+                placeholder="192.168.1.20 or my-pc.ts.net" autoCapitalize="none" autoCorrect={false} keyboardType="url"
+              />
+              {candidates.length ? (
+                <Text style={[type.monoSmall, st.under, { color: colors.textSecondary }]} testID="gw-candidates">
+                  {onTailnet ? 'Tailscale: ' : 'Connects to '}{candidates.join(', then ')}
+                </Text>
+              ) : (
+                <Text style={[type.small, st.under, { color: colors.textSecondary }]}>At home, use its 192.168 address. Away from home, turn on Tailscale on both devices and use its .ts.net name.</Text>
+              )}
+              {openNet ? <Text style={[type.small, st.under, { color: colors.warning }]} testID="gw-open-net">This address is on the open internet without https, so web pages won’t open on iPhone. Use an https address.</Text> : null}
             </View>
 
-            {mode === 'choose' && (
-              <View style={{ gap: 12 }}>
-                <Choice
-                  icon="cloud-outline"
-                  title="InfiniBot Cloud"
-                  desc={cloud.enabled ? 'Sign in with your InfiniBot account. We find and wake your workspace for you.' : 'Not available in this build (no cloud configuration).'}
-                  disabled={!cloud.enabled}
-                  onPress={() => setMode('cloud')}
-                  testID="choose-cloud"
-                />
-                <Choice
-                  icon="server-outline"
-                  title="Self-hosted gateway"
-                  desc={`Your own PC or server — on the same Wi-Fi or over Tailscale. Port ${GATEWAY_DEFAULT_PORT}.`}
-                  onPress={() => setMode('self')}
-                  testID="choose-self"
-                />
-                {onCancel ? (
-                  <TouchableOpacity onPress={onCancel} style={s.linkBtn}><Text style={s.linkText}>Cancel</Text></TouchableOpacity>
-                ) : null}
+            <View style={{ gap: SPACE.sm }}>
+              <Text style={[type.label, { color: colors.textSecondary }]}>Sign in with</Text>
+              <SegmentedControl
+                value={authMode} onChange={(m) => { setAuthMode(m); setError(null); }}
+                options={[{ key: 'password', label: 'Password', testID: 'gw-mode-password' }, { key: 'token', label: 'Token', testID: 'gw-mode-token' }, { key: 'user', label: 'Account', testID: 'gw-mode-user' }]}
+              />
+              {expectedMode ? (
+                <Text style={[type.small, { color: colors.textSecondary }]} testID="gw-mode-hint">
+                  This computer expects a {expectedMode === 'token' ? 'token' : 'password'}
+                  {expectedMode !== authMode ? `. Switch to ${expectedMode === 'token' ? 'Token' : 'Password'}` : ''}.
+                </Text>
+              ) : null}
+            </View>
+
+            {authMode === 'user' ? (
+              <Field size="lg" icon="person-outline" label="Username or email" value={username} onChangeText={(v) => { setUsername(v); setError(null); }}
+                inputTestID="gw-username" autoCapitalize="none" autoCorrect={false} textContentType="username" placeholder="you@company.com"
+                helper="Use the account your admin invited you to." />
+            ) : null}
+            <Field
+              size="lg" icon="key-outline" label={secretName} value={secret} onChangeText={(v) => { setSecret(v); setError(null); }} inputTestID="gw-secret"
+              secureTextEntry={!showSecret} autoCapitalize="none" autoCorrect={false} returnKeyType="go" onSubmitEditing={connectSelfHosted}
+              placeholder={authMode === 'token' ? 'Paste your token' : 'Your InfiniBot password'}
+              rightIcon={showSecret ? 'eye-off-outline' : 'eye-outline'} rightLabel={showSecret ? 'Hide password' : 'Show password'} onRightPress={() => setShowSecret((v) => !v)}
+            />
+            {authMode === 'user' && needsCode ? (
+              <Field size="lg" icon="shield-checkmark-outline" label="6-digit code" mono value={code} onChangeText={(v) => setCode(v.replace(/\D/g, '').slice(0, 6))}
+                inputTestID="gw-totp" keyboardType="number-pad" textContentType="oneTimeCode" maxLength={6} placeholder="123456" />
+            ) : null}
+            {editing ? <Field size="lg" icon="pricetag-outline" label="Name" value={label} onChangeText={setLabel} placeholder="Home PC" /> : null}
+
+            {error ? (
+              <Rise>
+                <Notice title="Couldn’t connect" body={error} testID="gw-error"
+                  actions={editing || suggested?.source === 'origin' ? [] : [{ label: 'Scan the code instead', icon: 'qr-code-outline', variant: 'secondary', onPress: startScan }]} />
+              </Rise>
+            ) : null}
+            {busy ? (
+              <View style={[st.busy, { borderColor: withAlpha(colors.primary, 0.4) }]} accessibilityRole="progressbar" accessibilityLabel={busy} accessibilityLiveRegion="polite" testID="gw-busy">
+                <ActivityIndicator size="small" color={colors.primary} />
+                <Text style={[type.bodyStrong, { color: colors.text }]}>{busy}</Text>
               </View>
+            ) : (
+              <Button size="lg" fullWidth title={editing ? 'Save and connect' : 'Connect'} onPress={connectSelfHosted} disabled={!address} testID="gw-connect" />
             )}
+            {editing ? (
+              <Button fullWidth variant="danger" icon="trash-outline" title={confirmDelete ? 'Tap again to delete' : 'Delete connection'} onPress={deleteEdited}
+                accessibilityLabel={confirmDelete ? 'Confirm delete connection' : 'Delete connection'} testID="gw-delete" />
+            ) : null}
+          </Panel>
+        </Rise>
+      </ConnectStage>
+      {scanner}
+    </>
+  );
+}
 
-            {mode === 'cloud' && cloud.enabled && (
-              <View style={s.card}>
-                <CloudSignIn onConnected={onConnected} onBack={() => setMode('choose')} />
-              </View>
-            )}
-
-            {mode === 'self' && (
-              <View style={s.card}>
-                <TouchableOpacity style={s.scanBtn} onPress={startScan}>
-                  <Ionicons name="qr-code-outline" size={18} color={GOLD} />
-                  <Text style={s.scanText}>Scan pairing QR</Text>
-                </TouchableOpacity>
-                {editing && authFailure ? (
-                  <View style={s.authNote} testID="gw-auth-note">
-                    <Ionicons name="alert-circle" size={16} color="#f87171" />
-                    <Text style={s.authNoteText}>
-                      The gateway rejected the saved {authFailure.authMode || editing.authMode || 'password'}. Re-enter it below (tap the eye to check what's saved).
-                    </Text>
-                  </View>
-                ) : null}
-                {editing ? null : suggested?.source === 'origin' ? (
-                  <Text style={s.hint} testID="gw-origin-hint">
-                    This page is served by your gateway, so it connects to {suggested.gatewayUrl}. Enter the gateway's password (the one you use for the web
-                    control UI) — it's saved on this device.
-                  </Text>
-                ) : (
-                  <Text style={s.hint}>On your computer open InfiniBot › Setup › Mobile and scan the pairing code, or enter the details below.</Text>
-                )}
-
-                <Text style={s.label}>Gateway address</Text>
-                <TextInput
-                  style={s.input} value={address} onChangeText={(v) => { setAddress(v); setError(null); }}
-                  placeholder={`192.168.1.20  or  my-pc.tailnet.ts.net`} placeholderTextColor="rgba(255,255,255,0.3)"
-                  autoCapitalize="none" autoCorrect={false} keyboardType="url" testID="gw-address"
-                />
-                {normalized ? (
-                  <Text style={s.resolved}>
-                    Connects to {normalized}{isTailscaleHost(normalized) ? '  (Tailscale)' : ''}
-                  </Text>
-                ) : null}
-
-                <Text style={s.label}>Credential</Text>
-                <View style={s.segment}>
-                  {['password', 'token', 'user'].map((m) => (
-                    <TouchableOpacity key={m} style={[s.segItem, authMode === m && s.segOn]} onPress={() => { setAuthMode(m); setError(null); }} testID={`gw-mode-${m}`}>
-                      <Text style={[s.segText, authMode === m && s.segTextOn]}>{m === 'password' ? 'Password' : m === 'token' ? 'Token' : 'User account'}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-                {expectedMode ? (
-                  <Text style={s.modeHint} testID="gw-mode-hint">
-                    This gateway expects a {expectedMode === 'token' ? 'token' : 'password'}
-                    {expectedMode !== authMode ? ` — switch to ${expectedMode === 'token' ? 'Token' : 'Password'}` : ''}.
-                  </Text>
-                ) : null}
-                {authMode === 'user' ? (
-                  <TextInput
-                    style={s.input} value={username} onChangeText={(v) => { setUsername(v); setError(null); }}
-                    autoCapitalize="none" autoCorrect={false} textContentType="username"
-                    placeholder="Username or email" placeholderTextColor="rgba(255,255,255,0.3)" testID="gw-username"
-                  />
-                ) : null}
-                <View style={s.secretRow}>
-                  <TextInput
-                    style={[s.input, s.secretInput]} value={secret} onChangeText={(v) => { setSecret(v); setError(null); }}
-                    secureTextEntry={!showSecret} autoCapitalize="none" autoCorrect={false}
-                    placeholder={authMode === 'password' ? 'Gateway password' : authMode === 'user' ? 'Your password' : 'Gateway token'} placeholderTextColor="rgba(255,255,255,0.3)"
-                    onSubmitEditing={connectSelfHosted} testID="gw-secret"
-                  />
-                  <TouchableOpacity onPress={() => setShowSecret((v) => !v)} style={s.eye} hitSlop={8}
-                    accessibilityRole="button" accessibilityLabel={showSecret ? 'Hide password' : 'Show password'} testID="gw-secret-toggle">
-                    <Ionicons name={showSecret ? 'eye-off-outline' : 'eye-outline'} size={20} color={GOLD} />
-                  </TouchableOpacity>
-                </View>
-                {authMode === 'user' && needsCode ? (
-                  <TextInput
-                    style={s.input} value={code} onChangeText={(v) => setCode(v.replace(/\D/g, '').slice(0, 6))}
-                    keyboardType="number-pad" textContentType="oneTimeCode" maxLength={6}
-                    placeholder="6-digit code" placeholderTextColor="rgba(255,255,255,0.3)" testID="gw-totp"
-                  />
-                ) : null}
-                {authMode === 'user' ? (
-                  <Text style={s.modeHint}>Sign in with the account your admin invited you to. You'll see only the workspaces they share with you.</Text>
-                ) : null}
-                <Text style={s.label}>Name (optional)</Text>
-                <TextInput
-                  style={s.input} value={label} onChangeText={setLabel} placeholder="Home PC"
-                  placeholderTextColor="rgba(255,255,255,0.3)"
-                />
-
-                <TouchableOpacity style={s.primary} onPress={connectSelfHosted} disabled={busy || !address} testID="gw-connect">
-                  {busy ? <ActivityIndicator color="#000" /> : <Text style={s.primaryText}>{editing ? 'Save & connect' : 'Test & connect'}</Text>}
-                </TouchableOpacity>
-                {error ? <Text style={s.error} testID="gw-error">{error}</Text> : null}
-                {editing ? (
-                  <View style={s.editActions}>
-                    <TouchableOpacity onPress={deleteEdited} style={[s.deleteBtn, confirmDelete && s.deleteBtnOn]} testID="gw-delete"
-                      accessibilityRole="button" accessibilityLabel={confirmDelete ? 'Confirm delete connection' : 'Delete connection'}>
-                      <Ionicons name="trash-outline" size={16} color="#f87171" />
-                      <Text style={s.deleteText}>{confirmDelete ? 'Tap again to delete' : 'Delete connection'}</Text>
-                    </TouchableOpacity>
-                    {onCancel ? (
-                      <TouchableOpacity onPress={onCancel} style={s.linkBtn}><Text style={s.linkText}>Cancel</Text></TouchableOpacity>
-                    ) : null}
-                  </View>
-                ) : (
-                  <TouchableOpacity onPress={() => { setMode('choose'); setError(null); }} style={s.linkBtn}>
-                    <Text style={s.linkText}>Back</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            )}
-          </ScrollView>
-        </SafeAreaView>
-      </KeyboardAvoidingView>
-
-      <Modal visible={scanning} animationType="slide" onRequestClose={() => setScanning(false)}>
-        <View style={{ flex: 1, backgroundColor: '#000' }}>
-          <CameraView style={{ flex: 1 }} facing="back" barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={onScanned} />
-          <SafeAreaView style={s.scanOverlay}>
-            <Text style={s.scanTitle}>Point at the pairing QR on Setup › Mobile</Text>
-            <TouchableOpacity onPress={() => setScanning(false)} style={s.scanClose}>
-              <Text style={s.primaryText}>Close</Text>
-            </TouchableOpacity>
-          </SafeAreaView>
+/** InfiniBot Cloud: the first and strongest choice. */
+function CloudCard({ enabled, onPress }) {
+  const { colors, type } = useUIKit();
+  return (
+    <View style={[st.cloud, { boxShadow: `0px 26px 60px -18px rgba(0,0,0,0.75), 0px 0px 48px -14px ${withAlpha(colors.primary, enabled ? 0.45 : 0)}` }]}>
+      <GlassLayer tier="chrome" radius={24} tone={enabled ? colors.primary : undefined} />
+      <InsideGlass.Provider value>
+        <View style={st.cloudHead}>
+          <IconTile icon="cloud-outline" size={52} />
+          <View style={{ flex: 1 }}>
+            <Text style={[type.h2, { color: colors.text }]}>InfiniBot Cloud</Text>
+            <Text style={[type.small, { color: colors.textSecondary, marginTop: 3 }]}>
+              {enabled ? 'Runs online, day and night.' : 'This version of the app was made without Cloud.'}
+            </Text>
+          </View>
         </View>
-      </Modal>
+        {enabled ? (
+          <View style={st.points}>
+            {['Nothing to install', 'Works from anywhere', 'Always up to date'].map((x) => (
+              <View key={x} style={st.point}>
+                <Ionicons name="checkmark-circle-outline" size={18} color={colors.primary} />
+                <Text style={[type.small, { color: colors.text }]}>{x}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+        <Button size="lg" fullWidth title="Sign in to Cloud" iconRight="arrow-forward" onPress={onPress} disabled={!enabled} testID="choose-cloud" />
+      </InsideGlass.Provider>
     </View>
   );
 }
 
-function Choice({ icon, title, desc, onPress, disabled, testID }) {
+function OwnComputerRow({ onPress, onScan }) {
+  const { colors, type } = useUIKit();
   return (
-    <TouchableOpacity onPress={onPress} disabled={disabled} activeOpacity={0.8} testID={testID}
-      style={[s.choice, disabled && { opacity: 0.45 }]}>
-      <View style={s.choiceIcon}><Ionicons name={icon} size={24} color={GOLD} /></View>
-      <View style={{ flex: 1 }}>
-        <Text style={s.choiceTitle}>{title}</Text>
-        <Text style={s.choiceDesc}>{desc}</Text>
-      </View>
-      <Ionicons name="chevron-forward" size={18} color="rgba(212,175,55,0.7)" />
-    </TouchableOpacity>
+    <View style={st.own}>
+      <GlassLayer tier="regular" radius={RADIUS.xl} />
+      <Pressable onPress={onPress} testID="choose-self" accessibilityRole="button" accessibilityLabel="Connect my own computer" style={({ pressed }) => [st.ownMain, pressed && st.pressed]}>
+        <IconTile icon="laptop-outline" size={44} tone={colors.text} />
+        <View style={{ flex: 1 }}>
+          <Text style={[type.bodyStrong, { color: colors.text }]}>My own computer</Text>
+          <Text style={[type.small, { color: colors.textSecondary, marginTop: 1 }]}>Your Mac, PC or server</Text>
+        </View>
+      </Pressable>
+      <View style={[st.ownLine, { backgroundColor: colors.borderStrong }]} />
+      <Pressable onPress={onScan} testID="choose-scan" accessibilityRole="button" accessibilityLabel="Scan pairing code" style={({ pressed }) => [st.ownScan, pressed && st.pressed]}>
+        <Ionicons name="qr-code-outline" size={21} color={colors.primary} />
+        <Text style={[type.caption, { color: colors.text }]}>Scan</Text>
+      </Pressable>
+    </View>
   );
 }
 
-const s = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#070707' },
-  glow: { position: 'absolute', top: -120, alignSelf: 'center', width: 320, height: 320, borderRadius: 160, backgroundColor: 'rgba(212,175,55,0.08)' },
-  scroll: { padding: 22, paddingTop: 36, paddingBottom: 48 },
-  brand: { alignItems: 'center', marginBottom: 26 },
-  logo: { width: 64, height: 64, marginBottom: 12 },
-  title: { color: '#fff', fontSize: 26, fontWeight: '800', letterSpacing: -0.4 },
-  subtitle: { color: 'rgba(255,255,255,0.55)', fontSize: 14, marginTop: 6 },
-  choice: {
-    flexDirection: 'row', alignItems: 'center', gap: 14, padding: 18, borderRadius: 16,
-    backgroundColor: 'rgba(18,18,22,0.9)', borderWidth: 1, borderColor: 'rgba(212,175,55,0.22)',
-  },
-  choiceIcon: { width: 46, height: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(212,175,55,0.1)' },
-  choiceTitle: { color: '#fff', fontSize: 16, fontWeight: '700', marginBottom: 3 },
-  choiceDesc: { color: 'rgba(255,255,255,0.5)', fontSize: 12.5, lineHeight: 17 },
-  card: { padding: 18, borderRadius: 16, backgroundColor: 'rgba(18,18,22,0.92)', borderWidth: 1, borderColor: 'rgba(212,175,55,0.18)' },
-  scanBtn: {
-    flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center', paddingVertical: 12,
-    borderRadius: 12, borderWidth: 1, borderColor: 'rgba(212,175,55,0.4)', backgroundColor: 'rgba(212,175,55,0.06)',
-  },
-  scanText: { color: GOLD, fontWeight: '700', fontSize: 14 },
-  hint: { color: 'rgba(255,255,255,0.45)', fontSize: 12, lineHeight: 17, marginTop: 10 },
-  label: { color: 'rgba(255,255,255,0.55)', fontSize: 11, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase', marginTop: 16, marginBottom: 6 },
-  input: {
-    color: '#fff', fontSize: 15, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 12,
-    borderWidth: 1, borderColor: 'rgba(212,175,55,0.25)', backgroundColor: 'rgba(255,255,255,0.04)',
-  },
-  resolved: { color: 'rgba(212,175,55,0.85)', fontSize: 12, marginTop: 6, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
-  authNote: {
-    flexDirection: 'row', gap: 8, alignItems: 'flex-start', marginTop: 12, padding: 10, borderRadius: 10,
-    backgroundColor: 'rgba(248,113,113,0.08)', borderWidth: 1, borderColor: 'rgba(248,113,113,0.35)',
-  },
-  authNoteText: { flex: 1, color: '#fecaca', fontSize: 12.5, lineHeight: 17 },
-  modeHint: { color: 'rgba(212,175,55,0.9)', fontSize: 12, marginBottom: 8 },
-  secretRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  secretInput: { flex: 1 },
-  eye: {
-    width: 46, height: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
-    borderWidth: 1, borderColor: 'rgba(212,175,55,0.25)', backgroundColor: 'rgba(255,255,255,0.04)',
-  },
-  editActions: { marginTop: 16, alignItems: 'center', gap: 4 },
-  deleteBtn: {
-    flexDirection: 'row', gap: 6, alignItems: 'center', paddingVertical: 10, paddingHorizontal: 16, borderRadius: 10,
-    borderWidth: 1, borderColor: 'rgba(248,113,113,0.35)',
-  },
-  deleteBtnOn: { backgroundColor: 'rgba(248,113,113,0.14)', borderColor: '#f87171' },
-  deleteText: { color: '#f87171', fontWeight: '700', fontSize: 13 },
-  segment: { flexDirection: 'row', borderRadius: 10, borderWidth: 1, borderColor: 'rgba(212,175,55,0.25)', overflow: 'hidden', marginBottom: 8 },
-  segItem: { flex: 1, paddingVertical: 9, alignItems: 'center' },
-  segOn: { backgroundColor: 'rgba(212,175,55,0.18)' },
-  segText: { color: 'rgba(255,255,255,0.55)', fontWeight: '600', fontSize: 13 },
-  segTextOn: { color: GOLD },
-  primary: { marginTop: 20, backgroundColor: GOLD, borderRadius: 12, paddingVertical: 14, alignItems: 'center' },
-  primaryText: { color: '#000', fontWeight: '800', fontSize: 15 },
-  error: { color: '#f87171', marginTop: 12, fontSize: 13, lineHeight: 18 },
-  linkBtn: { alignSelf: 'center', marginTop: 14, padding: 6 },
-  linkText: { color: 'rgba(255,255,255,0.5)', fontSize: 13 },
-  scanOverlay: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: 20, alignItems: 'center', gap: 12 },
-  scanTitle: { color: '#fff', fontSize: 14, fontWeight: '600', textAlign: 'center', backgroundColor: 'rgba(0,0,0,0.6)', padding: 10, borderRadius: 10 },
-  scanClose: { backgroundColor: GOLD, paddingVertical: 12, paddingHorizontal: 28, borderRadius: 12 },
+function Legal() {
+  const { colors, type } = useUIKit();
+  const link = (label, url) => (
+    <Pressable onPress={() => Linking.openURL(url).catch(() => {})} accessibilityRole="link" accessibilityLabel={label} style={st.legalLink}>
+      <Text style={[type.caption, { color: colors.text, textDecorationLine: 'underline' }]}>{label}</Text>
+    </Pressable>
+  );
+  return <View style={st.legal}>{link('Terms', LEGAL_LINKS.terms)}{link('Privacy', LEGAL_LINKS.privacy)}</View>;
+}
+
+const st = StyleSheet.create({
+  pressed: { opacity: 0.8, transform: [{ scale: 0.985 }] },
+  cloud: { borderRadius: 24, padding: SPACE.xl - 4, gap: SPACE.lg },
+  cloudHead: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md + 2 },
+  points: { gap: SPACE.sm },
+  point: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
+  own: { borderRadius: RADIUS.xl, flexDirection: 'row', alignItems: 'stretch', boxShadow: '0px 14px 30px -14px rgba(0,0,0,0.6)' },
+  ownMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: SPACE.md, padding: SPACE.md + 2, minHeight: 72 },
+  ownLine: { width: StyleSheet.hairlineWidth, marginVertical: SPACE.md + 2 },
+  ownScan: { width: 72, alignItems: 'center', justifyContent: 'center', gap: 4 },
+  scan: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md + 2, padding: SPACE.lg, borderRadius: RADIUS.xl },
+  under: { marginTop: 6 },
+  busy: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACE.md - 2, minHeight: 52, borderRadius: RADIUS.md, borderWidth: 1 },
+  legal: { flexDirection: 'row', justifyContent: 'center', gap: SPACE.sm },
+  legalLink: { minHeight: 44, minWidth: 64, alignItems: 'center', justifyContent: 'center' },
 });
 
 export default ConnectionChooserScreen;

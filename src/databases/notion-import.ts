@@ -26,6 +26,7 @@ import type {
   SelectOption,
 } from "./types.js";
 import type { DatabasesStore } from "./store.js";
+import { getNotionApiKeyForImport } from "./notion-config.js";
 
 const NOTION_API_URL = "https://api.notion.com/v1";
 const NOTION_VERSION = "2022-06-28";
@@ -43,8 +44,8 @@ export interface ImportReport {
 }
 
 function resolveApiKey(override?: string): string {
-  const raw = override || process.env.NOTION_API_KEY;
-  if (!raw) throw new Error("No Notion API key provided (set NOTION_API_KEY or pass apiKey).");
+  const raw = override || getNotionApiKeyForImport();
+  if (!raw) throw new Error("Notion isn't connected yet. Connect Notion to use it.");
   // Strip wrapping whitespace + zero-width / BOM marks that often hitchhike
   // when pasting from a browser tooltip. The actual token Notion issues is
   // ASCII (`secret_…` / `ntn_…`), so any non-Latin-1 character almost

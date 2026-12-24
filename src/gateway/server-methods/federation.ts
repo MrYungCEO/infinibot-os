@@ -6,6 +6,7 @@
 
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
+import type { UpdateRunResult } from "../../infra/update-runner.js";
 import type { GatewayRequestHandlers, GatewayRequestHandlerOptions } from "./types.js";
 import { loadConfig, writeConfigFile } from "../../config/io.js";
 import type { FederationConfig } from "../../federation/types.js";
@@ -182,6 +183,12 @@ const DeadLetterRemoveSchema = z.object({
 const federationSelectionStore: Map<string, { nodeId: string; timestamp: number }> = new Map();
 
 // ── Handlers ────────────────────────────────────────────
+
+/** Updates started from the mesh never skip the backup; say where a person can. */
+function localUpdateError(result: UpdateRunResult): string {
+  if (result.reason !== "backup-failed") return result.reason ?? "Update failed";
+  return `${result.steps[0]?.stderrTail ?? "The backup failed."} To copy your data yourself and update anyway, use the update button in this computer's own sidebar.`;
+}
 
 export const federationHandlers: GatewayRequestHandlers = {
   /**
@@ -1616,6 +1623,35 @@ export const federationHandlers: GatewayRequestHandlers = {
       // Local MCP discovery failed - continue with remote MCPs
     }
 
+    // MCP servers the member added on the MCP page / Setup › AI apps
+    // (`mcp.internal.upsert` → config `mcpServers`). The file discovery above
+    // never reads the gateway config, so on InfiniBot Cloud (no ~/.claude
+    // files) and on most installs these were missing from the per-agent
+    // MCP allow-list.
+    try {
+      const { listInternalMcpServers } = await import("../../mcp/internal-servers.js");
+      const known = new Set(servers.map((s) => s.name));
+      for (const { name, entry } of listInternalMcpServers(config)) {
+        if (known.has(name)) continue;
+        known.add(name);
+        servers.push({
+          id: `infinibot-config:${name}`,
+          name,
+          description: entry.description,
+          nodeId: "local",
+          nodeName,
+          status: entry.enabled === false ? "disabled" : "configured",
+          tools: [],
+          sharedToFederation: true,
+          lastSeen: Date.now(),
+          source: "infinibot-config",
+          config: { command: entry.command, args: entry.args },
+        });
+      }
+    } catch {
+      // config without mcpServers — nothing to add
+    }
+
     // Get MCPs from connected satellite nodes
     if (hub) {
       const nodes = hub.getConnectedNodes?.() ?? [];
@@ -2425,6 +2461,7 @@ export const federationHandlers: GatewayRequestHandlers = {
         opts.respond(true, {
           nodeId: "local",
           success: result.status === "ok",
+          ...(result.status === "ok" ? {} : { error: localUpdateError(result) }),
           result,
         });
       } catch (err) {
@@ -2606,7 +2643,7 @@ export const federationHandlers: GatewayRequestHandlers = {
           nodeName: os.hostname(),
           success: result.status === "ok",
           message: result.status === "ok" ? "Update completed" : undefined,
-          error: result.status !== "ok" ? (result.reason ?? "Update failed") : undefined,
+          error: result.status !== "ok" ? localUpdateError(result) : undefined,
         });
       } catch (err) {
         results.push({

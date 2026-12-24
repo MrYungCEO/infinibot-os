@@ -39,6 +39,7 @@ export type UiTargetKind =
   | "modal";
 
 export type UiTargetSource =
+  | "ai-first"
   | "navigation"
   | "host-subview"
   | "plugin-manifest"
@@ -122,6 +123,23 @@ export type UiTarget = {
   source: UiTargetSource;
   /** Owning plugin (for plugin-contributed targets). */
   pluginId?: string;
+  /**
+   * Parameterised target: `{name}` placeholders in route / reveal / selectors
+   * are filled from ui_navigate params (`{source: "Alex"}` → the source id via
+   * `entities`). Values are URL- / CSS-escaped where they land.
+   */
+  params?: string[];
+  /** How named params are resolved to ids (src/ui-actions/types.ts UiEntitySpec). */
+  entities?: Record<string, import("../ui-actions/types.js").UiEntitySpec>;
+  /** Read RPC (or tool) that returns what this place shows, for ui_state. */
+  state?: {
+    rpc?: string;
+    tool?: string;
+    args?: Record<string, unknown>;
+    params?: Record<string, unknown>;
+  };
+  /** Action ids that change what this target shows (filled by the action registry). */
+  actions?: string[];
 };
 
 /** Where the registry is being evaluated (drives availability). */

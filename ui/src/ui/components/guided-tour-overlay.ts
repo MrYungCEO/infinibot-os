@@ -32,6 +32,8 @@ import {
   tourState,
 } from "../../learn/guided/engine";
 import { navigateTo } from "../../learn/guided/engine";
+import { jetLesson } from "../jet/index";
+import { lessonContextFrom } from "../jet/jet-lesson";
 import { currentPath, pathNextAfter, pathProgress, setPathAuto, startPath, walkthroughProgressMap } from "../../learn/guided/learning-path";
 
 type Box = { top: number; left: number; width: number; height: number };
@@ -671,6 +673,20 @@ export class GuidedTourOverlay extends LitElement {
         ${waiting && t.hint ? html`<div class="hint" aria-live="polite"><span class="dot"></span>${t.hint}</div>` : nothing}
         <div class="row">
           <button class="btn" ?disabled=${t.index === 0} @click=${() => prevStep()} aria-label="Previous step">Back</button>
+          ${t.track && t.walkthrough
+            ? html`<button
+                class="link"
+                data-learn-overlay="jet"
+                title="Hand this lesson to Jet: it flies you through each step or does it with you"
+                @click=${() => {
+                  const ts = tourState();
+                  if (!ts.track || !ts.walkthrough) return;
+                  const ctx = lessonContextFrom(ts.track, ts.walkthrough.id, guidedState().progress.walkthroughs[walkthroughRef(ts.track.id, ts.walkthrough.id)], { source: "tour", stepIndex: ts.index });
+                  exitTour();
+                  if (ctx) void jetLesson(ctx);
+                }}
+              >Do it with InfiniBot</button>`
+            : nothing}
           <span class="spacer"></span>
           ${t.phase === "missing"
             ? html`<button class="link" @click=${() => retryStep()}>Retry</button>`

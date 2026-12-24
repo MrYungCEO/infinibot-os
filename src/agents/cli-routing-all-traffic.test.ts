@@ -134,7 +134,7 @@ describe("route all traffic (cliRouting.allTraffic)", () => {
     const cfg = allViaGrok();
     expect(
       resolveForcedCliRoute({ cfg, agentId: "main", provider: "openai", model: "gpt-5.5-mini" }),
-    ).toEqual({ primary: "grok-cli/default", fallbacks: ["claude-cli/sonnet"] });
+    ).toEqual({ primary: "grok-cli/default", fallbacks: ["claude-cli/claude-opus-5-6"] });
     expect(
       resolveForcedCliRoute({ cfg, agentId: "main", provider: "claude-cli", model: "opus" }),
     ).toBeNull();
@@ -154,7 +154,7 @@ describe("route all traffic (cliRouting.allTraffic)", () => {
       resolveForcedCliRoute({ cfg, agentId: "main", provider: "openai", model: "gpt-5.5-mini" }),
     ).toEqual({
       primary: "grok-cli/default",
-      fallbacks: ["claude-cli/sonnet", "openai/gpt-5.5-mini"],
+      fallbacks: ["claude-cli/claude-opus-5-6", "openai/gpt-5.5-mini"],
     });
   });
 
@@ -205,7 +205,7 @@ describe("every ingress goes through the routing decision", () => {
         },
       });
       // Grok first, Claude Code as the CLI fallback; the pinned API model never runs.
-      expect(tried).toEqual(["grok-cli/default", "claude-cli/sonnet"]);
+      expect(tried).toEqual(["grok-cli/default", "claude-cli/claude-opus-5-6"]);
       expect(res.provider).toBe("claude-cli");
       expect(tried.some((t) => t.startsWith("openai/"))).toBe(false);
     });

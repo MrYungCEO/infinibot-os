@@ -9,6 +9,8 @@
  *               for approval; trading channels get the disclaimer every N messages
  *   Get help  → ticket = private thread under #support
  *   campaigns → due posts; anything pinging @everyone waits for approval
+ *   guide     → private 1:1 guide threads under clear criteria + guards (guide.ts / guide-runner.ts);
+ *               OFF by default, "test" = staff test role only
  *
  * Modes: `setup` ignores events; `shadow` logs what it would do and touches
  * nothing; `live` acts. `paused` (kill switch) stops every autonomous action
@@ -30,10 +32,8 @@ import type {
   ModAction,
   ModActionKind,
   RolePurpose,
-  RoutedOffer,
   Settings,
 } from "./contract.js";
-import { OFFER_LABELS } from "./contract.js";
 import { HOT_LEAD_SLA_MS, MASS_DM_THRESHOLD, MAX_AUTONOMOUS_TIMEOUT_MS } from "./defaults.js";
 import {
   GREETING_BATCH_PER_MINUTE,
@@ -41,15 +41,23 @@ import {
   greetingDm,
   greetingPost,
   isClosedDmError,
-  LEGACY_DEFAULT_WELCOME_DM,
 } from "./greeting.js";
-import { buildCta, DEFAULT_ROUTE, intakeCompleteMessage, renderWelcomeDm, ROUTE_REASON_LABELS } from "./routing.js";
+import { matchAutoResponse } from "./autoresponder.js";
+import { featureActState, featuresOf, type ActWhy } from "./features.js";
+import { GuideRunner } from "./guide-runner.js";
+import { buildCta, defaultRoute, intakeCompleteMessage, offerById, offerLabels, renderWelcomeDm, routeReasonLabel } from "./routing.js";
 import { pickAssignee, scoreLead } from "./scoring.js";
 import type { CommunityStore } from "./store.js";
 
 export type DiscordPort = DiscordCommunitySeam["rest"];
 export type CommunityEvent = Parameters<Parameters<DiscordCommunitySeam["onEvent"]>[0]>[0];
-export type ComponentReply = { content: string; ephemeral?: boolean; components?: unknown[] };
+export type ComponentReply = {
+  content: string;
+  ephemeral?: boolean;
+  components?: unknown[];
+  /** Open a `cmm:` form instead of replying (button presses only). */
+  modal?: { custom_id: string; title: string; components: unknown[] };
+};
 
 export type AlertOwner = (alert: { title: string; body: string; severity?: "warning" | "critical"; link?: string }) => Promise<void>;
 
@@ -66,14 +74,19 @@ export type EngineDeps = {
   dmPacingMs?: [number, number];
   /** How long a burst of joins is collected before the one combined greeting (ms); default 60 s. */
   greetBatchMs?: number;
+  /** True when several communities share the bot: DM components (no guild id) are only handled for known members. */
+  isolateDms?: () => boolean;
+  /** One completion on the install's default model for 1:1 guide replies (null = fixed replies). */
+  guideLlm?: ((system: string, user: string) => Promise<string>) | null;
 };
 
-const OFFER_CHECKLIST: Record<RoutedOffer, string[]> = {
-  infinibot: ["Download InfiniBot (free)", "Install and open it", "Connect a model", "Create the first agent", "Point them at plugins on KinglyVault"],
-  kinglyvault: ["Sign up on KinglyVault (free tier)", "Pick a first course (free or paid)", "Link Discord", "Confirm the KV Member role", "Show InfiniBot as the next step"],
-  "kinglyvault-plugins": ["Sign up on KinglyVault", "Open the InfiniBot plugin store", "Install the plugin in InfiniBot", "Confirm it runs"],
-  pulse: ["Read the risk disclosure", "Confirm 18+ and an allowed region", "Confirm a $100 funded broker account", "Join through KinglyVault", "Confirm the Pulse Member role"],
-};
+/** The Verify panel text: the community's rules (when shown in the start channel) + the buttons' hint. */
+export function startPanelText(s: Pick<Settings, "rules">): string {
+  const r = s.rules;
+  const items = r?.showInStartHere ? (r.items ?? []).map((x) => x.trim()).filter(Boolean).slice(0, 20) : [];
+  const rules = items.length ? `**${(r?.title || "Rules").trim()}**\n${items.map((x, i) => `${i + 1}. ${x}`).join("\n")}\n\n` : "";
+  return `${rules}**Welcome!** Press **Verify** to unlock the server, or **Get help** to talk to staff.`.slice(0, 2000);
+}
 
 function defaultSnowflakeToMs(id: string): number | null {
   try {
@@ -130,12 +143,26 @@ export class CommunityEngine {
   private recentJoins: number[] = [];
   private lastRaidAlertAt = 0;
   private recentGreetings: number[] = [];
+  /** Last auto-reply per rule + channel (cooldowns). */
+  private autoReplyAt = new Map<string, number>();
   private pendingGreetings: Array<{ id: string; username: string }> = [];
   private greetTimer: ReturnType<typeof setTimeout> | null = null;
   private ticker: ReturnType<typeof setInterval> | null = null;
   lastEventAt: number | null = null;
-
-  constructor(private deps: EngineDeps) {}
+  /** 1:1 guide threads (criteria, guards, thread flow). */
+  readonly guide: GuideRunner;
+  constructor(private deps: EngineDeps) {
+    this.guide = new GuideRunner({
+      store: deps.store,
+      rest: deps.rest,
+      actState: (s, m) => this.actState(s, m),
+      opts: (s) => this.opts(s),
+      activity: (k, t, d) => this.activity(k, t, d),
+      alertOwner: deps.alertOwner ?? null,
+      llm: deps.guideLlm ?? null,
+      log: deps.log ?? null,
+    });
+  }
 
   get store(): CommunityStore {
     return this.deps.store;
@@ -187,11 +214,9 @@ export class CommunityEngine {
    * everything; in `shadow` only modules listed in `liveModules` act. Calls without a
    * module follow the global mode only.
    */
-  private actState(s: Settings, module?: LiveModule): { act: boolean; why: "live" | "shadow" | "paused" | "setup" } {
-    if (s.paused) return { act: false, why: "paused" };
-    if (s.mode === "live") return { act: true, why: "live" };
-    if (module && s.mode === "shadow" && (s.liveModules ?? []).includes(module)) return { act: true, why: "live" };
-    return { act: false, why: s.mode };
+  private actState(s: Settings, module?: LiveModule): { act: boolean; why: ActWhy } {
+    // Per-feature state (features.ts): paused > setup > off > live > test mode.
+    return featureActState(s, module);
   }
 
   /**
@@ -208,7 +233,8 @@ export class CommunityEngine {
   ): Promise<T | null> {
     const st = this.actState(s, module);
     if (!st.act) {
-      this.activity(kind, `[${st.why}] would ${label}`, true);
+      // A feature the user switched off is skipped silently (no "would …" noise).
+      if (st.why !== "off") this.activity(kind, `[${st.why}] would ${label}`, true);
       return null;
     }
     const o = this.opts(s);
@@ -228,6 +254,11 @@ export class CommunityEngine {
     }
   }
 
+  /** The user switched this feature on (live or test mode). */
+  private featureOn(s: Settings, module: LiveModule): boolean {
+    return featuresOf(s)[module].on;
+  }
+
   private channel(s: Settings, purpose: ChannelPurpose): string | null {
     return s.channelMap[purpose] ?? null;
   }
@@ -244,7 +275,15 @@ export class CommunityEngine {
     s: Settings,
     channelId: string,
     content: string,
-    opts: { components?: unknown[]; allowEveryone?: boolean; kind?: ActivityKind; label?: string; module?: LiveModule } = {},
+    opts: {
+      components?: unknown[];
+      allowEveryone?: boolean;
+      kind?: ActivityKind;
+      label?: string;
+      module?: LiveModule;
+      /** Explicit mention rules (e.g. auto-replies ping nobody, tickets ping only their staff roles). */
+      allowedMentions?: { parse: string[]; users?: string[]; roles?: string[] };
+    } = {},
   ): Promise<{ id: string } | null> {
     if (pingsEveryone(content) && !opts.allowEveryone) {
       throw new Error("@everyone/@here posts need an approval (use a campaign)");
@@ -252,11 +291,13 @@ export class CommunityEngine {
     const text = s.compliance.tradingChannelIds.includes(channelId)
       ? withDisclaimer(content, s.compliance.disclaimer)
       : content;
-    assertCompliantOutbound(text, { extraClaims: s.moderation.extraBannedClaims, disclaimer: s.compliance.disclaimer });
+    assertCompliantOutbound(text, { extraClaims: s.moderation.extraBannedClaims, disclaimer: s.compliance.disclaimer, financial: s.moderation.financialClaims !== false });
     return this.perform(s, opts.kind ?? "system", opts.label ?? `post in <#${channelId}>`, (o) =>
       this.deps.rest.sendMessage(o, channelId, text, {
         components: opts.components,
-        allowedMentions: opts.allowEveryone ? { parse: ["everyone", "roles", "users"] } : { parse: ["users"] },
+        allowedMentions: opts.allowEveryone
+          ? { parse: ["everyone", "roles", "users"] }
+          : ((opts.allowedMentions as never) ?? { parse: ["users"] }),
       }),
       opts.module,
     );
@@ -268,8 +309,9 @@ export class CommunityEngine {
     const s = this.settings();
     if (ev.accountId !== s.accountId) return null;
     if (ev.kind !== "component" && ev.guildId !== s.guildId) return null;
-    if (ev.kind === "component" && ev.guildId && ev.guildId !== s.guildId) return null;
+    if ((ev.kind === "component" || ev.kind === "modal_submit") && ev.guildId && ev.guildId !== s.guildId) return null;
     if (s.mode === "setup" || !s.guildId) return null;
+    if ((ev.kind === "component" || ev.kind === "modal_submit") && !ev.guildId && this.deps.isolateDms?.() && !this.deps.store.getMember(s.guildId, ev.user.id)) return null;
     this.lastEventAt = Date.now();
     switch (ev.kind) {
       case "member_add":
@@ -284,7 +326,10 @@ export class CommunityEngine {
         return null;
       case "component":
         return this.onComponent(s, ev);
+      case "modal_submit":
+        return this.onModalSubmit(s, ev);
     }
+    return null;
   }
 
   private async onJoin(s: Settings, user: { id: string; username: string; avatar?: string | null; bot?: boolean }, joinedAt: string | null): Promise<void> {
@@ -350,9 +395,9 @@ export class CommunityEngine {
    * because Verify and the onboarding questions are not running.
    */
   private welcomeDmText(s: Settings, name: string): string {
-    const custom = s.mode === "live" && s.welcomeDm && s.welcomeDm !== LEGACY_DEFAULT_WELCOME_DM;
+    const custom = this.actState(s, "onboarding").act && s.welcomeDm?.trim();
     const text = custom ? renderWelcomeDm(s.welcomeDm, name, s) : greetingDm(s, name);
-    assertCompliantOutbound(text, { extraClaims: s.moderation.extraBannedClaims });
+    assertCompliantOutbound(text, { extraClaims: s.moderation.extraBannedClaims, financial: s.moderation.financialClaims !== false });
     return text;
   }
 
@@ -409,16 +454,23 @@ export class CommunityEngine {
     this.deps.store.bumpMetric(guildId, "messages");
     this.deps.store.markActive(guildId, ev.author.id);
     const staffChannels = new Set([this.channel(s, "staff"), this.channel(s, "mod-log")].filter(Boolean));
-    const finding = classifyMessage(ev.content, {
-      extraClaims: s.moderation.extraBannedClaims,
-      extraDomains: s.moderation.extraScamDomains,
-      blockInvites: s.moderation.blockInvites && !staffChannels.has(ev.channelId),
-    });
-    if (finding) {
+    // Exempt roles (staff, trusted members) and the community's manager roles are never auto-moderated.
+    const roles = ev.memberRoleIds ?? [];
+    const exempt = [...(s.moderation.exemptRoleIds ?? []), ...(s.permissions?.managerRoleIds ?? [])];
+    const finding = roles.some((r) => exempt.includes(r))
+      ? null
+      : classifyMessage(ev.content, {
+          extraClaims: s.moderation.extraBannedClaims,
+          extraDomains: s.moderation.extraScamDomains,
+          blockInvites: s.moderation.blockInvites && !staffChannels.has(ev.channelId),
+          financialClaims: s.moderation.financialClaims !== false,
+        });
+    // A feature the user switched off is inert: no deletes, no approval requests, no logs.
+    if (finding && this.featureOn(s, "moderation")) {
       await this.moderateMessage(s, ev, finding);
       return;
     }
-    if (s.compliance.tradingChannelIds.includes(ev.channelId)) {
+    if (this.featureOn(s, "disclaimer") && s.compliance.tradingChannelIds.includes(ev.channelId)) {
       const n = this.deps.store.bumpChannelCounter(ev.channelId);
       if (n >= Math.max(1, s.compliance.repostEvery)) {
         this.deps.store.resetChannelCounter(ev.channelId);
@@ -435,6 +487,26 @@ export class CommunityEngine {
           }
         }
       }
+    }
+    // Auto-responses: the community's own keyword → reply rules (never in staff channels).
+    if (this.featureOn(s, "autoreplies") && !staffChannels.has(ev.channelId)) {
+      const hit = matchAutoResponse(s.autoResponses ?? [], ev.content, ev.channelId, (id) => this.autoReplyAt.get(`${id}:${ev.channelId}`) ?? null);
+      if (hit) {
+        this.autoReplyAt.set(`${hit.id}:${ev.channelId}`, Date.now());
+        const sent = await this.post(s, ev.channelId, hit.reply, { kind: "system", module: "autoreplies", label: `auto-reply "${hit.triggers[0] ?? hit.id}" in <#${ev.channelId}>`, allowedMentions: { parse: [] } }).catch((err) => {
+          this.activity("system", `auto-reply blocked: ${String(err).slice(0, 160)}`);
+          return null;
+        });
+        if (sent) this.activity("system", `auto-replied (${hit.id}) in <#${ev.channelId}>`);
+        return;
+      }
+    }
+    // 1:1 guide: messages inside a guide thread drive that conversation; public ones may open one.
+    try {
+      if (await this.guide.onThreadMessage(s, ev)) return;
+      await this.guide.onPublicMessage(s, ev);
+    } catch (err) {
+      this.deps.log?.warn(`community guide: message handling failed: ${String(err)}`);
     }
   }
 
@@ -618,10 +690,18 @@ export class CommunityEngine {
       this.activity("system", `[paused] @${ev.user.username} pressed ${ev.customId}`, true);
       return { content: "The community assistant is paused right now. A moderator will help you shortly." };
     }
+    if (key === "cm" && data.a === "g" && data.s) {
+      return this.guide.onButton(s, { ...ev.user, memberRoleIds: ev.memberRoleIds }, data.s, data.c ?? "");
+    }
+    if (key === "cmsel" && data.g && data.q) return this.guide.onAnswer(s, ev.user, data.g, data.q, ev.values[0] ?? "");
     if (key === "cm" && data.a === "verify") return this.onVerify(s, ev.user);
     if (key === "cm" && data.a === "help") return this.onHelp(s, ev.user);
     if (key === "cmsel" && data.q) return this.onAnswer(s, ev.user, data.q, ev.values[0] ?? "");
-    if (key === "cm" && data.a === "claim" && data.l) return this.onClaim(s, ev.user, data.l);
+    if (key === "cm" && data.a === "claim" && data.l) return this.onClaim(s, ev.user, data.l, ev.memberRoleIds ?? []);
+    return null;
+  }
+
+  private async onModalSubmit(_s: Settings, _ev: Extract<CommunityEvent, { kind: "modal_submit" }>): Promise<ComponentReply | null> {
     return null;
   }
 
@@ -655,7 +735,10 @@ export class CommunityEngine {
       }
     }
     const next = this.nextQuestion(s, user.id);
-    if (!next) return { content: `You're verified — welcome in!\n${buildCta(DEFAULT_ROUTE.primaryOffer, DEFAULT_ROUTE.secondaryOffer, s)}` };
+    if (!next) {
+      const r = defaultRoute(s);
+      return { content: `You're verified — welcome in!\n${buildCta(r.primaryOffer, r.secondaryOffer, s)}` };
+    }
     return { content: `You're verified! A few quick questions so we can point you to the right place.\n**${next.label}**`, components: questionComponents(next) };
   }
 
@@ -675,7 +758,7 @@ export class CommunityEngine {
     if (next) return { content: `**${next.label}**`, components: questionComponents(next) };
     if (member.intakeDoneAt) return { content: "Thanks — your answers are updated." };
     const lead = await this.finishIntake(s, user);
-    return { content: intakeCompleteMessage({ primaryOffer: lead.primaryOffer, cta: lead.cta }, lead.tier === "hot", OFFER_LABELS) };
+    return { content: intakeCompleteMessage({ primaryOffer: lead.primaryOffer, cta: lead.cta }, lead.tier === "hot", offerLabels(s)) };
   }
 
   /** Score → roles → lead → routing. Exposed for the wizard test run. */
@@ -685,7 +768,7 @@ export class CommunityEngine {
     const result = scoreLead(s.questions, answers, s);
     const route = result.route;
     this.deps.store.upsertMember(guildId, user.id, user.username, { intakeDoneAt: Date.now() });
-    this.activity("intake", `@${user.username} finished intake → ${OFFER_LABELS[route.primaryOffer]} + ${OFFER_LABELS[route.secondaryOffer]}, score ${result.score}`);
+    this.activity("intake", `@${user.username} finished intake → ${offerLabels(s)[route.primaryOffer]} + ${offerLabels(s)[route.secondaryOffer]}, score ${result.score}`);
     for (const purpose of result.roles) {
       const roleId = this.role(s, purpose);
       if (!roleId) continue;
@@ -719,13 +802,13 @@ export class CommunityEngine {
     });
     this.deps.store.bumpMetric(guildId, "leads");
     if (assignee) this.deps.store.markAssigned(assignee.discordId);
-    this.activity("lead", `lead @${user.username} · ${result.tier} ${result.score} · ${OFFER_LABELS[route.primaryOffer]}${assignee ? ` → ${assignee.name}` : ""}`);
+    this.activity("lead", `lead @${user.username} · ${result.tier} ${result.score} · ${offerLabels(s)[route.primaryOffer]}${assignee ? ` → ${assignee.name}` : ""}`);
 
     if (result.tier === "hot") {
       const desk = this.channel(s, "onboarding-desk");
       if (desk) {
         const thread = await this.perform(s, "lead", `open a private onboarding thread for @${user.username}`, (o) =>
-          this.deps.rest.createPrivateThread(o, desk, `Lead · ${user.username} · ${OFFER_LABELS[route.primaryOffer]}`),
+          this.deps.rest.createPrivateThread(o, desk, `Lead · ${user.username} · ${offerLabels(s)[route.primaryOffer]}`),
         "onboarding");
         if (thread) {
           this.deps.store.updateLead(lead.id, { threadId: thread.id }, "engine");
@@ -733,14 +816,14 @@ export class CommunityEngine {
           const o = this.opts(s);
           if (o && assignee) await this.deps.rest.addThreadMember(o, thread.id, assignee.discordId).catch(() => {});
           const brief = [
-            `**Hot lead** <@${user.id}> · score ${result.score} · ${OFFER_LABELS[route.primaryOffer]} (then ${OFFER_LABELS[route.secondaryOffer]})`,
-            `Route: ${ROUTE_REASON_LABELS[route.reason]}`,
+            `**Hot lead** <@${user.id}> · score ${result.score} · ${offerLabels(s)[route.primaryOffer]} (then ${offerLabels(s)[route.secondaryOffer]})`,
+            `Route: ${routeReasonLabel(route.reason)}`,
             `Member was told: ${route.cta.replace(/\n/g, " · ")}`,
             ...result.breakdown.map((b) => `• ${b.questionId}: ${b.answer}`),
             assignee ? `Assigned to <@${assignee.discordId}> — first contact within 15 min.` : "Nobody on shift covers this offer — claim it.",
             "",
             "**Access steps**",
-            ...OFFER_CHECKLIST[route.primaryOffer].map((step) => `- [ ] ${step}`),
+            ...(offerById(s, route.primaryOffer)?.checklist ?? []).map((step) => `- [ ] ${step}`),
           ].join("\n");
           await this.post(s, thread.id, brief, {
             kind: "lead",
@@ -753,18 +836,22 @@ export class CommunityEngine {
       if (this.actState(s, "onboarding").act) {
         await this.deps.alertOwner?.({
           title: `Hot lead: ${user.username}`,
-          body: `Score ${result.score} · ${OFFER_LABELS[route.primaryOffer]}${assignee ? ` · assigned to ${assignee.name}` : " · unassigned"}`,
+          body: `Score ${result.score} · ${offerLabels(s)[route.primaryOffer]}${assignee ? ` · assigned to ${assignee.name}` : " · unassigned"}`,
           link: "/community",
         }).catch(() => {});
       } else {
         this.activity("lead", `[${this.actState(s, "onboarding").why}] would ping the owner on Telegram about @${user.username}`, true);
       }
     }
-    return this.deps.store.getLead(lead.id) ?? lead;
+    const finalLead = this.deps.store.getLead(lead.id) ?? lead;
+    // Criteria "finished onboarding questions" → maybe a private 1:1 guide thread (guards decide).
+    await this.guide.onIntakeComplete(s, user, finalLead).catch((err) => this.deps.log?.warn(`community guide: ${String(err)}`));
+    return finalLead;
   }
 
   private async onHelp(s: Settings, user: { id: string; username: string }): Promise<ComponentReply> {
     const guildId = s.guildId!;
+    if (!this.featureOn(s, "tickets")) return { content: "Tickets aren't switched on in this server. Ask a staff member for help." };
     const open = this.deps.store.openTicketFor(guildId, user.id);
     if (open) return { content: open.threadId ? `You already have a ticket open: <#${open.threadId}>` : "You already have a ticket open — staff will reply there." };
     const support = this.channel(s, "support");
@@ -777,7 +864,13 @@ export class CommunityEngine {
         threadId = thread.id;
         const o = this.opts(s);
         if (o) await this.deps.rest.addThreadMember(o, thread.id, user.id).catch(() => {});
-        await this.post(s, thread.id, `Hi <@${user.id}>, tell us what you need help with. A staff member will reply here.`, { kind: "ticket", module: "tickets" }).catch(() => {});
+        const staff = (s.permissions?.ticketRoleIds ?? []).filter((r) => /^\d{5,25}$/.test(r));
+        const ping = staff.length ? ` ${staff.map((r) => `<@&${r}>`).join(" ")}` : "";
+        await this.post(s, thread.id, `Hi <@${user.id}>, tell us what you need help with. A staff member will reply here.${ping}`, {
+          kind: "ticket",
+          module: "tickets",
+          allowedMentions: { parse: [], users: [user.id], roles: staff },
+        }).catch(() => {});
       }
     }
     const ticket = this.deps.store.createTicket({ guildId, memberId: user.id, username: user.username, category: "general", threadId, state: "open" });
@@ -785,10 +878,13 @@ export class CommunityEngine {
     return { content: threadId ? `Ticket opened: <#${threadId}>` : "Thanks — your request is logged and staff will reach out." };
   }
 
-  private async onClaim(s: Settings, user: { id: string; username: string }, leadId: string): Promise<ComponentReply> {
+  private async onClaim(s: Settings, user: { id: string; username: string }, leadId: string, memberRoleIds: string[] = []): Promise<ComponentReply> {
     const lead = this.deps.store.getLead(leadId);
     if (!lead) return { content: "That lead no longer exists." };
-    const member = this.deps.store.listTeam().find((t) => t.discordId === user.id && t.active);
+    const managers = s.permissions?.managerRoleIds ?? [];
+    const member =
+      this.deps.store.listTeam().find((t) => t.discordId === user.id && t.active) ??
+      (memberRoleIds.some((r) => managers.includes(r)) ? { discordId: user.id, name: user.username } : null);
     if (!member) return { content: "Only team members can claim leads." };
     this.deps.store.updateLead(lead.id, { assigneeId: member.discordId, assigneeName: member.name, stage: lead.stage === "new" ? "contacted" : lead.stage }, user.username);
     this.activity("lead", `${member.name} claimed lead @${lead.username}`);
@@ -800,7 +896,9 @@ export class CommunityEngine {
   async tick(now = Date.now()): Promise<void> {
     const s = this.settings();
     if (s.mode === "setup") return;
-    for (const c of this.deps.store.dueCampaigns(now)) {
+    await this.guide.tick(s, now).catch((err) => this.deps.log?.warn(`community guide tick: ${String(err)}`));
+    // Scheduled posts wait (stay scheduled) while the feature is off.
+    for (const c of this.featureOn(s, "campaigns") ? this.deps.store.dueCampaigns(now) : []) {
       if (c.pingsEveryone) {
         const approvalId = this.deps.gate.request({
           title: `Post "${c.title}" with @everyone?`,
@@ -879,7 +977,7 @@ export class CommunityEngine {
   async postVerifyPanel(s: Settings): Promise<boolean> {
     const ch = this.channel(s, "start-here");
     if (!ch) return false;
-    const sent = await this.post(s, ch, "**Welcome!** Press **Verify** to unlock the server, or **Get help** to talk to staff.", {
+    const sent = await this.post(s, ch, startPanelText(s), {
       components: verifyPanelComponents(),
       kind: "system",
       module: "onboarding",

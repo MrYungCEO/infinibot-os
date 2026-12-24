@@ -126,8 +126,8 @@ export async function handleVoiceConnectionRequest(
   };
 
   try {
-    // Whichever voice provider is active (built-in "local" or a plugin such
-    // as Robovoice) issues the session. See voice/provider-registry.ts.
+    // Whichever voice provider is active (built-in "local" or a voice
+    // provider plugin) issues the session. See voice/provider-registry.ts.
     ensureLocalVoiceProvider();
     const resolved = resolveVoiceProvider("realtime");
     if (!resolved.provider?.createRealtimeSession) {
@@ -140,9 +140,8 @@ export async function handleVoiceConnectionRequest(
       );
       return true;
     }
-    // "auto" is always local voice; cloud voice (Robovoice) runs only when the
-    // user picked it, and its errors (e.g. cloud_voice_busy) reach the UI,
-    // which offers the switch to local voice. No automatic fallback either way.
+    // "auto" is always this gateway's own voice. A provider's errors reach the
+    // UI as-is; there is no automatic fallback.
     const provider = resolved.provider;
     const fellBack = resolved.fellBack;
     const fallbackReason = resolved.reason;

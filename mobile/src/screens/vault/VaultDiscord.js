@@ -5,7 +5,7 @@
  * vault.config.update — a dead <select> on the web), emojis and the activity feed.
  */
 import React, { useEffect, useState } from 'react';
-import { View, Text, Image, StyleSheet } from 'react-native';
+import { View, Text, Image } from 'react-native';
 import {
   Card,
   ListRow,
@@ -34,6 +34,7 @@ import {
   errorText,
 } from './vault-model';
 import { Avatar, OptionChips } from './vault-ui';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function VaultDiscord({ ctx }) {
   const { colors, type } = useUIKit();
@@ -248,12 +249,12 @@ export function VaultDiscord({ ctx }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   row: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, alignItems: 'center' },
   swatch: { width: 14, height: 14, borderRadius: 7, borderWidth: 1 },
   cat: { paddingHorizontal: SPACE.md, paddingTop: SPACE.md, paddingBottom: SPACE.xs },
   emoji: { width: 28, height: 28 },
-});
+}));
 
 export default VaultDiscord;

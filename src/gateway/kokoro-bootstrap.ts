@@ -487,7 +487,16 @@ export function startKokoroHealthPing(opts?: KokoroHealthPingOptions): void {
       (process.env.INFINIBOT_KOKORO_AUTOSTART ?? "").trim().toLowerCase(),
     );
     if (next.ready) failedRestarts = 0;
-    if (next.selected && !next.ready && autostart && !restartInFlight) {
+    // Speaches serving its own Kokoro model already covers the voice (the TTS
+    // route falls back to it): don't keep poking a Kokoro container then.
+    const servedBySpeaches =
+      next.selected && !next.ready
+        ? await import("./server-voice-tts.js")
+            .then((m) => m.resolveSpeachesKokoro())
+            .then((r) => r !== null)
+            .catch(() => false)
+        : false;
+    if (next.selected && !next.ready && !servedBySpeaches && autostart && !restartInFlight) {
       // Back off after repeated failures: a container that can't come up
       // (bad image, port taken) shouldn't be poked every 30 s forever.
       downTicks++;

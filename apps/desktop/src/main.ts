@@ -17,6 +17,7 @@ import http from "http";
 import { spawn, ChildProcess } from "child_process";
 import os from "os";
 import { applyWindowsHardenedBoot } from "./windows-hardened-boot.js";
+import { initDesktopOrb, type DesktopOrbHandle } from "./orb-window.js";
 
 // Apply Windows-hardened-mode flag before the gateway process is spawned so
 // the child inherits INFINIBOT_WINDOWS_HARDENED_MODE from the environment.
@@ -38,7 +39,7 @@ const GATEWAY_PORT = parseInt(
 );
 
 const GATEWAY_URL = `http://127.0.0.1:${GATEWAY_PORT}`;
-// Voice runs on Robovoice; this control-UI route is its console.
+// The control-UI Voice page.
 const VOICE_PAGE_ROUTE = "/voice";
 const DEEP_LINK_SCHEME = "infinibot";
 const MAX_RESTART_ATTEMPTS = 5;
@@ -180,6 +181,7 @@ function pollUntilReady(): void {
           restartAttempts = 0;
           updateTray();
           loadDashboard();
+          startDesktopOrbOnce();
         }
       })
       .catch(() => {
@@ -350,7 +352,7 @@ function updateTray(): void {
       },
     },
     {
-      // Voice runs on Robovoice; the Voice page is its console (link + calls).
+      // The Voice page (calls; speech set up in Setup › Voice).
       label: "Open Voice",
       enabled: gatewayReady,
       click: () => {
@@ -574,8 +576,28 @@ app.on("activate", () => {
 
 app.on("before-quit", () => {
   isQuitting = true;
+  desktopOrb?.dispose();
   killGateway();
 });
+
+// ─── Desktop orb (hotkey orb + lasso + data cards) ───────────────────────────
+// Settings live in <stateDir>/desktop-orb.json (Setup › Desktop orb); off by
+// default. On Hyprland the gateway's layer-shell orb is used instead.
+let desktopOrb: DesktopOrbHandle | null = null;
+function startDesktopOrbOnce(): void {
+  if (desktopOrb) return;
+  try {
+    desktopOrb = initDesktopOrb({
+      gatewayUrl: GATEWAY_URL,
+      stateDir: resolveStateDir(),
+      isReady: () => gatewayReady,
+      preloadDir: __dirname,
+      log: (m) => console.log(m),
+    });
+  } catch (err) {
+    console.error("[orb] init failed:", err);
+  }
+}
 
 // ─── Unhandled rejection safety net ──────────────────────────────────────────
 

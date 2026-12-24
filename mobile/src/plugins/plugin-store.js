@@ -11,8 +11,10 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { derivePluginSections, mergeCatalogue } from './plugin-nav';
+import { derivePluginSections } from './plugin-nav';
 import { SCREEN_SECTIONS } from '../navigation/screen-registry';
+import { browserSections, CORE_WEB_SECTION } from '../navigation/web-routes';
+import { filterPluginListForStore, filterSectionsForStore } from '../lib/store-policy';
 
 const CACHE_PREFIX = '@infinibot/plugins_list_v1:';
 
@@ -51,7 +53,7 @@ export async function hydratePlugins(gatewayKey) {
   if (state.gatewayKey !== gatewayKey) set({ gatewayKey, list: null, error: null });
   try {
     const raw = await AsyncStorage.getItem(CACHE_PREFIX + gatewayKey);
-    if (raw && !state.list) set({ list: JSON.parse(raw) });
+    if (raw && !state.list) set({ list: filterPluginListForStore(JSON.parse(raw)) });
   } catch {}
 }
 
@@ -65,7 +67,8 @@ export async function refreshPlugins(sendReq, gatewayKey) {
   set({ loading: true });
   try {
     const res = await sendReq('plugins.list', {});
-    const list = { plugins: Array.isArray(res?.plugins) ? res.plugins : [], pluginApiVersion: res?.pluginApiVersion ?? null };
+    // iOS store builds hide regulated finance plugins (lib/store-policy.js).
+    const list = filterPluginListForStore({ plugins: Array.isArray(res?.plugins) ? res.plugins : [], pluginApiVersion: res?.pluginApiVersion ?? null });
     set({ list, error: null, loading: false, updatedAt: Date.now() });
     const key = gatewayKey || state.gatewayKey;
     if (key) AsyncStorage.setItem(CACHE_PREFIX + key, JSON.stringify(list)).catch(() => {});
@@ -106,14 +109,22 @@ export function usePlugins() {
   return s;
 }
 
-/** Core catalogue merged with one section per enabled plugin. */
-export function useScreenSections({ includeLaunchpadOnly = true } = {}) {
+/** The in-app browser's page picker: web pages + one section per enabled plugin. */
+export function useBrowserSections() {
   const { list } = usePlugins();
-  return useMemo(() => {
-    const pluginSections = list ? derivePluginSections(list) : null;
-    const merged = mergeCatalogue(SCREEN_SECTIONS, pluginSections);
-    return includeLaunchpadOnly ? merged : merged.filter((sec) => !sec.launchpadOnly);
-  }, [list, includeLaunchpadOnly]);
+  return useMemo(() => filterSectionsForStore(browserSections(list ? derivePluginSections(list) : null)), [list]);
+}
+
+/** What the launcher and More search: the core pages, then every web page. */
+export function useSearchableSections() {
+  const web = useBrowserSections();
+  return useMemo(
+    () => [
+      ...SCREEN_SECTIONS,
+      { title: 'Opens in Full InfiniBot', items: web.filter((sec) => sec.title !== CORE_WEB_SECTION.title).flatMap((sec) => sec.items) },
+    ],
+    [web],
+  );
 }
 
 /**

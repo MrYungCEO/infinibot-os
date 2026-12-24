@@ -17,6 +17,7 @@
  * comfortably at 60fps.
  */
 
+import { trUi } from "../i18n/runtime.js";
 import { isPerformanceMode } from "./perf-mode";
 import { fillConstellationTip, placeConstellationTip } from "./constellation-tip";
 
@@ -730,7 +731,7 @@ export class AgentsConstellation implements ConstellationEngine {
       ctx.stroke();
       ctx.setLineDash([]);
       const fs = clamp(13 * Math.sqrt(k), 11, 15);
-      clusterLabels.push({ c, sx, y: sy - sr - 6, text: `${c.label.toUpperCase()}  ·  ${c.count}`, fs });
+      clusterLabels.push({ c, sx, y: sy - sr - 6, text: `${trUi(c.label).toLocaleUpperCase()}  ·  ${c.count}`, fs });
     }
     {
       const taken: Array<[number, number, number, number]> = [];

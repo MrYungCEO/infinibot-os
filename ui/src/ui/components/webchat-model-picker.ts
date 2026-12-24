@@ -19,8 +19,28 @@
  * persists them with sessions.patch.
  */
 import "../local-runtimes/gpu-runtimes";
+import { openLocalModelSettings } from "../local-runtimes/model-settings";
+import {
+  formatTps,
+  getLocalRuntimesState,
+  onLocalRuntimes,
+  refreshLocalModels,
+  saveLocalModelSettings,
+} from "../local-runtimes/store";
 import "./provider-logo.js";
-import { LitElement, css, html, nothing, type PropertyValues } from "lit";
+import { LitElement, css, html, nothing, unsafeCSS, type PropertyValues } from "lit";
+import { BRAIN_CONNECTED_EVENT, openBrainSetupInApp, startBrainConnect } from "./brain-connect-sheet";
+import { AGENT_ROUTE, CLI_LABELS, normalizeBackend, type ChatRoute, type CliBackendId } from "../chat/chat-route";
+import { cachedCliModels, cliModelEntry, effectiveCliModel, loadCliModels, type CliModelEntry } from "../chat/cli-models";
+import { CliRoutingModel, type CliRoutingStatus } from "../controllers/cli-routing";
+import {
+  chatOtherCards,
+  chatSubscriptionCards,
+  cliProviderOfRef,
+  isLocalRef,
+  type BrainChoiceCard,
+} from "../onboarding/brain-choices";
+import { BRAIN_CARD_CSS, renderBrainChoiceCard } from "./brain-choice-card";
 import { customElement, property, query, state } from "lit/decorators.js";
 import type { GatewayBrowserClient } from "../gateway";
 import {
@@ -40,6 +60,7 @@ import {
   buildPickerSections,
   flattenSections,
   hasPaidProviderConnected,
+  localModelIds,
   limitForIndex,
   loadOnlyMine,
   offlineExpanded,
@@ -47,9 +68,13 @@ import {
   PICKER_PAGE_SIZE,
   saveOnlyMine,
   windowRows,
+  isLocalModel,
   type PickerRow,
   type PickerSections,
 } from "../model-picker-logic";
+import { placePopover } from "../popover-placement";
+import { icons } from "../icons";
+import type { RuntimeStatus } from "../local-runtimes/store";
 import {
   isBinaryThinkingProvider,
   resolveThinkLevelDisplay,
@@ -58,6 +83,8 @@ import {
 } from "../thinking-levels";
 
 const DEFAULT_ID = "__agent_default__";
+/** Last cliRouting.status seen by any picker (shown while a fresh one refreshes). */
+let lastCliStatus: CliRoutingStatus | null = null;
 const SEARCH_DEBOUNCE_MS = 120;
 const TOAST_MS = 2800;
 
@@ -94,11 +121,25 @@ function formatCtx(tokens?: number): string | null {
 }
 
 const chevron = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`;
+/** Below this viewport width the picker is a bottom sheet. */
+const SHEET_BELOW = 640;
+/** Tallest the dropdown gets (screen px); it is also capped to the room next to the trigger. */
+const MENU_MAX_HEIGHT = 760;
 const checkIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`;
 const searchIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>`;
 const cpuIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9z"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>`;
 const lockIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+const gearIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>`;
 const plusIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>`;
+const backIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>`;
+const fwdIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`;
+
+/** Last folder name of a CLI working folder ("~" for home / none). */
+export function folderLabel(cwd: string | undefined): string {
+  if (!cwd) return "Home";
+  const parts = cwd.replace(/[\\/]+$/, "").split(/[\\/]/);
+  return parts[parts.length - 1] || cwd;
+}
 const removeIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`;
 
 @customElement("webchat-model-picker")
@@ -130,6 +171,29 @@ export class WebchatModelPicker extends LitElement {
    * right of a header, e.g. the group chat), instead of the host's container.
    */
   @property({ reflect: true }) align: "start" | "end" = "start";
+  /**
+   * Open on the plain brain choices first (the onboarding's "Which of these do
+   * you already have?" cards: subscriptions via CLI, this computer, API key);
+   * the full model list sits behind "All models". Hosts that can route a
+   * thread to a CLI (webchat) turn this on and handle `route-select`.
+   */
+  @property({ type: Boolean }) brainChoices = false;
+  /** Simple mode: only the plain choices (no "All models" step). */
+  @property({ type: Boolean }) simple = false;
+  /** The thread's route; CLI mode shows the CLI on the trigger. */
+  @property({ attribute: false }) route: ChatRoute | null = null;
+  /** Why CLIs can't be picked in this chat (Secure Mode / group chat), or null. */
+  @property({ attribute: false }) cliBlockedReason: string | null = null;
+  /** The gateway can run every CLI from chat (chat.cli.send). */
+  @property({ type: Boolean }) chatCliServer = true;
+
+  /** choices = the plain cards; all = the full model list. */
+  @state() private view: "choices" | "all" | "local" | "cli-models" = "choices";
+  /** CLI whose models the "cli-models" view lists. */
+  @state() private cliModelsFor: CliBackendId | null = null;
+  @state() private cliModels: Partial<Record<CliBackendId, CliModelEntry>> = cachedCliModels();
+  private cli = new CliRoutingModel(this, () => this.client);
+  private cliPreloaded: GatewayBrowserClient | null = null;
 
   @state() private models: ModelOption[] = [];
   @state() private loading = false;
@@ -138,6 +202,10 @@ export class WebchatModelPicker extends LitElement {
   @state() private filterTick = 0;
   @state() private activeIndex = 0;
   @state() private showFilters = false;
+  /** Phone-sized viewport (or `mobile`): the menu is a bottom sheet. */
+  @state() private sheetMode = false;
+  /** The GPU / engines strip under the list is expanded. */
+  @state() private gpuOpen = false;
   @state() private setup: { provider: string; key: string; saving: boolean; error: string } | null = null;
   /** "Show only my models" — remembered across sessions. */
   @state() private onlyMine = loadOnlyMine(globalThis.localStorage);
@@ -176,21 +244,44 @@ export class WebchatModelPicker extends LitElement {
   };
   private onModelsRefresh = () => void this.loadModels();
 
+  private offLocal: (() => void) | null = null;
+
   connectedCallback(): void {
     super.connectedCallback();
+    this.offLocal = onLocalRuntimes(() => this.requestUpdate());
     document.addEventListener("click", this.onDocClick, true);
     window.addEventListener("models:refresh", this.onModelsRefresh);
+    window.addEventListener(BRAIN_CONNECTED_EVENT, this.onBrainConnected);
   }
+
+  /** A brain was connected in place (any surface): re-read who's the default. */
+  private onBrainConnected = () => {
+    void this.cli.load(true).then((st) => {
+      if (st) lastCliStatus = st;
+      this.requestUpdate();
+    });
+  };
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.unbindPlacement();
+    this.offLocal?.();
     document.removeEventListener("click", this.onDocClick, true);
     window.removeEventListener("models:refresh", this.onModelsRefresh);
+    window.removeEventListener(BRAIN_CONNECTED_EVENT, this.onBrainConnected);
     if (this.searchTimer) clearTimeout(this.searchTimer);
     if (this.toastTimer) clearTimeout(this.toastTimer);
   }
 
   protected willUpdate(changed: PropertyValues): void {
+    // cliRouting.status can take seconds: fetch it in the background so the
+    // subscription cards are ready by the time the picker opens.
+    if (this.brainChoices && this.client && this.connected && this.cliPreloaded !== this.client) {
+      this.cliPreloaded = this.client;
+      void this.cli.load(true).then((st) => {
+        if (st) lastCliStatus = st;
+      });
+    }
     if ((changed.has("client") || changed.has("connected")) && this.client && this.connected) {
       if (this.loadedFor !== this.client || changed.has("connected")) {
         this.loadedFor = this.client;
@@ -219,6 +310,107 @@ export class WebchatModelPicker extends LitElement {
     }
   }
 
+  // ── top-layer placement ───────────────────────────────────────────────
+  //
+  // The menu is a `popover="manual"` element: the browser renders it in the
+  // top layer, so no ancestor's overflow / transform / z-index can clip or
+  // cover it (workspace + editor chat panels, the phone tab bar). It is placed
+  // next to the trigger with placePopover(): below or above (whichever side
+  // has room), its max-height bound to that room so the list always scrolls to
+  // the last model, and clamped inside the viewport.
+
+  private placeRaf = 0;
+  private placementBound = false;
+  private onViewportChange = (e?: Event) => {
+    // Scrolling inside the menu itself never moves the trigger.
+    if (e?.type === "scroll" && e.composedPath().some((n) => (n as Element)?.classList?.contains?.("mp-menu"))) return;
+    if (this.placeRaf) return;
+    this.placeRaf = requestAnimationFrame(() => {
+      this.placeRaf = 0;
+      const sheet = this.wantsSheet();
+      if (sheet !== this.sheetMode) this.sheetMode = sheet;
+      else this.place();
+    });
+  };
+
+  /** Escape closes the menu even when a host stole focus from it (editor/workspace composers). */
+  private onDocKey = (e: KeyboardEvent) => {
+    if (!this.open || e.key !== "Escape") return;
+    if (e.composedPath().includes(this)) return; // the menu's own handler runs
+    this.close();
+  };
+
+  private bindPlacement() {
+    if (this.placementBound) return;
+    this.placementBound = true;
+    // Capture: editors / composers may stop Escape before it bubbles.
+    document.addEventListener("keydown", this.onDocKey, true);
+    window.addEventListener("resize", this.onViewportChange);
+    window.addEventListener("scroll", this.onViewportChange, { capture: true, passive: true });
+  }
+
+  private unbindPlacement() {
+    if (!this.placementBound) return;
+    this.placementBound = false;
+    document.removeEventListener("keydown", this.onDocKey, true);
+    window.removeEventListener("resize", this.onViewportChange);
+    window.removeEventListener("scroll", this.onViewportChange, { capture: true } as EventListenerOptions);
+    if (this.placeRaf) cancelAnimationFrame(this.placeRaf);
+    this.placeRaf = 0;
+  }
+
+  private wantsSheet(): boolean {
+    return this.mobile || (typeof window !== "undefined" && window.innerWidth < SHEET_BELOW);
+  }
+
+  protected updated(changed: PropertyValues): void {
+    super.updated(changed);
+    if (!this.open) return;
+    // Backdrop first, then the menu: top-layer order is show order.
+    for (const el of this.renderRoot.querySelectorAll<HTMLElement>("[popover]")) {
+      if (el.matches(":popover-open")) continue;
+      try {
+        el.showPopover();
+      } catch {
+        /* no Popover API: position:fixed still escapes overflow clipping */
+      }
+    }
+    this.place();
+  }
+
+  /** Size + position the open menu against its trigger (see placePopover). */
+  private place() {
+    const menu = this.renderRoot.querySelector<HTMLElement>(".mp-menu");
+    const trigger = this.renderRoot.querySelector<HTMLElement>(".mp-trigger");
+    if (!menu || !trigger || !this.open) return;
+    const r = trigger.getBoundingClientRect();
+    // Page zoom (body `zoom`): screen px per CSS px inside the menu.
+    const z = trigger.offsetWidth > 0 && r.width > 0 ? r.width / trigger.offsetWidth : 1;
+    const css = (px: number) => `${Math.max(0, Math.floor(px / z))}px`;
+    const width = menu.classList.contains("mp-choices") ? 580 : menu.classList.contains("mp-local") ? 520 : 460;
+    // Natural height: each part at full size (scroll areas by their content).
+    let natural = 0;
+    for (const c of Array.from(menu.children) as HTMLElement[]) natural += Math.max(c.offsetHeight, c.scrollHeight);
+    const p = placePopover(
+      { top: r.top, bottom: r.bottom, left: r.left, right: r.right },
+      { width: window.innerWidth, height: window.innerHeight },
+      {
+        width: width * Math.max(z, 0.85),
+        maxHeight: MENU_MAX_HEIGHT,
+        contentHeight: natural * z + 2,
+        align: this.align === "end" ? "end" : "start",
+        sheetBelow: this.sheetMode ? Number.POSITIVE_INFINITY : 0,
+      },
+    );
+    const st = menu.style;
+    st.left = css(p.left);
+    st.width = css(p.width);
+    st.maxHeight = css(p.maxHeight);
+    st.top = p.top !== undefined ? css(p.top) : "auto";
+    st.bottom = p.bottom !== undefined ? css(p.bottom) : "auto";
+    menu.dataset.placement = p.mode;
+  }
+
   private async loadModels() {
     if (!this.client || !this.connected) return;
     this.loading = true;
@@ -243,7 +435,17 @@ export class WebchatModelPicker extends LitElement {
     this.searchDraft = "";
     this.setup = null;
     this.unavailableNotice = null;
+    this.view = this.brainChoices ? "choices" : "all";
+    this.sheetMode = this.wantsSheet();
+    this.gpuOpen = false;
     this.open = true;
+    this.bindPlacement();
+    if (this.brainChoices) {
+      void this.cli.load(true).then((st) => {
+        if (st) lastCliStatus = st;
+      });
+    }
+    void refreshLocalModels();
     // Start on the session's current model, and make sure it is rendered.
     const at = this.overridden && this.value ? this.currentIds().indexOf(this.value) : -1;
     this.activeIndex = Math.max(0, at);
@@ -251,13 +453,20 @@ export class WebchatModelPicker extends LitElement {
     if (this.models.length === 0 && !this.loading) void this.loadModels();
     void this.updateComplete.then(() => {
       // Don't pop the soft keyboard over the sheet on phones.
-      if (!this.mobile) this.searchInput?.focus();
+      if (this.view === "choices") {
+        // Keyboard users land on the current choice (no ring on a card that isn't picked).
+        const root = this.renderRoot;
+        (root.querySelector<HTMLElement>(".mp-choices .sob-opt.is-selected") ?? root.querySelector<HTMLElement>(".mp-choices"))?.focus({ preventScroll: true });
+        return;
+      }
+      if (!this.sheetMode) this.searchInput?.focus({ preventScroll: true });
       this.scrollActiveIntoView(true);
     });
   }
 
   private close() {
     this.open = false;
+    this.unbindPlacement();
     this.setup = null;
     if (this.searchTimer) clearTimeout(this.searchTimer);
     this.searchTimer = null;
@@ -270,6 +479,7 @@ export class WebchatModelPicker extends LitElement {
   private async select(id: string) {
     if (id === DEFAULT_ID) {
       this.close();
+      this.toAgentRoute();
       if (this.overridden) this.emit("model-select", { model: null });
       return;
     }
@@ -291,6 +501,8 @@ export class WebchatModelPicker extends LitElement {
       if (!(await this.changeAllowlist(id, "add"))) return;
     }
     this.close();
+    // A model pick takes a CLI-mode thread back to the agent.
+    this.toAgentRoute();
     if (id === this.value && this.overridden) return;
     this.emit("model-select", { model: id });
   }
@@ -338,6 +550,24 @@ export class WebchatModelPicker extends LitElement {
 
   private pickThinking(level: string, binary: boolean) {
     this.emit("thinking-select", { level: resolveThinkLevelPatchValue(level, binary) });
+    // Local models: the same choice drives the engine's per-model Thinking level
+    // (Local Models settings panel), so both places always agree.
+    const local = this.selectedLocalRow();
+    if (local && local.params.some((p) => p.key === "thinkingLevel" && p.supported)) {
+      const mapped = !level ? "default" : level === "off" ? "off" : level === "minimal" || level === "low" ? "low" : level === "medium" ? "medium" : "high";
+      void saveLocalModelSettings(local, {
+        load: { ...local.settings.load },
+        inference: { ...local.settings.inference, thinkingLevel: mapped },
+      }).catch(() => undefined);
+    }
+  }
+
+  private selectedLocalRow() {
+    const { provider, model } = splitModelRef(this.value);
+    if (!model) return undefined;
+    return getLocalRuntimesState().models.find(
+      (l) => l.provider === provider && l.model.replace(/:latest$/, "") === model.replace(/:latest$/, ""),
+    );
   }
 
   private labelFor(ref: string | null): { provider: string; name: string } {
@@ -351,6 +581,7 @@ export class WebchatModelPicker extends LitElement {
       onlyMine: this.onlyMine,
       freeFirst: this.freeFirst,
       providerInfo: this.providerInfo,
+      localFirst: true,
     });
   }
 
@@ -409,7 +640,7 @@ export class WebchatModelPicker extends LitElement {
     const head = 30;
     if (center) list.scrollTop = Math.max(0, y - (list.clientHeight - el.offsetHeight) / 2);
     else if (y < list.scrollTop + head) list.scrollTop = Math.max(0, y - head);
-    else if (y + el.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = y + el.offsetHeight - list.clientHeight;
+    else if (y + el.offsetHeight + 8 > list.scrollTop + list.clientHeight) list.scrollTop = y + el.offsetHeight + 8 - list.clientHeight;
   }
 
   private toggleFree() {
@@ -483,6 +714,10 @@ export class WebchatModelPicker extends LitElement {
 
   render() {
     const cur = this.labelFor(this.value);
+    const cliRoute = this.brainChoices && this.route?.mode === "cli" ? this.route : null;
+    // Agent mode routed through a subscription CLI ("codex-cli/default", the
+    // onboarding brain): show that CLI's logo + name, not a "CC" monogram.
+    const agentCli = !cliRoute ? normalizeBackend(cliProviderOfRef(this.value)) : null;
     return html`
       <div class="mp">
         <button
@@ -490,15 +725,31 @@ export class WebchatModelPicker extends LitElement {
           data-learn-id="model-picker-trigger"
           aria-haspopup="listbox"
           aria-expanded=${this.open ? "true" : "false"}
-          title=${this.value ? `Model: ${this.value}` : "Select model"}
+          title=${cliRoute
+            ? `${CLI_LABELS[cliRoute.backend]} · ${effectiveCliModel(cliRoute.backend, cliRoute.model, this.cliModels).label} in ${cliRoute.cwd ?? "your home folder"} (click to switch)`
+            : this.value
+              ? `Model: ${this.value}`
+              : "Select model"}
+          data-route=${cliRoute ? "cli" : "agent"}
           @click=${() => this.toggle()}
         >
-          ${cur.provider
+          ${cliRoute
+            ? html`<ib-provider-logo class="mp-trig-logo" provider=${cliRoute.backend} size="18"></ib-provider-logo>
+                <span class="mp-trig-model">${CLI_LABELS[cliRoute.backend]}</span>
+                ${cliRoute.model
+                  ? html`<span class="mp-trig-folder" data-testid="mp-trig-cli-model">${effectiveCliModel(cliRoute.backend, cliRoute.model, this.cliModels).label}</span>`
+                  : nothing}
+                <span class="mp-trig-folder">${folderLabel(cliRoute.cwd)}</span>`
+            : agentCli
+              ? html`<ib-provider-logo class="mp-trig-logo" provider=${agentCli} size="18"></ib-provider-logo>
+                  <span class="mp-trig-model">${CLI_LABELS[agentCli]}</span>
+                  ${!this.overridden ? html`<span class="mp-pill">default</span>` : nothing}`
+            : html`${cur.provider
             ? html`<span class="mp-badge" aria-hidden="true">${providerMonogram(cur.provider)}</span>
                 <span class="mp-trig-provider">${cur.provider}</span><span class="mp-dot">·</span>`
             : html`<span class="mp-trig-icon">${cpuIcon}</span>`}
           <span class="mp-trig-model">${cur.name || this.defaultLabel || "Select model"}</span>
-          ${!this.overridden && this.value ? html`<span class="mp-pill">default</span>` : nothing}
+          ${!this.overridden && this.value ? html`<span class="mp-pill">default</span>` : nothing}`}
           <span class="mp-chev">${chevron}</span>
         </button>
         ${this.open ? this.renderMenu() : nothing}
@@ -513,6 +764,9 @@ export class WebchatModelPicker extends LitElement {
   }
 
   private renderMenu() {
+    if (this.view === "cli-models" && this.cliModelsFor) return this.renderCliModels(this.cliModelsFor);
+    if (this.view === "choices" && this.brainChoices) return this.renderChoices();
+    if (this.view === "local" && this.brainChoices) return this.renderLocal();
     void this.filterTick;
     const sections = this.sections();
     const allRows = flattenSections(sections);
@@ -527,12 +781,18 @@ export class WebchatModelPicker extends LitElement {
 
     const menu = html`
       <div
-        class="mp-menu ${this.mobile ? "mp-menu--sheet" : ""}"
+        class="mp-menu ${this.sheetMode ? "mp-menu--sheet" : ""}"
+        popover="manual"
         role="dialog"
         aria-label="Choose model"
         @keydown=${(e: KeyboardEvent) => this.onKey(e)}
       >
-        ${this.mobile ? html`<div class="mp-grab" aria-hidden="true"></div><div class="mp-sheet-title">Model</div>` : nothing}
+        ${this.sheetMode ? html`<div class="mp-grab" aria-hidden="true"></div><div class="mp-sheet-title">Model</div>` : nothing}
+        ${this.brainChoices
+          ? html`<button class="mp-back" data-testid="mp-back-choices" @click=${() => (this.view = "choices")}>
+              ${backIcon}<span>Back to choices</span>
+            </button>`
+          : nothing}
         <div class="mp-search">
           <span class="mp-search-icon">${searchIcon}</span>
           <input
@@ -669,16 +929,29 @@ export class WebchatModelPicker extends LitElement {
                       : nothing}
                   </div>`
                 : nothing}
-          ${rows.map((row) =>
+          ${rows.map((row, i) =>
             row.kind === "head"
-              ? html`<div class="mp-group-head ${row.mine ? "mp-group-head--mine" : ""}">
-                  ${row.mine ? nothing : html`<ib-provider-logo provider=${row.label} letters=${providerMonogram(row.label)} size="20"></ib-provider-logo>`}
+              ? html`${row.section === "cloud" && rows.findIndex((r) => r.kind === "head" && r.section === "cloud") === i
+                    ? html`<div class="mp-section-label" data-testid="mp-section-cloud">${icons.globe}<span>Cloud</span></div>`
+                    : nothing}
+                  <div
+                    class="mp-group-head ${row.mine ? "mp-group-head--mine" : ""} ${row.section ? `mp-group-head--${row.section}` : ""}"
+                    data-testid=${row.section && row.section !== "cloud" ? `mp-section-${row.section}` : nothing}
+                  >
+                  ${row.section === "local"
+                    ? html`<span class="mp-sec-ico">${icons.monitor}</span>`
+                    : row.section === "cli"
+                      ? html`<span class="mp-sec-ico">${icons.terminal}</span>`
+                      : row.mine
+                        ? nothing
+                        : html`<ib-provider-logo provider=${row.label} letters=${providerMonogram(row.label)} size="20"></ib-provider-logo>`}
                   <span class="mp-group-name">${row.label}</span>
                   ${row.mine ? nothing : this.providerFreeTag(row.label)}
                   <span class="mp-group-count">${row.count}</span>
                 </div>`
               : this.renderOption(row.model, row.mine, activeId, ids),
           )}
+          ${!filtered || f.search.trim() ? this.renderCliLogins() : nothing}
           ${hidden ? html`<div class="mp-more">${hidden} more — keep scrolling</div>` : nothing}
           ${offline.length
             ? html`<div class="mp-offline-head">
@@ -694,13 +967,300 @@ export class WebchatModelPicker extends LitElement {
                 )}`
             : nothing}
         </div>
-        <ib-gpu-runtimes compact></ib-gpu-runtimes>
+        ${this.renderGpuStrip()}
         ${this.renderThinking()}
       </div>
     `;
-    return this.mobile
-      ? html`<div class="mp-backdrop" @click=${() => this.close()}></div>${menu}`
+    return this.sheetMode
+      ? html`<div class="mp-backdrop" popover="manual" @click=${() => this.close()}></div>${menu}`
       : menu;
+  }
+
+  // ── plain brain choices (shared with the onboarding brain step) ────────
+
+  /**
+   * Every model on a local engine, whatever the provider is called
+   * (ollama, llamacpp-local, llamacpp-worker, vllm-local…). Runtimes that are
+   * stopped on demand still count: picking one starts its unit.
+   */
+  private localModels(): string[] {
+    return localModelIds(this.models);
+  }
+
+  /** Local by catalog (`free: "local"`) or by ref shape. */
+  private isLocal(ref: string | null | undefined): boolean {
+    if (!ref) return false;
+    return this.models.find((m) => m.id === ref)?.free === "local" || isLocalRef(ref);
+  }
+
+  private choiceCards(): { subs: BrainChoiceCard[]; other: BrainChoiceCard[] } {
+    const route = this.route ?? AGENT_ROUTE;
+    const subs = chatSubscriptionCards(this.cliStatus(), {
+      route,
+      chatCliServer: this.chatCliServer,
+      blockedReason: this.cliBlockedReason,
+      includeExtra: !this.simple,
+      agentValue: this.value,
+    });
+    const keyRef = this.value && !this.isLocal(this.value) ? this.value : this.defaultModel;
+    const other = chatOtherCards({
+      route,
+      value: this.value,
+      localModels: this.localModels(),
+      isLocal: (ref) => this.isLocal(ref),
+      nameFor: (ref) => this.models.find((m) => m.id === ref)?.name,
+      keyConnected: hasPaidProviderConnected(this.models),
+      keyModelName: keyRef && !this.isLocal(keyRef) ? this.labelFor(keyRef).name || null : null,
+    });
+    return { subs, other };
+  }
+
+  /** Setup › AI brain (API key / local model forms), inside the app: no page load. */
+  private openBrainSetup() {
+    this.close();
+    openBrainSetupInApp("/setup?step=model");
+  }
+
+  /**
+   * A key-less brain (Grok, ChatGPT, Claude, Gemini…): connect it right here.
+   * Runs inside the click so the provider's sign-in tab isn't popup-blocked.
+   */
+  private connectInPlace(c: BrainChoiceCard) {
+    this.close();
+    startBrainConnect(c.id, { source: "picker", label: c.title });
+  }
+
+  private toAgentRoute() {
+    if (this.brainChoices && this.route?.mode === "cli") this.emit("route-select", { route: AGENT_ROUTE });
+  }
+
+  private pickChoice(c: BrainChoiceCard) {
+    if (c.disabled) return;
+    if (c.state === "signin" || c.state === "setup") {
+      // Nothing local yet but models exist elsewhere: the list can still pick one.
+      if (c.kind !== "subscription" && !this.simple && this.models.length && c.kind === "apikey") {
+        this.view = "all";
+        return;
+      }
+      if (c.kind === "subscription") return this.connectInPlace(c);
+      this.openBrainSetup();
+      return;
+    }
+    if (c.kind === "subscription") {
+      // Next step: which of this CLI's models (its default is preselected).
+      if (c.chatBackend) {
+        this.openCliModels(c.chatBackend);
+        return;
+      }
+      this.close();
+      return;
+    }
+    if (c.kind === "local") {
+      const locals = this.localModels();
+      // More than one local model (Ollama + llama.cpp servers…): let the user pick.
+      if (locals.length > 1) {
+        this.view = "local";
+        return;
+      }
+      const next = this.isLocal(this.value) && locals.includes(this.value!) ? this.value! : locals[0];
+      if (next) void this.select(next);
+      else this.close();
+      return;
+    }
+    // My API key: the agent's own model (or the pinned non-local one).
+    if (this.overridden && this.value && !this.isLocal(this.value)) {
+      this.close();
+      this.toAgentRoute();
+      return;
+    }
+    if (this.defaultModel && this.isLocal(this.defaultModel) && !this.simple) {
+      this.view = "all";
+      return;
+    }
+    void this.select(DEFAULT_ID);
+  }
+
+  private openCliModels(backend: CliBackendId) {
+    this.cliModelsFor = backend;
+    this.view = "cli-models";
+    void loadCliModels(this.client).then((m) => {
+      if (Object.keys(m).length) this.cliModels = m;
+    });
+  }
+
+  /** Pick a model for the CLI (null = its default); switches the thread to that CLI. */
+  private pickCliModel(backend: CliBackendId, model: string | null) {
+    this.close();
+    this.emit("route-select", { route: { mode: "cli", backend, ...(model ? { model } : {}) }, model });
+  }
+
+  private renderCliModels(backend: CliBackendId) {
+    const entry = cliModelEntry(backend, this.cliModels);
+    const current = this.route?.mode === "cli" && this.route.backend === backend ? this.route : null;
+    const active = effectiveCliModel(backend, current?.model, this.cliModels);
+    const row = (id: string | null, name: string, sub: string, testid: string) => {
+      const on = current ? (id === null ? !active.picked : active.picked && active.id === id) : id === null;
+      return html`<button
+        class="mp-opt ${on ? "mp-opt--on" : ""}"
+        role="option"
+        aria-selected=${on ? "true" : "false"}
+        data-testid=${testid}
+        @click=${() => this.pickCliModel(backend, id)}
+      >
+        <span class="mp-opt-main">
+          <span class="mp-opt-name">${name}</span>
+          ${sub ? html`<span class="mp-opt-id">${sub}</span>` : nothing}
+        </span>
+        ${on ? html`<span class="mp-check">${checkIcon}</span>` : nothing}
+      </button>`;
+    };
+    const menu = html`
+      <div
+        class="mp-menu mp-choices mp-cli-models bc-scope ${this.sheetMode ? "mp-menu--sheet" : ""}"
+        popover="manual"
+        role="dialog"
+        aria-label="${CLI_LABELS[backend]} model"
+        data-testid="mp-cli-models"
+        data-backend=${backend}
+        tabindex="-1"
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            this.close();
+          }
+        }}
+      >
+        ${this.sheetMode ? html`<div class="mp-grab" aria-hidden="true"></div>` : nothing}
+        <button class="mp-back" data-testid="mp-back-choices" @click=${() => (this.view = "choices")}>
+          ${backIcon}<span>Back to choices</span>
+        </button>
+        <div class="mp-ch-head">
+          <div class="mp-ch-title">
+            <ib-provider-logo provider=${backend} size="18"></ib-provider-logo>
+            ${CLI_LABELS[backend]} model
+          </div>
+          <div class="mp-ch-sub">
+            Only ${CLI_LABELS[backend]} answers this chat. If it can't, you'll see why. InfiniBot never switches to another model on its own.
+          </div>
+        </div>
+        <div class="mp-ch-body" role="listbox">
+          ${row(null, `Default · ${entry.defaultLabel}`, entry.defaultModel ?? "the CLI's own setting", `mp-cli-model-default`)}
+          ${entry.models.length ? html`<div class="mp-ch-label">${CLI_LABELS[backend]} models</div>` : nothing}
+          ${entry.models
+            .filter((m) => m.id !== entry.defaultModel)
+            .map((m) => row(m.id, m.label, m.id === m.label ? "" : m.id, `mp-cli-model-${m.id}`))}
+          ${!entry.models.length
+            ? html`<p class="mp-ch-note">${CLI_LABELS[backend]} uses the model it is signed in with. Type a different one in the Agent | CLI switcher's Model field.</p>`
+            : nothing}
+        </div>
+      </div>
+    `;
+    return this.sheetMode ? html`<div class="mp-backdrop" popover="manual" @click=${() => this.close()}></div>${menu}` : menu;
+  }
+
+  /** This picker's status, else the last one any picker loaded (new chats re-mount the picker). */
+  private cliStatus() {
+    return this.cli.status ?? lastCliStatus;
+  }
+
+  private renderChoices() {
+    const { subs, other } = this.choiceCards();
+    const st = this.cliStatus();
+    const subsLoading = !st && !this.cli.missing && !this.cli.error;
+    const subsHidden = this.cli.missing || st?.available === false;
+    const fix = (c: BrainChoiceCard) => (c.state === "signin" ? "Sign in" : c.state === "setup" ? "Set up" : undefined);
+    const card = (c: BrainChoiceCard) =>
+      renderBrainChoiceCard(c, { testid: `mp-choice-${c.id}`, onPick: () => this.pickChoice(c), fixLabel: fix(c) });
+    const skeletons = (n: number) =>
+      Array.from({ length: n }, () => html`<div class="sob-opt iob-have__card is-skeleton" aria-hidden="true"></div>`);
+    const menu = html`
+      <div
+        class="mp-menu mp-choices bc-scope ${this.sheetMode ? "mp-menu--sheet" : ""}"
+        popover="manual"
+        role="dialog"
+        aria-label="Choose your assistant's brain"
+        data-testid="mp-choices"
+        tabindex="-1"
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key !== "Escape") return;
+          e.preventDefault();
+          this.close();
+          this.renderRoot.querySelector<HTMLButtonElement>(".mp-trigger")?.focus();
+        }}
+      >
+        ${this.sheetMode ? html`<div class="mp-grab" aria-hidden="true"></div>` : nothing}
+        <div class="mp-ch-head">
+          <div class="mp-ch-title">Which of these do you already have?</div>
+          <div class="mp-ch-sub">Pick the one you use and InfiniBot connects to it, so you don't pay twice.</div>
+        </div>
+        <div class="mp-ch-body">
+          ${subsHidden
+            ? st?.unavailableReason
+              ? html`<p class="mp-ch-note" data-testid="mp-choices-subs-off">${st.unavailableReason}</p>`
+              : nothing
+            : html`<div class="mp-ch-label">Your subscription</div>
+                <div class="iob-have" role="list" data-testid="mp-choices-subs">
+                  ${subsLoading ? skeletons(4) : subs.map(card)}
+                </div>
+                ${this.cliBlockedReason ? html`<p class="mp-ch-note" data-testid="mp-choices-blocked">${this.cliBlockedReason}</p>` : nothing}`}
+          <div class="mp-ch-label">${subsHidden ? "Choose" : "Or"}</div>
+          <div class="iob-have" role="list" data-testid="mp-choices-other">
+            ${this.loading && this.models.length === 0 ? skeletons(2) : other.map(card)}
+          </div>
+        </div>
+        ${this.simple
+          ? nothing
+          : html`<button class="mp-ch-all" data-testid="mp-all-models" @click=${() => this.openAll()}>
+              <span>All models, thinking &amp; filters</span><span class="mp-ch-all-n">${this.usableTotal || ""}</span>${fwdIcon}
+            </button>`}
+      </div>
+    `;
+    return this.sheetMode ? html`<div class="mp-backdrop" popover="manual" @click=${() => this.close()}></div>${menu}` : menu;
+  }
+
+  /** "Run a model on this computer" → the local models, one row each. */
+  private renderLocal() {
+    // Every installed local model, stopped / unreachable engines included:
+    // picking one starts its engine.
+    const locals = this.models.filter((m) => !m.unconfigured && isLocalModel(m));
+    const ids = locals.map((m) => m.id);
+    const activeId = ids[Math.min(this.activeIndex, Math.max(0, ids.length - 1))];
+    const menu = html`
+      <div
+        class="mp-menu mp-local bc-scope ${this.sheetMode ? "mp-menu--sheet" : ""}"
+        popover="manual"
+        role="dialog"
+        aria-label="Models on this computer"
+        data-testid="mp-local"
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            this.view = "choices";
+          }
+        }}
+      >
+        ${this.sheetMode ? html`<div class="mp-grab" aria-hidden="true"></div>` : nothing}
+        <button class="mp-back" data-testid="mp-back-choices" @click=${() => (this.view = "choices")}>
+          ${backIcon}<span>Back to choices</span>
+        </button>
+        <div class="mp-ch-head">
+          <div class="mp-ch-title">Models on this computer</div>
+          <div class="mp-ch-sub">Free and private. A stopped engine starts when you pick its model.</div>
+        </div>
+        <div class="mp-list" role="listbox">
+          ${locals.map((m) => this.renderOption(m, true, activeId, ids))}
+        </div>
+      </div>
+    `;
+    return this.sheetMode ? html`<div class="mp-backdrop" popover="manual" @click=${() => this.close()}></div>${menu}` : menu;
+  }
+
+  private openAll() {
+    this.view = "all";
+    void this.updateComplete.then(() => {
+      if (!this.sheetMode) this.searchInput?.focus({ preventScroll: true });
+      this.scrollActiveIntoView(true);
+    });
   }
 
   /** "Free tier" / "Free models" / "Local" chip for a provider header. */
@@ -736,8 +1296,16 @@ export class WebchatModelPicker extends LitElement {
     const ctx = formatCtx(m.contextWindow);
     const pending = this.pendingId === m.id;
     const { model } = splitModelRef(m.id);
-    // "Your models" spans providers, so its rows say which one they belong to.
-    const sub = mine ? `${m.provider ?? ""}${m.name !== model ? ` · ${model}` : ""}` : m.name !== model ? model : "";
+    const local = getLocalRuntimesState().models.find(
+      (l) =>
+        l.provider === m.provider &&
+        l.model.replace(/:latest$/, "") === model.replace(/:latest$/, ""),
+    );
+    const isLocal = isLocalModel(m);
+    const run = isLocal ? this.runStateFor(m) : null;
+    // "Your models" and "On this machine" span providers, so their rows say which one they belong to.
+    const sub =
+      mine || isLocal ? `${m.provider ?? ""}${m.name !== model ? ` · ${model}` : ""}` : m.name !== model ? model : "";
     return html`
       <div
         class="mp-opt ${on ? "mp-opt--on" : ""} ${activeId === m.id ? "mp-opt--active" : ""} ${m.unavailable ? "mp-opt--gone" : ""}"
@@ -753,12 +1321,35 @@ export class WebchatModelPicker extends LitElement {
           ${sub ? html`<span class="mp-opt-id">${sub}</span>` : nothing}
         </span>
         <span class="mp-tags">
+          ${run
+            ? html`<span class="mp-tag mp-run mp-run--${run.tone}" data-testid="mp-run-state" title=${run.title}
+                ><span class="mp-run-dot" aria-hidden="true"></span>${run.label}</span
+              >`
+            : nothing}
+          ${local?.speed?.tokensPerSec !== undefined
+            ? html`<span
+                class="mp-tag mp-tag--speed"
+                title="Last run: ${local.speed.source === "engine" ? "reported by the engine" : "measured from the stream"}"
+                >${formatTps(local.speed.tokensPerSec)}</span
+              >`
+            : nothing}
           ${m.unavailable ? html`<span class="mp-tag mp-tag--gone">Unavailable</span>` : nothing}
-          ${this.freeTag(m)}
-          ${m.reasoning ? html`<span class="mp-tag">Reasoning</span>` : nothing}
-          ${modelHasCapability(m, "vision") ? html`<span class="mp-tag">Vision</span>` : nothing}
+          ${isLocal ? nothing : this.freeTag(m)}
+          ${m.reasoning && !isLocal ? html`<span class="mp-tag">Reasoning</span>` : nothing}
+          ${modelHasCapability(m, "vision") && !isLocal ? html`<span class="mp-tag">Vision</span>` : nothing}
           ${ctx ? html`<span class="mp-tag mp-tag--dim">${ctx}</span>` : nothing}
         </span>
+        ${local
+          ? html`<button
+              class="mp-pin mp-pin--gear"
+              title="Model settings"
+              aria-label="Settings for ${m.name}"
+              @click=${(e: Event) => {
+                e.stopPropagation();
+                openLocalModelSettings(local);
+              }}
+            >${gearIcon}</button>`
+          : nothing}
         ${pending
           ? html`<span class="mp-spin" aria-label="Saving"></span>`
           : on
@@ -789,6 +1380,100 @@ export class WebchatModelPicker extends LitElement {
             >${plusIcon}</button>`}
       </div>
     `;
+  }
+
+  /** Run / load state of a local model's engine (from localRuntimes.status). */
+  private runStateFor(m: ModelOption): { label: string; tone: "on" | "busy" | "off" | "err"; title: string } | null {
+    const status = getLocalRuntimesState().status;
+    if (!status?.enabled || !m.provider) return m.available === false ? { label: "Offline", tone: "off", title: "Engine not reachable" } : null;
+    const rt: RuntimeStatus | undefined = status.runtimes.find((r) => r.providers.includes(m.provider!));
+    if (!rt) return null;
+    const { model } = splitModelRef(m.id);
+    const bare = (n: string) => n.replace(/:latest$/, "");
+    if (rt.kind === "ollama" && rt.state === "ready") {
+      const loaded = rt.loadedModels.some((l) => bare(l.name) === bare(model ?? ""));
+      return loaded
+        ? { label: "Loaded", tone: "on", title: `${rt.label}: in memory` }
+        : { label: "On disk", tone: "off", title: `${rt.label}: loads when you pick it` };
+    }
+    switch (rt.state) {
+      case "ready":
+        return { label: "Running", tone: "on", title: `${rt.label} is running` };
+      case "starting":
+        return { label: "Starting", tone: "busy", title: `${rt.label} is starting` };
+      case "stopping":
+        return { label: "Stopping", tone: "busy", title: `${rt.label} is stopping` };
+      case "failed":
+        return { label: "Failed", tone: "err", title: rt.error ? `${rt.label}: ${rt.error}` : `${rt.label} failed to start` };
+      case "unavailable":
+        return { label: "Offline", tone: "off", title: `${rt.label} is not reachable` };
+      default:
+        return { label: "Stopped", tone: "off", title: `${rt.label} is stopped. Picking this model starts it.` };
+    }
+  }
+
+  /**
+   * "CLI logins": the subscription CLIs (Claude Code, Codex, Gemini…) in the
+   * chat picker, listed with the models so every brain is in one place.
+   * Picking one opens that CLI's model step (or its sign-in).
+   */
+  private renderCliLogins() {
+    if (!this.brainChoices || this.simple) return nothing;
+    const q = this.filter.search.trim().toLowerCase();
+    const cards = this.choiceCards().subs.filter((c) => !q || `${c.title} ${c.id}`.toLowerCase().includes(q));
+    if (!cards.length) return nothing;
+    return html`<div class="mp-group-head mp-group-head--mine mp-group-head--cli" data-testid="mp-section-cli-logins">
+        <span class="mp-sec-ico">${icons.terminal}</span>
+        <span class="mp-group-name">CLI logins</span>
+        <span class="mp-group-count">${cards.length}</span>
+      </div>
+      ${cards.map(
+        (c) => html`<button
+          class="mp-opt mp-opt--cli ${c.state === "in-use" ? "mp-opt--on" : ""}"
+          data-testid="mp-cli-login-${c.id}"
+          ?disabled=${c.disabled}
+          @click=${() => this.pickChoice(c)}
+        >
+          ${c.logo ? html`<ib-provider-logo provider=${c.logo} size="18"></ib-provider-logo>` : nothing}
+          <span class="mp-opt-main">
+            <span class="mp-opt-name">${c.title}</span>
+            ${c.desc ? html`<span class="mp-opt-id">${c.desc}</span>` : nothing}
+          </span>
+          <span class="mp-tags">
+            <span class="mp-tag ${c.state === "in-use" || c.state === "ready" ? "mp-tag--dim" : ""}">${c.stateLabel}</span>
+          </span>
+          ${fwdIcon}
+        </button>`,
+      )}`;
+  }
+
+  /** GPU + engines, collapsed to one line so it never squeezes the list. */
+  private renderGpuStrip() {
+    const status = getLocalRuntimesState().status;
+    if (!status?.enabled || status.runtimes.length === 0) return nothing;
+    const running = status.runtimes.filter((r) => r.state === "ready").length;
+    const busy = status.runtimes.some((r) => r.state === "starting" || r.state === "stopping") || Boolean(status.swap);
+    const gpu = status.gpu;
+    return html`<div class="mp-gpu ${this.gpuOpen ? "mp-gpu--open" : ""}">
+      <button
+        class="mp-gpu-toggle"
+        data-testid="mp-gpu-toggle"
+        aria-expanded=${this.gpuOpen ? "true" : "false"}
+        @click=${() => {
+          this.gpuOpen = !this.gpuOpen;
+        }}
+      >
+        <span class="mp-sec-ico">${cpuIcon}</span>
+        <span class="mp-gpu-title">GPU &amp; engines</span>
+        <span class="mp-gpu-sum">
+          ${gpu ? `${(gpu.usedMb / 1024).toFixed(1)} / ${(gpu.totalMb / 1024).toFixed(0)} GB · ` : ""}${busy
+            ? "switching…"
+            : `${running} of ${status.runtimes.length} running`}
+        </span>
+        <span class="mp-gpu-chev">${this.gpuOpen ? icons.chevronUp : icons.chevronDown}</span>
+      </button>
+      ${this.gpuOpen ? html`<ib-gpu-runtimes compact class="mp-gpu-panel"></ib-gpu-runtimes>` : nothing}
+    </div>`;
   }
 
   private toggleOffline(provider: string, open: boolean) {
@@ -893,7 +1578,12 @@ export class WebchatModelPicker extends LitElement {
   private renderThinking() {
     const provider = splitModelRef(this.value).provider;
     const binary = isBinaryThinkingProvider(provider);
-    const current = resolveThinkLevelDisplay(this.thinkingLevel ?? "", binary);
+    const localLevel = this.selectedLocalRow()?.settings.inference?.thinkingLevel as string | undefined;
+    // A local model's own Thinking level shows when the session inherits.
+    const current = resolveThinkLevelDisplay(
+      this.thinkingLevel || (localLevel && localLevel !== "default" ? localLevel : ""),
+      binary,
+    );
     const levels = resolveThinkLevelOptions(provider);
     return html`
       <div class="mp-think">
@@ -913,7 +1603,7 @@ export class WebchatModelPicker extends LitElement {
     `;
   }
 
-  static styles = css`
+  static styles = [css`${unsafeCSS(BRAIN_CARD_CSS)}`, css`
     :host {
       display: inline-block;
       min-width: 0;
@@ -986,33 +1676,37 @@ export class WebchatModelPicker extends LitElement {
     }
     .mp-badge--off { color: var(--muted); background: transparent; border-color: var(--mp-border); }
 
+    /*
+     * Top-layer popover (popover="manual"): placed by place() with inline
+     * left/top|bottom/width/max-height, so no ancestor overflow can clip it.
+     * The fallback values below only apply before the first placement.
+     */
     .mp-menu {
-      position: absolute;
-      top: calc(100% + 6px);
+      position: fixed;
+      inset: auto;
+      top: 0;
       left: 0;
-      z-index: 45;
+      margin: 0;
+      padding: 0;
+      z-index: 1000;
       display: flex;
       flex-direction: column;
       width: min(420px, calc(100vw - 24px));
-      max-height: min(calc(76vh / var(--wc-zoom, 1)), 720px);
+      max-height: min(76vh, 720px);
       border-radius: var(--mp-radius);
       border: 1px solid var(--mp-border-strong);
       background: var(--popover, var(--mp-surface));
-      box-shadow: var(--g-shadow, var(--shadow-xl));
+      color: var(--text);
+      box-shadow: var(--g-shadow, var(--shadow-xl)), 0 0 0 1px color-mix(in srgb, var(--mp-accent) 10%, transparent);
       overflow: hidden;
     }
+    .mp-menu[popover]:not(:popover-open) { display: none; }
     .mp-menu--sheet {
-      position: fixed;
-      top: auto;
       left: 0;
       right: 0;
       bottom: 0;
-      z-index: 61;
       width: 100%;
-      /* Wide screens (sheet mode inside dialogs): keep rows scannable. */
-      max-width: 720px;
-      margin: 0 auto;
-      max-height: 82vh;
+      max-height: 86vh;
       border-radius: var(--mp-radius) var(--mp-radius) 0 0;
       border-bottom: 0;
       padding-bottom: env(safe-area-inset-bottom, 0px);
@@ -1020,9 +1714,15 @@ export class WebchatModelPicker extends LitElement {
     .mp-backdrop {
       position: fixed;
       inset: 0;
-      z-index: 60;
+      width: auto;
+      height: auto;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      z-index: 999;
       background: color-mix(in srgb, var(--bg, #000) 55%, transparent);
     }
+    .mp-backdrop[popover]:not(:popover-open) { display: none; }
     .mp-grab {
       width: 40px;
       height: 4px;
@@ -1099,10 +1799,14 @@ export class WebchatModelPicker extends LitElement {
     .mp-chip--on { background: var(--mp-accent-soft); border-color: var(--mp-accent); color: var(--mp-accent); }
 
     .mp-list {
-      flex: 1;
-      min-height: 0;
+      flex: 1 1 auto;
+      /* The list never gets squeezed away by the parts around it. */
+      min-height: min(160px, 40vh);
       overflow-y: auto;
       overscroll-behavior: contain;
+      touch-action: pan-y;
+      -webkit-overflow-scrolling: touch;
+      scroll-padding-top: 34px;
       padding: 0 6px 6px;
       border-top: 1px solid color-mix(in srgb, var(--mp-border) 60%, transparent);
     }
@@ -1205,6 +1909,8 @@ export class WebchatModelPicker extends LitElement {
     .mp-pin--remove:hover { color: var(--danger, #e5484d); }
     .mp-pin[disabled] { cursor: default; opacity: 0.3; }
     .mp-pin--ghost { visibility: hidden; }
+    .mp-pin--gear { opacity: 0.85; }
+    .mp-pin--gear svg { width: 15px; height: 15px; }
     .mp-tag--free {
       color: var(--mp-accent);
       border-color: color-mix(in srgb, var(--mp-accent) 40%, transparent);
@@ -1263,8 +1969,7 @@ export class WebchatModelPicker extends LitElement {
     .mp-toast--err { border-color: var(--danger, #e5484d); border-radius: var(--mp-radius-sm); }
     @keyframes mp-toast-in { from { opacity: 0; transform: translate(-50%, 6px); } }
 
-    /* Compact: small trigger; the menu fills the host's positioned ancestor. */
-    :host([compact]) .mp { position: static; }
+    /* Compact: small trigger (the menu is placed against it like any other). */
     :host([compact]) .mp-trigger {
       padding: 4px 6px 4px 5px;
       gap: 5px;
@@ -1275,19 +1980,6 @@ export class WebchatModelPicker extends LitElement {
     :host([compact]) .mp-dot,
     :host([compact]) .mp-pill { display: none; }
     :host([compact]) .mp-trig-model { max-width: 112px; }
-    :host([compact]) .mp-menu:not(.mp-menu--sheet) {
-      left: 8px;
-      right: 8px;
-      width: auto;
-      top: calc(100% + 4px);
-    }
-    :host([align="end"]) .mp { position: relative; }
-    :host([align="end"]) .mp-menu:not(.mp-menu--sheet) {
-      left: auto;
-      right: 0;
-      width: min(420px, calc(100vw - 24px));
-      top: calc(100% + 6px);
-    }
 
     .mp-opt {
       display: flex;
@@ -1335,6 +2027,7 @@ export class WebchatModelPicker extends LitElement {
       white-space: nowrap;
     }
     .mp-tag--dim { font-family: var(--mono); }
+    .mp-tag--speed { font-family: var(--mono); color: var(--mp-text, inherit); font-weight: 600; }
     .mp-check { display: inline-flex; color: var(--mp-accent); }
     .mp-lock { display: inline-flex; color: var(--muted); }
     .mp-lock svg { width: 11px; height: 11px; }
@@ -1458,11 +2151,81 @@ export class WebchatModelPicker extends LitElement {
     @media (max-width: 520px) {
       .mp-trig-provider, .mp-dot, .mp-pill { display: none; }
       .mp-trig-model { max-width: 34vw; }
-      .mp-tags .mp-tag:not(.mp-tag--dim):not(.mp-tag--free):not(.mp-tag--gone) { display: none; }
+      .mp-tags .mp-tag:not(.mp-tag--dim):not(.mp-tag--free):not(.mp-tag--gone):not(.mp-tag--speed) { display: none; }
       .mp-opt { min-height: 44px; }
       .mp-pin { width: 32px; height: 32px; opacity: 0.8; }
     }
-  `;
+
+    /* ── plain brain choices + CLI trigger ─────────────────── */
+    .mp-trig-logo { flex-shrink: 0; }
+    .mp-choices:focus { outline: none; }
+    .mp-trig-folder {
+      font-size: 11px; font-weight: 550; color: var(--text-strong, var(--text)); padding: 2px 7px; border-radius: 999px;
+      background: color-mix(in srgb, var(--text, #fff) 10%, transparent); border: 1px solid var(--mp-border-strong); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .mp-menu.mp-choices:not(.mp-menu--sheet) { width: min(580px, calc(100vw - 24px)); }
+    .mp-menu.mp-local:not(.mp-menu--sheet) { width: min(520px, calc(100vw - 24px)); }
+
+    /* Sections: On this machine · Your models · CLI logins · Cloud */
+    .mp-sec-ico { display: inline-flex; width: 16px; height: 16px; color: var(--mp-accent); flex: none; }
+    .mp-sec-ico svg { width: 15px; height: 15px; }
+    .mp-group-head--local, .mp-group-head--cli { color: color-mix(in srgb, var(--mp-accent) 80%, var(--muted)); }
+    .mp-section-label {
+      display: flex; align-items: center; gap: 7px; margin: 12px 8px 0; padding-top: 10px;
+      border-top: 1px solid color-mix(in srgb, var(--mp-accent) 22%, transparent);
+      font-size: 10px; font-weight: 650; letter-spacing: 0.14em; text-transform: uppercase;
+      color: color-mix(in srgb, var(--mp-accent) 75%, var(--muted));
+    }
+    .mp-section-label svg { width: 13px; height: 13px; }
+    .mp-opt--cli { width: 100%; border: 0; background: none; text-align: left; font: inherit; }
+    .mp-opt--cli > svg { width: 13px; height: 13px; color: var(--muted); }
+    .mp-run { display: inline-flex; align-items: center; gap: 5px; }
+    .mp-run-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+    .mp-run--on { color: #6fd0a0; border-color: color-mix(in srgb, #6fd0a0 35%, transparent); }
+    .mp-run--on .mp-run-dot { box-shadow: 0 0 6px rgba(111, 208, 160, 0.7); }
+    .mp-run--busy { color: var(--mp-accent); }
+    .mp-run--busy .mp-run-dot { animation: mp-pulse 1.2s ease-in-out infinite; }
+    .mp-run--off { color: var(--muted); }
+    .mp-run--err { color: var(--danger, #ff7a7a); }
+    @keyframes mp-pulse { 50% { opacity: 0.35; } }
+
+    /* GPU & engines: one line; expands under the list without squeezing it. */
+    .mp-gpu { flex: none; border-top: 1px solid color-mix(in srgb, var(--mp-border) 70%, transparent); }
+    .mp-gpu-toggle {
+      display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 12px;
+      border: 0; background: linear-gradient(180deg, color-mix(in srgb, var(--mp-accent) 5%, transparent), transparent);
+      color: var(--muted); font-size: 12px; cursor: pointer; text-align: left;
+    }
+    .mp-gpu-toggle:hover, .mp-gpu-toggle:focus-visible { color: var(--text); background: var(--mp-hover); outline: none; }
+    .mp-gpu-title { font-size: 10.5px; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; color: var(--mp-accent); }
+    .mp-gpu-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; }
+    .mp-gpu-chev { display: inline-flex; }
+    .mp-gpu-chev svg { width: 14px; height: 14px; }
+    .mp-gpu-panel { display: block; max-height: min(220px, 27vh); overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
+    .mp-ch-head { padding: 14px 16px 4px; }
+    .mp-ch-title { font-size: 15px; font-weight: 650; color: var(--sob-fg); letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+    .mp-cli-models .mp-ch-body { display: flex; flex-direction: column; gap: 2px; padding-top: 8px; }
+    .mp-cli-models .mp-opt { min-height: 44px; }
+    .mp-ch-sub { font-size: 12px; color: var(--sob-fg-3); margin-top: 3px; line-height: 1.4; }
+    .mp-ch-body { padding: 4px 12px 12px; overflow-y: auto; min-height: 0; overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
+    .mp-ch-label {
+      margin: 12px 4px 8px; font: 600 10px/1 var(--sob-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--sob-fg-3);
+    }
+    .mp-ch-note { margin: 8px 4px 0; font-size: 12px; color: var(--sob-fg-3); }
+    .mp-ch-all {
+      display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px 16px; min-height: 44px;
+      border: 0; border-top: 1px solid var(--mp-border); background: none; color: var(--sob-fg); font: inherit; font-size: 13px; font-weight: 550;
+      cursor: pointer; text-align: left;
+    }
+    .mp-ch-all:hover, .mp-ch-all:focus-visible { background: var(--mp-hover); color: var(--sob-gold); outline: none; }
+    .mp-ch-all svg, .mp-back svg { width: 15px; height: 15px; flex-shrink: 0; }
+    .mp-ch-all-n { margin-left: auto; font-size: 11px; color: var(--sob-fg-3); font-variant-numeric: tabular-nums; }
+    .mp-back {
+      display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; margin: 8px 8px 0; padding: 6px 8px; min-height: 32px;
+      border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
+    }
+    .mp-back:hover, .mp-back:focus-visible { color: var(--text-strong, var(--text)); background: var(--mp-hover); outline: none; }
+  `];
 }
 
 declare global {

@@ -3,6 +3,7 @@
  * Handles creation and management of pseudo-terminal processes
  */
 
+import { withInfinibotCliOnPath } from "./cli-shim.js";
 import { spawn as spawnPty } from "@lydell/node-pty";
 import { platform } from "os";
 import type { TerminalProcess, TerminalCreateOptions, WindowGetter, IPty } from "./types.js";
@@ -62,12 +63,12 @@ export function spawnPtyProcess(
   opts?: SpawnOptions,
 ): IPty {
   // Merge environment variables
-  const env: Record<string, string> = {
+  const env: Record<string, string> = withInfinibotCliOnPath({
     ...(process.env as Record<string, string>),
     ...customEnv,
     TERM: "xterm-256color",
     COLORTERM: "truecolor",
-  };
+  });
 
   // Tmux-backed persistent path: shell lives in the tmux server, not
   // under this pty, so a gateway restart only drops the client.
@@ -128,12 +129,12 @@ export function createPty(options: TerminalCreateOptions): IPty {
   const rows = options.rows || 24;
 
   // Merge environment variables
-  const env: Record<string, string> = {
+  const env: Record<string, string> = withInfinibotCliOnPath({
     ...(process.env as Record<string, string>),
     ...options.env,
     TERM: "xterm-256color",
     COLORTERM: "truecolor",
-  };
+  });
 
   // Add agent identity to environment if provided
   if (options.agentId) {

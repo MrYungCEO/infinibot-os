@@ -26,7 +26,22 @@ import {
   normalizeAgentProfileName,
   SECURE_BROWSER_PROFILE,
 } from "../../browser/agent/profile-store.js";
+import { resolveProfile } from "../../browser/config.js";
+import { ensureChromeExtensionRelayServer } from "../../browser/extension-relay.js";
+import {
+  BROWSER_NOT_CONNECTED_MESSAGE,
+  probeRelay,
+  RELAY_PROFILE_NAME,
+  waitForRelayConnection,
+} from "../../browser/extension-connection.js";
 import { browserViewerAccess } from "../../browser/viewer/access.js";
+import {
+  getBrowserControl,
+  onBrowserControlChange,
+  releaseBrowserControl,
+  releaseControlForConnection,
+  takeBrowserControl,
+} from "../../browser/viewer/control.js";
 import { CdpConnection } from "../../browser/viewer/cdp-connection.js";
 import { normalizeViewerUrl } from "../../browser/viewer/input.js";
 import { BrowserViewer, type ViewerLayout } from "../../browser/viewer/session.js";
@@ -44,6 +59,24 @@ let broadcastRef: GatewayRequestContext["broadcast"] | null = null;
 let viewer: BrowserViewer | null = null;
 /** Agent-facing profile on screen ("default" = the agents' shared browser). */
 let viewerProfileName = AGENT_DEFAULT_PROFILE;
+
+const isRelayProfile = (name: string) => name === RELAY_PROFILE_NAME;
+
+/** The user's own Chrome (paired extension) as a CDP endpoint, or a clear error. */
+async function relayEndpoint(): Promise<{ baseUrl: string; wsUrl: string }> {
+  const state = await startBrowserControlServiceFromConfig();
+  if (!state) throw new Error("The browser is turned off on this gateway.");
+  const profile = resolveProfile(state.resolved, RELAY_PROFILE_NAME);
+  if (!profile || profile.driver !== "extension") {
+    throw new Error("Your Chrome isn't set up for InfiniBot yet. Connect it on this page first.");
+  }
+  await ensureChromeExtensionRelayServer({ cdpUrl: profile.cdpUrl }).catch(() => {});
+  const baseUrl = profile.cdpUrl.replace(/\/+$/, "");
+  const probe = await waitForRelayConnection(baseUrl, { timeoutMs: 5_000 });
+  const wsUrl = probe.connected ? await getChromeWebSocketUrl(profile.cdpUrl, 1500) : null;
+  if (!wsUrl) throw new Error(BROWSER_NOT_CONNECTED_MESSAGE);
+  return { baseUrl, wsUrl };
+}
 
 async function viewerProfile() {
   const state = await startBrowserControlServiceFromConfig();
@@ -65,8 +98,13 @@ let unfollow: (() => void) | null = null;
 /** The panel follows the agent: same profile, same tab (never the secure profile). */
 function ensureAgentFollow(): void {
   if (unfollow) return;
+  onBrowserControlChange((c) => {
+    if (viewer && c.profile === viewer.currentProfile) viewer.notifyControlChanged();
+  });
   unfollow = onAgentBrowserActivity((a) => {
-    if (a.secure || a.profile === "chrome") return;
+    // Never the Secure Mode browser. The user's own Chrome is followed too:
+    // that is where the main agent works once Chrome is paired.
+    if (a.secure) return;
     const v = viewer;
     if (!v || v.subscriberCount === 0) return;
     void (async () => {
@@ -81,7 +119,9 @@ function ensureAgentFollow(): void {
 
 function getViewer(): BrowserViewer {
   viewer ??= new BrowserViewer({
+    isRelayProfile,
     resolveBrowserWsUrl: async () => {
+      if (isRelayProfile(viewerProfileName)) return (await relayEndpoint()).wsUrl;
       const profile = await viewerProfile();
       await profile.ensureBrowserAvailable();
       const wsUrl = await getChromeWebSocketUrl(profile.profile.cdpUrl, 3000);
@@ -134,6 +174,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : "");
 async function sessionInfo() {
   const cap = hostedBrowserSessionCap();
   let sessions = 0;
+  if (isRelayProfile(viewerProfileName)) return { cap: null, sessions: 0 };
   try {
     sessions = countBrowserSessions(await (await viewerProfile()).listTabs());
   } catch {
@@ -145,6 +186,12 @@ async function sessionInfo() {
 function fail(respond: RespondFn, err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
   respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, message));
+}
+
+/** The gateway connection went away: drop its stream subscription + control. */
+export function browserViewerConnectionClosed(connId: string): void {
+  viewer?.unsubscribe(connId);
+  releaseControlForConnection(connId);
 }
 
 export const browserViewerHandlers: GatewayRequestHandlers = {
@@ -175,7 +222,7 @@ export const browserViewerHandlers: GatewayRequestHandlers = {
     try {
       if (typeof params.profile === "string" && params.profile.trim()) {
         const wanted = normalizeAgentProfileName(params.profile);
-        if (wanted === SECURE_BROWSER_PROFILE || wanted === "chrome") {
+        if (wanted === SECURE_BROWSER_PROFILE) {
           throw new Error(`The "${wanted}" profile can't be shown in the live panel.`);
         }
         if (wanted !== viewerProfileName) {
@@ -265,6 +312,91 @@ export const browserViewerHandlers: GatewayRequestHandlers = {
     } catch (err) {
       fail(respond, err);
     }
+  },
+
+  /**
+   * Who drives the browser: { action: "take" | "release" }. While the user is
+   * in control the agent's browser actions wait (see browser/viewer/control.ts).
+   */
+  "browser.viewer.control": ({ params, client, respond }) => {
+    if (!guard(client, respond)) return;
+    const v = viewer;
+    const profile = v?.currentProfile ?? viewerProfileName;
+    const action = str(params.action);
+    if (action === "take") {
+      if (!v?.isSubscribed(client.connId)) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, "Open the live browser first."),
+        );
+        return;
+      }
+      takeBrowserControl(profile, client.connId);
+    } else if (action === "release") {
+      releaseBrowserControl(profile);
+    } else if (action !== "status") {
+      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown action"));
+      return;
+    }
+    const c = getBrowserControl(profile);
+    respond(true, { profile, by: c.by, since: c.since, mine: c.connId === client.connId });
+  },
+
+  /**
+   * Every browser the panel can show: InfiniBot's own browser and the user's
+   * Chrome tabs connected through the extension (listed even before switching).
+   */
+  "browser.viewer.sources": async ({ client, respond }) => {
+    if (!guard(client, respond)) return;
+    const current = viewer?.currentProfile ?? viewerProfileName;
+    let extension: {
+      paired: boolean;
+      connected: boolean;
+      tabs: Array<{ targetId: string; title: string; url: string }>;
+      reason?: string;
+    } = { paired: false, connected: false, tabs: [] };
+    try {
+      const state = await startBrowserControlServiceFromConfig();
+      const profile = state ? resolveProfile(state.resolved, RELAY_PROFILE_NAME) : null;
+      if (profile?.driver === "extension") {
+        const baseUrl = profile.cdpUrl.replace(/\/+$/, "");
+        // The extension reconnects on its own once the relay listens.
+        await ensureChromeExtensionRelayServer({ cdpUrl: profile.cdpUrl }).catch(() => {});
+        const probe = await probeRelay(baseUrl, 1_500);
+        extension = {
+          paired: probe.profiles.length > 0 || probe.connected,
+          connected: probe.connected,
+          tabs: [],
+        };
+        if (probe.connected) {
+          const list = (await fetch(`${baseUrl}/json/list`, { signal: AbortSignal.timeout(2_000) })
+            .then((r) => r.json())
+            .catch(() => [])) as Array<{
+            id?: string;
+            title?: string;
+            url?: string;
+            type?: string;
+          }>;
+          extension.tabs = list
+            .filter((t) => t.id && (t.type ?? "page") === "page")
+            .map((t) => ({
+              targetId: String(t.id),
+              title: String(t.title ?? ""),
+              url: String(t.url ?? ""),
+            }));
+        }
+      } else {
+        extension.reason = "The Chrome extension profile isn't configured.";
+      }
+    } catch (err) {
+      extension.reason = err instanceof Error ? err.message : String(err);
+    }
+    respond(true, {
+      current,
+      managed: { profile: isRelayProfile(current) ? AGENT_DEFAULT_PROFILE : current },
+      extension,
+    });
   },
 
   "browser.viewer.layout": async ({ params, client, respond }) => {

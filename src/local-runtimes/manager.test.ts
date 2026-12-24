@@ -3,6 +3,7 @@ import type { RuntimeDeps } from "./drivers.js";
 import {
   LocalRuntimeError,
   LocalRuntimeManager,
+  type PersistedState,
   type SwapLogEntry,
   type SwapProgress,
 } from "./manager.js";
@@ -22,8 +23,11 @@ const VLLM: LocalRuntimeSpec = {
   modelVramMb: {},
   startupTimeoutSec: 420,
   etaSec: 90,
+  parallel: 1,
   idleStopMinutes: 30,
   startAtBoot: false,
+  ollamaStopMode: "auto",
+  serviceScope: "system",
 };
 
 const QWEN = "huihui_ai/Qwen3.8-abliterated:latest";
@@ -41,8 +45,11 @@ const OLLAMA: LocalRuntimeSpec = {
   modelVramMb: { "nomic-embed-text:latest": 600 },
   startupTimeoutSec: 240,
   etaSec: 40,
+  parallel: 1,
   idleStopMinutes: 0,
   startAtBoot: false,
+  ollamaStopMode: "auto",
+  serviceScope: "system",
 };
 
 /**
@@ -63,6 +70,12 @@ class World {
   ollamaLoaded = new Map<string, number>(); // name → MiB
   calls: string[] = [];
   journal = "CUDA error: out of memory";
+  /** Stopped, yet its process stays on the GPU for this many reads (null = forever). */
+  stuckReads: number | null = 0;
+  vllmPidOnGpu = false;
+  polkit = false;
+  ollamaGpuMb = 0;
+  serviceActive = true;
 
   usedMb() {
     let used = this.foreignMb;
@@ -81,6 +94,18 @@ class World {
         }),
       exec: async (cmd, args) => {
         this.calls.push(`${cmd} ${args.join(" ")}`);
+        if (cmd === "cat") return { code: 0, stdout: "4242\n", stderr: "" };
+        if (cmd === "pkcheck") return { code: this.polkit ? 0 : 1, stdout: "", stderr: "" };
+        if (cmd === "nvidia-smi" && args[0]?.startsWith("--query-compute-apps")) {
+          const running = this.vllm === "active" || this.vllmPidOnGpu;
+          if (this.vllmPidOnGpu && this.vllm !== "active") {
+            if (this.stuckReads !== null && this.stuckReads-- <= 0) this.vllmPidOnGpu = false;
+          }
+          if (this.ollamaGpuMb) {
+            return { code: 0, stdout: `4242, ${this.ollamaGpuMb}\n`, stderr: "" };
+          }
+          return { code: 0, stdout: running ? "4242, 27000\n" : "", stderr: "" };
+        }
         if (cmd === "nvidia-smi") {
           const used = this.usedMb();
           return {
@@ -92,6 +117,28 @@ class World {
         if (cmd === "journalctl") return { code: 0, stdout: this.journal, stderr: "" };
         if (cmd === "systemctl") {
           const verb = args[1];
+          if (args[0] === "--no-ask-password") {
+            if (verb === "is-active") {
+              return {
+                code: 0,
+                stdout: this.serviceActive ? "active\n" : "inactive\n",
+                stderr: "",
+              };
+            }
+            if (verb === "stop") {
+              this.serviceActive = false;
+              this.ollamaUp = false;
+            }
+            if (verb === "start") {
+              this.serviceActive = true;
+              this.ollamaUp = true;
+            }
+            if (verb === "show") return { code: 0, stdout: "/system.slice/x\n", stderr: "" };
+            return { code: 0, stdout: "", stderr: "" };
+          }
+          if (verb === "show" && args.includes("ControlGroup")) {
+            return { code: 0, stdout: "/user.slice/x\n", stderr: "" };
+          }
           if (verb === "show") {
             return {
               code: 0,
@@ -200,9 +247,7 @@ describe("LocalRuntimeManager swap state machine", () => {
     expect(kinds).toContain("freeing");
     expect(kinds).toContain("starting");
     expect(kinds.at(-1)).toBe("ready");
-    expect(phases.find((p) => p.phase === "freeing")?.message).toBe(
-      "Switching GPU to vLLM Qwen3.8-27B…",
-    );
+    expect(phases.find((p) => p.phase === "freeing")?.message).toBe("Stopping Ollama…");
     expect(phases.find((p) => p.phase === "starting")?.message).toMatch(
       /^Starting vLLM Qwen3\.8-27B… \(≈90 s\)$/,
     );
@@ -284,16 +329,222 @@ describe("LocalRuntimeManager swap state machine", () => {
     lease.release();
   });
 
-  it("drain has a timeout: logs it and swaps anyway", async () => {
+  it("drain timeout cancels the swap: active runs are not killed", async () => {
     const w = new World();
     w.ollamaLoaded.set(QWEN, 20_000);
-    const { m, log } = makeManager(w, { policy: { drainTimeoutMs: 10_000 } });
-    const stuck = await m.acquire("ollama", { model: QWEN });
-    const lease = await m.acquire("vllm-qwen");
-    expect(log.some((e) => e.kind === "drain-timeout")).toBe(true);
-    expect(w.vllm).toBe("active");
-    stuck.release();
+    const { m, log } = makeManager(w, { policy: { drainTimeoutMs: 5_000 } });
+    const lease = await m.acquire("ollama", { model: QWEN });
+    await expect(m.start("vllm-qwen")).rejects.toThrow(/still active on Ollama, so nothing/);
+    expect(w.ollamaLoaded.size).toBe(1);
+    expect(systemctlVerbs(w, "start")).toBe(0);
+    expect(log.map((e) => e.kind)).toContain("drain-timeout");
+    const st = await m.status();
+    expect(st.runtimes.find((r) => r.id === "vllm-qwen")?.state).toBe("stopped");
     lease.release();
+  });
+
+  it("force is the only way past active runs, and it is logged", async () => {
+    const w = new World();
+    w.ollamaLoaded.set(QWEN, 20_000);
+    const { m, log } = makeManager(w);
+    const lease = await m.acquire("ollama", { model: QWEN });
+    await m.start("vllm-qwen", undefined, { force: true });
+    expect(w.vllm).toBe("active");
+    expect(log.map((e) => e.kind)).toContain("forced");
+    lease.release();
+  });
+
+  it("stops the old engine even when VRAM would fit both", async () => {
+    const w = new World();
+    w.vllm = "active";
+    w.foreignMb = 0;
+    w.totalMb = 80_000;
+    const { m } = makeManager(w);
+    await m.start("ollama", undefined, { model: QWEN });
+    expect(w.vllm).toBe("inactive");
+    expect(w.ollamaLoaded.has(QWEN)).toBe(true);
+  });
+
+  it("a healthy target still evicts the other engine", async () => {
+    const w = new World();
+    w.vllm = "active";
+    w.foreignMb = 0;
+    w.totalMb = 80_000;
+    w.ollamaLoaded.set(QWEN, 20_000);
+    const { m } = makeManager(w);
+    const lease = await m.acquire("ollama", { model: QWEN });
+    expect(lease.swapped).toBe(true);
+    expect(w.vllm).toBe("inactive");
+    lease.release();
+  });
+
+  it("a small embedding model does not count as holding the GPU", async () => {
+    const w = new World();
+    w.vllm = "active";
+    w.ollamaLoaded.set("nomic-embed-text:latest", 600);
+    const { m, log } = makeManager(w);
+    const lease = await m.acquire("vllm-qwen");
+    expect(lease.swapped).toBe(false);
+    expect(log).toEqual([]);
+    lease.release();
+  });
+
+  it("waits until the old engine's processes have left the GPU before starting", async () => {
+    const w = new World();
+    w.vllm = "active";
+    w.vllmPidOnGpu = true;
+    w.stuckReads = 3;
+    const { m } = makeManager(w);
+    await m.start("ollama", undefined, { model: QWEN });
+    expect(w.vllmPidOnGpu).toBe(false);
+    const stop = w.calls.indexOf("systemctl --user stop vllm-qwen.service");
+    const load = w.calls.findIndex((c) => c.startsWith(`ollama generate ${QWEN} keep_alive=`));
+    const reads = w.calls.slice(stop, load).filter((c) => c.includes("query-compute-apps"));
+    expect(reads.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("an engine that never leaves the GPU fails the swap and restores it", async () => {
+    const w = new World();
+    w.vllm = "active";
+    w.vllmPidOnGpu = true;
+    w.stuckReads = null;
+    const { m } = makeManager(w, { policy: { releaseTimeoutMs: 3_000 } });
+    await expect(m.start("ollama", undefined, { model: QWEN })).rejects.toThrow(
+      /still holds the GPU/,
+    );
+    expect(w.ollamaLoaded.size).toBe(0);
+    expect(w.vllm).not.toBe("inactive");
+  });
+
+  it("missing offline weights refuse before anything is evicted", async () => {
+    const w = new World();
+    w.ollamaLoaded.set(QWEN, 20_000);
+    const spec = { ...VLLM, offlineWeights: "nvidia/Qwen3.8-27B-NVFP4" };
+    const log: SwapLogEntry[] = [];
+    const m = new LocalRuntimeManager({
+      deps: w.deps(),
+      getSpecs: () => [spec, OLLAMA],
+      getPolicy: () => resolveManagerPolicy(undefined),
+      appendLog: (e) => log.push(e),
+      hasWeights: () => false,
+    });
+    await expect(m.start("vllm-qwen")).rejects.toThrow(
+      /weights for nvidia.*are not on this machine/,
+    );
+    expect(w.ollamaLoaded.size).toBe(1);
+    expect(systemctlVerbs(w, "start")).toBe(0);
+  });
+
+  it("a share that can never fit is refused up front with a value that fits", async () => {
+    const w = new World();
+    w.foreignMb = 5_500;
+    w.ollamaLoaded.set(QWEN, 16_000);
+    w.ollamaGpuMb = 16_000; // measured per process, so no padded estimate
+    const spec = { ...VLLM, vramFraction: 0.85 };
+    const ollama = { ...OLLAMA, serviceUnit: "ollama.service" };
+    const { m } = makeManager(w, { specs: [spec, ollama] });
+    const err = await m.start("vllm-qwen").catch((e: Error) => e);
+    expect(String(err)).toMatch(/at most \d+ MiB can be free/);
+    expect(String(err)).toMatch(/Lower its GPU memory share to about 0\.\d\d/);
+    expect(w.ollamaLoaded.size).toBe(1);
+  });
+
+  it("failed start plus failed restore says plainly that nothing is running", async () => {
+    const w = new World();
+    w.vllm = "active";
+    w.foreignMb = 0;
+    const base = w.deps();
+    let unloadedDown = false;
+    const deps: RuntimeDeps = {
+      ...base,
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/generate")) {
+          unloadedDown = true;
+          return new Response("boom", { status: 500 });
+        }
+        return base.fetch(input as string, init);
+      }) as typeof fetch,
+      exec: async (cmd, args, o) => {
+        if (cmd === "systemctl" && args[1] === "start" && unloadedDown) {
+          return { code: 5, stdout: "", stderr: "unit broken" };
+        }
+        return base.exec(cmd, args, o);
+      },
+    };
+    const m2 = new LocalRuntimeManager({
+      deps,
+      getSpecs: () => [VLLM, OLLAMA],
+      getPolicy: () => resolveManagerPolicy(undefined),
+    });
+    await expect(m2.start("ollama", undefined, { model: QWEN })).rejects.toThrow(
+      /No local engine is running/,
+    );
+    const st = await m2.status();
+    expect(st.runtimes.find((r) => r.id === "vllm-qwen")?.state).toBe("failed");
+    expect(st.runtimes.find((r) => r.id === "vllm-qwen")?.error).toMatch(/Restore failed/);
+  });
+
+  it("concurrent swaps run one at a time and each ends with only its engine", async () => {
+    const w = new World();
+    w.ollamaLoaded.set(QWEN, 20_000);
+    const { m } = makeManager(w);
+    const order: string[] = [];
+    const a = m.start("vllm-qwen").then(() => order.push(`vllm:${w.vllm}`));
+    const b = m.start("ollama", undefined, { model: QWEN }).then(() => {
+      order.push(`ollama:${w.ollamaLoaded.size}`);
+    });
+    await Promise.all([a, b]);
+    expect(order).toEqual(["vllm:active", "ollama:1"]);
+    expect(w.vllm).toBe("inactive");
+  });
+
+  it("uses the service stop when polkit allows it and starts it again", async () => {
+    const w = new World();
+    w.polkit = true;
+    w.ollamaLoaded.set(QWEN, 20_000);
+    const spec = { ...OLLAMA, serviceUnit: "ollama.service" };
+    const { m } = makeManager(w, { specs: [VLLM, spec] });
+    await m.start("vllm-qwen");
+    expect(w.calls).toContain("systemctl --no-ask-password stop ollama.service");
+    expect(w.serviceActive).toBe(false);
+    await m.start("ollama", undefined, { model: QWEN });
+    expect(w.calls).toContain("systemctl --no-ask-password start ollama.service");
+    expect(w.vllm).toBe("inactive");
+  });
+
+  it("without permission it unloads, leaves the service alone, and says so", async () => {
+    const w = new World();
+    w.ollamaLoaded.set(QWEN, 20_000);
+    const spec = { ...OLLAMA, serviceUnit: "ollama.service" };
+    const { m } = makeManager(w, { specs: [VLLM, spec] });
+    await m.start("vllm-qwen");
+    expect(w.calls.join("\n")).not.toContain("--no-ask-password stop");
+    expect(w.ollamaLoaded.size).toBe(0);
+    const st = await m.status();
+    expect(st.runtimes.find((r) => r.id === "ollama")).toMatchObject({ stopMethod: "unload" });
+  });
+
+  it("preload and restore send the model's load profile", async () => {
+    const w = new World();
+    const seen: unknown[] = [];
+    const base = w.deps();
+    const deps: RuntimeDeps = {
+      ...base,
+      fetch: ((input: string, init?: RequestInit) => {
+        if (String(input).endsWith("/api/generate")) seen.push(JSON.parse(String(init?.body)));
+        return base.fetch(input, init);
+      }) as typeof fetch,
+    };
+    w.vllm = "active";
+    const m = new LocalRuntimeManager({
+      deps,
+      getSpecs: () => [VLLM, OLLAMA],
+      getPolicy: () => resolveManagerPolicy(undefined),
+      loadProfile: () => ({ options: { num_ctx: 16384 }, keepAlive: "1h" }),
+    });
+    await m.start("ollama", undefined, { model: QWEN });
+    expect(seen.at(-1)).toMatchObject({ options: { num_ctx: 16384 }, keep_alive: "1h" });
   });
 
   it("failed start: clear error, stops the broken unit, restores the previous runtime", async () => {
@@ -337,6 +588,18 @@ describe("LocalRuntimeManager swap state machine", () => {
     expect(w.clock - t0).toBeLessThan(30_000); // not the 420 s health timeout
   });
 
+  it("VRAM moving during vLLM profiling is retried, not reported as a failure", async () => {
+    const w = new World();
+    w.ollamaLoaded.set(QWEN, 20_000);
+    w.journal = "AssertionError: Error in memory profiling. Initial free memory 23.1 GiB";
+    w.vllmCrashLoop = true;
+    w.vllmHealthyAfterPolls = 6;
+    const { m } = makeManager(w);
+    await m.start("vllm-qwen");
+    expect(w.vllm).toBe("active");
+    expect(w.ollamaLoaded.size).toBe(0);
+  });
+
   it("health timeout counts as a failed start", async () => {
     const w = new World();
     w.vllmHealthyAfterPolls = 10_000;
@@ -351,7 +614,7 @@ describe("LocalRuntimeManager swap state machine", () => {
     w.foreignMb = 10_000;
     w.ollamaLoaded.set(QWEN, 20_000);
     const { m } = makeManager(w);
-    await expect(m.acquire("vllm-qwen")).rejects.toThrow(/not enough VRAM: .* < ~28512 MiB needed/);
+    await expect(m.acquire("vllm-qwen")).rejects.toThrow(/not enough VRAM: needs ~28512 MiB/);
     // Refused up front: Ollama was never unloaded.
     expect(w.calls.some((c) => c.includes("keep_alive=0"))).toBe(false);
     // Only registry units/models were touched; Ollama put back.
@@ -536,5 +799,73 @@ describe("interactive priority on the same runtime", () => {
     const lease = await m.acquire("ollama", { model: QWEN, priority: "background" });
     lease.release();
     chat.release();
+  });
+});
+
+describe("state across a gateway restart", () => {
+  const mk = (w: World, state: PersistedState | null, save?: (s: PersistedState) => void) =>
+    new LocalRuntimeManager({
+      deps: w.deps(),
+      getSpecs: () => [VLLM, OLLAMA],
+      getPolicy: () => resolveManagerPolicy(undefined),
+      loadState: () => state,
+      saveState: save,
+    });
+
+  it("a swap in progress is on disk before the old engine stops", async () => {
+    const w = new World();
+    w.ollamaLoaded.set(QWEN, 20_000);
+    const saved: PersistedState[] = [];
+    const m = mk(w, null, (s) => saved.push(JSON.parse(JSON.stringify(s)) as PersistedState));
+    await m.start("vllm-qwen");
+    const during = saved.find((s) => s.swap);
+    expect(during?.swap).toMatchObject({
+      target: "vllm-qwen",
+      evicting: [{ id: "ollama", models: [QWEN] }],
+    });
+    expect(saved.at(-1)?.swap).toBeUndefined();
+  });
+
+  it("recover: the target never came up, so clear it and restore the old engine", async () => {
+    const w = new World();
+    w.vllm = "activating";
+    w.vllmHealthyAfterPolls = 999;
+    const m = mk(w, {
+      swap: {
+        target: "vllm-qwen",
+        startedAt: 1,
+        evicting: [{ id: "ollama", models: [QWEN] }],
+      },
+    });
+    await m.recover();
+    expect(w.vllm).toBe("inactive");
+    expect(w.ollamaLoaded.has(QWEN)).toBe(true);
+    const st = await m.status();
+    expect(st.runtimes.find((r) => r.id === "vllm-qwen")?.error).toMatch(/gateway restarted/);
+  });
+
+  it("recover: the target did come up, so keep it", async () => {
+    const w = new World();
+    w.vllm = "active";
+    const m = mk(w, {
+      swap: { target: "vllm-qwen", startedAt: 1, evicting: [{ id: "ollama", models: [QWEN] }] },
+    });
+    await m.recover();
+    expect(w.vllm).toBe("active");
+    expect(w.ollamaLoaded.size).toBe(0);
+  });
+
+  it("a failure stays visible after restart until the engine is healthy", async () => {
+    const w = new World();
+    const m = mk(w, { failures: { "vllm-qwen": { message: "no weights", at: 1 } } });
+    let st = await m.status();
+    expect(st.runtimes.find((r) => r.id === "vllm-qwen")).toMatchObject({
+      state: "failed",
+      error: "no weights",
+    });
+    w.vllm = "active";
+    st = await m.status();
+    expect(st.runtimes.find((r) => r.id === "vllm-qwen")).toMatchObject({ state: "ready" });
+    expect(st.runtimes.find((r) => r.id === "vllm-qwen")?.error).toBeUndefined();
   });
 });

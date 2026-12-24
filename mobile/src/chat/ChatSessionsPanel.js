@@ -11,7 +11,8 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import {
   ActivityIndicator,
   Animated,
-  Modal,
+  Image,
+
   Platform,
   Pressable,
   RefreshControl,
@@ -21,6 +22,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -30,13 +32,71 @@ import { BrandAvatar } from './ChatTranscript';
 import { agentIdFromKey, agentLabel, groupSessions, isMultiAgent, relTime, sessionTitle } from './session-sync';
 import { tap, warn } from '../utils/haptics';
 import { isGroupChatKey } from './group/group-logic';
+import { AgentContactsSection } from './contacts/AgentContacts';
+import { navStatusFor, useNavStatusVersion } from './nav-status';
+import { NavStatusAvatar, NavStatusLine, navStatusA11y } from './NavStatusAvatar';
+import { GroupAvatar } from './group/GroupAvatar';
+import { ensureGroupPhotos, groupMembersOf, groupPhotoUrl, useGroupPhotosVersion } from './group/group-photo';
+import { themedStyles } from '../theme/themed-styles';
+import { GlassLayer, ModalGlass } from '../ui-kit/Glass';
 
-const Row = memo(function Row({ row, active, unread, streaming, agentName, onOpen, onMenu, renaming, renameValue, onRenameChange, onRenameCommit }) {
+const AV = 32;
+
+/** Row avatar: the agent's (brand mark for the main agent), or a group's photo / member collage. */
+function RowAvatar({ rowKey, isGroup, agents, t }) {
+  if (isGroup) {
+    const photo = groupPhotoUrl(rowKey);
+    if (photo) return <Image source={{ uri: photo }} style={{ width: AV, height: AV, borderRadius: AV / 2 }} accessibilityIgnoresInvertColors />;
+    const ids = groupMembersOf(rowKey) || [];
+    if (ids.length >= 2) {
+      const shown = ids.slice(0, ids.length >= 4 ? 4 : 2);
+      const half = shown.length === 4;
+      return (
+        <View style={[styles.collage, { width: AV, height: AV, borderRadius: AV / 2, backgroundColor: t.bg }]}>
+          {shown.map((id) => (
+            <View key={id} style={{ width: AV / 2 - 0.5, height: half ? AV / 2 - 0.5 : AV, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
+              <GroupAvatar id={id} name={agentLabel(agents, id)} url={agentAvatar(agents, id)} size={half ? AV / 2 : AV} style={{ borderRadius: 0 }} />
+            </View>
+          ))}
+        </View>
+      );
+    }
+    return (
+      <View style={[styles.groupDisc, { width: AV, height: AV, borderRadius: AV / 2, backgroundColor: t.accentSoft, borderColor: t.borderStrong }]}>
+        <Ionicons name="people" size={15} color={t.accent} />
+      </View>
+    );
+  }
+  const id = agentIdFromKey(rowKey);
+  const url = agentAvatar(agents, id);
+  if (!id || id === 'main') return url ? <GroupAvatar id={id} url={url} size={AV} /> : <BrandAvatar size={AV} />;
+  return <GroupAvatar id={id} name={agentLabel(agents, id)} url={url} size={AV} />;
+}
+
+function agentAvatar(agents, id) {
+  const a = (agents || []).find((x) => x.id === id);
+  return a?.identity?.avatarUrl || a?.avatarUrl || null;
+}
+
+// `navVersion` / `photoVersion` re-render the memoised row when its live status or photo changes.
+// eslint-disable-next-line no-unused-vars
+const Row = memo(function Row({ row, active, unread, streaming, agentName, agents, navVersion, photoVersion, onOpen, onMenu, renaming, renameValue, onRenameChange, onRenameCommit }) {
   const t = useChatTokens();
   const isGroup = isGroupChatKey(row.key);
+  const status = navStatusFor(row.key, {
+    running: streaming,
+    unread: unread && !active ? 1 : 0,
+    nameOf: (id) => agentLabel(agents, id),
+  });
+  const a11y = navStatusA11y(status);
   const inner = (
     <>
       <View style={[styles.rowBar, { backgroundColor: t.accent, height: active ? 22 : 0 }]} />
+      <View style={styles.rowAvatar} testID="nav-row-avatar">
+        <NavStatusAvatar status={status} size={AV}>
+          <RowAvatar rowKey={row.key} isGroup={isGroup} agents={agents} t={t} />
+        </NavStatusAvatar>
+      </View>
       <View style={styles.rowMain}>
         {renaming ? (
           <TextInput
@@ -52,7 +112,6 @@ const Row = memo(function Row({ row, active, unread, streaming, agentName, onOpe
           />
         ) : (
           <View style={styles.rowTitle}>
-          {isGroup ? <Ionicons name="people" size={13} color={t.accent} accessibilityLabel="Group chat" /> : null}
           <Text
             numberOfLines={1}
             style={{
@@ -67,6 +126,15 @@ const Row = memo(function Row({ row, active, unread, streaming, agentName, onOpe
           </Text>
           </View>
         )}
+        {status.kind !== 'idle' ? (
+          <View style={styles.rowMeta}>
+            <NavStatusLine
+              status={status}
+              fontSize={t.type.rowMeta}
+              renderMini={(id, name) => <GroupAvatar id={id} name={name} url={agentAvatar(agents, id)} size={16} />}
+            />
+          </View>
+        ) : (
         <View style={styles.rowMeta}>
           {isGroup || agentName ? (
             <Text numberOfLines={1} style={[styles.rowAgent, { color: t.muted, borderColor: t.borderNeutral, fontSize: t.type.rowMeta }]}>
@@ -77,12 +145,9 @@ const Row = memo(function Row({ row, active, unread, streaming, agentName, onOpe
             {isGroup || agentName ? '· ' : ''}{relTime(row.updatedAt)}
           </Text>
         </View>
+        )}
       </View>
-      {streaming ? (
-        <ActivityIndicator size="small" color={t.accent} style={styles.rowState} accessibilityLabel="Replying" />
-      ) : unread ? (
-        <View style={[styles.unread, { backgroundColor: t.accent }]} accessibilityLabel="Unread reply" />
-      ) : row.pinned ? (
+      {row.pinned ? (
         <Ionicons name="pin" size={12} color={t.muted} style={styles.rowState} />
       ) : null}
       <Pressable
@@ -102,7 +167,8 @@ const Row = memo(function Row({ row, active, unread, streaming, agentName, onOpe
       onLongPress={() => { warn(); onMenu(row); }}
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
-      accessibilityLabel={`${sessionTitle(row)}${unread ? ', unread' : ''}`}
+      accessibilityLabel={`${sessionTitle(row)}${a11y ? `, ${a11y}` : ''}`}
+      testID="chat-session-row"
       style={({ pressed }) => [
         styles.row,
         {
@@ -160,7 +226,8 @@ function RowSheet({ row, onClose, onRename, onPin, onDelete }) {
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.sheetBackdrop} onPress={onClose} accessibilityLabel="Close" />
-      <View style={[styles.sheet, { backgroundColor: t.side, borderColor: t.border, paddingBottom: Math.max(insets.bottom, 12) }]}>
+      <View style={[styles.sheet, { borderColor: 'transparent', paddingBottom: Math.max(insets.bottom, 12) }]}>
+        <ModalGlass sheet radius={20} />
         <View style={[styles.sheetGrip, { backgroundColor: t.borderNeutral }]} />
         <Text numberOfLines={1} style={[styles.sheetTitle, { color: t.textStrong, fontFamily: t.font.semiBold }]}>
           {sessionTitle(row)}
@@ -185,7 +252,7 @@ function RowSheet({ row, onClose, onRename, onPin, onDelete }) {
   );
 }
 
-export function ChatSessionsPanel({ chat, connected, onPicked, onClose, onNewGroup, docked = false }) {
+export function ChatSessionsPanel({ chat, connected, onPicked, onClose, onNewGroup, docked = false, compact = false }) {
   const t = useChatTokens();
   const insets = useSafeAreaInsets();
   const [query, setQuery] = useState('');
@@ -195,6 +262,11 @@ export function ChatSessionsPanel({ chat, connected, onPicked, onClose, onNewGro
   const [refreshing, setRefreshing] = useState(false);
 
   const { sessions, activeKey, activity, agents } = chat;
+  const navVersion = useNavStatusVersion();
+  const photoVersion = useGroupPhotosVersion();
+  useEffect(() => {
+    if (connected) void ensureGroupPhotos((sessions || []).filter((r) => isGroupChatKey(r.key)).map((r) => r.key));
+  }, [sessions, connected]);
   const groups = useMemo(() => groupSessions(sessions, { query }), [sessions, query]);
   const sections = useMemo(() => groups.map((g) => ({ title: g.title, data: g.rows })), [groups]);
   const multiAgent = useMemo(() => isMultiAgent(sessions), [sessions]);
@@ -239,6 +311,9 @@ export function ChatSessionsPanel({ chat, connected, onPicked, onClose, onNewGro
       unread={Boolean(activity.unread[item.key])}
       streaming={Boolean(activity.streaming[item.key])}
       agentName={multiAgent ? agentLabel(agents, agentIdFromKey(item.key)) : null}
+      agents={agents}
+      navVersion={navVersion}
+      photoVersion={photoVersion}
       onOpen={open}
       onMenu={setMenuRow}
       renaming={renamingKey === item.key}
@@ -246,13 +321,16 @@ export function ChatSessionsPanel({ chat, connected, onPicked, onClose, onNewGro
       onRenameChange={setRenameValue}
       onRenameCommit={commitRename}
     />
-  ), [activeKey, activity, multiAgent, agents, open, renamingKey, renameValue, commitRename]);
+  ), [activeKey, activity, multiAgent, agents, navVersion, photoVersion, open, renamingKey, renameValue, commitRename]);
 
   const empty = chat.sessionsLoaded && sections.length === 0;
+  // Pinned agents (web sidebar "Agents"): above the chats, hidden while searching chats.
+  const contacts = query ? null : <AgentContactsSection activeKey={activeKey} onOpen={open} connected={connected} />;
 
   return (
-    <View style={[styles.panel, { backgroundColor: t.side, paddingTop: docked ? 12 : insets.top + 8, borderRightColor: t.border }]}>
-      <View style={styles.head}>
+    <View style={[styles.panel, { paddingTop: compact ? 4 : docked ? 12 : insets.top + 8, borderRightColor: t.borderNeutral }]}>
+      {docked ? <GlassLayer flush radius={0} /> : <ModalGlass flush radius={0} />}
+      <View style={[styles.head, compact && { minHeight: 36 }]}>
         <BrandAvatar size={26} />
         <Text style={[styles.headTitle, { color: t.textStrong, fontFamily: t.font.semiBold }]}>Chats</Text>
         {chat.unreadCount ? (
@@ -268,7 +346,7 @@ export function ChatSessionsPanel({ chat, connected, onPicked, onClose, onNewGro
         ) : null}
       </View>
 
-      <View style={styles.newRow}>
+      <View style={[styles.newRow, compact && { marginTop: 2 }]}>
         <Pressable
           onPress={() => { tap(); chat.newChat(); onPicked?.(); }}
           accessibilityRole="button"
@@ -288,12 +366,12 @@ export function ChatSessionsPanel({ chat, connected, onPicked, onClose, onNewGro
             style={({ pressed }) => [styles.newBtn, styles.newGroup, { borderColor: t.borderNeutral, backgroundColor: pressed ? t.accentSoft : t.surface, borderRadius: t.radius.row, opacity: connected ? 1 : 0.5 }]}
           >
             <Ionicons name="people-outline" size={17} color={t.accent} />
-            <Text style={{ color: t.textStrong, fontFamily: t.font.semiBold, fontSize: 14 }}>Group</Text>
+            {compact ? null : <Text style={{ color: t.textStrong, fontFamily: t.font.semiBold, fontSize: 14 }}>Group</Text>}
           </Pressable>
         ) : null}
       </View>
 
-      <View style={[styles.search, { borderColor: t.borderNeutral, backgroundColor: t.surface, borderRadius: t.radius.row }]}>
+      <View style={[styles.search, compact && { marginTop: 6, marginBottom: 0 }, { borderColor: t.borderNeutral, backgroundColor: t.surface, borderRadius: t.radius.row }]}>
         <Ionicons name="search" size={15} color={t.muted} />
         <TextInput
           value={query}
@@ -313,6 +391,7 @@ export function ChatSessionsPanel({ chat, connected, onPicked, onClose, onNewGro
         ) : null}
       </View>
 
+      {!chat.sessionsLoaded || empty || (chat.sessionsError && sessions.length === 0) ? contacts : null}
       {!chat.sessionsLoaded ? (
         <ListSkeleton />
       ) : chat.sessionsError && sessions.length === 0 ? (
@@ -338,12 +417,13 @@ export function ChatSessionsPanel({ chat, connected, onPicked, onClose, onNewGro
           keyExtractor={(item) => item.key}
           renderItem={renderItem}
           renderSectionHeader={({ section }) => (
-            <Text style={[styles.sectionTitle, { color: t.mutedStrong, backgroundColor: t.side, fontFamily: t.font.semiBold }]}>
+            <Text style={[styles.sectionTitle, { color: t.mutedStrong, fontFamily: t.font.semiBold }]}>
               {section.title}
             </Text>
           )}
           stickySectionHeadersEnabled={false}
           keyboardShouldPersistTaps="handled"
+          ListHeaderComponent={contacts ? <View style={{ marginHorizontal: -8 }}>{contacts}</View> : null}
           contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: insets.bottom + 24 }}
           onEndReachedThreshold={0.4}
           onEndReached={() => { if (!query) chat.loadMoreSessions(); }}
@@ -405,13 +485,13 @@ export function ChatSessionsDrawer({ visible, onClose, chat, connected, width, o
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   flex: { flex: 1 },
   panel: { flex: 1, borderRightWidth: StyleSheet.hairlineWidth },
   head: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, minHeight: 44 },
   headTitle: { fontSize: 16 },
   headBadge: { minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
-  headBadgeText: { fontSize: 11, fontWeight: '700' },
+  headBadgeText: { fontSize: 12, fontWeight: '700' },
   iconBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginRight: -10 },
   newRow: { flexDirection: 'row', gap: 8, marginHorizontal: 12, marginTop: 6 },
   newBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingHorizontal: 12, borderWidth: 1 },
@@ -419,14 +499,17 @@ const styles = StyleSheet.create({
   rowTitle: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
   search: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, marginHorizontal: 12, marginTop: 10, marginBottom: 6, paddingHorizontal: 10, borderWidth: 1 },
   searchInput: { flex: 1, fontSize: 14, paddingVertical: 8, outlineStyle: 'none' },
-  sectionTitle: { fontSize: 11, letterSpacing: 0.4, textTransform: 'uppercase', paddingHorizontal: 14, paddingTop: 14, paddingBottom: 6 },
+  sectionTitle: { fontSize: 12, letterSpacing: 0.4, textTransform: 'uppercase', paddingHorizontal: 14, paddingTop: 14, paddingBottom: 6 },
   row: { flexDirection: 'row', alignItems: 'center', marginVertical: 1, paddingLeft: 14, paddingRight: 4, paddingVertical: 7, borderWidth: 1, overflow: 'hidden' },
   rowBar: { position: 'absolute', left: 4, width: 3, borderRadius: 3 },
   rowMain: { flex: 1, minWidth: 0, gap: 2 },
+  rowAvatar: { marginRight: 10 },
+  collage: { flexDirection: 'row', flexWrap: 'wrap', overflow: 'hidden', gap: 1 },
+  groupDisc: { alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   rowMeta: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   rowAgent: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 6, maxWidth: 140, overflow: 'hidden' },
   rowState: { marginLeft: 8 },
-  rowMenu: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  rowMenu: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   unread: { width: 8, height: 8, borderRadius: 4, marginLeft: 8 },
   rename: { borderWidth: 1, borderRadius: 7, paddingHorizontal: 8, paddingVertical: 4 },
   footer: { alignItems: 'center', paddingVertical: 16 },
@@ -440,9 +523,9 @@ const styles = StyleSheet.create({
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.6)' },
   drawer: { position: 'absolute', top: 0, bottom: 0, left: 0 },
   sheetBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.55)' },
-  sheet: { position: 'absolute', left: 0, right: 0, bottom: 0, borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: 1, borderBottomWidth: 0, paddingTop: 8, paddingHorizontal: 8 },
+  sheet: { position: 'absolute', bottom: 0, alignSelf: 'center', width: '100%', maxWidth: 640, borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: 1, borderBottomWidth: 0, paddingTop: 8, paddingHorizontal: 8 },
   sheetGrip: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, marginBottom: 10 },
   sheetTitle: { fontSize: 15, paddingHorizontal: 12, paddingBottom: 8 },
   sheetNote: { fontSize: 13, lineHeight: 18, paddingHorizontal: 12, paddingBottom: 8 },
   sheetAction: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48, paddingHorizontal: 12, borderRadius: 10 },
-});
+}));

@@ -18,7 +18,7 @@
 // COORDINATION: goal-orchestrator-mode
 
 import type { AssistantMessage, Context, Model, Api } from "@mariozechner/pi-ai";
-import { complete } from "@mariozechner/pi-ai";
+import { completeLocalAware } from "../local-runtimes/local-complete.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveModel } from "../agents/pi-embedded-runner/model.js";
 import { getApiKeyForModel } from "../agents/model-auth.js";
@@ -435,7 +435,7 @@ async function callOrchestratorLLM(
     messages: [{ role: "user", content: userMessage, timestamp: Date.now() }],
   };
   // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-  const message = (await complete(auth.model!, context, {
+  const message = (await completeLocalAware(auth.model!, context, {
     apiKey: auth.apiKey,
     maxTokens,
   })) as AssistantMessage;

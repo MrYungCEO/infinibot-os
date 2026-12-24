@@ -262,6 +262,24 @@ async function resolveTelegramCommandAuth(params: {
   };
 }
 
+/** The command a message invokes ("/Foo@my_bot args" → "Foo"), or undefined. */
+export function resolveTelegramCommandName(ctx: {
+  message?: {
+    text?: string;
+    caption?: string;
+    entities?: Array<{ type: string; offset: number; length: number }>;
+  };
+}): string | undefined {
+  const msg = ctx.message;
+  const text = msg?.text ?? msg?.caption;
+  if (!text || !text.startsWith("/")) return undefined;
+  const entity = msg?.entities?.find((e) => e.type === "bot_command" && e.offset === 0);
+  const raw = entity ? text.substring(1, entity.length) : (text.slice(1).split(/\s/, 1)[0] ?? "");
+  const at = raw.indexOf("@");
+  const name = at === -1 ? raw : raw.substring(0, at);
+  return name || undefined;
+}
+
 export const registerTelegramNativeCommands = ({
   bot,
   cfg,
@@ -374,8 +392,23 @@ export const registerTelegramNativeCommands = ({
     if (typeof (bot as unknown as { command?: unknown }).command !== "function") {
       logVerbose("telegram: bot.command unavailable; skipping native handlers");
     } else {
+      // One grammy handler for every command. grammy nests one `concat`
+      // closure per bot.command()/bot.use() call, and dispatching an update
+      // walks that chain recursively — with ~10k skill commands (skills x
+      // agents) every update died with "Maximum call stack size exceeded".
+      // A single bot.command([...names]) keeps the chain depth constant.
+      const commandHandlers = new Map<
+        string,
+        (ctx: TelegramNativeCommandContext) => Promise<void>
+      >();
+      const registerCommand = (
+        name: string,
+        handler: (ctx: TelegramNativeCommandContext) => Promise<void>,
+      ) => {
+        if (!commandHandlers.has(name)) commandHandlers.set(name, handler);
+      };
       for (const command of nativeCommands) {
-        bot.command(command.name, async (ctx: TelegramNativeCommandContext) => {
+        registerCommand(command.name, async (ctx: TelegramNativeCommandContext) => {
           const msg = ctx.message;
           if (!msg) return;
           if (shouldSkipUpdate(ctx)) return;
@@ -555,7 +588,7 @@ export const registerTelegramNativeCommands = ({
       }
 
       for (const pluginCommand of pluginCommands) {
-        bot.command(pluginCommand.command, async (ctx: TelegramNativeCommandContext) => {
+        registerCommand(pluginCommand.command, async (ctx: TelegramNativeCommandContext) => {
           const msg = ctx.message;
           if (!msg) return;
           if (shouldSkipUpdate(ctx)) return;
@@ -615,6 +648,16 @@ export const registerTelegramNativeCommands = ({
             chunkMode,
             linkPreview: telegramCfg.linkPreview,
           });
+        });
+      }
+
+      if (commandHandlers.size > 0) {
+        bot.command([...commandHandlers.keys()], async (ctx: TelegramNativeCommandContext) => {
+          const name = resolveTelegramCommandName(ctx);
+          const handler = name
+            ? (commandHandlers.get(name) ?? commandHandlers.get(name.toLowerCase()))
+            : undefined;
+          if (handler) await handler(ctx);
         });
       }
     }

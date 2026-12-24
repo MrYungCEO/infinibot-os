@@ -19,7 +19,7 @@ const snapshot = {
   raw: '{ gateway: { auth: { password: "hunter2" } } }',
   config: {
     gateway: { auth: { mode: "password", password: "hunter2", token: "tok-1" } },
-    channels: { telegram: { botToken: "123:AAA", allowFrom: ["8390923206"] } },
+    channels: { telegram: { botToken: "123:AAA", allowFrom: ["1000000001"] } },
     models: {
       providers: { openai: { apiKey: "sk-live", baseUrl: "https://user:pw@api.example/v1" } },
     },
@@ -52,7 +52,7 @@ describe("gateway tool config.get redaction", () => {
     }
     expect(out.config.gateway.auth.password).toBe(REDACTED_CONFIG_VALUE);
     expect(out.config.gateway.auth.mode).toBe("password");
-    expect(out.config.channels.telegram.allowFrom).toEqual(["8390923206"]);
+    expect(out.config.channels.telegram.allowFrom).toEqual(["1000000001"]);
     expect(out.config.agents.defaults.maxTokens).toBe(8192);
     expect(out.hash).toBe("abc123");
     expect(out.redacted).toBe(true);

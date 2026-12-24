@@ -106,38 +106,38 @@ const voiceCallConfigSchema = {
   },
 };
 
-const VoiceCallToolSchema = Type.Union([
-  Type.Object({
-    action: Type.Literal("initiate_call"),
-    to: Type.Optional(Type.String({ description: "Call target" })),
-    message: Type.String({ description: "Intro message" }),
-    mode: Type.Optional(Type.Union([Type.Literal("notify"), Type.Literal("conversation")])),
-  }),
-  Type.Object({
-    action: Type.Literal("continue_call"),
-    callId: Type.String({ description: "Call ID" }),
-    message: Type.String({ description: "Follow-up message" }),
-  }),
-  Type.Object({
-    action: Type.Literal("speak_to_user"),
-    callId: Type.String({ description: "Call ID" }),
-    message: Type.String({ description: "Message to speak" }),
-  }),
-  Type.Object({
-    action: Type.Literal("end_call"),
-    callId: Type.String({ description: "Call ID" }),
-  }),
-  Type.Object({
-    action: Type.Literal("get_status"),
-    callId: Type.String({ description: "Call ID" }),
-  }),
-  Type.Object({
-    mode: Type.Optional(Type.Union([Type.Literal("call"), Type.Literal("status")])),
-    to: Type.Optional(Type.String({ description: "Call target" })),
-    sid: Type.Optional(Type.String({ description: "Call SID" })),
-    message: Type.Optional(Type.String({ description: "Optional intro message" })),
-  }),
-]);
+// ONE flat object (no root Type.Union): a root union compiles to a top-level
+// `anyOf`, which Anthropic rejects for the whole request ("input_schema does
+// not support oneOf, allOf, or anyOf at the top level"), breaking every
+// Claude Code chat that had this plugin loaded. execute() below still checks
+// each action's required fields.
+const VoiceCallToolSchema = Type.Object({
+  action: Type.Optional(
+    Type.Union(
+      [
+        Type.Literal("initiate_call"),
+        Type.Literal("continue_call"),
+        Type.Literal("speak_to_user"),
+        Type.Literal("end_call"),
+        Type.Literal("get_status"),
+      ],
+      {
+        description:
+          "initiate_call: message (+ optional to, mode notify|conversation). continue_call / speak_to_user: callId + message. end_call / get_status: callId. Omit action for the legacy form: mode call|status with to / sid / message.",
+      },
+    ),
+  ),
+  to: Type.Optional(Type.String({ description: "Call target" })),
+  message: Type.Optional(Type.String({ description: "Intro / follow-up / spoken message" })),
+  callId: Type.Optional(Type.String({ description: "Call ID" })),
+  sid: Type.Optional(Type.String({ description: "Call SID (legacy mode=status)" })),
+  mode: Type.Optional(
+    Type.Union(
+      [Type.Literal("notify"), Type.Literal("conversation"), Type.Literal("call"), Type.Literal("status")],
+      { description: "initiate_call: notify|conversation. Legacy form (no action): call|status." },
+    ),
+  ),
+});
 
 const voiceCallPlugin = {
   id: "voice-call",

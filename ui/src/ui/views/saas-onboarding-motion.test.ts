@@ -18,6 +18,7 @@ const read = (rel: string) => fs.readFileSync(path.resolve(here, rel), "utf8");
 
 const SURFACES = [
   "./saas-onboarding.ts",
+  "./onboarding-chat.ts",
   "../onboarding/console-styles.ts",
   "../onboarding/console-chrome.ts",
   "./local-setup.ts",

@@ -161,6 +161,16 @@ function isToday(ts: number): boolean {
 
 function isThisWeek(ts: number): boolean { return Date.now() - ts < 7 * 86_400_000; }
 
+/** The feed holds at most 50 entries; when it's full the real count is higher. */
+const FEED_CAP = 50;
+
+/** "N" or "N+" for tasks completed this week — the Projects KPI tile reads the same number. */
+export function recentlyCompletedWeekLabel(): string | null {
+  if (_loading && _entries.length === 0) return null;
+  const week = _entries.filter((e) => isThisWeek(e.completedAt)).length;
+  return _entries.length >= FEED_CAP && week === _entries.length ? `${week}+` : String(week);
+}
+
 function dateBucket(ts: number): string {
   if (isToday(ts)) return "Today";
   if (Date.now() - ts < 2 * 86_400_000) return "Yesterday";
@@ -253,7 +263,7 @@ export function renderProjectsRecentlyCompleted(opts: {
           <span class="prc-count-badge">${todayCount} today</span>
         ` : nothing}
         ${weekCount > todayCount && weekCount > 0 ? html`
-          <span class="prc-count-badge prc-count-badge--week">${weekCount} this week</span>
+          <span class="prc-count-badge prc-count-badge--week">${recentlyCompletedWeekLabel() ?? weekCount} this week</span>
         ` : nothing}
         ${totalCount > 0 && todayCount === 0 ? html`
           <span class="prc-count-badge prc-count-badge--total">${totalCount}</span>
@@ -305,7 +315,7 @@ function renderTopBar(
           <span class="prc-count-badge">${todayCount} today</span>
         ` : nothing}
         ${weekCount > todayCount && weekCount > 0 ? html`
-          <span class="prc-count-badge prc-count-badge--week">${weekCount} this week</span>
+          <span class="prc-count-badge prc-count-badge--week">${recentlyCompletedWeekLabel() ?? weekCount} this week</span>
         ` : nothing}
         ${_loading ? html`<span class="prc-spinner" aria-label="Loading" role="status"></span>` : nothing}
       </div>

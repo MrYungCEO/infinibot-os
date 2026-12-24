@@ -100,6 +100,38 @@ function uiFor(type: string, id: string): UiState {
   return s;
 }
 
+/**
+ * Read-only peek at an object's cover for callers that render their own
+ * thumbnail (ui/src/ui/projects/project-thumb.ts). Kicks a fetch when nothing
+ * is cached and no batch prefetch is in flight.
+ */
+export function peekCover(
+  app: AppViewState,
+  client: GatewayBrowserClient | null | undefined,
+  type: string,
+  id: string,
+): ObjectCover | null {
+  const e = entryFor(type, id);
+  if (client && !e.loaded && !e.loading && !batched.has(type)) void loadCover(app, client, type, id);
+  return e.cover;
+}
+
+/** Files-root path → data URL (fetched once via files.download); undefined while pending. */
+export function coverPathSrc(app: AppViewState, client: GatewayBrowserClient | null | undefined, path: string): string | undefined {
+  if (!path) return undefined;
+  if (client) ensureImage(app, client, path);
+  return imageCache.get(path);
+}
+
+/** Record a cover we just wrote (seeds the image cache so no download round-trip is needed). */
+export function primeCover(type: string, id: string, cover: ObjectCover | null, dataUrl?: string): void {
+  const e = entryFor(type, id);
+  e.cover = cover;
+  e.loaded = true;
+  e.error = null;
+  if (cover?.path && dataUrl) imageCache.set(cover.path, dataUrl);
+}
+
 /** Drop the cached cover so the next render re-fetches. */
 export function invalidateCover(type: string, id: string): void {
   covers.delete(keyFor(type, id));

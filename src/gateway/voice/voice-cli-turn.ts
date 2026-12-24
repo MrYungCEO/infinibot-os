@@ -2,7 +2,7 @@
  * One voice turn answered by a SELECTED CLI session (Voice page → "CLI
  * session" routing). runVoiceLlmTurn sends owner turns here while the route
  * (voice-cli-route.ts) is "cli"; every voice provider that calls the gateway's
- * voice-LLM seam — Robovoice included — gets this without any change.
+ * voice-LLM seam gets this without any change.
  *
  *   utterance ─▶ typed into the session (terminal) / its inbox (coder run)
  *             ─▶ output tapped, cleaned (voice-cli-output.ts), streamed into
@@ -49,10 +49,22 @@ import {
 } from "./voice-llm-turn.js";
 import { voiceProgress, type VoiceProgressHub } from "./voice-progress.js";
 import { SpeechShaper } from "./voice-speech.js";
+import { voicePersonaCliNote } from "./persona/persona-resolve.js";
+import {
+  callComposer,
+  classifyActivity,
+  describeStep,
+  FILLER_LEAD,
+  filterSpokenSentence,
+  isComposed,
+  updatePersonaOf,
+  type UpdateFacts,
+} from "./voice-update-composer.js";
+import type { VoiceUpdateEvent } from "./voice-progress.js";
 
 /** Quiet time after reply text before the turn counts as answered. */
 export const CLI_SETTLE_MS = 1_500;
-/** No reply text by then → "still working", the rest goes to the background. */
+/** No reply text by then → a background hand-off line, the rest goes to the background. */
 export const CLI_SPEAK_BUDGET_MS = 14_000;
 /** A CLI that keeps a transcript gets this long to create / name it before the screen is read instead. */
 export const TRANSCRIPT_FIND_MS = 6_000;
@@ -164,8 +176,12 @@ export async function runCliSessionVoiceTurn(
 ): Promise<VoiceLlmTurnResult> {
   const start = Date.now();
   const tracker = makeTurnTracker(start, req.onDelta);
-  const shaper = new SpeechShaper({ emit: (t) => tracker.push(t) });
   const sessionKey = voiceCallSessionKey(req);
+  const shaper = new SpeechShaper({
+    emit: (t) => tracker.push(t),
+    filter: (sentence) => filterSpokenSentence(sentence, callComposer(sessionKey)),
+    holdLead: FILLER_LEAD,
+  });
   const progress = deps.progress ?? voiceProgress;
   const settleMs = deps.settleMs ?? CLI_SETTLE_MS;
   const speakBudgetMs = deps.speakBudgetMs ?? CLI_SPEAK_BUDGET_MS;
@@ -228,7 +244,12 @@ export async function runCliSessionVoiceTurn(
   // The session is gone: say so, switch the route back, answer with the API LLM.
   const fallBack = async (
     why: string,
-    notice = `Your ${target.label} session isn't running any more, so I'm switching back to the regular assistant.`,
+    notice = recoveryLine(
+      progress,
+      sessionKey,
+      req,
+      `your ${target.label} session isn't running any more`,
+    ),
     priorText = "",
   ): Promise<VoiceLlmTurnResult> => {
     (deps.fallBack ?? fallBackToApi)(`${target.label}: ${why}`);
@@ -296,7 +317,9 @@ export async function runCliSessionVoiceTurn(
   state.stopBackground?.();
   state.stopBackground = undefined;
 
-  let input = req.message;
+  // The voice persona rides along in the typed line (the CLI's own system
+  // prompt is not ours); the output cleaner strips the whole echo.
+  let input = withPersonaCliNote(req, req.message);
   if (command === "approve" || command === "deny") {
     const prompt = state.approval!;
     state.approval = undefined;
@@ -334,7 +357,7 @@ export async function runCliSessionVoiceTurn(
         lastReplyChangeAt = Date.now();
         if (speak) shaper.push(`${e.text}\n`);
       } else if (e.kind === "tool") {
-        const act = `using ${e.name}`;
+        const act = e.detail ? `${e.name}: ${e.detail}` : `using ${e.name}`;
         if (tActivities[tActivities.length - 1] !== act) tActivities.push(act);
       } else {
         if (e.text && !tReply.length) {
@@ -453,7 +476,7 @@ export async function runCliSessionVoiceTurn(
 
   if (why === "died") {
     unsubscribe();
-    const notice = `The ${name} session just closed, so I'm switching back to the regular assistant.`;
+    const notice = recoveryLine(progress, sessionKey, req, `the ${name} session just closed`);
     return fallBack("session ended mid-turn", notice, cleaner.text());
   }
   if (why === "barge-in") {
@@ -493,14 +516,37 @@ export async function runCliSessionVoiceTurn(
   }
 
   // Speak budget: keep following the session in the background.
-  const still = "Still working on it. I'll tell you when it's done.";
+  const task = progress.startTask(sessionKey, `${target.label}: ${req.message.slice(0, 60)}`, {
+    abort: () => void port!.interrupt().catch(() => {}),
+    request: req.message,
+    persona: updatePersonaOf(req.voicePersona?.persona),
+    who: target.label,
+    spoke: true,
+  });
+  const cleanerSteps = () => {
+    const d = cleaner.activityDetails();
+    return d.length ? d : cleaner.activities();
+  };
+  const lastAct = (useTranscript() ? tActivities : cleanerSteps()).slice(-1)[0];
+  const step = lastAct ? cliActivityEvent(lastAct, target.label) : undefined;
+  const still = sentenceFor(
+    progress,
+    sessionKey,
+    req,
+    {
+      situation: "handoff",
+      who: target.label,
+      elapsedMs: Date.now() - sentAt,
+      activity: step?.activity,
+      target: step?.target,
+    },
+    target.label,
+  );
   shaper.boundary();
   shaper.say(still);
   emit("background", still);
-  const task = progress.startTask(sessionKey, `${target.label}: ${req.message.slice(0, 60)}`, {
-    abort: () => void port!.interrupt().catch(() => {}),
-  });
-  let bgSpokenActivities = 0;
+  // The hand-off line already named the current step.
+  let bgSpokenActivities = useTranscript() ? tActivities.length : cleanerSteps().length;
   let bgStopped = false;
   const stopBg = () => {
     if (bgStopped) return;
@@ -516,7 +562,10 @@ export async function runCliSessionVoiceTurn(
       pollTranscript(false);
       if (tActivities.length > bgSpokenActivities) {
         bgSpokenActivities = tActivities.length;
-        progress.progress(task.id, `${capitalize(tActivities[tActivities.length - 1])}.`);
+        progress.progressEvent(
+          task.id,
+          cliActivityEvent(tActivities[tActivities.length - 1], Name),
+        );
       }
       if (tEnded) {
         const reply = tReply.join("\n");
@@ -529,22 +578,22 @@ export async function runCliSessionVoiceTurn(
       const prompt = detectApprovalPrompt(cleaner.plain().slice(-4000), Name);
       if (prompt) {
         state.approval = { ...prompt, at: now };
-        progress.finish(task.id, { text: prompt.question });
+        progress.finish(task.id, { text: prompt.question, needInput: true });
         emit("approval", prompt.question);
         stopBg();
       }
       return;
     }
-    const acts = cleaner.activities();
+    const acts = cleanerSteps();
     if (acts.length > bgSpokenActivities) {
       bgSpokenActivities = acts.length;
-      progress.progress(task.id, `${capitalize(acts[acts.length - 1])}.`);
+      progress.progressEvent(task.id, cliActivityEvent(acts[acts.length - 1], Name));
     }
     if (now - lastOutputAt < settleMs) return;
     const prompt = detectApprovalPrompt(cleaner.plain().slice(-4000), Name);
     if (prompt) {
       state.approval = { ...prompt, at: now };
-      progress.finish(task.id, { text: prompt.question });
+      progress.finish(task.id, { text: prompt.question, needInput: true });
       emit("approval", prompt.question);
       stopBg();
       return;
@@ -564,7 +613,7 @@ export async function runCliSessionVoiceTurn(
     }
     const reply = cleaner.text();
     if (reply && now - lastReplyChangeAt >= settleMs) {
-      progress.finish(task.id, { text: `${Name} is done. ${reply}`, chatText: reply });
+      progress.finish(task.id, { text: reply, chatText: reply });
       emit("reply", reply);
       stopBg();
     }
@@ -579,5 +628,70 @@ export async function runCliSessionVoiceTurn(
     progress.finish(task.id, { text: "", cancelled: true });
     stopBg();
   };
-  return result(still, "still working (background)", { running: 1 });
+  return result(still, "background hand-off", { running: 1 });
+}
+
+/** The caller's words with a one-line persona reminder (unchanged without a persona). */
+export function withPersonaCliNote(
+  req: Pick<VoiceLlmTurnRequest, "voicePersona">,
+  message: string,
+): string {
+  const note = voicePersonaCliNote(req.voicePersona);
+  return note && message ? `${note} ${message}` : message;
+}
+
+/**
+ * A CLI activity ("Read: src/a.ts", "Bash: pnpm vitest run x", or the
+ * cleaner's "running a command") as update facts for the call's composer.
+ */
+export function cliActivityEvent(activity: string, name: string): VoiceUpdateEvent {
+  const who = name ? `${name}` : "the session";
+  const sep = activity.indexOf(": ");
+  const step =
+    sep > 0 ? describeStep(activity.slice(0, sep), activity) : describeStep("progress", activity);
+  if (step) return { situation: "progress", who, activity: step.activity, target: step.target };
+  const kind = classifyActivity(activity);
+  return kind === "working"
+    ? { situation: "progress", who }
+    : { situation: "progress", who, activity: kind };
+}
+
+type PersonaReq = Pick<VoiceLlmTurnRequest, "voicePersona" | "message">;
+
+/** The hand-off line of a turn whose speak budget ran out (composed, unique on the call). */
+function sentenceFor(
+  progress: VoiceProgressHub,
+  callKey: string,
+  req: PersonaReq,
+  facts: UpdateFacts,
+  label: string,
+): string {
+  const u = progress.composer(callKey).compose(facts, {
+    persona: updatePersonaOf(req.voicePersona?.persona),
+    request: req.message,
+    stream: "turn",
+  });
+  if (isComposed(u)) return u.text;
+  // Something must be said here (the turn ends): the plain, concrete fallback.
+  return `${label} keeps going in the background; the result is spoken here when it lands.`;
+}
+
+/** What the caller hears when the CLI path fails and the regular assistant takes over. */
+function recoveryLine(
+  progress: VoiceProgressHub,
+  callKey: string,
+  req: PersonaReq,
+  reason: string,
+): string {
+  const u = progress.composer(callKey).compose(
+    { situation: "recovering", reason, instead: "the regular assistant" },
+    {
+      persona: updatePersonaOf(req.voicePersona?.persona),
+      request: req.message,
+      ignoreGap: true,
+    },
+  );
+  return isComposed(u)
+    ? u.text
+    : `${reason[0].toUpperCase()}${reason.slice(1)}, so the regular assistant takes over.`;
 }

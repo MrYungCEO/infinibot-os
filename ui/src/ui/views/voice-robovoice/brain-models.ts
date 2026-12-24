@@ -25,11 +25,14 @@ import {
   cliModelRef,
   cliState,
   filterModels,
+  isCliCurrent,
   isFeaturedProvider,
   loadCachedCatalog,
   saveCachedCatalog,
   splitApiProviders,
+  splitRef,
   type BrainApiProvider,
+  type BrainCliProvider,
   type BrainCatalog,
   type BrainModel,
 } from "./voice-brain-state.js";
@@ -281,10 +284,12 @@ export class VoiceBrainModels extends LitElement {
       ${list.map((b) => {
         const st = cliState(b);
         const ref = cliModelRef(b);
-        const sel = !this.sessionRouted && this.current === ref;
+        // Any model of this CLI counts: the row is the CLI, the chips below pick its model.
+        const sel = !this.sessionRouted && isCliCurrent(b, this.current);
+        const activeModel = sel && this.current ? splitRef(this.current).model : null;
         const busy = this.pending === ref;
         const body = html`<span class="ic">${icon("monitor")}</span>
-          <span class="t"><b>${b.account || b.label}</b><span>${b.label}${b.model ? html` · <code>${b.model}</code>` : nothing}</span></span>
+          <span class="t"><b>${b.account || b.label}</b><span>${b.label}${(activeModel ?? b.model) ? html` · <code>${activeModel ?? b.model}</code>` : nothing}</span></span>
           <span class="end">
             ${sel ? html`<span class="tag ok">${icon("check")}Active</span>` : busy ? html`<span class="tag"><span class="spin"></span>Saving</span>` : nothing}
             <span class="tag ${st.tone === "ok" ? "ok" : st.tone === "warn" ? "warn" : ""}">${st.text}</span>
@@ -293,12 +298,33 @@ export class VoiceBrainModels extends LitElement {
         if (!st.usable)
           return html`<div class="row static off" data-testid="voice-brain-cli-option" data-ref=${ref}
             title=${b.installed ? `Sign in to ${b.label} from Setup › Coders` : `Install ${b.label} first`}>${body}</div>`;
-        return html`<button class="row ${sel ? "sel" : ""}" data-testid="voice-brain-cli-option" data-ref=${ref}
+        const row = html`<button class="row ${sel ? "sel" : ""}" data-testid="voice-brain-cli-option" data-ref=${ref}
           aria-pressed=${sel ? "true" : "false"} title=${`Use ${b.label} for voice`} @click=${() => !busy && this.pick(ref)}>${body}        </button>`;
+        return sel ? html`${row}${this.renderCliModels(b, activeModel)}` : row;
       })}
       ${c && !list.length ? html`<div class="empty">Subscription CLIs aren't available on this gateway.</div>` : nothing}
       ${this.renderSessionsDisclosure()}
     </section>`;
+  }
+
+  /** The picked CLI's own models: voice turns run `<cli>/<model>`, strictly. */
+  private renderCliModels(b: BrainCliProvider, activeModel: string | null) {
+    const def = b.model;
+    const models = [{ id: def, label: def === "default" ? `${b.label} default` : def }, ...(b.models ?? []).filter((m) => m.id !== def)];
+    return html`<div class="models-wrap" data-testid="voice-brain-cli-models" data-cli=${b.id}>
+      <div class="models" role="listbox" aria-label=${`${b.label} model`}>
+        ${models.map((m) => {
+          const ref = `${b.id}/${m.id}`;
+          const on = (activeModel ?? def) === m.id;
+          const busy = this.pending === ref;
+          return html`<button class="m ${on ? "sel" : ""}" role="option" aria-selected=${on ? "true" : "false"} data-testid="voice-brain-cli-model" data-ref=${ref}
+            title=${m.label !== m.id ? `${m.label} (${m.id})` : m.id} @click=${() => !busy && !on && this.pick(ref)}>
+            <span class="nm">${m.label}${m.id === def ? html` <span class="tag">default</span>` : nothing}</span>
+            ${busy ? html`<span class="spin"></span>` : on ? html`<span class="ck">${icon("check")}</span>` : nothing}
+          </button>`;
+        })}
+      </div>
+    </div>`;
   }
 
   private renderSessionsDisclosure() {

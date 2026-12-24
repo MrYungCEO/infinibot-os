@@ -153,7 +153,7 @@ export type ConsoleShellOptions = {
   /** The current step allows moving on (gates clicking the next rail node). */
   canNext: boolean;
   onGo: (index: number) => void;
-  hero: { eyebrow: string; title: string; sub: string };
+  hero: { eyebrow: string; title: string; sub: string | TemplateResult };
   /** Mono path after the brand in the console bar, e.g. "/ workspace-init". */
   barPath: string;
   /** Left of the step counter in the bar. */

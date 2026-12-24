@@ -1,8 +1,6 @@
 /**
  * `contributes.clockSections` — the topbar clock's plugin slot (manifest v2).
  */
-import fs from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { buildContributionCatalog } from "./contributions.js";
@@ -88,23 +86,5 @@ describe("contributes.clockSections", () => {
       toggleable: true,
       live: true,
     });
-  });
-
-  it("Infinitrade declares its trading-sessions section", () => {
-    const file = path.join(
-      import.meta.dirname,
-      "../../extensions/infinitrade/infinibot.plugin.json",
-    );
-    const raw = JSON.parse(fs.readFileSync(file, "utf-8")) as Record<string, unknown>;
-    const res = parseManifestV2("infinitrade", raw);
-    expect(res.ok).toBe(true);
-    if (!res.ok) return;
-    expect(res.fields.contributes.clockSections).toEqual([
-      expect.objectContaining({
-        id: "trading-sessions",
-        label: "Trading sessions",
-        builtin: "infinitrade-sessions",
-      }),
-    ]);
   });
 });

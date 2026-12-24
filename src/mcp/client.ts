@@ -41,6 +41,11 @@ export interface MCPClientInstance {
   tools: MCPToolDefinition[];
   error?: string;
   startedAt?: number;
+  /** Last tools/call through this server (for connector status cards). */
+  lastCallAt?: number;
+  lastCallTool?: string;
+  lastCallOk?: boolean;
+  lastCallError?: string;
 }
 
 interface MCPMessage {
@@ -67,6 +72,11 @@ class MCPClientManager extends EventEmitter {
     }
   >();
   private messageBuffers = new Map<string, string>();
+  /** In-process invokers for remote (HTTP) MCP servers registered via registerRemote(). */
+  private remoteInvokers = new Map<
+    string,
+    (tool: string, args: Record<string, unknown>) => Promise<unknown>
+  >();
 
   /**
    * Start all configured MCP servers
@@ -76,6 +86,13 @@ class MCPClientManager extends EventEmitter {
     log.info(`discovered ${servers.length} MCP servers to start`);
 
     for (const server of servers) {
+      // Never start InfiniBot's own MCP server as an "external" client of this
+      // gateway: it re-exported the gateway's tools as infinibot_<tool>, which
+      // the next server re-imported (infinibot_infinibot_<tool>, …).
+      if (isSelfMcpServer(server.name, server.config)) {
+        log.info(`skipping self MCP: ${server.name} (InfiniBot's own tools are native here)`);
+        continue;
+      }
       // Skip HTTP-based servers (like supabase, infranodus)
       if (server.config.url || (server.config as any).type === "http") {
         log.info(`skipping HTTP MCP: ${server.name}`);
@@ -169,7 +186,9 @@ class MCPClientManager extends EventEmitter {
         log.info(`MCP ${name} exited with code ${code}`);
         instance.status = "stopped";
         instance.process = null;
-        unregisterLocalMCP(name);
+        // A hot restart replaces the instance before the old child exits:
+        // only tear down the federation route when it is still ours.
+        if (this.instances.get(name) === instance) unregisterLocalMCP(name);
       });
 
       proc.on("error", (err) => {
@@ -208,8 +227,46 @@ class MCPClientManager extends EventEmitter {
       instance.status = "error";
       instance.error = err instanceof Error ? err.message : String(err);
       log.error(`failed to start MCP ${name}: ${instance.error}`);
+      // Don't leave a half-started child behind (it would hold the name's stdio).
+      try {
+        instance.process?.kill();
+      } catch {
+        /* already gone */
+      }
       throw err;
     }
+  }
+
+  /**
+   * Register a remote (HTTP) MCP server whose transport lives in-process
+   * (e.g. the built-in KinglyVault connection). It shows up in getAllTools()
+   * / mcp.tools.list and routes mcp.tools.invoke exactly like a stdio server.
+   */
+  registerRemote(
+    name: string,
+    config: MCPServerConfig,
+    tools: MCPToolDefinition[],
+    invoke: (tool: string, args: Record<string, unknown>) => Promise<unknown>,
+  ): MCPClientInstance {
+    const instance: MCPClientInstance = {
+      id: randomUUID(),
+      name,
+      config,
+      process: null,
+      status: "running",
+      tools,
+      startedAt: Date.now(),
+    };
+    this.instances.set(name, instance);
+    this.remoteInvokers.set(name, invoke);
+    registerLocalMCP(
+      name,
+      tools.map((t) => t.name),
+      invoke,
+    );
+    log.info(`remote MCP ${name} registered with ${tools.length} tools`);
+    this.emit("started", { name, tools });
+    return instance;
   }
 
   /**
@@ -217,15 +274,47 @@ class MCPClientManager extends EventEmitter {
    */
   async stop(name: string): Promise<void> {
     const instance = this.instances.get(name);
+    this.remoteInvokers.delete(name);
     if (!instance) return;
 
-    if (instance.process) {
-      instance.process.kill();
-    }
+    const proc = instance.process;
     instance.status = "stopped";
     unregisterLocalMCP(name);
     this.instances.delete(name);
+    this.messageBuffers.delete(name);
+    if (proc && proc.exitCode === null) {
+      // Wait (briefly) for the child to go so a restart never runs two copies.
+      const exited = new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 3000);
+        proc.once("exit", () => {
+          clearTimeout(t);
+          resolve();
+        });
+      });
+      proc.kill();
+      await exited;
+    }
     log.info(`stopped MCP: ${name}`);
+  }
+
+  /**
+   * Hot (re)start ONE configured external MCP server without a gateway
+   * restart: re-reads the MCP config files, stops the running copy (if any)
+   * and starts the entry again so its tools appear immediately. Returns null
+   * when no enabled entry with that name is configured (the server is then
+   * just stopped).
+   */
+  async restartConfigured(name: string): Promise<MCPClientInstance | null> {
+    await this.stop(name);
+    const server = discoverLocalMCPServers().find((s) => s.name === name);
+    if (!server) return null;
+    if (isSelfMcpServer(server.name, server.config)) {
+      throw new Error(`${name} is InfiniBot's own MCP server`);
+    }
+    if (server.config.url || (server.config as { type?: string }).type === "http") {
+      throw new Error(`${name} is an HTTP MCP entry; only stdio entries can be started here`);
+    }
+    return this.start(server);
   }
 
   /**
@@ -313,11 +402,29 @@ class MCPClientManager extends EventEmitter {
 
   async callTool(name: string, toolName: string, args: Record<string, unknown>): Promise<unknown> {
     log.debug(`calling MCP tool: ${name}.${toolName}`);
-    const result = await this.sendRequest(name, "tools/call", {
-      name: toolName,
-      arguments: args,
-    });
-    return result;
+    const instance = this.instances.get(name);
+    if (instance) {
+      instance.lastCallAt = Date.now();
+      instance.lastCallTool = toolName;
+    }
+    try {
+      const remote = this.remoteInvokers.get(name);
+      const result = remote
+        ? await remote(toolName, args)
+        : await this.sendRequest(name, "tools/call", { name: toolName, arguments: args });
+      if (instance) {
+        const isError = Boolean((result as { isError?: boolean } | null)?.isError);
+        instance.lastCallOk = !isError;
+        instance.lastCallError = undefined;
+      }
+      return result;
+    } catch (err) {
+      if (instance) {
+        instance.lastCallOk = false;
+        instance.lastCallError = err instanceof Error ? err.message : String(err);
+      }
+      throw err;
+    }
   }
 
   private sendRequest(name: string, method: string, params: unknown): Promise<unknown> {
@@ -414,6 +521,31 @@ class MCPClientManager extends EventEmitter {
 // ══════════════════════════════════════════════════════════════════════════════
 
 let mcpClientManager: MCPClientManager | null = null;
+
+/**
+ * True when an MCP config entry is InfiniBot's own stdio server (the
+ * `infinibot` entry claude-code-register writes, or any entry that runs this
+ * install's dist/cli/mcp-stdio.js). Pure.
+ */
+export function isSelfMcpServer(
+  name: string,
+  config: { command?: string; args?: string[] } | undefined,
+  selfStdioPath: string | undefined = resolveSelfStdioPath(),
+): boolean {
+  if (name === "infinibot") return true;
+  const args = Array.isArray(config?.args) ? config!.args : [];
+  if (!selfStdioPath) return false;
+  return args.some((a) => typeof a === "string" && a.replace(/\\/g, "/") === selfStdioPath);
+}
+
+function resolveSelfStdioPath(): string | undefined {
+  try {
+    // dist/mcp/client.js → dist/cli/mcp-stdio.js
+    return new URL("../cli/mcp-stdio.js", import.meta.url).pathname;
+  } catch {
+    return undefined;
+  }
+}
 
 export function getMCPClientManager(): MCPClientManager {
   if (!mcpClientManager) {

@@ -245,14 +245,81 @@ export type AgentDefaultsConfig = {
   };
   /** Max concurrent agent runs across all conversations. Default: 1 (sequential). */
   maxConcurrent?: number;
+  /** Stops runs that repeat identical tool calls forever (src/agents/loop-guard.ts). */
+  loopGuard?: {
+    enabled?: boolean;
+    /** Hard cap on tool calls per run. Default 40 (local models) / 200 (cloud). */
+    maxToolCalls?: number;
+    /** Consecutive empty/no-new-info results before forcing an answer. Default 8. */
+    maxEmptyResults?: number;
+    /** Longest repeating cycle (in calls) to detect. Default 8. */
+    maxCyclePeriod?: number;
+  };
   /** Sub-agent defaults (spawned via sessions_spawn). */
   subagents?: {
     /** Max concurrent sub-agent runs (global lane: "subagent"). Default: 1. */
     maxConcurrent?: number;
+    /** Max spawn-tree depth (default 3). */
+    maxDepth?: number;
+    /** Max runs in flight started from one session (default 12). */
+    maxChildrenPerSession?: number;
     /** Auto-archive sub-agent sessions after N minutes (default: 60). */
     archiveAfterMinutes?: number;
     /** Default model selection for spawned sub-agents (string or {primary,fallbacks}). */
     model?: string | { primary?: string; fallbacks?: string[] };
+    /**
+     * Kill a finished coder run's detached tmux session (and the idle CLI +
+     * MCP servers inside it) this many minutes after the run reached a
+     * terminal state (verified/unverified/failed/stalled). Never touches
+     * attached sessions or runs waiting on you. Default 30; 0 disables.
+     */
+    reapFinishedAfterMinutes?: number;
+    /**
+     * Sweep detached `infinibot_spawn_coder_*` sessions whose run is finished
+     * or unknown and that have been idle this many hours. Default 24; 0 disables.
+     */
+    reapStaleAfterHours?: number;
+    /** Memory-pressure admission for new coder / sub-agent spawns (Linux). */
+    memoryGuard?: {
+      /**
+       * Below this much available memory (MB), reap finished sessions and
+       * wait briefly before spawning. Default: 25% of the machine's memory,
+       * at most 4096; 0 disables.
+       */
+      softFloorMb?: number;
+      /**
+       * Below this much available memory (MB) the spawn waits (small machines)
+       * or is refused (large machines). Default: 10% of the machine's memory,
+       * 192..2048; 0 disables.
+       */
+      hardFloorMb?: number;
+      /**
+       * Small machines (under 8 GB) queue a spawn that is below the hard floor
+       * instead of refusing it. It is refused only after waiting this long.
+       * Default 20; 0 refuses at once, as on large machines.
+       */
+      queueMaxWaitMinutes?: number;
+    };
+    /** Disk-space guard for new coder spawns + owner alerts (Linux/macOS). */
+    diskGuard?: {
+      /** Telegram the owner when free space on the state-dir disk drops below this (GB). Default 50; 0 disables. */
+      alertFreeGb?: number;
+      /** Below this (GB) coder spawns wait ("waiting for disk space") and the janitor runs at once. Default 15; 0 disables. */
+      pauseFreeGb?: number;
+      /** A paused spawn is refused after waiting this long. Default 30. */
+      queueMaxWaitMinutes?: number;
+    };
+    /** Removal of the git worktrees coder runs create (nightly disk janitor). */
+    worktreeCleanup?: {
+      /** false keeps every worktree (build output is still stripped). Default true. */
+      enabled?: boolean;
+      /** Hours after the owning run ended before a safe worktree is removed. Default 24. */
+      graceHours?: number;
+      /** Kept worktrees idle this many hours lose dist/ + node_modules (git-ignored only). Default 12; 0 disables. */
+      stripBuildOutputAfterHours?: number;
+      /** Extra absolute paths that are never removed or stripped. */
+      protectedPaths?: string[];
+    };
   };
   /** Optional sandbox settings for non-main sessions. */
   sandbox?: {

@@ -12,9 +12,13 @@ import {
   buildPickerSections,
   flattenSections,
   hasPaidProviderConnected,
+  isCliProvider,
+  isLocalModel,
   isMine,
   limitForIndex,
   loadOnlyMine,
+  localModelIds,
+  orderModelGroups,
   needsAllowlistAdd,
   OFFLINE_AUTO_EXPAND_MAX,
   offlineExpanded,
@@ -315,5 +319,127 @@ describe("free highlights", () => {
     const t = performance.now();
     for (let i = 0; i < 50; i++) flattenSections(buildPickerSections(big, f, { freeFirst: true, providerInfo: info }));
     expect((performance.now() - t) / 50).toBeLessThan(20);
+  });
+});
+
+describe("local llama.cpp providers (regression: missing from the picker)", () => {
+  // models.list as the live gateway returns it with both llama.cpp servers stopped.
+  const local = normalizeModelsList({
+    models: [
+      { id: "claude-sonnet", name: "Claude Sonnet", provider: "anthropic", contextWindow: 200_000, available: true, allowed: true, pinned: true },
+      { id: "qwen3.8-27b", name: "Qwen3.8 27B (llama.cpp MTP, RTX 5090)", provider: "llamacpp-local", contextWindow: 102_400, reasoning: true, available: true, allowed: true, pinned: true, free: "local", freeSource: "local endpoint" },
+      { id: "qwen3.6-35b-a3b", name: "Qwen3.6 35B-A3B (llama.cpp MTP worker)", provider: "llamacpp-worker", contextWindow: 102_400, reasoning: true, available: true, allowed: true, pinned: true, free: "local", freeSource: "local endpoint" },
+      { id: "huihui_ai/Qwen3.8-abliterated:latest", name: "Qwen3.8 (abliterated, local)", provider: "ollama", available: true, allowed: true, pinned: true, free: "local" },
+      { id: "kimi-k3", name: "kimi-k3", provider: "ollama-cloud", available: true, allowed: true, pinned: true },
+    ],
+  });
+  const LLAMA = ["llamacpp-local/qwen3.8-27b", "llamacpp-worker/qwen3.6-35b-a3b"];
+
+  it("lists every local engine's models, llama.cpp included, and no cloud ones", () => {
+    expect(localModelIds(local)).toEqual([...LLAMA, "ollama/huihui_ai/Qwen3.8-abliterated:latest"]);
+  });
+
+  it("grid menu groups put local engines first, then the user's picks", () => {
+    const grouped = new Map<string, ModelOption[]>();
+    for (const m of [...local].reverse()) {
+      const list = grouped.get(m.provider!) ?? [];
+      list.push(m);
+      grouped.set(m.provider!, list);
+    }
+    grouped.set("amazon-bedrock", [{ id: "amazon-bedrock/qwen3", name: "Qwen3", provider: "amazon-bedrock" }]);
+    expect(orderModelGroups(grouped).map(([p]) => p)).toEqual([
+      "llamacpp-local",
+      "llamacpp-worker",
+      "ollama",
+      "anthropic",
+      "ollama-cloud",
+      "amazon-bedrock",
+    ]);
+  });
+
+  it("falls back to the ref shape when the gateway sent no free tag", () => {
+    const untagged = local.map(({ free: _f, ...m }) => m as ModelOption);
+    expect(localModelIds(untagged)).toEqual(localModelIds(local));
+  });
+
+  it("shows them under Your models, in the Free filter and in their provider groups", () => {
+    const mine = buildPickerSections(local, createModelFilterState(), {}).mine.map((m) => m.id);
+    expect(mine).toEqual(expect.arrayContaining(LLAMA));
+    const free = createModelFilterState();
+    free.capabilities.add("free");
+    const freeIds = flattenSections(buildPickerSections(local, free, {})).flatMap((r) => (r.kind === "model" ? [r.model.id] : []));
+    expect(freeIds).toEqual(expect.arrayContaining(LLAMA));
+    const byProvider = { ...createModelFilterState(), provider: "llamacpp-worker" };
+    const rows = flattenSections(buildPickerSections(local, byProvider, {}));
+    expect(rows.flatMap((r) => (r.kind === "model" ? [r.model.id] : []))).toEqual([LLAMA[1]]);
+  });
+});
+
+describe("local-first sections (localFirst)", () => {
+  function owner(): ModelOption[] {
+    return normalizeModelsList({
+      models: [
+        { id: "gpt-5", name: "GPT-5", provider: "openai", available: true, allowed: true, pinned: true },
+        { id: "qwen4-35b-a3b-nvfp4", name: "Basalt Qwen4", provider: "basalt-qwen4", available: true, allowed: true, free: "local" },
+        { id: "qwen4-35b-a3b-uncensored-nvfp4", name: "Basalt Qwen4 Uncensored", provider: "basalt-qwen4-uncensored", available: true, allowed: false, free: "local" },
+        // A stopped on-demand runtime the gateway reports as unavailable right now.
+        { id: "qwen3.6-35b-a3b", name: "llama.cpp worker", provider: "llamacpp-worker", available: false, allowed: false },
+        { id: "huihui/qwen3.8:latest", name: "Ollama Qwen", provider: "ollama", available: true, allowed: false, free: "local" },
+        { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", provider: "google-gemini-cli", available: true, allowed: false },
+        { id: "z/strata", name: "Zed", provider: "zai", available: true, allowed: false },
+        { id: "qwen4", name: "Strata", provider: "strata-qwen4", available: true, allowed: false, free: "local" },
+      ],
+    });
+  }
+
+  it("puts every local model first, stopped ones included, then mine, CLI logins, cloud", () => {
+    const s = buildPickerSections(owner(), createModelFilterState(), { localFirst: true });
+    expect(ids(s.local)).toEqual([
+      "basalt-qwen4/qwen4-35b-a3b-nvfp4",
+      "basalt-qwen4-uncensored/qwen4-35b-a3b-uncensored-nvfp4",
+      "llamacpp-worker/qwen3.6-35b-a3b",
+      "ollama/huihui/qwen3.8:latest",
+      "strata-qwen4/qwen4",
+    ]);
+    expect(ids(s.mine)).toEqual(["openai/gpt-5"]);
+    expect(ids(s.cli)).toEqual(["google-gemini-cli/gemini-2.5-pro"]);
+    expect(s.groups.map((g) => g.provider)).toEqual(["zai"]);
+    // A local model is never also listed under "Not connected".
+    expect(s.offline.map((o) => o.provider)).not.toContain("llamacpp-worker");
+    expect(s.total).toBe(8);
+    const heads = flattenSections(s).flatMap((r) => (r.kind === "head" ? [r.label] : []));
+    expect(heads).toEqual(["On this machine", "Your models", "CLI logins", "zai"]);
+  });
+
+  it("keeps the last local model inside the first rendered page", () => {
+    const many = [
+      ...Array.from({ length: 400 }, (_, i) => ({ id: `m${i}`, name: `M${i}`, provider: "openrouter", available: true, allowed: false })),
+      { id: "qwen4", name: "Strata", provider: "strata-qwen4", available: true, allowed: false, free: "local" },
+    ];
+    const rows = flattenSections(buildPickerSections(normalizeModelsList({ models: many }), createModelFilterState(), { localFirst: true }));
+    const { rows: shown } = windowRows(rows, PICKER_PAGE_SIZE);
+    expect(shown.some((r) => r.kind === "model" && r.model.id === "strata-qwen4/qwen4")).toBe(true);
+  });
+
+  it("search still narrows the local section", () => {
+    const s = buildPickerSections(owner(), { ...createModelFilterState(), search: "uncensored" }, { localFirst: true });
+    expect(ids(s.local)).toEqual(["basalt-qwen4-uncensored/qwen4-35b-a3b-uncensored-nvfp4"]);
+    expect(s.total).toBe(1);
+  });
+
+  it("classifies local models and CLI providers", () => {
+    expect(isLocalModel({ id: "llamacpp-qwen4/x" })).toBe(true);
+    expect(isLocalModel({ id: "ollama-cloud/x" })).toBe(false);
+    expect(isLocalModel({ id: "custom/x", free: "local" })).toBe(true);
+    expect(isCliProvider("google-gemini-cli")).toBe(true);
+    expect(isCliProvider("codex-cli")).toBe(true);
+    expect(isCliProvider("openai-codex")).toBe(true);
+    expect(isCliProvider("openai")).toBe(false);
+  });
+
+  it("default (no localFirst) behaviour is unchanged", () => {
+    const s = buildPickerSections(owner(), createModelFilterState());
+    expect(s.local).toEqual([]);
+    expect(s.cli).toEqual([]);
   });
 });

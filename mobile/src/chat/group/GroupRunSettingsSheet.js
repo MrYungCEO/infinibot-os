@@ -5,7 +5,8 @@
  * groupchat.update (`settings` / `memberSettings`) through `onChange`.
  */
 import React, { useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal } from '../../lib/layout/use-layout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useChatTokens } from '../chat-tokens';
@@ -14,6 +15,8 @@ import { GroupAvatar } from './GroupAvatar';
 import { effectiveSettings, shortModel, SOURCE_LABELS, THINKING_LABELS } from './composer-logic';
 import { ChevronDownIcon, ChipIcon, CloseIcon, RetryIcon, SlidersIcon, TerminalIcon, UsersIcon } from '../../infini/icons';
 import { tap } from '../../utils/haptics';
+import { themedStyles } from '../../theme/themed-styles';
+import { ModalGlass } from '../../ui-kit/Glass';
 
 export function GroupRunSettingsSheet({ visible, onClose, group, members, agents, sendReq, onChange, error }) {
   const t = useChatTokens();
@@ -38,7 +41,8 @@ export function GroupRunSettingsSheet({ visible, onClose, group, members, agents
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close" />
-      <View testID="group-run-settings" style={[styles.sheet, { backgroundColor: t.side, borderColor: t.borderStrong, paddingBottom: Math.max(insets.bottom, 14) }]}>
+      <View testID="group-run-settings" style={[styles.sheet, { borderColor: 'transparent', paddingBottom: Math.max(insets.bottom, 14) }]}>
+        <ModalGlass sheet radius={22} />
         <View style={styles.head}>
           <View style={[styles.headIco, { backgroundColor: t.accentSoft }]}><SlidersIcon size={18} color={t.accent} /></View>
           <View style={{ flex: 1 }}>
@@ -100,7 +104,7 @@ export function GroupRunSettingsSheet({ visible, onClose, group, members, agents
 
         <View style={styles.foot}>
           <TerminalIcon size={14} color={t.accent} />
-          <Text style={{ color: t.muted, fontSize: 11.5, flex: 1 }}>Or type /model, /think or /mode in the composer — add @agent for one member.</Text>
+          <Text style={{ color: t.muted, fontSize: 12, flex: 1 }}>Or type /model, /think or /mode in the composer — add @agent for one member.</Text>
           <Pressable onPress={onClose} accessibilityRole="button" style={[styles.done, { backgroundColor: t.accent }]}>
             <Text style={{ color: t.accentForeground, fontFamily: t.font.semiBold, fontSize: 14 }}>Done</Text>
           </Pressable>
@@ -123,9 +127,9 @@ export function GroupRunSettingsSheet({ visible, onClose, group, members, agents
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.55)' },
-  sheet: { position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '88%', borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: 1, borderBottomWidth: 0, padding: 14, alignSelf: 'center', width: '100%', maxWidth: 720 },
+  sheet: { position: 'absolute', bottom: 0, alignSelf: 'center', width: '100%', maxWidth: 640, maxHeight: '88%', borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: 1, borderBottomWidth: 0, padding: 14, alignSelf: 'center', width: '100%', maxWidth: 720 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
   headIco: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 14, padding: 10, marginBottom: 6 },
@@ -135,10 +139,10 @@ const styles = StyleSheet.create({
   subRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 2, flexWrap: 'wrap' },
   badge: { fontSize: 10, borderWidth: 1, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 1, overflow: 'hidden', flexShrink: 0 },
   iconBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, borderWidth: 1, borderRadius: 10, paddingHorizontal: 8, minHeight: 34 },
-  section: { fontSize: 10.5, letterSpacing: 1.2, marginBottom: 6, marginLeft: 4 },
+  section: { fontSize: 12, letterSpacing: 1.2, marginBottom: 6, marginLeft: 4 },
   trigger: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 10, paddingHorizontal: 9, minHeight: 34 },
   reset: { width: 32, height: 32, borderWidth: 1, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   err: { fontSize: 12.5, padding: 10, borderRadius: 10, marginTop: 6 },
   foot: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
   done: { borderRadius: 12, paddingHorizontal: 18, minHeight: 40, alignItems: 'center', justifyContent: 'center' },
-});
+}));

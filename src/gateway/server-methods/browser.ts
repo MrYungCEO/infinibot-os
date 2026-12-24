@@ -12,6 +12,9 @@ import { ErrorCodes, errorShape } from "../protocol/index.js";
 import { safeParseJson } from "./nodes.helpers.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
+/** Default deadline for a local browser.request (navigation can be slow). */
+export const BROWSER_REQUEST_DEFAULT_TIMEOUT_MS = 45_000;
+
 type BrowserRequestParams = {
   method?: string;
   path?: string;
@@ -231,12 +234,37 @@ export const browserHandlers: GatewayRequestHandlers = {
       return;
     }
 
-    const result = await dispatcher.dispatch({
-      method: methodRaw,
-      path,
-      query,
-      body,
-    });
+    // Fail fast, never hang the caller: a wedged tab or relay used to keep this
+    // RPC open until the client gave up, with no hint of what happened.
+    const deadlineMs = timeoutMs ?? BROWSER_REQUEST_DEFAULT_TIMEOUT_MS;
+    let deadlineTimer: NodeJS.Timeout | undefined;
+    let result: Awaited<ReturnType<typeof dispatcher.dispatch>>;
+    try {
+      result = await Promise.race([
+        dispatcher.dispatch({ method: methodRaw, path, query, body }),
+        new Promise<never>((_, reject) => {
+          deadlineTimer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `browser ${methodRaw} ${path} timed out after ${deadlineMs}ms (the tab may be busy or the Chrome extension disconnected; list tabs and retry)`,
+                ),
+              ),
+            deadlineMs,
+          );
+          deadlineTimer.unref?.();
+        }),
+      ]);
+    } catch (err) {
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.UNAVAILABLE, err instanceof Error ? err.message : String(err)),
+      );
+      return;
+    } finally {
+      clearTimeout(deadlineTimer);
+    }
 
     if (result.status >= 400) {
       const message =

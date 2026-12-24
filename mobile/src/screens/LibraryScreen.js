@@ -24,10 +24,10 @@ import {
   ActivityIndicator,
   TextInput,
   StyleSheet,
-  Dimensions,
   Animated,
-  Modal,
+
 } from 'react-native';
+import { Modal, useDockSpace, useSceneDimensions } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../theme/ThemeProvider';
@@ -35,7 +35,6 @@ import { SPACING, TYPOGRAPHY, FONTS } from '../constants/theme';
 import { GlassCard } from '../components/GlassCard';
 import { GlassSurface } from '../components/GlassSurface';
 import { withAlpha } from '../theme/color-utils';
-import { DOCK_BOTTOM_SPACE } from '../components/FloatingDock';
 import {
   BUILTIN_TYPES,
   creatableTypes,
@@ -84,7 +83,8 @@ export function LibraryScreen({ navigation, gateway }) {
   const [creating, setCreating] = useState(null);
   const [fadeAnim] = useState(new Animated.Value(0));
 
-  const { width } = Dimensions.get('window');
+  const { width } = useSceneDimensions();
+  const dock = useDockSpace();
   const isTablet = width >= 768;
 
   useEffect(() => {
@@ -269,7 +269,7 @@ export function LibraryScreen({ navigation, gateway }) {
     <Animated.View style={{ flex: 1, opacity: fadeAnim }}>
       <ScrollView
         style={s.root}
-        contentContainerStyle={{ paddingBottom: DOCK_BOTTOM_SPACE + SPACING.xl }}
+        contentContainerStyle={{ paddingBottom: dock.bottom + SPACING.xl }}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}

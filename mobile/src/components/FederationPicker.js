@@ -10,14 +10,15 @@ import {
   View,
   Text,
   TouchableOpacity,
-  Modal,
+
   Pressable,
   ScrollView,
-  StyleSheet,
   ActivityIndicator,
 } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { TERMINAL_COLORS as C, TERMINAL_FONTS as F, TERMINAL_SPACING as S } from '../constants/terminal-theme';
+import { themedStyles } from '../theme/themed-styles';
 
 function StatusDot({ status, isLocal }) {
   const isOnline = status === 'online' || status === 'registered' || status === 'connected';
@@ -143,7 +144,7 @@ export function FederationPicker({ federation, compact = false }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   trigger: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -158,6 +159,7 @@ const styles = StyleSheet.create({
   },
   triggerCompact: {
     paddingVertical: 3,
+    minHeight: 44,
     paddingHorizontal: 8,
   },
   triggerText: {
@@ -310,6 +312,6 @@ const styles = StyleSheet.create({
     color: C.textDim,
     letterSpacing: 1.5,
   },
-});
+}));
 
 export default FederationPicker;

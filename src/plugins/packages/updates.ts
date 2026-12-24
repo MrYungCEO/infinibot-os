@@ -18,7 +18,10 @@
  */
 
 import type { InfinibotConfig } from "../../config/config.js";
+import { platformSecret } from "../../saas/config.js";
 import { isFleetTenantMachine } from "../../saas/fleet-plugins.js";
+import { fleetTenantAuthHeader } from "../../saas/fleet-registry-auth.js";
+import { entitlementFromState, readEntitlementFile, tokenState } from "../entitlements/store.js";
 import { VERSION } from "../../version.js";
 import {
   commitPluginPackage,
@@ -34,6 +37,7 @@ import {
   normalizeRegistryUrl,
   PaymentRequiredError,
   REGISTRY_URL_ENV,
+  type PaymentEntitlementContext,
   resolveRegistryUrl,
   type RegistryClient,
   type RegistryEntry,
@@ -71,7 +75,32 @@ export type UpdateContext = {
   fetchImpl?: RegistryFetch;
   resolveExisting?: (id: string) => ExistingPlugin[];
   now?: () => Date;
+  /** Test seam: the KinglyVault entitlement token (default: the install's entitlement file). */
+  entitlement?: () => string | null | undefined;
 };
+
+/**
+ * The platform registry (default, or the operator's INFINIBOT_PLUGIN_REGISTRY_URL):
+ * the only place the install's KinglyVault entitlement token is ever sent.
+ */
+export function isPlatformRegistry(
+  registryUrl: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const norm = (u: string | undefined) => {
+    if (!u?.trim()) return null;
+    try {
+      return normalizeRegistryUrl(u.trim());
+    } catch {
+      return null;
+    }
+  };
+  const target = norm(registryUrl);
+  return Boolean(
+    target &&
+    (target === norm(DEFAULT_PLUGIN_REGISTRY_URL) || target === norm(env[REGISTRY_URL_ENV])),
+  );
+}
 
 /**
  * Which registry a plugin's updates come from. On a hosted fleet Machine the
@@ -223,7 +252,33 @@ export async function checkPluginUpdates(
       isValidSemver(plugin.version) &&
       compareSemver(entry.version, plugin.version) <= 0
     ) {
-      results[plugin.id] = base;
+      // Same version number, different published bytes: the publisher
+      // rebuilt without bumping. Offer it (as a "rebuild") rather than hide it.
+      const installRecord = ctx.config.plugins?.installs?.[plugin.id];
+      const installedSha =
+        installRecord?.version === plugin.version ? installRecord?.sha256 : undefined;
+      const rebuilt =
+        compareSemver(entry.version, plugin.version) === 0 &&
+        Boolean(installedSha && entry.sha256) &&
+        installedSha!.toLowerCase() !== entry.sha256.toLowerCase() &&
+        !updateTrustRefusal(plugin, entry) &&
+        hostSatisfiesMin(hostVersion, entry.minHostVersion);
+      results[plugin.id] = rebuilt
+        ? {
+            ...base,
+            updateAvailable: true,
+            rebuild: true,
+            sha256: entry.sha256,
+            sizeBytes: entry.sizeBytes,
+            minHostVersion: entry.minHostVersion,
+            changelog: [
+              {
+                version: entry.version,
+                notes: "A corrected build of the version you have (its contents changed).",
+              },
+            ],
+          }
+        : base;
       continue;
     }
     const refusal = updateTrustRefusal(plugin, entry);
@@ -294,6 +349,30 @@ export type RegistryPackage = {
 };
 
 /** Resolve a version in the registry and download it (402 → PaymentRequiredError). */
+/**
+ * What the install's own KinglyVault token says about `id` — attached to a
+ * registry 402 so the message matches reality (see PaymentEntitlementContext).
+ * Never includes the token itself.
+ */
+export function paymentEntitlementContext(
+  id: string,
+  token: string | undefined,
+  sent: boolean,
+  now = Date.now(),
+): PaymentEntitlementContext {
+  const ts = tokenState(token, now);
+  const tokenExpiresAt =
+    "claims" in ts && typeof ts.claims.exp === "number"
+      ? new Date(ts.claims.exp * 1000).toISOString()
+      : null;
+  if (ts.state === "invalid") return { sent, state: "invalid", tokenExpiresAt };
+  const pe = entitlementFromState(ts, id, now, true);
+  if (pe.state === "valid" || pe.state === "grace") {
+    return { sent, state: pe.state, source: pe.source, until: pe.until, tokenExpiresAt };
+  }
+  return { sent, state: pe.state, tokenExpiresAt };
+}
+
 export async function fetchRegistryPackage(params: {
   id: string;
   version?: string;
@@ -303,6 +382,10 @@ export async function fetchRegistryPackage(params: {
   hostVersion?: string;
   currentVersion?: string;
   fetchImpl?: RegistryFetch;
+  /** The install's KinglyVault entitlement, sent for paid first-party plugins on the platform registry. */
+  entitlement?: () => string | null | undefined;
+  env?: NodeJS.ProcessEnv;
+  onProgress?: (received: number, total: number | null) => void;
 }): Promise<RegistryPackage> {
   const hostVersion = params.hostVersion ?? VERSION;
   const client = createRegistryClient({
@@ -343,16 +426,56 @@ export async function fetchRegistryPackage(params: {
       "host",
     );
   }
-  const dl = await client.download(params.id, {
-    version: version.version,
-    token: params.token,
-  });
+  const sendEntitlement =
+    !params.token &&
+    entry.firstParty &&
+    entry.pricing.model === "paid" &&
+    isPlatformRegistry(client.registryUrl, params.env);
+  const entitlement = sendEntitlement ? params.entitlement?.()?.trim() || undefined : undefined;
+  // A Cloud tenant Machine has no KinglyVault device link: it proves which
+  // workspace it is instead, and the registry checks that workspace's plan live.
+  // The root is sealed out of process.env on tenant Machines (saas/config.ts).
+  const env = params.env ?? process.env;
+  const fleetTenantAuth =
+    sendEntitlement && isFleetTenantMachine(env)
+      ? fleetTenantAuthHeader(
+          env,
+          Math.floor(Date.now() / 1000),
+          platformSecret("FLEET_REGISTRY_TENANT_ROOT") ?? platformSecret("CLERK_SECRET_KEY"),
+        )
+      : undefined;
+  let dl: Awaited<ReturnType<typeof client.download>>;
+  try {
+    dl = await client.download(params.id, {
+      version: version.version,
+      token: params.token,
+      entitlement,
+      fleetTenantAuth,
+      onProgress: params.onProgress,
+    });
+  } catch (err) {
+    if (err instanceof PaymentRequiredError && !err.entitlement) {
+      err.entitlement = paymentEntitlementContext(
+        params.id,
+        sendEntitlement ? entitlement : params.entitlement?.()?.trim() || undefined,
+        Boolean(entitlement) || Boolean(fleetTenantAuth),
+      );
+      if (fleetTenantAuth) err.entitlement.cloud = true;
+    }
+    throw err;
+  }
   return { ...dl, entry, version, registryUrl: client.registryUrl };
 }
 
 /** Download from the registry and run the installer's inspection on it. */
 export async function prepareRegistryInstall(
-  params: { id: string; version?: string; token?: string; registryUrl?: string },
+  params: {
+    id: string;
+    version?: string;
+    token?: string;
+    registryUrl?: string;
+    onProgress?: (received: number, total: number | null) => void;
+  },
   ctx: UpdateContext,
 ): Promise<{ inspection: PackageInspection; pkg: RegistryPackage }> {
   const paths = ctx.paths ?? resolvePackagePaths();
@@ -364,6 +487,9 @@ export async function prepareRegistryInstall(
     registryUrl,
     hostVersion: ctx.hostVersion,
     fetchImpl: ctx.fetchImpl,
+    env: ctx.env,
+    entitlement: ctx.entitlement ?? (() => readEntitlementFile(ctx.env ?? process.env).token),
+    onProgress: params.onProgress,
   });
   const inspection = await inspectPluginPackage({
     buffer: pkg.buffer,
@@ -407,11 +533,10 @@ export async function runAutoUpdates(
   let config = ctx.config;
   const outcomes: AutoUpdateOutcome[] = [];
   const commits: CommitResult[] = [];
-  const entries = (config.plugins?.entries ?? {}) as Record<string, { autoUpdate?: boolean }>;
   for (const plugin of plugins) {
-    if (entries[plugin.id]?.autoUpdate !== true) continue;
     const info = state.plugins[plugin.id];
     if (!info?.updateAvailable || !info.latestVersion) continue;
+    if (!effectiveAutoUpdate(config, plugin.id, info.paid === true)) continue;
     try {
       const { inspection } = await prepareRegistryInstall(
         { id: plugin.id, version: info.latestVersion, registryUrl: info.registryUrl },
@@ -432,6 +557,7 @@ export async function runAutoUpdates(
         acceptedPermissions: [],
         paths,
         now: ctx.now,
+        allowReinstall: info.rebuild === true,
       });
       config = commit.config;
       commits.push(commit);
@@ -455,16 +581,30 @@ export async function runAutoUpdates(
   return { config, outcomes, commits };
 }
 
-/** Pure config transform: per-plugin auto-update switch (default off). */
+/**
+ * Does this plugin update itself? Its own switch wins; otherwise "Keep all
+ * plugins up to date" (`plugins.updates.autoAll`, default on) covers FREE
+ * plugins. A paid plugin only auto-updates after the owner said yes for it.
+ */
+export function effectiveAutoUpdate(config: InfinibotConfig, id: string, paid: boolean): boolean {
+  const own = (config.plugins?.entries as Record<string, { autoUpdate?: boolean }> | undefined)?.[
+    id
+  ]?.autoUpdate;
+  if (typeof own === "boolean") return own;
+  if (paid) return false;
+  return config.plugins?.updates?.autoAll !== false;
+}
+
+/** Pure config transform: per-plugin auto-update switch (true / false / null = follow "keep all"). */
 export function setAutoUpdateInConfig(
   config: InfinibotConfig,
   id: string,
-  auto: boolean,
+  auto: boolean | null,
 ): InfinibotConfig {
   const entries = { ...config.plugins?.entries } as Record<string, Record<string, unknown>>;
   const next = { ...entries[id] };
-  if (auto) next.autoUpdate = true;
-  else delete next.autoUpdate;
+  if (auto === null) delete next.autoUpdate;
+  else next.autoUpdate = auto;
   if (Object.keys(next).length === 0) delete entries[id];
   else entries[id] = next;
   return { ...config, plugins: { ...config.plugins, entries } } as InfinibotConfig;

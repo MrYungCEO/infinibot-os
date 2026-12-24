@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import type {
   InlineKeyboardButton,
   InlineKeyboardMarkup,
@@ -36,6 +38,17 @@ type TelegramSendOpts = {
   accountId?: string;
   verbose?: boolean;
   mediaUrl?: string;
+  /**
+   * A local video streamed from disk as it is (no size cap here, never held in
+   * memory). Wins over mediaUrl. The size and length keep Telegram from showing
+   * a tall video as a square.
+   */
+  videoFile?: {
+    path: string;
+    width?: number | null;
+    height?: number | null;
+    durationSec?: number | null;
+  };
   maxBytes?: number;
   api?: Bot["api"];
   retry?: RetryConfig;
@@ -312,15 +325,18 @@ export async function sendMessageTelegram(
     return res;
   };
 
-  if (mediaUrl) {
-    const media = await loadWebMedia(mediaUrl, opts.maxBytes);
+  if (mediaUrl || opts.videoFile) {
+    const video = opts.videoFile;
+    const media = video
+      ? { buffer: null, contentType: "video/mp4", fileName: path.basename(video.path) }
+      : await loadWebMedia(mediaUrl!, opts.maxBytes);
     const kind = mediaKindFromMime(media.contentType ?? undefined);
     const isGif = isGifMedia({
       contentType: media.contentType,
       fileName: media.fileName,
     });
     const fileName = media.fileName ?? (isGif ? "animation.gif" : inferFilename(kind)) ?? "file";
-    const file = new InputFile(media.buffer, fileName);
+    const file = new InputFile(media.buffer ?? video!.path, fileName);
     const { caption, followUpText } = splitTelegramCaption(text);
     const htmlCaption = caption ? renderHtmlText(caption) : undefined;
     // If text exceeds Telegram's caption limit, send media without caption
@@ -337,6 +353,13 @@ export async function sendMessageTelegram(
       ...(htmlCaption ? { parse_mode: "HTML" as const } : {}),
       ...baseMediaParams,
       ...(opts.silent === true ? { disable_notification: true } : {}),
+      ...(video
+        ? {
+            supports_streaming: true,
+            ...(video.width && video.height ? { width: video.width, height: video.height } : {}),
+            ...(video.durationSec ? { duration: video.durationSec } : {}),
+          }
+        : {}),
     };
     let result:
       | Awaited<ReturnType<typeof api.sendPhoto>>

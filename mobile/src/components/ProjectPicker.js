@@ -13,16 +13,18 @@
  * Ranking + filtering live in lib/project-picker-model.js (unit-tested).
  */
 import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, FlatList, Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { useSceneDimensions } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 
 import { BottomSheet, useUIKit, SPACE, RADIUS } from '../ui-kit';
 import { withAlpha } from '../theme/color-utils';
 import { pickerRows, projectPath, suggestionLabel } from '../lib/project-picker-model';
+import { themedStyles } from '../theme/themed-styles';
 
 export function ProjectPickerPanel({ projects = [], usage = {}, selectedId, onSelect, onCancel, loading, error, onRetry, suggestion, height, autoFocus = true, testID = 'project-picker' }) {
   const { colors, type } = useUIKit();
-  const { height: winH } = useWindowDimensions();
+  const { height: winH } = useSceneDimensions();
   const [query, setQuery] = useState('');
   const rows = useMemo(() => pickerRows(projects, query, usage), [projects, query, usage]);
   const h = height || Math.min(560, Math.round(winH * 0.62));
@@ -71,7 +73,7 @@ export function ProjectPickerPanel({ projects = [], usage = {}, selectedId, onSe
           value={query}
           onChangeText={setQuery}
           placeholder={`Search ${projects.length || ''} projects`.replace('  ', ' ')}
-          placeholderTextColor={withAlpha(colors.text, 0.35)}
+          placeholderTextColor={colors.textMuted}
           autoFocus={autoFocus}
           autoCorrect={false}
           autoCapitalize="none"
@@ -234,7 +236,7 @@ export function ProjectField({ label = 'Project', projectId, projectName, projec
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   search: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, borderWidth: 1, borderRadius: RADIUS.md, paddingLeft: SPACE.md, paddingRight: SPACE.sm },
   cancel: { minHeight: 44, justifyContent: 'center', paddingHorizontal: SPACE.sm, flexShrink: 0 },
   header: { marginTop: SPACE.sm, marginBottom: 2 },
@@ -242,4 +244,4 @@ const styles = StyleSheet.create({
   field: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md, minHeight: 52, paddingHorizontal: SPACE.md, borderRadius: RADIUS.md, borderWidth: 1 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', maxWidth: '100%', minHeight: 32, paddingHorizontal: SPACE.md, paddingVertical: 6, borderRadius: RADIUS.pill, borderWidth: 1 },
   empty: { padding: SPACE.lg, textAlign: 'center' },
-});
+}));

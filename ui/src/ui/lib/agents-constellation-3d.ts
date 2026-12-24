@@ -23,6 +23,7 @@
  *   mounts the 2D engine.
  */
 
+import { trUi } from "../i18n/runtime.js";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
@@ -1100,7 +1101,7 @@ export class AgentsConstellation3D implements ConstellationEngine {
       g.userData.spin = (hash01(c.key) - 0.5) * 0.06;
       this.ringGroup.add(g);
 
-      const sprite = this.textSprite(`${c.label.toUpperCase()}  ·  ${c.count}`, col, 0.86, true);
+      const sprite = this.textSprite(`${trUi(c.label).toLocaleUpperCase()}  ·  ${c.count}`, col, 0.86, true);
       sprite.position.set(c.x, c.y + c.r * 0.55 + 36, c.z);
       sprite.userData.cluster = c;
       sprite.renderOrder = 11;

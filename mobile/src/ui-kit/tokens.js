@@ -67,29 +67,13 @@ export const MOTION = {
 // ── Elevation ─────────────────────────────────────────────────────
 // Three tiers only. 0 = flush (rows inside a card), 1 = card, 2 = panel /
 // sheet, 3 = modal / floating overlay.
+// A soft shadow drawn only outside the pane (`boxShadow`), so it never shows
+// through clear glass the way `elevation` does on Android.
 export const ELEVATION = {
-  0: { shadowColor: 'transparent', shadowOpacity: 0, shadowRadius: 0, elevation: 0 },
-  1: {
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.3,
-    shadowRadius: 10,
-    elevation: 5,
-  },
-  2: {
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.45,
-    shadowRadius: 18,
-    elevation: 12,
-  },
-  3: {
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 14 },
-    shadowOpacity: 0.6,
-    shadowRadius: 30,
-    elevation: 20,
-  },
+  0: { boxShadow: 'none' },
+  1: { boxShadow: '0px 10px 24px -10px rgba(0,0,0,0.42)' },
+  2: { boxShadow: '0px 16px 36px -12px rgba(0,0,0,0.5)' },
+  3: { boxShadow: '0px 22px 56px -12px rgba(0,0,0,0.62)' },
 };
 
 // ── Blur ──────────────────────────────────────────────────────────

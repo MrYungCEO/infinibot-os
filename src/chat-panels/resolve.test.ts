@@ -79,15 +79,38 @@ describe("registry", () => {
       "clients",
       "opportunities",
       "table",
+      "browser",
     ])
       expect(isPanelKind(k)).toBe(true);
     expect(isPanelKind("nope")).toBe(false);
     expect(isPanelKind(3)).toBe(false);
-    expect(PANEL_KINDS.length).toBe(9);
+    expect(PANEL_KINDS.length).toBe(10);
   });
 
   it("only allows read data sources", () => {
-    for (const m of PANEL_METHODS) expect(m).toMatch(/\.(list|detail)$/);
+    for (const m of PANEL_METHODS) expect(m).toMatch(/\.(list|detail|status)$/);
+  });
+
+  it("browser: the agent's tab + task, or an honest 'not available' on plans without a browser", async () => {
+    const ok = stubCaller({ "browser.viewer.status": { available: true } });
+    const r = await resolvePanel(
+      "browser",
+      { targetId: "T1", profile: "chrome", task: "Fill the form" },
+      ok.call,
+    );
+    expect(r.error).toBeNull();
+    expect(r.data).toEqual({ targetId: "T1", profile: "chrome", task: "Fill the form" });
+    expect(r.title).toBe("Live browser · Fill the form");
+    expect(r.summary).toMatch(/your Chrome/);
+    expect(r.link).toMatchObject({ tab: "browser" });
+    const off = stubCaller({
+      "browser.viewer.status": {
+        available: false,
+        reason: "Your plan doesn't include the hosted browser.",
+      },
+    });
+    const r2 = await resolvePanel("browser", {}, off.call);
+    expect(r2.error).toMatch(/plan doesn't include the hosted browser/);
   });
 
   it("unknown kind → honest error result, never a throw", async () => {

@@ -238,6 +238,26 @@ export async function ensureChromeExtensionRelayServer(opts: {
   const extensions = new Map<string, ExtensionConnection>();
   const cdpClients = new Set<WebSocket>();
   const connectedTargets = new Map<string, ConnectedTarget>();
+  /**
+   * Synthetic sessions handed to CDP clients. Playwright's
+   * `context.newCDPSession(page)` first sends `Target.attachToBrowserTarget`
+   * (Chrome refuses that over chrome.debugger: "Not allowed") and then
+   * `Target.attachToTarget` on that browser session. Before this, the relay
+   * forwarded both to a random tab and they failed, so the gateway could never
+   * resolve a page's real targetId and fell back to guessing by URL ("tab not
+   * found" for new / navigated tabs). Browser sessions behave like the root
+   * session; target aliases are a second, independent session id for the same
+   * tab (never the page's own id, which would clobber Playwright's page
+   * session when the alias is detached).
+   */
+  const browserSessions = new Map<string, WebSocket>();
+  const targetAliases = new Map<string, { ws: WebSocket; mainSessionId: string; parent: string }>();
+  let nextAliasId = 1;
+  const resolveSessionId = (sessionId: string | undefined): string | undefined => {
+    if (!sessionId) return sessionId;
+    if (browserSessions.has(sessionId)) return undefined;
+    return targetAliases.get(sessionId)?.mainSessionId ?? sessionId;
+  };
 
   const pendingExtension = new Map<
     number,
@@ -368,6 +388,29 @@ export async function ensureChromeExtensionRelayServer(opts: {
       if (ws.readyState !== WebSocket.OPEN) continue;
       ws.send(msg);
     }
+    if (!evt.sessionId || targetAliases.size === 0) return;
+    // Mirror page events onto alias sessions (a CDPSession sees its target's events).
+    for (const [alias, entry] of targetAliases) {
+      if (entry.mainSessionId !== evt.sessionId) continue;
+      if (entry.ws.readyState !== WebSocket.OPEN) continue;
+      entry.ws.send(JSON.stringify({ ...evt, sessionId: alias }));
+    }
+  };
+
+  /** Drop aliases of a target that went away and tell their owners. */
+  const dropAliasesFor = (mainSessionId: string) => {
+    for (const [alias, entry] of targetAliases) {
+      if (entry.mainSessionId !== mainSessionId) continue;
+      targetAliases.delete(alias);
+      if (entry.ws.readyState !== WebSocket.OPEN) continue;
+      entry.ws.send(
+        JSON.stringify({
+          method: "Target.detachedFromTarget",
+          params: { sessionId: alias },
+          sessionId: entry.parent,
+        } satisfies CdpEvent),
+      );
+    }
   };
 
   const sendResponseToCdp = (ws: WebSocket, res: CdpResponse) => {
@@ -399,7 +442,26 @@ export async function ensureChromeExtensionRelayServer(opts: {
     }
   };
 
-  const routeCdpCommand = async (cmd: CdpCommand): Promise<unknown> => {
+  const routeCdpCommand = async (cmd: CdpCommand, ws?: WebSocket): Promise<unknown> => {
+    const forward = async () =>
+      await sendToExtension({
+        id: nextExtensionId++,
+        method: "forwardCDPCommand",
+        params: {
+          method: cmd.method,
+          sessionId: resolveSessionId(cmd.sessionId),
+          params: cmd.params,
+        },
+      });
+    // Aliases never wait for a debugger; answer locally so a throttled
+    // background tab can't stall Playwright's CDPSession.detach().
+    if (
+      cmd.method === "Runtime.runIfWaitingForDebugger" &&
+      cmd.sessionId &&
+      targetAliases.has(cmd.sessionId)
+    ) {
+      return {};
+    }
     switch (cmd.method) {
       case "Browser.getVersion":
         return {
@@ -421,6 +483,11 @@ export async function ensureChromeExtensionRelayServer(opts: {
             attached: true,
           })),
         };
+      case "Target.attachToBrowserTarget": {
+        const sessionId = `infinibot-browser-${nextAliasId++}`;
+        if (ws) browserSessions.set(sessionId, ws);
+        return { sessionId };
+      }
       case "Target.getTargetInfo": {
         const params = (cmd.params ?? {}) as { targetId?: string };
         const targetId = typeof params.targetId === "string" ? params.targetId : undefined;
@@ -429,8 +496,9 @@ export async function ensureChromeExtensionRelayServer(opts: {
             if (t.targetId === targetId) return { targetInfo: t.targetInfo };
           }
         }
-        if (cmd.sessionId && connectedTargets.has(cmd.sessionId)) {
-          const t = connectedTargets.get(cmd.sessionId);
+        const mainSessionId = resolveSessionId(cmd.sessionId);
+        if (mainSessionId && connectedTargets.has(mainSessionId)) {
+          const t = connectedTargets.get(mainSessionId);
           if (t) return { targetInfo: t.targetInfo };
         }
         const first = Array.from(connectedTargets.values())[0];
@@ -441,22 +509,43 @@ export async function ensureChromeExtensionRelayServer(opts: {
         const targetId = typeof params.targetId === "string" ? params.targetId : undefined;
         if (!targetId) throw new Error("targetId required");
         for (const t of connectedTargets.values()) {
-          if (t.targetId === targetId) return { sessionId: t.sessionId };
+          if (t.targetId !== targetId) continue;
+          // From a synthetic browser session (Playwright newCDPSession): hand out
+          // an alias so detaching it never tears down the page's own session.
+          if (ws && cmd.sessionId && browserSessions.has(cmd.sessionId)) {
+            const alias = `${t.sessionId}#cdp-${nextAliasId++}`;
+            targetAliases.set(alias, { ws, mainSessionId: t.sessionId, parent: cmd.sessionId });
+            return { sessionId: alias };
+          }
+          return { sessionId: t.sessionId };
         }
-        throw new Error("target not found");
+        throw new Error(`target not found: ${targetId}`);
       }
-      default: {
-        const id = nextExtensionId++;
-        return await sendToExtension({
-          id,
-          method: "forwardCDPCommand",
-          params: {
-            method: cmd.method,
-            sessionId: cmd.sessionId,
-            params: cmd.params,
-          },
-        });
+      case "Target.detachFromTarget": {
+        const params = (cmd.params ?? {}) as { sessionId?: string };
+        const alias = typeof params.sessionId === "string" ? params.sessionId : "";
+        const entry = alias ? targetAliases.get(alias) : undefined;
+        if (entry) {
+          targetAliases.delete(alias);
+          if (entry.ws.readyState === WebSocket.OPEN) {
+            entry.ws.send(
+              JSON.stringify({
+                method: "Target.detachedFromTarget",
+                params: { sessionId: alias },
+                sessionId: entry.parent,
+              } satisfies CdpEvent),
+            );
+          }
+          return {};
+        }
+        if (alias && browserSessions.has(alias)) {
+          browserSessions.delete(alias);
+          return {};
+        }
+        return await forward();
       }
+      default:
+        return await forward();
     }
   };
 
@@ -506,6 +595,35 @@ export async function ensureChromeExtensionRelayServer(opts: {
             extensionId: String(body.extensionId ?? ""),
           });
           jsonResponse(res, 200, paired);
+        })
+        .catch((err) =>
+          jsonResponse(res, 401, { error: err instanceof Error ? err.message : String(err) }),
+        );
+      return;
+    }
+
+    // One-click setup: a freshly loaded extension claims the pairing window the
+    // person opened from their InfiniBot chat. Only from the extension itself.
+    if (path === "/extension/auto-pair" && req.method === "POST") {
+      const origin = String(req.headers.origin ?? "").toLowerCase();
+      if (!origin.startsWith("chrome-extension://")) {
+        jsonResponse(res, 403, { error: "auto-pair is only for the InfiniBot extension" });
+        return;
+      }
+      if (!governance.autoPairArmed()) {
+        jsonResponse(res, 409, { error: "not armed" });
+        return;
+      }
+      void readJsonBody(req)
+        .then((body) => {
+          jsonResponse(
+            res,
+            200,
+            governance.claimAutoPair({
+              name: String(body.name ?? ""),
+              extensionId: String(body.extensionId ?? origin.slice("chrome-extension://".length)),
+            }),
+          );
         })
         .catch((err) =>
           jsonResponse(res, 401, { error: err instanceof Error ? err.message : String(err) }),
@@ -749,6 +867,18 @@ export async function ensureChromeExtensionRelayServer(opts: {
             const rawTargetId = attached.targetInfo.targetId;
             const nextTargetId = rawTargetId;
             const targetInfo = { ...attached.targetInfo, targetId: nextTargetId };
+            // Same tab re-announced under a new session (service-worker
+            // restart, re-attach after detach): retire the old session first.
+            for (const [sid, other] of connectedTargets) {
+              if (sid === globalSessionId || other.targetId !== rawTargetId) continue;
+              connectedTargets.delete(sid);
+              for (const conn of extensions.values()) conn.targets.delete(sid);
+              dropAliasesFor(sid);
+              broadcastToCdpClients({
+                method: "Target.detachedFromTarget",
+                params: { sessionId: sid, targetId: rawTargetId },
+              });
+            }
             const prev = connectedTargets.get(globalSessionId);
             const prevTargetId = prev?.targetId;
             const changedTarget = Boolean(prev && prevTargetId && prevTargetId !== nextTargetId);
@@ -791,6 +921,7 @@ export async function ensureChromeExtensionRelayServer(opts: {
           if (globalSessionId) {
             connectedTargets.delete(globalSessionId);
             connection.targets.delete(globalSessionId);
+            dropAliasesFor(globalSessionId);
           }
           broadcastToCdpClients({
             method,
@@ -840,11 +971,14 @@ export async function ensureChromeExtensionRelayServer(opts: {
       for (const sessionId of connection.targets) {
         const target = connectedTargets.get(sessionId);
         connectedTargets.delete(sessionId);
+        dropAliasesFor(sessionId);
         if (target) {
+          // Root (browser-session) event: an outer sessionId made Playwright
+          // route it to the page itself, so the page never closed and the
+          // re-announced tab later crashed it with "Duplicate target".
           broadcastToCdpClients({
             method: "Target.detachedFromTarget",
             params: { sessionId, targetId: target.targetId },
-            sessionId,
           });
         }
       }
@@ -874,7 +1008,7 @@ export async function ensureChromeExtensionRelayServer(opts: {
       }
 
       try {
-        const result = await routeCdpCommand(cmd);
+        const result = await routeCdpCommand(cmd, ws);
 
         if (cmd.method === "Target.setAutoAttach" && !cmd.sessionId) {
           ensureTargetEventsForClient(ws, "autoAttach");
@@ -885,7 +1019,11 @@ export async function ensureChromeExtensionRelayServer(opts: {
             ensureTargetEventsForClient(ws, "discover");
           }
         }
-        if (cmd.method === "Target.attachToTarget") {
+        const isAliasAttach =
+          cmd.method === "Target.attachToTarget" &&
+          typeof (result as { sessionId?: unknown } | undefined)?.sessionId === "string" &&
+          targetAliases.has((result as { sessionId: string }).sessionId);
+        if (cmd.method === "Target.attachToTarget" && !isAliasAttach) {
           const params = (cmd.params ?? {}) as { targetId?: string };
           const targetId = typeof params.targetId === "string" ? params.targetId : undefined;
           if (targetId) {
@@ -919,6 +1057,8 @@ export async function ensureChromeExtensionRelayServer(opts: {
 
     ws.on("close", () => {
       cdpClients.delete(ws);
+      for (const [id, owner] of browserSessions) if (owner === ws) browserSessions.delete(id);
+      for (const [id, entry] of targetAliases) if (entry.ws === ws) targetAliases.delete(id);
     });
   });
 

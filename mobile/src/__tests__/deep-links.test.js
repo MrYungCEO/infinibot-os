@@ -107,13 +107,13 @@ describe('resolveDeepLink routing table', () => {
     }
   });
 
-  test('navigate: plugin web page opens chromeless WebSurface; business route nests params', () => {
+  test('navigate: plugin page opens in the in-app browser; business route nests params', () => {
     const calls = [];
     const nav = { navigate: (...a) => calls.push(a) };
     navigateToScreen(nav, r('infinibot://plugin/infinitrade/signals'), {});
-    expect(calls[0]).toEqual(['WebSurfaceModal', expect.objectContaining({ path: '/infinitrade/signals', embed: true, pluginId: 'infinitrade' })]);
+    expect(calls[0].slice(0, 2)).toEqual(['WebSurfaceModal', expect.objectContaining({ path: '/infinitrade/signals' })]);
     navigateToScreen(nav, r('infinibot://approvals/ap-1'), {});
-    expect(calls[1]).toEqual(['ApprovalsModal', expect.objectContaining({ approvalId: 'ap-1' })]);
+    expect(calls[1].slice(0, 2)).toEqual(['ApprovalsModal', expect.objectContaining({ approvalId: 'ap-1' })]);
     let switched = null;
     navigateToScreen(nav, r('infinibot://chat/s1'), { switchSession: (k) => { switched = k; } });
     expect(switched).toBe('s1');

@@ -1,0 +1,280 @@
+/* ===========================================
+   Shell layers + safe insets — one source of truth for every floating surface
+   ===========================================
+
+   Owner bug 2026-11-10: the toast stack (fixed top:72px right:16px, z 9999)
+   sat on top of the docked sidebar chat's header (z 9500, top = topbar height),
+   and every floating surface picked its own corner + z-index.
+
+   Rule: floating chrome never guesses where the bars are. It reads:
+     --ib-top-inset       bottom edge of the top control bar (Advanced topbar,
+                          phone top bar, Electron titlebar strip) — 0 in Simple
+                          desktop, which has no top bar
+     --ib-chat-dock-reserve  width of the open right-hand chat dock (desktop;
+                          set on <html> by <agent-chat-modal>)
+     --ib-toast-stack-h   height of the live notification stack (set by
+                          <notification-stack>) so a second stack queues below
+
+   Z scale (modals > popovers/bar > toasts > dock > floating > content). The
+   top control bar is above toasts only so its own dropdowns (bell panel,
+   approvals, language) paint over a toast; toasts are anchored BELOW the bar,
+   so the two never share pixels. Ad-hoc values elsewhere should migrate here. */
+
+:root {
+  --z-content: 1;
+  --z-floating: 900; /* page FABs, Simple-mode banner, menu FAB */
+  --z-sidebar: 9000; /* Live Action voice sidebar */
+  --z-dock: 9500; /* right-hand sidebar chat */
+  --z-toast: 9800; /* notification stack, proactive FYI toasts, live-action pill */
+  --z-topbar: 9900; /* top control bar + its dropdowns */
+  --z-popover: 9950; /* root-level notifications panel */
+  --z-modal: 10000; /* modals, panel modals, full-screen overlays */
+  --z-modal-escape: 100040; /* "Back to chat" — above an open panel modal */
+  --z-system: 2147483000; /* Electron drag strip, crash/recovery screens */
+
+  --ib-shell-topbar-h: 64px;
+  --ib-topbar-h: 0px;
+  --ib-top-inset: calc(var(--desktop-titlebar-inset, 0px) + var(--ib-topbar-h));
+  --ib-toast-gap: 12px;
+  --ib-np-panel-w: 380px;
+  --ib-bottom-reserve: 0px;
+}
+
+/* Advanced desktop: the topbar row is real layout space. */
+:root:has(infinibot-app > .shell:not(.shell--simple):not(.shell--onboarding):not(.shell--grid-fullscreen) > .topbar) {
+  --ib-topbar-h: var(--ib-shell-topbar-h);
+}
+/* Phone shell: the compact top bar (shown off-Chat) is the top control bar. */
+html[data-mnav] {
+  --ib-topbar-h: var(--mnav-pad-top, 0px) !important;
+  --ib-bottom-reserve: var(--mnav-pad-bottom, 0px);
+}
+/* Phone Chat tab: no shell top bar — the chat page's own header is the bar
+   (its bottom edge is published by ui/lib/page-top-bar.ts). */
+html[data-mnav]:not([data-mnav-top]) {
+  --ib-topbar-h: var(--ib-page-bar-h, 0px) !important;
+}
+
+.shell > .topbar {
+  z-index: var(--z-topbar);
+}
+
+/* ── Right-hand sidebar chat: starts under the top control bar ─────────── */
+agent-chat-modal:not([integrated]) {
+  top: var(--ib-top-inset);
+  z-index: var(--z-dock);
+}
+/* Phones: the sheet must not run under the bottom tab bar either. */
+html[data-mnav] agent-chat-modal:not([integrated]) {
+  bottom: var(--ib-bottom-reserve);
+}
+
+/* ── Toasts ───────────────────────────────────────────────────────────────
+   Owner (2026-12-11): every toast is a standard TOP notification — top-right
+   of the content column, just under the top control bar, left of the open
+   sidebar chat. Nothing sits at the bottom any more (bottom toasts covered
+   Save buttons / composers and paused under the resting cursor, so they
+   never auto-dismissed). Phones: full-width under the top bar.
+   The container is pointer-events:none, cards are clickable. */
+:root {
+  --ib-toast-bottom: calc(var(--ib-bottom-reserve) + var(--ib-toast-bottom-extra, 0px) + 20px);
+}
+/* Chat surfaces: clear the composer. Simple banner: clear the banner. */
+:root:has(infinibot-app > .shell > .content:is(.content--webchat, .content--chat, .content--grid)) {
+  --ib-toast-bottom-extra: 132px;
+}
+:root:has(infinibot-app > .shell > .content > .simple-mode-banner) {
+  --ib-toast-bottom-extra: calc(var(--ib-simple-banner-h, 72px) + 16px);
+}
+.gn-stack {
+  top: calc(var(--ib-top-inset) + var(--ib-toast-gap));
+  bottom: auto;
+  right: calc(16px + var(--ib-chat-dock-reserve, 0px));
+  z-index: var(--z-toast);
+  flex-direction: column;
+}
+proactive-toast {
+  top: calc(var(--ib-top-inset) + var(--ib-toast-gap) + var(--ib-toast-stack-h, 0px)) !important;
+  bottom: auto !important;
+  right: calc(16px + var(--ib-chat-dock-reserve, 0px)) !important;
+  z-index: var(--z-toast) !important;
+}
+.live-action-toast {
+  top: calc(var(--ib-top-inset) + var(--ib-toast-gap)) !important;
+  left: calc(var(--nav-width, 0px) + 16px) !important;
+  z-index: var(--z-toast) !important;
+}
+
+/* Full-bleed Agent mesh: toolbars sit in all four corners (filters, zoom,
+   Recently completed, orbital map), so toasts use the free lane at the
+   top-centre of the content column, under the bar. */
+@media (min-width: 601px) {
+  :root:has(infinibot-app > .shell > .content--mesh) .gn-stack {
+    top: calc(var(--ib-top-inset) + var(--ib-toast-gap));
+    bottom: auto;
+    left: var(--nav-width, 0px);
+    right: var(--ib-chat-dock-reserve, 0px);
+    margin-inline: auto;
+    flex-direction: column;
+  }
+  :root:has(infinibot-app > .shell > .content--mesh) proactive-toast {
+    top: calc(var(--ib-top-inset) + var(--ib-toast-gap) + var(--ib-toast-stack-h, 0px)) !important;
+    bottom: auto !important;
+    left: var(--nav-width, 0px) !important;
+    right: var(--ib-chat-dock-reserve, 0px) !important;
+    width: fit-content;
+    margin-inline: auto;
+  }
+}
+
+/* ── Notifications panel: one root-level instance, fully below the bar ──── */
+.np-panel {
+  position: fixed;
+  top: calc(var(--ib-top-inset) + 8px);
+  right: calc(12px + var(--ib-chat-dock-reserve, 0px));
+  left: auto;
+  width: var(--ib-np-panel-w);
+  max-width: calc(100vw - 24px);
+  max-height: min(
+    560px,
+    calc(100vh - var(--ib-top-inset) - var(--ib-toast-bottom) - var(--ib-toast-stack-h, 0px) - 24px)
+  );
+  z-index: var(--z-popover);
+}
+/* Simple desktop: the bell lives in the left sidebar — open beside it. */
+:root:not([data-mnav]):has(infinibot-app > .shell--simple) .np-panel {
+  top: calc(var(--ib-top-inset) + 12px);
+  left: calc(var(--simple-nav-width, 276px) + 12px);
+  right: auto;
+}
+
+/* ── Phones (≤600 px) ──────────────────────────────────────────────────── */
+@media (max-width: 600px) {
+  /* Phones: pages open with their own toolbars / sub-tabs right under the top
+     bar, so toasts sit at the bottom above the tab bar (and the Simple
+     banner) — except where the bottom is the busy edge: */
+  .gn-stack {
+    top: calc(max(var(--ib-top-inset), var(--ib-page-bar-h, 0px)) + 10px);
+    bottom: auto;
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-width: none;
+    flex-direction: column;
+  }
+  proactive-toast {
+    top: calc(max(var(--ib-top-inset), var(--ib-page-bar-h, 0px)) + 10px + var(--ib-toast-stack-h, 0px)) !important;
+    bottom: auto !important;
+    left: 10px !important;
+    right: 10px !important;
+  }
+  /* …the Chat tab (composer + suggestions below; its header is the bar) and
+     the Agent mesh (filter bar + zoom at the bottom). There they go under the
+     page's own top chrome — the chat header / the mesh HUD toolbar row, whose
+     bottom edge the page publishes as --ib-page-bar-h (ui/lib/page-top-bar.ts). */
+  html[data-mnav]:not([data-mnav-top]) .gn-stack,
+  :root:has(infinibot-app > .shell > .content--mesh) .gn-stack {
+    top: calc(max(var(--ib-top-inset), var(--ib-page-bar-h, 0px)) + 10px);
+    bottom: auto;
+    flex-direction: column;
+  }
+  html[data-mnav]:not([data-mnav-top]) proactive-toast,
+  :root:has(infinibot-app > .shell > .content--mesh) proactive-toast {
+    top: calc(max(var(--ib-top-inset), var(--ib-page-bar-h, 0px)) + 10px + var(--ib-toast-stack-h, 0px)) !important;
+    bottom: auto !important;
+  }
+  .np-panel {
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-width: none;
+    /* Ends above the toasts, which drop to the bottom while it is open. */
+    max-height: calc(
+      100dvh - var(--ib-top-inset) - 8px - var(--ib-bottom-reserve) - var(--ib-sheet-composer-h, 0px) - 12px -
+        var(--ib-toast-stack-h, 0px) - 8px
+    );
+  }
+  /* Full-width sidebar-chat sheet or bell panel open: toasts drop to the
+     bottom (above the sheet composer / tab bar) instead of covering their
+     headers. */
+  /* Bell panel open: it already lists every notification — hide the toast
+     stack instead of moving it to the bottom. */
+  :root[data-notif-panel-open] .gn-stack,
+  :root[data-notif-panel-open] proactive-toast {
+    display: none !important;
+  }
+  :root[data-chat-sheet-open] {
+    --ib-sheet-composer-h: 168px;
+  }
+  /* Bell panel over the open sheet: below the sheet's header + control rows. */
+  :root[data-chat-sheet-open] .np-panel {
+    top: calc(var(--ib-top-inset) + var(--ib-chat-sheet-head-h, 156px) + 8px);
+    max-height: calc(
+      100dvh - var(--ib-top-inset) - var(--ib-chat-sheet-head-h, 156px) - 8px - var(--ib-bottom-reserve) -
+        var(--ib-sheet-composer-h, 0px) - 12px - var(--ib-toast-stack-h, 0px) - 8px
+    );
+  }
+  /* The banner would only peek out from behind the sheet. */
+  :root[data-chat-sheet-open] .simple-mode-banner {
+    display: none !important;
+  }
+  :root[data-chat-sheet-open] proactive-toast,
+  :root[data-notif-panel-open] proactive-toast {
+    display: none !important;
+  }
+  /* Mesh: the bottom edge is its filter bar + zoom — while the bell panel is
+     open the live toasts are listed in it (Active), so the stack folds away. */
+  :root[data-notif-panel-open]:has(infinibot-app > .shell > .content--mesh) .gn-stack {
+    display: none !important;
+  }
+}
+
+/* ── "Back to chat": centred over the content column, clear of the dock ──
+   left/right insets + auto margins (not 100vw maths, which body zoom skews). */
+ib-simple-back-to-chat {
+  z-index: var(--z-modal-escape) !important;
+}
+@media (min-width: 720px) {
+  html:not([data-mnav]) ib-simple-back-to-chat {
+    top: calc(var(--ib-top-inset) + 12px) !important;
+    left: var(--simple-nav-width, 276px) !important;
+    right: var(--ib-chat-dock-reserve, 0px) !important;
+    width: fit-content;
+    margin-inline: auto;
+    transform: none !important;
+  }
+}
+
+/* ── Simple-mode "Switch to Advanced" banner: never over content/composer ─ */
+.simple-mode-banner {
+  z-index: var(--z-floating);
+}
+@media (min-width: 720px) {
+  html:not([data-mnav]) .simple-mode-banner {
+    animation-name: ib-simple-banner-rise;
+    left: calc(var(--simple-nav-width, 276px) + 16px);
+    right: calc(var(--ib-chat-dock-reserve, 0px) + 16px);
+    width: auto;
+    max-width: 720px;
+    margin-inline: auto;
+    transform: none;
+  }
+}
+@keyframes ib-simple-banner-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+/* The page reserves the banner's height so its last row / composer stays
+   reachable above it (the banner floats on full-bleed pages like Mesh). */
+.shell > .content:has(> .simple-mode-banner) {
+  padding-bottom: calc(var(--ib-simple-banner-h, 72px) + 12px) !important;
+}
+
+/* Bell panel open (any width): it lists every notification already and sits
+   in the same top-right corner — hide the toast stack meanwhile. */
+:root[data-notif-panel-open] .gn-stack,
+:root[data-notif-panel-open] proactive-toast {
+  display: none !important;
+}

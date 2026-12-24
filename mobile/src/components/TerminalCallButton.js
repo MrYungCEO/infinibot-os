@@ -2,19 +2,20 @@
  * TerminalCallButton — header voice button on terminal-style screens
  * (TerminalsScreen, FederationTerminalScreen, ChatScreen via ChatHeader).
  *
- * Opens the InfiniBot call page (local voice by default; Cloud voice
- * (Robovoice) is an optional, free choice on that page) — the same
+ * Opens the InfiniBot call page (local voice by default, or the user's own
+ * provider keys) — the same
  * destination as the More/Launchpad "Voice" item.
  *
  * Hidden when there is no session id, matching where it used to appear.
  */
 
 import React from 'react';
-import { TouchableOpacity, StyleSheet } from 'react-native';
+import { TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import { useTheme } from '../theme/ThemeProvider';
 import { openVoice } from '../navigation/screen-registry';
+import { themedStyles } from '../theme/themed-styles';
 
 export function TerminalCallButton({ terminalSessionId, size = 17, style }) {
   const { colors } = useTheme();
@@ -37,12 +38,12 @@ export function TerminalCallButton({ terminalSessionId, size = 17, style }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   btn: {
-    width: 30,
-    height: 30,
+    width: 44,
+    height: 44,
     borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
   },
-});
+}));

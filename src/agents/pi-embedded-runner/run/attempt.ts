@@ -1,4 +1,7 @@
+import { ensureLocal } from "../../../saas/storage/tiering.js";
+import { onAgentEvent } from "../../../infra/agent-events.js";
 import fs from "node:fs/promises";
+import { isOwnerAccessSession } from "../../owner-access.js";
 import os from "node:os";
 
 import type { AgentMessage, StreamFn } from "@mariozechner/pi-agent-core";
@@ -58,8 +61,31 @@ import { resolveDefaultModelForAgent } from "../../model-selection.js";
 import { isAbortError } from "../abort.js";
 import { buildEmbeddedExtensionPaths } from "../extensions.js";
 import { applyExtraParamsToAgent } from "../extra-params.js";
-import { wrapStreamFnThinkingOff } from "../local-thinking.js";
+import { wrapStreamFnLocalClamp, wrapStreamFnThinkingOff } from "../local-thinking.js";
+import { shouldRecoverTextToolCalls, wrapStreamFnTextToolCalls } from "../text-tool-calls.js";
+import {
+  buildLocalToolView,
+  localBootstrapMaxChars,
+  localFullPromptForced,
+  wrapStreamFnVisibleTools,
+} from "../../local-brain.js";
 import { isLocalModelTurn } from "../../local-model-turn.js";
+import {
+  localCompactionBudget,
+  localRunBudget,
+  resolveLocalRunControls,
+} from "../../../local-runtimes/runtime.js";
+import {
+  getLocalRunHold,
+  LOCAL_HARD_CEILING_MS,
+  registerRunWatchdog,
+  resolveNoProgressTimeoutMs,
+} from "../../../local-runtimes/run-gate.js";
+import {
+  startProgressWatchdog,
+  type ProgressWatchdog,
+} from "../../../local-runtimes/progress-watchdog.js";
+import { wrapStreamFnLocalControls } from "../../../local-runtimes/run-controls.js";
 import { appendCacheTtlTimestamp, isCacheTtlEligibleProvider } from "../cache-ttl.js";
 import {
   logToolSchemasForGoogle,
@@ -78,6 +104,7 @@ import { buildEmbeddedSandboxInfo } from "../sandbox-info.js";
 import { prewarmSessionFile, trackSessionManagerAccess } from "../session-manager-cache.js";
 import { prepareSessionManagerForRun } from "../session-manager-init.js";
 import { buildEmbeddedSystemPrompt, createSystemPromptOverride } from "../system-prompt.js";
+import { chatVoicePersonaNote } from "../../../gateway/voice/persona/persona-resolve.js";
 import { buildSecureSessionPromptNote, joinPromptParts } from "../../secure-session-prompt.js";
 import { resolveSessionToolCwd } from "../../session-tool-cwd.js";
 import { splitSdkTools } from "../tool-split.js";
@@ -91,6 +118,8 @@ import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { MAX_IMAGE_BYTES } from "../../../media/constants.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 import { detectAndLoadPromptImages } from "./images.js";
+import { LoopGuard, resolveLoopGuardConfig, wrapStreamFnLoopGuard } from "../../loop-guard.js";
+import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { installUnknownToolRewrite } from "../unknown-tool-results.js";
 
 export function injectHistoryImagesIntoMessages(
@@ -188,6 +217,15 @@ export async function runEmbeddedAttempt(
     });
 
     const sessionLabel = params.sessionKey ?? params.sessionId;
+    // Local brain (Ollama / vLLM here): slim prompt so the window holds a real
+    // conversation. Cloud models keep the full prompt. See local-brain.ts.
+    const localBrain =
+      !localFullPromptForced() &&
+      isLocalModelTurn({
+        cfg: params.config,
+        provider: params.provider,
+        baseUrl: (params.model as { baseUrl?: string }).baseUrl,
+      });
     const { bootstrapFiles: hookAdjustedBootstrapFiles, contextFiles } =
       await resolveBootstrapContextForRun({
         workspaceDir: effectiveWorkspace,
@@ -195,6 +233,7 @@ export async function runEmbeddedAttempt(
         sessionKey: params.sessionKey,
         sessionId: params.sessionId,
         warn: makeBootstrapWarn({ sessionLabel, warn: (message) => log.warn(message) }),
+        maxCharsCap: localBrain ? localBootstrapMaxChars(params.model.contextWindow) : undefined,
       });
     // Group chats bind a shared repo: tools run there, identity files still
     // come from the agent workspace above.
@@ -249,8 +288,17 @@ export async function runEmbeddedAttempt(
           modelHasVision,
           toolResultMaxChars: resolveToolResultMaxChars(params.model.contextWindow),
         });
-    const tools = sanitizeToolsForGoogle({ tools: toolsRaw, provider: params.provider });
-    logToolSchemasForGoogle({ tools, provider: params.provider });
+    const allTools = sanitizeToolsForGoogle({ tools: toolsRaw, provider: params.provider });
+    logToolSchemasForGoogle({ tools: allTools, provider: params.provider });
+    // Local brain: the model sees core tools + more_tools; every tool stays
+    // registered so a looked-up tool runs directly.
+    const localToolView = localBrain && allTools.length ? buildLocalToolView(allTools) : null;
+    const tools = localToolView?.visible ?? allTools;
+    if (localToolView) {
+      log.info(
+        `local brain prompt: ${localToolView.visible.length} tool schemas sent (${localToolView.deferred.length} behind more_tools), bootstrap cap ${localBootstrapMaxChars(params.model.contextWindow) ?? "default"} chars, window ${params.model.contextWindow ?? "?"}`,
+      );
+    }
 
     const machineName = await getMachineDisplayName();
     const runtimeChannel = normalizeMessageChannel(params.messageChannel ?? params.messageProvider);
@@ -356,10 +404,24 @@ export async function runEmbeddedAttempt(
       reasoningLevel: params.reasoningLevel ?? "off",
       extraSystemPrompt: joinPromptParts(
         params.extraSystemPrompt,
+        localBrain && allTools.some((t) => t.name === "memory_search")
+          ? 'Memory questions ("do you remember…", "what did we decide…"): use memory_search first — one call, several key terms. Never loop exec/grep over memory files, and never run the same tool call twice; if results are unchanged, answer with what you have.'
+          : undefined,
         buildSecureSessionPromptNote({
           sessionKey: params.sessionKey,
-          toolNames: tools.map((t) => t.name),
+          toolNames: allTools.map((t) => t.name),
         }),
+        // Voice persona in TEXT chat: only when the user opted in (voice
+        // calls get it from the voice prompt already).
+        runtimeChannel === "voice"
+          ? undefined
+          : chatVoicePersonaNote(params.config, sessionAgentId, {
+              // Private-only (18+) personas: the owner's own app chat only.
+              channel: runtimeChannel,
+              groupId: params.groupId,
+              spawnedBy: params.spawnedBy,
+              sessionKey: params.sessionKey,
+            }),
       ),
       ownerNumbers: params.ownerNumbers,
       reasoningTagHint,
@@ -381,6 +443,10 @@ export async function runEmbeddedAttempt(
       userTime,
       userTimeFormat,
       contextFiles,
+      ownerAccess: isOwnerAccessSession(
+        params.config?.agents?.list?.find((a) => a.id === sessionAgentId)?.tools?.profile,
+        params.sessionKey,
+      ),
       // Per-agent systemPrompt wins over global default (matches cli-runner).
       customSystemPrompt:
         params.config?.agents?.list?.find((a) => a.id === sessionAgentId)?.systemPrompt ??
@@ -429,6 +495,8 @@ export async function runEmbeddedAttempt(
       });
 
       await prewarmSessionFile(params.sessionFile);
+      // Archived to cloud storage? Bring it back before the session opens.
+      await ensureLocal(params.sessionFile);
       sessionManager = guardSessionManager(SessionManager.open(params.sessionFile), {
         agentId: sessionAgentId,
         sessionKey: params.sessionKey,
@@ -449,6 +517,8 @@ export async function runEmbeddedAttempt(
         settingsManager,
         minReserveTokens: resolveCompactionReserveTokensFloor(params.config),
       });
+      const localBudget = localCompactionBudget(params.config, params.model, params.thinkLevel);
+      if (localBudget) settingsManager.applyOverrides({ compaction: localBudget });
 
       const additionalExtensionPaths = buildEmbeddedExtensionPaths({
         cfg: params.config,
@@ -458,8 +528,40 @@ export async function runEmbeddedAttempt(
         model: params.model,
       });
 
+      // Loop guard: stops runs that repeat identical tool calls forever.
+      const loopGuardCfg = resolveLoopGuardConfig(
+        params.config,
+        isLocalModelTurn({
+          cfg: params.config,
+          provider: params.provider,
+          baseUrl: (params.model as { baseUrl?: string }).baseUrl,
+        }),
+      );
+      const loopGuard = loopGuardCfg.enabled
+        ? new LoopGuard(loopGuardCfg, (e) => {
+            const data = {
+              phase: e.kind,
+              reason: e.reason,
+              calls: e.calls,
+              period: e.period,
+              tools: e.tools,
+              message: e.message,
+            };
+            emitAgentEvent({
+              runId: params.runId,
+              stream: "loop-guard",
+              data,
+              sessionKey: params.sessionKey,
+            });
+            void params.onAgentEvent?.({ stream: "loop-guard", data });
+          })
+        : null;
+      const guardedTools = (localToolView?.registered ?? allTools).map((t) =>
+        loopGuard ? loopGuard.wrapTool(t) : t,
+      );
+
       const { builtInTools, customTools } = splitSdkTools({
-        tools,
+        tools: guardedTools,
         sandboxEnabled: !!sandbox?.enabled,
       });
 
@@ -517,6 +619,24 @@ export async function runEmbeddedAttempt(
 
       // Force a stable streamFn reference so vitest can reliably mock @mariozechner/pi-ai.
       activeSession.agent.streamFn = streamSimple;
+      // Innermost: extra params and thinking wrappers feed the local engine's request.
+      {
+        const local = resolveLocalRunControls({
+          cfg: params.config,
+          provider: params.provider,
+          modelId: params.modelId,
+          baseUrl: (params.model as { baseUrl?: string }).baseUrl,
+        });
+        if (local) {
+          activeSession.agent.streamFn = wrapStreamFnLocalControls({
+            ...local,
+            streamFn: activeSession.agent.streamFn,
+            thinkLevel: params.thinkLevel,
+            runId: params.runId,
+            sessionKey: params.sessionKey,
+          });
+        }
+      }
       // Model called a tool it doesn't have → clean "isn't available" result
       // listing real tools, instead of a bare "Tool x not found".
       installUnknownToolRewrite(
@@ -544,6 +664,43 @@ export async function runEmbeddedAttempt(
           }),
         });
         if (thinkingOff) agent.streamFn = thinkingOff;
+        const runBudget = localRunBudget(
+          params.config,
+          { ...params.model, provider: params.provider, id: params.modelId },
+          params.thinkLevel,
+        );
+        const clamped = wrapStreamFnLocalClamp({
+          streamFn: agent.streamFn,
+          provider: params.provider,
+          slotId: () => getLocalRunHold(params.runId)?.slotId(),
+          maxTokensCap: runBudget?.maxTokens,
+          baseUrl: (params.model as { baseUrl?: string }).baseUrl,
+          local: isLocalModelTurn({
+            cfg: params.config,
+            provider: params.provider,
+            baseUrl: (params.model as { baseUrl?: string }).baseUrl,
+          }),
+        });
+        if (clamped) agent.streamFn = clamped;
+        // gpt-oss / Qwen sometimes print the tool call as text and stop; turn
+        // that back into a real call (or nudge once) so the turn doesn't end.
+        if (shouldRecoverTextToolCalls({ api: params.model.api })) {
+          agent.streamFn = wrapStreamFnTextToolCalls(agent.streamFn);
+        }
+        if (localToolView && agent.streamFn) {
+          agent.streamFn = wrapStreamFnVisibleTools(
+            agent.streamFn,
+            new Set([
+              ...localToolView.visible.map((t) => t.name),
+              ...clientToolDefs.map((t) => t.name),
+            ]),
+          );
+        }
+      }
+
+      if (loopGuard) {
+        const agent = activeSession.agent as unknown as { streamFn?: StreamFn };
+        if (agent.streamFn) agent.streamFn = wrapStreamFnLoopGuard(agent.streamFn, loopGuard);
       }
 
       if (cacheTrace) {
@@ -683,8 +840,43 @@ export async function runEmbeddedAttempt(
 
       let abortWarnTimer: NodeJS.Timeout | undefined;
       const isProbeSession = params.sessionId?.startsWith("probe-") ?? false;
+      // Local llama.cpp runs: no fixed wall clock. Every token / tool / status
+      // event pushes the deadline out; only `noProgressTimeoutSec` of silence
+      // (or the hard ceiling) aborts. Paused while the run waits on sub-agents.
+      const localHold = getLocalRunHold(params.runId);
+      let localWatchdog: ProgressWatchdog | null = null;
+      let unsubProgress: (() => void) | null = null;
+      if (localHold && !isProbeSession) {
+        const idleMs = resolveNoProgressTimeoutMs(params.config);
+        const hardMs = Math.max(params.timeoutMs, LOCAL_HARD_CEILING_MS);
+        localWatchdog = startProgressWatchdog({
+          idleMs,
+          hardMs,
+          onTimeout: ({ kind, idleMs: idle, last }) => {
+            log.warn(
+              `embedded run ${kind === "hard" ? "hard ceiling" : "no-progress"} timeout: runId=${params.runId} sessionId=${params.sessionId} idleMs=${idle} last=${last ?? "-"}`,
+            );
+            abortRun(true);
+          },
+        });
+        registerRunWatchdog(params.runId, localWatchdog);
+        const offAgent = onAgentEvent((evt) => {
+          if (evt.runId === params.runId) localWatchdog?.touch(`${evt.stream}`);
+        });
+        // Session events cover hidden thinking deltas too (no agent event for those).
+        const offSession = (
+          activeSession as unknown as {
+            subscribe?: (fn: (e: { type?: string }) => void) => () => void;
+          }
+        ).subscribe?.((e) => localWatchdog?.touch(e?.type ?? "session"));
+        unsubProgress = () => {
+          offAgent();
+          offSession?.();
+        };
+      }
       const abortTimer = setTimeout(
         () => {
+          if (localWatchdog) return; // the progress watchdog owns local runs
           if (!isProbeSession) {
             log.warn(
               `embedded run timeout: runId=${params.runId} sessionId=${params.sessionId} timeoutMs=${params.timeoutMs}`,
@@ -895,6 +1087,9 @@ export async function runEmbeddedAttempt(
         }
       } finally {
         clearTimeout(abortTimer);
+        localWatchdog?.stop();
+        unsubProgress?.();
+        if (localWatchdog) registerRunWatchdog(params.runId, null);
         if (abortWarnTimer) clearTimeout(abortWarnTimer);
         unsubscribe();
         clearActiveEmbeddedRun(params.sessionId, queueHandle);
@@ -932,6 +1127,9 @@ export async function runEmbeddedAttempt(
         ),
         // Client tool call detected (OpenResponses hosted tools)
         clientToolCall: clientToolCallDetected ?? undefined,
+        deferredLifecycleEnd: subscription.hasDeferredLifecycleEnd(),
+        loopGuarded: loopGuard?.forcedFinal ? (loopGuard.forcedReason ?? "cycle") : undefined,
+        toolCallCount: loopGuard?.callCount,
       };
     } finally {
       // Always tear down the session (and release the lock) before we leave this attempt.

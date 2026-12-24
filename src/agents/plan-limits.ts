@@ -97,6 +97,10 @@ export function isOperatorPlan(raw: string | null | undefined): boolean {
  */
 const PLAN_ALIASES: Record<string, PlanTier> = {
   team: "pro",
+  // Ladder names for the same fleet tiers (src/shared/effective-plan.ts): an
+  // Agency workspace must never fall back to Starter's caps and be offered Pro.
+  cloud: "starter",
+  agency: "scale",
 };
 
 /** Normalize a raw `tenants.plan` value. Unknown / empty → "starter". */

@@ -4,13 +4,16 @@
  * fields, inline messages, confirm + persisted drafts. Kit tokens only.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, Pressable, StyleSheet, Switch, Platform, Alert, TextInput } from 'react-native';
+import { View, Text, Pressable, StyleSheet, Platform, Alert, TextInput } from 'react-native';
+import { Switch } from '../../ui-kit/Switch';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { useUIKit, SPACE, RADIUS, HIT, MONO_FAMILY, Card, BottomSheet, EmptyState, toneColor, a11yPress } from '../../ui-kit';
 import { withAlpha } from '../../theme/color-utils';
 import { clampInt, isUnknownMethod, errMessage } from './goals-model';
+import { COLORS } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function Section({ title, right, children, style, tint = 'neutral', padded = true }) {
   const { colors, type } = useUIKit();
@@ -114,7 +117,7 @@ export function TextBox({ value, onChangeText, placeholder, mono, multiline, row
       value={value}
       onChangeText={onChangeText}
       placeholder={placeholder}
-      placeholderTextColor={withAlpha(colors.text || '#fff', 0.35)}
+      placeholderTextColor={colors.textMuted}
       multiline={multiline}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
@@ -380,9 +383,9 @@ export function targetOptions(agents, { prefix = true, includeNone = false, cli 
   return out;
 }
 
-export const st = StyleSheet.create({
+export const st = themedStyles(() => ({
   secHead: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, marginBottom: SPACE.sm, minHeight: 24 },
-  collapse: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(255,255,255,0.08)', paddingVertical: SPACE.xs },
+  collapse: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: COLORS.border, paddingVertical: SPACE.xs },
   collapseHead: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: HIT.min },
   pre: { borderWidth: 1, borderRadius: RADIUS.sm, padding: SPACE.sm, marginTop: SPACE.xs },
   msg: { flexDirection: 'row', alignItems: 'flex-start', gap: SPACE.sm, borderWidth: 1, borderRadius: RADIUS.sm, padding: SPACE.sm, marginVertical: SPACE.xs },
@@ -393,4 +396,4 @@ export const st = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, flexWrap: 'wrap' },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   mono: { fontFamily: MONO_FAMILY },
-});
+}));

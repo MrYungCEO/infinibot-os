@@ -1,5 +1,5 @@
 /**
- * WorkspaceChat — the "Workspace agent" panel (web renderAgent).
+ * WorkspaceChat — the "App Builder agent" panel (web renderAgent).
  *
  * Same session as the web (`agent:coder:workspace-<directoryId>`), same
  * transport (chat.send + the `chat` / `agent` broadcasts via useSessionChat),
@@ -18,6 +18,7 @@ import { useSessionChat } from '../../chat/useSessionChat';
 import { tap } from '../../utils/haptics';
 import { COMPOSER_SUGGESTIONS, composeAgentMessage, formatWhen, quickActionsForMode } from './workspace-model';
 import { confirmAction } from './WorkspaceSheets';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function WorkspaceChat({ gateway, ws, draft, onOpenModel, onShowVersions, compactHeader = false }) {
   const { colors, type, alpha } = useUIKit();
@@ -106,7 +107,7 @@ export function WorkspaceChat({ gateway, ws, draft, onOpenModel, onShowVersions,
         </View>
         <Text style={[type.h3, { color: colors.text }]}>Build by describing it</Text>
         <Text style={[type.small, { color: colors.textMuted, textAlign: 'center', maxWidth: 320 }]}>
-          Your workspace agent can edit files, run commands, and use the selected preview element as context.
+          Your App Builder agent can edit files, run commands, and use the selected preview element as context.
         </Text>
         {chat.error ? <Text style={[type.caption, { color: colors.error }]}>{chat.error}</Text> : null}
         <View style={{ alignSelf: 'stretch', gap: SPACE.sm, marginTop: SPACE.md }}>{activity}{checkpoints}</View>
@@ -118,7 +119,7 @@ export function WorkspaceChat({ gateway, ws, draft, onOpenModel, onShowVersions,
         ref={listRef}
         data={chat.turns}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <ChatTurn turn={item} agentName="Workspace agent" sendReq={gateway?.sendReq} />}
+        renderItem={({ item }) => <ChatTurn turn={item} agentName="App Builder agent" sendReq={gateway?.sendReq} latest={item.id === last?.id} onReply={send} />}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingHorizontal: SPACE.md, paddingTop: SPACE.md, paddingBottom: SPACE.md }}
         ListFooterComponent={
@@ -137,7 +138,7 @@ export function WorkspaceChat({ gateway, ws, draft, onOpenModel, onShowVersions,
       <View style={[styles.head, { borderBottomColor: colors.borderSubtle }]}>
         <BrandAvatar size={32} />
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={[type.smallStrong, { color: colors.text }]} numberOfLines={1}>Workspace agent</Text>
+          <Text style={[type.smallStrong, { color: colors.text }]} numberOfLines={1}>App Builder agent</Text>
           <Text style={[type.caption, { color: chat.isStreaming ? colors.primary : colors.textMuted }]} numberOfLines={1}>
             {chat.isStreaming ? 'Working in this project…' : chat.connected ? 'Ready to build with you' : 'Offline'}
           </Text>
@@ -174,8 +175,9 @@ export function WorkspaceChat({ gateway, ws, draft, onOpenModel, onShowVersions,
           onSend={send}
           onAbort={chat.abort}
           isStreaming={chat.isStreaming}
+          queue={chat.queue}
           disabled={!chat.connected || !ws.selectedId}
-          placeholder="Describe what you want to change…"
+          placeholder="What should change?"
           draft={composerDraft.text}
           draftKey={composerDraft.key}
         />
@@ -184,7 +186,7 @@ export function WorkspaceChat({ gateway, ws, draft, onOpenModel, onShowVersions,
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   flex: { flex: 1, minHeight: 0 },
   head: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingHorizontal: SPACE.md, paddingVertical: SPACE.sm, borderBottomWidth: StyleSheet.hairlineWidth },
   modelPill: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderRadius: RADIUS.pill, paddingHorizontal: SPACE.md, minHeight: 44, flexShrink: 0 },
@@ -195,4 +197,4 @@ const styles = StyleSheet.create({
   suggest: { gap: SPACE.sm, paddingHorizontal: SPACE.md, paddingVertical: SPACE.xs },
   selCtx: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, marginHorizontal: SPACE.md, borderWidth: 1, borderRadius: RADIUS.md, paddingLeft: SPACE.md },
   composer: { paddingHorizontal: SPACE.sm, paddingTop: SPACE.xs, paddingBottom: SPACE.sm },
-});
+}));

@@ -640,16 +640,36 @@ export async function startTailscaleLogin(
 
 // ── verify ───────────────────────────────────────────────────────────────
 
+export type VerifyCheck = {
+  path: string;
+  ok: boolean;
+  status: number | null;
+  detail: string;
+  /** false = informational: a miss is a warning, not a broken link. */
+  required?: boolean;
+};
+
 export type VerifyResult = {
+  /** The link works: every REQUIRED check (the InfiniBot API) answered. */
   ok: boolean;
   url: string;
   ms: number;
-  checks: Array<{ path: string; ok: boolean; status: number | null; detail: string }>;
+  checks: VerifyCheck[];
+  /** Whether the phone web app (`/mobile-web/`) is served over the link. */
+  phoneApp?: { ok: boolean; detail: string };
+  /** Plain-English warnings that do not make the link fail. */
+  warnings?: string[];
 };
 
+/** Shown when the link works but this install has no phone web app bundle. */
+export const PHONE_APP_MISSING_WARNING =
+  "The link works. The phone web app (/mobile-web/) isn't included in this install, so opening the link on a phone shows the desktop view. Pairing and connected apps still work. Update InfiniBot to get the phone app.";
+
 /**
- * Prove the link answers: an InfiniBot public route (`/api/access/status`
- * returns `{"enabled":…}`) and the phone web app shell (`/mobile-web/`).
+ * Prove the link answers. The link is OK when the InfiniBot API answers
+ * (`/api/access/status` returns `{"enabled":…}`). The phone web app shell
+ * (`/mobile-web/`) is probed separately: a miss (e.g. 503 on an install
+ * without the bundle) is a warning, never a broken link.
  */
 export async function verifyRemoteLink(
   url: string,
@@ -683,9 +703,23 @@ export async function verifyRemoteLink(
       };
     }
   };
-  const checks = [
-    await probe("/api/access/status", (s, b) => s === 200 && /"enabled"\s*:/.test(b)),
-    await probe("/mobile-web/", (s, b) => s === 200 && /<html/i.test(b)),
-  ];
-  return { ok: checks.every((c) => c.ok), url: base, ms: Date.now() - t0, checks };
+  const api: VerifyCheck = {
+    ...(await probe("/api/access/status", (s, b) => s === 200 && /"enabled"\s*:/.test(b))),
+    required: true,
+  };
+  const phone: VerifyCheck = {
+    ...(await probe("/mobile-web/", (s, b) => s === 200 && /<html/i.test(b))),
+    required: false,
+  };
+  const ok = api.ok;
+  const warnings: string[] = [];
+  if (ok && !phone.ok) warnings.push(PHONE_APP_MISSING_WARNING);
+  return {
+    ok,
+    url: base,
+    ms: Date.now() - t0,
+    checks: [api, phone],
+    phoneApp: { ok: phone.ok, detail: phone.detail },
+    warnings,
+  };
 }

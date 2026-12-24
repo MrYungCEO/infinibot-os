@@ -78,7 +78,7 @@ export const PURCHASE_STYLES = css`
 
   .pu-list { display: grid; border: 1px solid var(--pp-line); border-radius: 14px; overflow: hidden; background: var(--pp-card); }
   .pu-row {
-    display: grid; grid-template-columns: minmax(120px, 0.8fr) minmax(0, 2fr) auto 72px; gap: 12px; align-items: center;
+    display: grid; grid-template-columns: minmax(120px, 0.8fr) minmax(0, 2fr) auto auto; gap: 12px; align-items: center;
     padding: 10px 14px; border-top: 1px solid var(--pp-line); min-height: 52px;
   }
   .pu-row:first-child { border-top: 0; }

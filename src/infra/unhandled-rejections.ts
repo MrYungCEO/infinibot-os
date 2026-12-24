@@ -109,9 +109,38 @@ export function isUnhandledRejectionHandled(reason: unknown): boolean {
   return false;
 }
 
+/**
+ * A full disk (ENOSPC / EDQUOT) is never a reason to exit: on a hosted tenant a
+ * crash on a full volume used to boot-loop (every boot writes logs + state and
+ * died again), so the workspace could not even wake. The failed write is lost
+ * (writers use tmp + rename, so the previous file is intact); the process stays
+ * up and the storage guard frees space at once (src/saas/storage/guard.ts).
+ */
+export function isDiskFullError(err: unknown): boolean {
+  let e: unknown = err;
+  for (let i = 0; i < 4 && e; i++) {
+    const code = (e as { code?: unknown }).code;
+    if (code === "ENOSPC" || code === "EDQUOT") return true;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+function onDiskFull(err: unknown): void {
+  console.error("[infinibot] Disk full (non-fatal):", formatUncaughtError(err));
+  void import("../saas/storage/guard.js")
+    .then((m) => m.storageGuard()?.emergency("ENOSPC"))
+    .catch(() => {});
+}
+
 export function installUnhandledRejectionHandler(): void {
   process.on("unhandledRejection", (reason, _promise) => {
     if (isUnhandledRejectionHandled(reason)) return;
+
+    if (isDiskFullError(reason)) {
+      onDiskFull(reason);
+      return;
+    }
 
     // AbortError is typically an intentional cancellation (e.g., during shutdown)
     // Log it but don't crash - these are expected during graceful shutdown
@@ -141,8 +170,37 @@ export function installUnhandledRejectionHandler(): void {
  * `process.exit(1)`, which turned a single background fetch timeout into a
  * full gateway crash loop. Genuinely fatal errors still exit(1).
  */
+/**
+ * Library throws from a timer that belongs to an already-closed connection.
+ * @buape/carbon's Discord heartbeat keeps firing for a socket it already
+ * replaced and throws "Attempted to reconnect zombie connection after
+ * disconnecting first" — the live connection is a different object and is
+ * unaffected, but the throw used to exit the whole gateway (crashes on
+ * 2026-11-13 01:08 and 02:51, both after event-loop stalls delayed the
+ * heartbeat). Matching is by exact message so real errors still exit.
+ */
+const STALE_TIMER_LIBRARY_ERRORS = [
+  "Attempted to reconnect zombie connection after disconnecting first",
+];
+
+export function isStaleTimerLibraryError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return STALE_TIMER_LIBRARY_ERRORS.some((m) => message.startsWith(m));
+}
+
 export function installUncaughtExceptionHandler(): void {
   process.on("uncaughtException", (error) => {
+    if (isStaleTimerLibraryError(error)) {
+      console.warn(
+        "[infinibot] Stale library timer error (non-fatal):",
+        formatUncaughtError(error),
+      );
+      return;
+    }
+    if (isDiskFullError(error)) {
+      onDiskFull(error);
+      return;
+    }
     if (isAbortError(error)) {
       console.warn("[infinibot] Suppressed uncaught AbortError:", formatUncaughtError(error));
       return;

@@ -273,7 +273,9 @@ export class WorldInteractions extends LitElement implements InteractionHost {
 
   // ── keyboard ──────────────────────────────────────────────────────────────
   private onKeyDown = (e: KeyboardEvent): void => {
-    const target = e.target as HTMLElement | null;
+    // composedPath()[0]: inputs inside shadow roots (3D mesh dock chat, search)
+    // retarget e.target to their host, which is not an INPUT.
+    const target = ((e.composedPath?.()[0] as HTMLElement | undefined) ?? e.target) as HTMLElement | null;
     const typing =
       !!target &&
       (target.tagName === "INPUT" ||

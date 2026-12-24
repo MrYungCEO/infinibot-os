@@ -1,3 +1,4 @@
+import { fleetFallbackModels } from "./fleet-fallback-models.js";
 import type { InfinibotConfig } from "../config/config.js";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./defaults.js";
 import {
@@ -25,7 +26,10 @@ import { planSecureFallbackCandidates, type SecureModelDeps } from "../secure-mo
 import { checkSecureModelAsync } from "../secure-mode/policy.js";
 import { isSecureSessionKey } from "../secure-mode/session-key.js";
 import { emitSecureModelNotice } from "./turn-failure.js";
+import { describeBlockedFallback } from "./model-pin.js";
 import { resolveRunCliRoute } from "./cli-routing-run.js";
+import { runtimeForModel } from "../local-runtimes/runtime.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import { clearModelUnavailable, markModelUnavailable } from "./model-unavailable.js";
 import {
   getOllamaSafetyNetFallbacksAsync,
@@ -210,7 +214,88 @@ function resolveFallbackCandidates(params: {
     addCandidate({ provider: primary.provider, model: primary.model }, false);
   }
 
+  // Hosted tenant: backup models the activation concierge set on the Machine
+  // (src/agents/fleet-fallback-models.ts) are tried last. An explicit empty
+  // override means "no fallback" and is respected.
+  if (params.fallbacksOverride === undefined || params.fallbacksOverride.length > 0) {
+    for (const raw of fleetFallbackModels()) {
+      const resolved = resolveModelRefFromString({ raw, defaultProvider, aliasIndex });
+      if (resolved) addCandidate(resolved.ref, false);
+    }
+  }
+
   return candidates;
+}
+
+/** Failures worth moving to another model for (never format/unknown/abort errors). */
+const AUTO_FALLBACK_REASONS: ReadonlySet<FailoverReason> = new Set([
+  "rate_limit",
+  "billing",
+  "timeout",
+  "auth",
+]);
+
+export function isAutoFallbackReason(reason: FailoverReason | undefined): boolean {
+  return reason !== undefined && AUTO_FALLBACK_REASONS.has(reason);
+}
+
+/**
+ * Candidates for the automatic fallback: the user's other credentialed
+ * providers first (same ordering as self-heal), then the platform low-cost
+ * model (INFINIBOT_PLATFORM_FALLBACK_MODEL="provider/model", Cloud tenants).
+ * INFINIBOT_AUTO_FALLBACK=0 turns it off.
+ */
+export function resolveAutoFallbackCandidates(params: {
+  cfg: InfinibotConfig | undefined;
+  agentDir?: string;
+  failed: ModelCandidate;
+  exclude: Set<string>;
+  env?: NodeJS.ProcessEnv;
+  resolveConnected?: (failed: { provider: string; exclude: Set<string> }) => HealCandidate[];
+}): ModelCandidate[] {
+  const env = params.env ?? process.env;
+  const off = (env.INFINIBOT_AUTO_FALLBACK ?? "").trim().toLowerCase();
+  if (off === "0" || off === "false" || off === "off") return [];
+  let connected: HealCandidate[] = [];
+  try {
+    connected = params.resolveConnected
+      ? params.resolveConnected({
+          provider: params.failed.provider,
+          exclude: params.exclude,
+        })
+      : resolveHealCandidates({
+          cfg: params.cfg,
+          agentDir: params.agentDir,
+          failedProvider: params.failed.provider,
+          failedModel: params.failed.model,
+          exclude: params.exclude,
+        });
+  } catch {
+    connected = [];
+  }
+  // Another provider before another model of the one that just failed: a
+  // subscription limit / missing login applies to every model of that provider.
+  const failedProvider = params.failed.provider;
+  const ordered = [
+    ...connected.filter((c) => c.provider !== failedProvider),
+    ...connected.filter((c) => c.provider === failedProvider),
+  ];
+  const seen = new Set(params.exclude);
+  const out: ModelCandidate[] = [];
+  const add = (c: ModelCandidate) => {
+    const key = modelKey(c.provider, c.model);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(c);
+  };
+  for (const c of ordered) add(c);
+  // Exactly ONE retry: the first connected model, else the platform one.
+  const platform = parseModelRef(
+    (env.INFINIBOT_PLATFORM_FALLBACK_MODEL ?? "").trim(),
+    DEFAULT_PROVIDER,
+  );
+  if (platform) add({ provider: platform.provider, model: platform.model });
+  return out.slice(0, 1);
 }
 
 export async function runWithModelFallback<T>(params: {
@@ -250,6 +335,29 @@ export async function runWithModelFallback<T>(params: {
    * run. For internal runs whose `run` callback can't drive a CLI.
    */
   cliRouting?: false;
+  /**
+   * The user pinned this exact model (the Voice page brain picker): run it
+   * and nothing else. No configured / CLI-routing fallbacks, no Ollama safety
+   * net, no self-heal, no "route all traffic" rewrite — when it fails the
+   * error reaches the caller, so the user hears that their brain failed
+   * instead of silently getting another one (11-04: a Grok pick that hit its
+   * usage limit was answered by claude-cli/sonnet).
+   */
+  strict?: boolean;
+  /**
+   * With `strict`: the user's explicit pick still answers first and no
+   * configured/CLI-routing chain is used, but when it fails for a limit /
+   * timeout / missing-credentials reason the run is retried once on the user's
+   * other connected providers (then the platform low-cost model). The caller
+   * must tell the user (announceModelSwitch). Voice brain pins omit this.
+   */
+  autoFallbackOnLimit?: boolean;
+  /**
+   * false = never auto-retry on another model (thread pick, explicit
+   * cliRouting.failover:false). On a limit / timeout / no-credentials failure a
+   * "model_suggestion" notice names a model to pick instead. Default true.
+   */
+  autoFallback?: boolean;
 }): Promise<{
   result: T;
   provider: string;
@@ -258,6 +366,9 @@ export async function runWithModelFallback<T>(params: {
   /** "provider/model" originally requested, when the run healed onto another model. */
   healedFrom?: string;
 }> {
+  if (params.strict) {
+    params = { ...params, fallbacksOverride: [], cliRouting: false };
+  }
   const forced = resolveRunCliRoute(params);
   if (forced) {
     params = { ...params, ...forced };
@@ -285,7 +396,9 @@ export async function runWithModelFallback<T>(params: {
       safetyNetFlag.ollamaSafetyNet !== false;
     if (safetyNetEnabled) {
       const seenKeys = new Set(candidates.map((c) => modelKey(c.provider, c.model)));
-      const safetyNet = await getOllamaSafetyNetFallbacksAsync({ cfg: params.cfg });
+      const safetyNet = await getOllamaSafetyNetFallbacksAsync({
+        cfg: params.cfg,
+      });
       for (const raw of safetyNet) {
         const parsed = parseModelRef(raw, DEFAULT_PROVIDER);
         if (!parsed) continue;
@@ -319,12 +432,29 @@ export async function runWithModelFallback<T>(params: {
     }
   }
 
+  // A run on a GPU-managed local model (llama.cpp profile) waits for its own
+  // model in the run gate (queue / swap / drain, with status). It falls back to
+  // other brains only when the owner enabled localRuntimes.fallbackFromLocal —
+  // the old behaviour churned through dead CLI/cloud fallbacks for a minute
+  // while the right model was cold-starting.
+  const first = candidates[0];
+  const localPrimary =
+    !secureSession && first ? runtimeForModel(params.cfg, first.provider, first.model) : null;
+  const localFallbackOn =
+    (params.cfg as { localRuntimes?: { fallbackFromLocal?: boolean } } | undefined)?.localRuntimes
+      ?.fallbackFromLocal === true;
+  if (localPrimary && !localFallbackOn && candidates.length > 1) {
+    candidates.splice(1);
+    safetyNetKeys.clear();
+  }
+
   const authStore = params.cfg
     ? ensureAuthProfileStore(params.agentDir, { allowKeychainPrompt: false })
     : null;
   const attempts: FallbackAttempt[] = [];
   let lastError: unknown;
   let healInjected = false;
+  let autoFallbackInjected = false;
 
   for (let i = 0; i < candidates.length; i += 1) {
     const candidate = candidates[i] as ModelCandidate;
@@ -403,7 +533,7 @@ export async function runWithModelFallback<T>(params: {
         // Remembered so models.list can flag it instead of offering it again.
         markModelUnavailable(candidate.provider, candidate.model, described.message);
       }
-      if (described.reason === "model_not_found" && !healInjected) {
+      if (described.reason === "model_not_found" && !healInjected && !params.strict) {
         // Self-heal: splice catalog-backed, credentialed replacements in after
         // the configured fallbacks and before the local Ollama safety net.
         healInjected = true;
@@ -411,7 +541,10 @@ export async function runWithModelFallback<T>(params: {
         let heal: HealCandidate[] = [];
         try {
           heal = params.resolveHealCandidates
-            ? params.resolveHealCandidates({ provider: candidate.provider, exclude })
+            ? params.resolveHealCandidates({
+                provider: candidate.provider,
+                exclude,
+              })
             : resolveHealCandidates({
                 cfg: params.cfg,
                 agentDir: params.agentDir,
@@ -429,6 +562,86 @@ export async function runWithModelFallback<T>(params: {
           const insertAt = firstSafetyNet === -1 ? candidates.length : firstSafetyNet;
           candidates.splice(insertAt, 0, ...heal);
         }
+      }
+      if (
+        !autoFallbackInjected &&
+        isAutoFallbackReason(described.reason) &&
+        params.autoFallback !== false &&
+        (!params.strict || params.autoFallbackOnLimit) &&
+        !secureSession &&
+        !(localPrimary && !localFallbackOn)
+      ) {
+        // Limit / timeout / no credentials: retry on the user's other connected
+        // providers, then the platform low-cost model (before the Ollama net).
+        autoFallbackInjected = true;
+        const exclude = new Set(candidates.map((c) => modelKey(c.provider, c.model)));
+        const auto = resolveAutoFallbackCandidates({
+          cfg: params.cfg,
+          agentDir: params.agentDir,
+          failed: candidate,
+          exclude,
+          resolveConnected: params.resolveHealCandidates,
+        });
+        if (auto.length > 0) {
+          const firstSafetyNet = candidates.findIndex(
+            (c, idx) => idx > i && safetyNetKeys.has(modelKey(c.provider, c.model)),
+          );
+          const insertAt = firstSafetyNet === -1 ? candidates.length : firstSafetyNet;
+          candidates.splice(insertAt, 0, ...auto);
+        }
+      }
+      if (
+        !autoFallbackInjected &&
+        isAutoFallbackReason(described.reason) &&
+        params.autoFallback === false &&
+        params.runId &&
+        !secureSession
+      ) {
+        // The user's pick (or an explicit failover:false) may not be replaced:
+        // show a plain-language suggestion instead of switching.
+        autoFallbackInjected = true;
+        const [suggested] = resolveAutoFallbackCandidates({
+          cfg: params.cfg,
+          agentDir: params.agentDir,
+          failed: candidate,
+          exclude: new Set(candidates.map((c) => modelKey(c.provider, c.model))),
+          resolveConnected: params.resolveHealCandidates,
+        });
+        emitAgentEvent({
+          runId: params.runId,
+          stream: "notice",
+          ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+          data: {
+            kind: "cli_fallback",
+            level: "warning",
+            from: `${candidate.provider}/${candidate.model}`,
+            to: suggested ? `${suggested.provider}/${suggested.model}` : "",
+            message: describeBlockedFallback({
+              provider: candidate.provider,
+              model: candidate.model,
+              reason: described.reason,
+              suggested,
+            }),
+          },
+        });
+      }
+      if (localPrimary && i === 0 && candidates[1] && params.runId) {
+        const next = `${candidates[1].provider}/${candidates[1].model}`;
+        emitAgentEvent({
+          runId: params.runId,
+          stream: "notice",
+          ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+          data: {
+            kind: "runtime_status",
+            level: "warning",
+            runtimeId: localPrimary.id,
+            label: localPrimary.label,
+            phase: "failed",
+            message: `${localPrimary.label} failed (${described.message.slice(0, 160)}) — using ${next} because "fall back from local" is on`,
+            etaSec: 0,
+            elapsedSec: 0,
+          },
+        });
       }
       await params.onError?.({
         provider: candidate.provider,

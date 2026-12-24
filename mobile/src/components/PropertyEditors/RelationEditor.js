@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  View, Text, StyleSheet, TouchableOpacity, TextInput, ScrollView,
+  View, Text, TouchableOpacity, TextInput, ScrollView,
   ActivityIndicator,
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 function RelationBadge({ item, onRemove, disabled }) {
   return (
@@ -210,7 +211,7 @@ export function RelationEditor({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     maxHeight: 400,
   },
@@ -232,7 +233,7 @@ const styles = StyleSheet.create({
   selectedSection: {
     marginBottom: SPACING.md,
     padding: SPACING.sm,
-    backgroundColor: COLORS.surface + '88',
+    backgroundColor: COLORS.glassPanel,
     borderRadius: 8,
   },
   selectedHeader: {
@@ -257,7 +258,7 @@ const styles = StyleSheet.create({
   relationBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
     paddingHorizontal: SPACING.sm,
     paddingVertical: 6,
     borderRadius: 6,
@@ -276,7 +277,7 @@ const styles = StyleSheet.create({
   searchWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassPanel,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: COLORS.border,
@@ -336,4 +337,4 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     marginTop: SPACING.sm,
   },
-});
+}));

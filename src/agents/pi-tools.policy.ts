@@ -1,8 +1,17 @@
 import {
   APPROVAL_TOOLS,
+  GUIDE_TOOLS,
   INFLIGHT_MESSAGING_TOOLS,
   VERIFIED_COMPLETION_TOOLS,
 } from "../verification/tool-names.js";
+import { resolvePluginChatGrantsForAgent, withPluginChatGrants } from "../plugins/chat-grants.js";
+import { normalizeAgentId } from "../routing/session-key.js";
+import { isOwnerAccessSession, OWNER_PROFILE } from "./owner-access.js";
+import {
+  ORCHESTRATION_GROUP,
+  resolveOrchestrationGrant,
+  type OrchestrationGrant,
+} from "./orchestration-access.js";
 import type { InfinibotConfig } from "../config/config.js";
 import { getChannelDock } from "../channels/dock.js";
 import { resolveChannelGroupToolsPolicy } from "../config/group-policy.js";
@@ -64,15 +73,16 @@ function makeToolPolicyMatcher(policy: SandboxToolPolicy) {
   };
 }
 
+/** Profiles whose allowlist stage receives the orchestration grant. */
+const ORCHESTRATION_GRANT_PROFILES = new Set(["coding", "messaging", "full"]);
+
 const DEFAULT_SUBAGENT_TOOL_DENY = [
-  // Session management - main agent orchestrates
-  "sessions_list",
+  // Session transcripts of other conversations stay with the parent.
+  // (Spawning is allowed from sub-agents now: group:orchestration is granted
+  // to every agent and src/agents/spawn-limits.ts caps depth + fan-out.)
   "sessions_history",
-  "sessions_send",
-  "sessions_spawn",
   // System admin - dangerous from subagent
   "gateway",
-  "agents_list",
   // Interactive setup - not a task
   "whatsapp_login",
   // Status/scheduling - main agent coordinates
@@ -94,6 +104,8 @@ export const REQUIRED_SUBAGENT_TOOL_ALLOW = [
   "ui_control",
   // Read-only product knowledge: every agent may ask where/how in InfiniBot.
   "infinibot_help",
+  // Visible guided walkthroughs (guide_* + ui_locate).
+  ...GUIDE_TOOLS,
   "video_editor",
   ...VERIFIED_COMPLETION_TOOLS,
   ...APPROVAL_TOOLS,
@@ -261,7 +273,11 @@ export function resolveEffectiveToolPolicy(params: {
   const agentTools = agentConfig?.tools;
   const globalTools = params.config?.tools;
 
-  const profile = agentTools?.profile ?? globalTools?.profile;
+  // Owner full access: every registered tool in the owner's own sessions; in a
+  // shared room (group/channel) the agent keeps its previous allow list.
+  const ownerAccess = isOwnerAccessSession(agentTools?.profile, params.sessionKey);
+  const rawProfile = agentTools?.profile ?? globalTools?.profile;
+  const profile = rawProfile === OWNER_PROFILE ? undefined : rawProfile;
   const providerPolicy = resolveProviderToolPolicy({
     byProvider: globalTools?.byProvider,
     modelProvider: params.modelProvider,
@@ -272,13 +288,93 @@ export function resolveEffectiveToolPolicy(params: {
     modelProvider: params.modelProvider,
     modelId: params.modelId,
   });
-  const agentPolicy = withPairedBrowser(pickToolPolicy(agentTools), {
-    config: params.config,
-    agentId,
-    globalDeny: globalTools?.deny,
+  const ownPolicy = pickToolPolicy(agentTools);
+  const pairedPolicy = withPairedBrowser(
+    ownerAccess && ownPolicy ? { ...ownPolicy, allow: undefined } : ownPolicy,
+    {
+      config: params.config,
+      agentId,
+      globalDeny: globalTools?.deny,
+    },
+  );
+  const rawProfileAlsoAllow = Array.isArray(agentTools?.alsoAllow)
+    ? agentTools?.alsoAllow
+    : Array.isArray(globalTools?.alsoAllow)
+      ? globalTools?.alsoAllow
+      : undefined;
+  // Owner-facing plugin tools (registerTool { chatAgents: true }) reach the
+  // user's primary chat agents even when their allowlist predates the plugin.
+  // Explicit denies still win — see src/plugins/chat-grants.ts.
+  const granted = withPluginChatGrants({
+    agentPolicy: pairedPolicy,
+    profile,
+    profileAlsoAllow: rawProfileAlsoAllow,
+    names: resolvePluginChatGrantsForAgent({
+      // resolveAgentConfig drops seeder fields; `_plugin` marks a plugin's specialist.
+      agent: agentConfig
+        ? {
+            id: agentId,
+            tools: agentTools,
+            _plugin: (
+              params.config?.agents?.list?.find(
+                (a) => a?.id && agentId && normalizeAgentId(a.id) === agentId,
+              ) as { _plugin?: string } | undefined
+            )?._plugin,
+          }
+        : undefined,
+      globalDeny: globalTools?.deny,
+    }),
   });
+  // Orchestration by default: every agent may spawn agents + CLI coders
+  // unless it denies group:orchestration (src/agents/orchestration-access.ts).
+  const rawEntry = params.config?.agents?.list?.find(
+    (a) => a?.id && agentId && normalizeAgentId(a.id) === agentId,
+  ) as (Record<string, unknown> & { tools?: Record<string, unknown> }) | undefined;
+  const orchestration: OrchestrationGrant = resolveOrchestrationGrant({
+    agent: rawEntry
+      ? { id: agentId, tools: rawEntry.tools as never }
+      : agentTools
+        ? { id: agentId, tools: agentTools as never }
+        : undefined,
+    sessionKey: params.sessionKey,
+    globalDeny: globalTools?.deny,
+    profile: rawProfile,
+  });
+  const orchestrated = withPluginChatGrants({
+    agentPolicy: granted.agentPolicy,
+    profile,
+    profileAlsoAllow: granted.profileAlsoAllow,
+    names: orchestration.names,
+    profiles: ORCHESTRATION_GRANT_PROFILES,
+  });
+  // Learn × Jet (jet-live-actions-1222): Jet builds a lesson's result in the Content Journal, so its own
+  // chat thread (`agent:<id>:jet`) always has content_pages — whatever the agent's allowlist says.
+  const jetGranted = withPluginChatGrants({
+    agentPolicy: orchestrated.agentPolicy,
+    profile,
+    profileAlsoAllow: orchestrated.profileAlsoAllow,
+    names: isJetSessionKey(params.sessionKey) ? [...JET_SESSION_TOOLS] : [],
+  });
+  // Memory scope "off": this agent never reads the shared memory.
+  let agentPolicy = jetGranted.agentPolicy as typeof pairedPolicy;
+  // Shared rooms (Discord server, customer group chat): the orchestration
+  // group recorded in an allowlist (by the default migration or the agents
+  // page) does not apply unless tools.orchestration.sharedRooms is on. Tools
+  // the owner named one by one keep working as before.
+  if (orchestration.reason === "shared-room" && agentPolicy?.allow?.length) {
+    const allow = agentPolicy.allow.filter((t) => normalizeToolName(t) !== ORCHESTRATION_GROUP);
+    if (allow.length !== agentPolicy.allow.length) agentPolicy = { ...agentPolicy, allow };
+  }
+  if (rawEntry?.memoryScope === "off") {
+    agentPolicy = {
+      ...agentPolicy,
+      deny: [...(agentPolicy?.deny ?? []), "group:memory"],
+    };
+  }
   return {
     agentId,
+    /** True when risky calls must go through applyOwnerGates (owner profile, own session). */
+    ownerAccess,
     globalPolicy: pickToolPolicy(globalTools),
     globalProviderPolicy: pickToolPolicy(providerPolicy),
     agentPolicy,
@@ -286,10 +382,13 @@ export function resolveEffectiveToolPolicy(params: {
     profile,
     providerProfile: agentProviderPolicy?.profile ?? providerPolicy?.profile,
     // alsoAllow is applied at the profile stage (to avoid being filtered out early).
-    profileAlsoAllow: Array.isArray(agentTools?.alsoAllow)
-      ? agentTools?.alsoAllow
-      : Array.isArray(globalTools?.alsoAllow)
-        ? globalTools?.alsoAllow
+    profileAlsoAllow: jetGranted.profileAlsoAllow,
+    /** Orchestration tools granted by default (and why any were withheld). */
+    orchestration,
+    /** "ask-risky": risky calls go through the owner approval gate for this agent too. */
+    approvalsMode:
+      typeof (rawEntry?.approvals as { mode?: unknown } | undefined)?.mode === "string"
+        ? ((rawEntry?.approvals as { mode: string }).mode as string)
         : undefined,
     providerProfileAlsoAllow: Array.isArray(agentProviderPolicy?.alsoAllow)
       ? agentProviderPolicy?.alsoAllow
@@ -297,6 +396,14 @@ export function resolveEffectiveToolPolicy(params: {
         ? providerPolicy?.alsoAllow
         : undefined,
   };
+}
+
+/** Tools Jet's own thread (`agent:<id>:jet`) always gets: it builds Learn lesson results there. */
+export const JET_SESSION_TOOLS: readonly string[] = ["content_pages"];
+
+/** `agent:<id>:jet` — the floating guide's own chat thread. */
+export function isJetSessionKey(sessionKey: string | null | undefined): boolean {
+  return typeof sessionKey === "string" && /^agent:[^:]+:jet$/.test(sessionKey.trim());
 }
 
 export function resolveGroupToolPolicy(params: {

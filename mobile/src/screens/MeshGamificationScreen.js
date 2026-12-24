@@ -30,6 +30,8 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../theme/ThemeProvider';
 import { FONT_FAMILY, SPACING } from '../constants/theme';
+import { COLORS } from '../constants/theme';
+import { withAlpha } from '../theme/color-utils';
 
 const POLL_MS = 8000;
 
@@ -37,7 +39,7 @@ const RANKS = [
   { key: 'recruit', label: 'Recruit', color: '#8b95a7', minLevel: 1 },
   { key: 'operator', label: 'Operator', color: '#4ea8de', minLevel: 3 },
   { key: 'specialist', label: 'Specialist', color: '#39d98a', minLevel: 6 },
-  { key: 'veteran', label: 'Veteran', color: '#d4af37', minLevel: 10 },
+  { key: 'veteran', label: 'Veteran', color: COLORS.primary, minLevel: 10 },
   { key: 'elite', label: 'Elite', color: '#ff8c42', minLevel: 15 },
   { key: 'legend', label: 'Legend', color: '#b06bff', minLevel: 25 },
 ];
@@ -134,7 +136,7 @@ export function MeshGamificationScreen({ gateway, ownerId: ownerIdProp }) {
   if (loading && !state) {
     return (
       <View style={[styles.screen, styles.center]}>
-        <ActivityIndicator color={colors.accent || '#d4af37'} />
+        <ActivityIndicator color={colors.accent || COLORS.primary} />
         <Text style={styles.dim}>Loading progression…</Text>
       </View>
     );
@@ -153,7 +155,7 @@ export function MeshGamificationScreen({ gateway, ownerId: ownerIdProp }) {
             load();
           }}
         >
-          <Ionicons name="refresh" size={14} color={colors.accent || '#d4af37'} />
+          <Ionicons name="refresh" size={14} color={colors.accent || COLORS.primary} />
           <Text style={styles.retryText}>Retry</Text>
         </TouchableOpacity>
       </View>
@@ -177,7 +179,7 @@ export function MeshGamificationScreen({ gateway, ownerId: ownerIdProp }) {
           {banner.def?.icon ? (
             <Text style={styles.bannerIcon}>{banner.def.icon}</Text>
           ) : (
-            <Ionicons name="trophy-outline" size={24} color={colors.accent || '#d4af37'} />
+            <Ionicons name="trophy-outline" size={24} color={colors.accent || COLORS.primary} />
           )}
           <View style={{ flex: 1 }}>
             <Text style={styles.bannerTitle}>Achievement Unlocked</Text>
@@ -225,7 +227,7 @@ export function MeshGamificationScreen({ gateway, ownerId: ownerIdProp }) {
                   {q.def?.icon ? (
                     <Text style={styles.questIco}>{q.def.icon}</Text>
                   ) : (
-                    <Ionicons name="flag-outline" size={18} color={colors.accent || '#d4af37'} />
+                    <Ionicons name="flag-outline" size={18} color={colors.accent || COLORS.primary} />
                   )}
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.questLabel, done && { color: '#39d98a' }]}>
@@ -253,7 +255,7 @@ export function MeshGamificationScreen({ gateway, ownerId: ownerIdProp }) {
                 {u.def?.icon ? (
                   <Text style={styles.achvIco}>{u.def.icon}</Text>
                 ) : (
-                  <Ionicons name="trophy-outline" size={22} color={colors.accent || '#d4af37'} />
+                  <Ionicons name="trophy-outline" size={22} color={colors.accent || COLORS.primary} />
                 )}
                 <Text style={styles.achvLabel} numberOfLines={1}>
                   {u.def?.label || u.kind}
@@ -302,7 +304,7 @@ function makeStyles(colors) {
   const panel = colors.surface || 'rgba(255,255,255,0.04)';
   const text = colors.text || '#eef1f8';
   const dim = colors.textSecondary || '#8b95a7';
-  const accent = colors.accent || '#d4af37';
+  const accent = colors.accent || COLORS.primary;
   return StyleSheet.create({
     screen: { flex: 1, backgroundColor: bg },
     center: { alignItems: 'center', justifyContent: 'center', gap: 10 },
@@ -325,7 +327,7 @@ function makeStyles(colors) {
       backgroundColor: panel,
       borderRadius: 14,
       borderWidth: 1,
-      borderColor: 'rgba(212,175,55,0.22)',
+      borderColor: withAlpha(COLORS.primary, 0.22),
       padding: 14,
       marginBottom: 14,
     },
@@ -333,7 +335,7 @@ function makeStyles(colors) {
     badge: { width: 50, height: 50, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
     badgeLvl: { color: '#0b0d14', fontWeight: '800', fontSize: 14 },
     rankName: { color: text, fontWeight: '700', fontSize: 16 },
-    xpbar: { height: 7, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.08)', marginTop: 6, overflow: 'hidden' },
+    xpbar: { height: 7, borderRadius: 4, backgroundColor: COLORS.glassThin, marginTop: 6, overflow: 'hidden' },
     xpfill: { height: '100%', backgroundColor: accent },
     statsRow: { flexDirection: 'row', justifyContent: 'space-around', marginTop: 14 },
     stat: { alignItems: 'center' },
@@ -351,13 +353,13 @@ function makeStyles(colors) {
     quest: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 10 },
     questIco: { fontSize: 18 },
     questLabel: { color: text, fontWeight: '600', fontSize: 13 },
-    qbar: { height: 5, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.07)', marginTop: 4, overflow: 'hidden' },
+    qbar: { height: 5, borderRadius: 3, backgroundColor: COLORS.glassThin, marginTop: 4, overflow: 'hidden' },
     qfill: { height: '100%', backgroundColor: '#39d98a' },
     grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
     achv: { width: 76, alignItems: 'center', paddingVertical: 8 },
     achvIco: { fontSize: 26 },
     achvLabel: { color: dim, fontSize: 10, textAlign: 'center', marginTop: 4 },
-    lbRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.05)' },
+    lbRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: COLORS.border },
     lbPos: { color: dim, fontWeight: '800', width: 22 },
     lbWho: { color: text, fontWeight: '600', fontSize: 13 },
     lbNode: { color: dim, fontSize: 10 },
@@ -373,9 +375,9 @@ function makeStyles(colors) {
       gap: 12,
       padding: 14,
       borderRadius: 14,
-      backgroundColor: 'rgba(16,18,28,0.96)',
+      backgroundColor: COLORS.glassPanel,
       borderWidth: 1,
-      borderColor: 'rgba(212,175,55,0.5)',
+      borderColor: withAlpha(COLORS.primary, 0.5),
     },
     bannerIcon: { fontSize: 26 },
     bannerTitle: { color: accent, fontWeight: '800', fontSize: 11, letterSpacing: 1, textTransform: 'uppercase' },

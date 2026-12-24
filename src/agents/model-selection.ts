@@ -432,7 +432,13 @@ export function resolveThinkingDefault(params: {
   const candidate = params.catalog?.find(
     (entry) => entry.provider === params.provider && entry.id === params.model,
   );
-  if (candidate?.reasoning) return "low";
+  if (candidate?.reasoning) {
+    // Qwen4's chat template defaults to high (low/high/xhigh/off; no medium).
+    // InfiniBot's generic reasoning fallback is low — keep that for other models.
+    const key = `${params.provider}/${params.model}`.toLowerCase();
+    if (key.includes("qwen4")) return "high";
+    return "low";
+  }
   return "off";
 }
 

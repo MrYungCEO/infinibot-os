@@ -71,11 +71,11 @@ export function resolveSttRoute(cfg: VoiceConfig | null = loadVoiceConfig()): Vo
       cfg: null,
     };
   }
-  // "Native (Local)" means the local Docker voice stack — NOT a whisper.cpp
-  // binary. So mode==='docker' AND provider==='native' both route to Speaches
-  // (the docker path honors the satellite local/master voiceNode toggle with
-  // automatic fallback). There is no in-process/binary STT path anymore.
-  if (cfg.mode === "docker" || cfg.stt.provider === "native") {
+  // Per component: "native" = local voice (Speaches in Docker or the built-in
+  // engine, both behind the same OpenAI-compatible URL, honoring the satellite
+  // local/master voiceNode toggle). Any other provider is a cloud provider with
+  // a key — so local STT can pair with cloud TTS and the other way round.
+  if (cfg.stt.provider === "native") {
     return {
       ...base,
       kind: "docker",
@@ -96,7 +96,7 @@ export function resolveSttRoute(cfg: VoiceConfig | null = loadVoiceConfig()): Vo
     hasKey,
     error: hasKey
       ? null
-      : "Cloud STT requires an API key — set it via Quickstart → Voice → STT provider.",
+      : `${stt.provider} speech-to-text needs an API key — add it on Setup › Voice (Cloud voices) or Setup › API keys.`,
     cfg,
   };
 }
@@ -121,11 +121,9 @@ export function resolveTtsRoute(cfg: VoiceConfig | null = loadVoiceConfig()): Vo
       cfg: null,
     };
   }
-  // "Native (Local)" means the local Docker Kokoro container — NOT in-process
-  // kokoro-js. So mode==='docker' AND provider==='native' both route to the
-  // docker Kokoro endpoint (honoring the local/master voiceNode toggle with
-  // automatic fallback). There is no in-process/binary TTS path anymore.
-  if (cfg.mode === "docker" || cfg.tts.provider === "native") {
+  // Per component, like STT: "native" = the local voice (Kokoro container,
+  // Speaches' Kokoro or the built-in engine); anything else = cloud + key.
+  if (cfg.tts.provider === "native") {
     return {
       ...base,
       kind: "docker",
@@ -146,7 +144,7 @@ export function resolveTtsRoute(cfg: VoiceConfig | null = loadVoiceConfig()): Vo
     hasKey,
     error: hasKey
       ? null
-      : "Cloud TTS requires an API key — set it via Quickstart → Voice → TTS provider.",
+      : `${tts.provider} voice needs an API key — add it on Setup › Voice (Cloud voices) or Setup › API keys.`,
     cfg,
   };
 }
@@ -219,7 +217,7 @@ async function componentStatus(route: VoiceRoute): Promise<VoiceComponentStatus>
       reachable,
       detail: reachable
         ? `${route.endpoint} reachable`
-        : `${route.endpoint} unreachable — bring up the container (\`docker compose -f docker-compose.voice.yaml up -d\`)`,
+        : `${route.endpoint} unreachable — press Start on Setup › Voice (Local voice)`,
     };
   }
   if (route.kind === "native") {

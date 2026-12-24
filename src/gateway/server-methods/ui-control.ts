@@ -17,9 +17,18 @@
  * fine since users typically have one InfiniBot UI open at a time.
  */
 
+import { annotateTabMonitors, focusTabWindow } from "../ui-monitors.js";
 import { randomUUID } from "node:crypto";
 
 import { loadConfig } from "../../config/config.js";
+import {
+  KG_ON_DEMAND_VIEW,
+  KG_PAGE_ROUTE,
+  KG_PAGE_TARGET,
+  KG_VIEW,
+  isKgViewName,
+  isViewNotRegistered,
+} from "../../knowledge-graph/kg-view.js";
 import { getScopedUserId } from "../../config/paths.js";
 import { forwardGatewayCall } from "../../federation/hub-forward.js";
 import {
@@ -40,7 +49,9 @@ import type { GatewayBroadcaster } from "../server-broadcast.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
 import type { GatewayRequestHandlers } from "./types.js";
+import { UI_SYNC_EVENT, type UiScreenContext, type UiSyncPayload } from "../../ui-actions/types.js";
 import {
+  screenForSession,
   bindUiSession,
   forgetUiClient,
   getUiClientActivity,
@@ -118,6 +129,10 @@ const STALE_ERROR_PATTERNS = [
   // before the auto-init code that newer bundles have. If any connected
   // client knows how to init, prefer its answer over the early-return.
   /not initialized/i,
+  // A tab on another page (orb window, a second tab) lacks the view the agent
+  // asked for — the tab that has it (e.g. the Workspace page for
+  // workspace_preview) must still get to answer.
+  /view not registered/i,
 ];
 
 /* ─── codenames ──────────────────────────────────────────────────────────
@@ -157,7 +172,7 @@ const NATO_PHONETIC = [
   "Yankee",
   "Zulu",
 ];
-function natoForConnId(connId: string): string {
+export function natoForConnId(connId: string): string {
   let h = 0;
   for (let i = 0; i < connId.length; i++) {
     h = (h << 5) - h + connId.charCodeAt(i);
@@ -166,37 +181,137 @@ function natoForConnId(connId: string): string {
   return NATO_PHONETIC[Math.abs(h) % NATO_PHONETIC.length]!;
 }
 /**
- * Resolve a codename for every connected UI client, disambiguating
- * collisions with -2/-3 suffixes (older connections keep the bare name).
- * Returns a Map keyed by connId.
+ * Codenames are STABLE for the life of a connection: the first time a tab is
+ * seen it gets its hash name (or the lowest free "-N" suffix if a connected
+ * tab already holds it) and keeps it until it disconnects. The old scheme
+ * recomputed names from the whole client set on every call, so a newly
+ * connected tab could take "Romeo" from an existing one — whose window title
+ * still said "[Romeo]" (titles are fetched once at connect). Two windows then
+ * showed the same codename and tab:"Romeo" hit the wrong one.
  */
+const assignedCodenames = new Map<string, string>();
+
 function resolveCodenames(): Map<string, string> {
   const out = new Map<string, string>();
   if (!clientsRef) return out;
-  // Deterministic order by connId so two callers get the same assignment.
-  const uiClients = Array.from(clientsRef)
-    .filter(isUIClient)
-    .sort((a, b) => (a.connId < b.connId ? -1 : a.connId > b.connId ? 1 : 0));
-  const taken = new Map<string, number>(); // base name → count
+  const uiClients = Array.from(clientsRef).filter(isUIClient);
+  const live = new Set(uiClients.map((c) => c.connId));
+  for (const id of assignedCodenames.keys()) if (!live.has(id)) assignedCodenames.delete(id);
+  // Deterministic order for first assignment (connIds of one burst).
+  uiClients.sort((a, b) => (a.connId < b.connId ? -1 : a.connId > b.connId ? 1 : 0));
   for (const c of uiClients) {
-    const base = natoForConnId(c.connId);
-    const n = (taken.get(base) ?? 0) + 1;
-    taken.set(base, n);
-    out.set(c.connId, n === 1 ? base : `${base}-${n}`);
+    if (assignedCodenames.has(c.connId)) continue;
+    assignedCodenames.set(c.connId, nextFreeCodename(natoForConnId(c.connId)));
   }
+  for (const c of uiClients) out.set(c.connId, assignedCodenames.get(c.connId)!);
   return out;
 }
-/**
- * Public helper: find a connId by codename (case-insensitive). Used by
- * ui_control { tab: "Alpha" } and routing="active" parsing.
- */
-export function findConnIdByCodename(codename: string): string | undefined {
-  const target = codename.trim().toLowerCase();
-  if (!target) return undefined;
-  for (const [connId, name] of resolveCodenames()) {
-    if (name.toLowerCase() === target) return connId;
+
+/** `base`, else `base-2`, `base-3`… — whichever no connected tab holds. */
+export function nextFreeCodename(
+  base: string,
+  taken: Iterable<string> = assignedCodenames.values(),
+): string {
+  const used = new Set(Array.from(taken, (n) => n.toLowerCase()));
+  if (!used.has(base.toLowerCase())) return base;
+  for (let n = 2; n < 1000; n++) {
+    const name = `${base}-${n}`;
+    if (!used.has(name.toLowerCase())) return name;
   }
-  return undefined;
+  return `${base}-${Date.now() % 100000}`;
+}
+
+/**
+ * How a `tab:` name became one window. `candidates` lists every window that
+ * answered to the name (codename, [Codename] in its live title, or label) —
+ * more than one means two windows SHOW the same name and we picked the one
+ * the owner is looking at (focused → visible → most recently used).
+ */
+export type TabResolution = {
+  connId: string;
+  codename?: string;
+  title?: string;
+  how: string;
+  candidates: Array<{ connId: string; codename?: string; title?: string; focused?: boolean }>;
+};
+
+function lookingAtRank(ids: string[]): string[] {
+  const score = (id: string) => {
+    const a = getUiClientActivity(id);
+    if (!a) return 0;
+    return (a.focused ? 4e12 : 0) + (a.visible ? 2e12 : 0) + (a.lastActiveAt ?? 0);
+  };
+  return [...ids].sort((x, y) => score(y) - score(x));
+}
+
+/**
+ * Resolve ui_control { tab } to exactly one connected window.
+ *
+ *   1. Every window answering to the name: its codename, a live window title
+ *      containing "[Name]" (the title the owner actually reads — it can lag or
+ *      duplicate after reconnects), or its custom label.
+ *   2. One match → it. Several → the one the owner is looking at.
+ *   3. None → "Romeo" also reaches "Romeo-2"/"Romeo-3" (looked-at first),
+ *      then "monitor:<name>" / "@<name>" / bare monitor name.
+ */
+export function resolveTabTarget(name: string): TabResolution | undefined {
+  const target = name
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  if (!target) return undefined;
+  const names = resolveCodenames();
+  const ids = [...names.keys()];
+  const titleOf = (id: string) => getUiClientActivity(id)?.title;
+  const describe = (id: string) => ({
+    connId: id,
+    codename: names.get(id),
+    title: titleOf(id),
+    focused: getUiClientActivity(id)?.focused,
+  });
+  const done = (picked: string[], how: string): TabResolution | undefined => {
+    if (!picked.length) return undefined;
+    const ranked = picked.length > 1 ? lookingAtRank(picked) : picked;
+    const id = ranked[0]!;
+    const a = getUiClientActivity(id);
+    const why =
+      picked.length > 1
+        ? ` — ${picked.length} windows answer to "${name.trim()}"; picked the ${a?.focused ? "focused" : a?.visible ? "visible" : "most recently used"} one`
+        : "";
+    return {
+      connId: id,
+      codename: names.get(id),
+      title: titleOf(id),
+      how: `${how}${why}`,
+      candidates: ranked.map(describe),
+    };
+  };
+
+  const tag = `[${target}]`;
+  const named = ids.filter((id) => {
+    if (names.get(id)?.toLowerCase() === target) return true;
+    const t = titleOf(id)?.toLowerCase();
+    if (t && t.includes(tag)) return true;
+    return tabLabels.get(id)?.toLowerCase() === target;
+  });
+  const exact = done(named, `tab ${name.trim()}`);
+  if (exact) return exact;
+
+  const suffixed = ids.filter((id) => names.get(id)?.toLowerCase().startsWith(`${target}-`));
+  const bySuffix = done(
+    suffixed,
+    `tab ${name.trim()} (as ${suffixed.map((id) => names.get(id)).join("/")})`,
+  );
+  if (bySuffix) return bySuffix;
+
+  const mon = target.replace(/^monitor[:\s]+|^@/, "");
+  const onMonitor = ids.filter((id) => getUiClientActivity(id)?.monitor?.toLowerCase() === mon);
+  return done(onMonitor, `window on monitor ${mon}`);
+}
+
+/** connId for a `tab:` name (see resolveTabTarget). */
+export function findConnIdByCodename(codename: string): string | undefined {
+  return resolveTabTarget(codename)?.connId;
 }
 /**
  * Public helper: find an instanceId by codename. Convenience wrapper that
@@ -222,6 +337,23 @@ export function setUIControlBroadcaster(params: {
 }): void {
   broadcaster = params.broadcaster;
   clientsRef = params.clients;
+  // Plugins load core modules through their own module graph (plugin-sdk
+  // seams), so they can't see this instance's state. Publish the live
+  // dispatcher where any copy can find it (see UI_DISPATCH_GLOBAL).
+  (globalThis as Record<symbol, unknown>)[UI_DISPATCH_GLOBAL] = dispatchToUI;
+}
+
+/** globalThis key of the gateway's live `dispatchToUI` (set when the gateway starts). */
+export const UI_DISPATCH_GLOBAL = Symbol.for("infinibot.uiControl.dispatchToUI");
+
+/** Refresh which monitor each local UI tab is on (compositor lookup, cached). */
+async function annotateMonitors(): Promise<void> {
+  try {
+    const names = resolveCodenames();
+    await annotateTabMonitors([...names].map(([connId, codename]) => ({ connId, codename })));
+  } catch {
+    /* best-effort */
+  }
 }
 
 export function getNodeId(): string {
@@ -271,6 +403,8 @@ export function listConnectedUIClients(): Array<{
   focused?: boolean;
   visible?: boolean;
   lastSeenAt?: number;
+  monitor?: string;
+  window?: { x: number; y: number; w: number; h: number };
 }> {
   const out: ReturnType<typeof listConnectedUIClients> = [];
   if (!clientsRef) return out;
@@ -299,6 +433,8 @@ function activityFields(connId: string): {
   focused?: boolean;
   visible?: boolean;
   lastSeenAt?: number;
+  monitor?: string;
+  window?: { x: number; y: number; w: number; h: number };
 } {
   const a = getUiClientActivity(connId);
   if (!a) return {};
@@ -308,6 +444,8 @@ function activityFields(connId: string): {
     focused: a.focused,
     visible: a.visible,
     lastSeenAt: a.lastSeenAt,
+    ...(a.monitor ? { monitor: a.monitor } : {}),
+    ...(a.window ? { window: a.window } : {}),
   };
 }
 
@@ -338,6 +476,7 @@ export function notifyUIClientConnected(client: GatewayWsClient): void {
 export function notifyUIClientDisconnected(client: GatewayWsClient): void {
   if (!isUIClient(client)) return;
   tabLabels.delete(client.connId);
+  assignedCodenames.delete(client.connId);
   forgetUiClient(client.connId);
   broadcastTabsChanged();
 }
@@ -375,6 +514,135 @@ export function scopedUIClients(): GatewayWsClient[] {
   if (!clientsRef) return [];
   const ns = getScopedUserId();
   return Array.from(clientsRef).filter((c) => isUIClient(c) && (!ns || c.saasNamespace === ns));
+}
+
+/** The screen the user is looking at for this conversation (null: no window open). */
+export function currentScreenFor(sessionKey?: string) {
+  return screenForSession(
+    sessionKey,
+    scopedUIClients().map((c) => c.connId),
+  );
+}
+
+/** Agent changed something → every open UI of this gateway refreshes that place. */
+export function broadcastUiSync(payload: UiSyncPayload): void {
+  broadcaster?.broadcast(UI_SYNC_EVENT, payload, { dropIfSlow: true });
+}
+
+const CTX_STR = (v: unknown, n: number) =>
+  typeof v === "string" && v.trim() ? v.trim().slice(0, n) : undefined;
+
+/** Sanitise a browser-reported screen snapshot (bounded sizes; strings only). */
+export function sanitizeScreenContext(raw: unknown): UiScreenContext | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const list = (v: unknown, max: number, n: number) =>
+    Array.isArray(v)
+      ? v
+          .map((x) => CTX_STR(x, n))
+          .filter((x): x is string => Boolean(x))
+          .slice(0, max)
+      : undefined;
+  let state: Record<string, string> | undefined;
+  if (r.state && typeof r.state === "object" && !Array.isArray(r.state)) {
+    state = {};
+    for (const [k, v] of Object.entries(r.state as Record<string, unknown>).slice(0, 12)) {
+      const val = CTX_STR(typeof v === "number" || typeof v === "boolean" ? String(v) : v, 120);
+      if (val) state[k.slice(0, 40)] = val;
+    }
+  }
+  const viewport =
+    r.viewport === "phone" || r.viewport === "tablet" || r.viewport === "desktop"
+      ? r.viewport
+      : undefined;
+  return {
+    route: CTX_STR(r.route, 300),
+    title: CTX_STR(r.title, 120),
+    heading: CTX_STR(r.heading, 120),
+    tabs: list(r.tabs, 4, 60),
+    state,
+    targets: list(r.targets, 16, 120),
+    dialog: CTX_STR(r.dialog, 120),
+    lastClicked: CTX_STR(r.lastClicked, 120),
+    selection: CTX_STR(r.selection, 300),
+    viewport,
+    surface: CTX_STR(r.surface, 30),
+  };
+}
+
+/** Window + monitor geometry the browser reports (all numbers, bounded). */
+export function sanitizeScreenGeometry(raw: unknown):
+  | {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      sx: number;
+      sy: number;
+      sw: number;
+      sh: number;
+      dpr: number;
+      label?: string;
+    }
+  | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const n = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v)
+      ? Math.round(Math.max(-1e5, Math.min(1e5, v)))
+      : undefined;
+  const x = n(r.x),
+    y = n(r.y),
+    w = n(r.w),
+    h = n(r.h);
+  if (x === undefined || y === undefined || w === undefined || h === undefined) return undefined;
+  const label =
+    typeof r.label === "string" && r.label.trim() ? r.label.trim().slice(0, 40) : undefined;
+  return {
+    x,
+    y,
+    w,
+    h,
+    sx: n(r.sx) ?? 0,
+    sy: n(r.sy) ?? 0,
+    sw: n(r.sw) ?? 0,
+    sh: n(r.sh) ?? 0,
+    dpr:
+      typeof r.dpr === "number" && Number.isFinite(r.dpr) ? Math.max(0.25, Math.min(8, r.dpr)) : 1,
+    ...(label ? { label } : {}),
+  };
+}
+
+/** Which view op opens an item of `kind` by name (pure, exported for tests). */
+export function openByNamePlan(
+  kind: string,
+  p: { name?: string; id?: string; section?: string },
+): { view: string; op: string; args: Record<string, unknown> } | undefined {
+  switch (kind) {
+    case "document":
+    case "doc":
+    case "note":
+    case "notes":
+      return {
+        view: "notes",
+        op: "open_document",
+        args: p.id ? { id: p.id } : { query: p.name },
+      };
+    case "project":
+    case "spec":
+      return {
+        view: "kanban",
+        op: "open_project_page",
+        args: {
+          ...(p.id ? { projectId: p.id } : { name: p.name }),
+          tab: p.section ?? (kind === "spec" ? "spec" : "tasks"),
+        },
+      };
+    case "workflow":
+      return { view: "workflows", op: "open_by_name", args: { query: p.id ?? p.name } };
+    default:
+      return undefined;
+  }
 }
 
 function resolveConnId(params: {
@@ -544,6 +812,7 @@ async function invokeLocalUIControlAction(
     typeof params.timeoutMs === "number" && Number.isFinite(params.timeoutMs)
       ? Math.trunc(params.timeoutMs)
       : undefined;
+  if (params.tab) await annotateMonitors();
   let connId = resolveConnId(params);
   let routingNote: string | undefined;
 
@@ -592,7 +861,13 @@ async function invokeLocalUIControlAction(
       return { ok: false, code: "NO_UI_CLIENT", error: picked.error };
     }
 
-    routingNote = `routed via ${picked.how} → ${picked.connIds.join(", ")}`;
+    const tabRes =
+      params.tab && !params.connId && picked.connIds.length === 1
+        ? resolveTabTarget(params.tab)
+        : undefined;
+    routingNote = tabRes
+      ? `routed via ${tabRes.how} → ${tabRes.connId} [${tabRes.codename ?? "?"}]${tabRes.title ? ` "${tabRes.title}"` : ""}`
+      : `routed via ${picked.how} → ${picked.connIds.join(", ")}`;
     const results = await Promise.all(
       picked.connIds.map(async (targetConnId) => ({
         connId: targetConnId,
@@ -637,11 +912,18 @@ async function invokeLocalUIControlAction(
   }
 
   if (action === "list_clients") {
+    await annotateMonitors();
     return { clients: listConnectedUIClients() };
   }
 
   if (action === "list_tabs") {
-    return { nodeId: localNodeId, tabs: listConnectedUIClients() };
+    await annotateMonitors();
+    const tabs = listConnectedUIClients();
+    return {
+      nodeId: localNodeId,
+      tabs,
+      hint: "Target a window with tab:'<codename>' (unique per window, shown as [Codename] in its title), tab:'monitor:<name>' for the window on a monitor, or connId.",
+    };
   }
 
   if (action === "set_label") {
@@ -669,17 +951,124 @@ async function invokeLocalUIControlAction(
       };
     }
     const r = await dispatchToUI("window", "focus", {}, { timeoutMs, connId });
-    return tagResult({ ...r, nodeId: localNodeId, tab: connId });
+    const codename = resolveCodenames().get(connId);
+    const desktop = codename ? await focusTabWindow(codename) : undefined;
+    return tagResult({ ...r, nodeId: localNodeId, tab: connId, codename, desktop });
+  }
+
+  /**
+   * click_text {text|query, tab?} — click whatever control on screen carries
+   * that visible label (any page, shadow DOM included). Same as
+   * dispatch page.click; ambiguous → candidates with refs.
+   */
+  if (action === "click_text") {
+    const a = params.args ?? {};
+    const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+    const text =
+      str(params.query) ?? str(a.text) ?? str(a.query) ?? str((params as { text?: unknown }).text);
+    if (!text && !str(a.ref))
+      return {
+        ok: false,
+        code: "INVALID_REQUEST",
+        error: "click_text needs query (the visible label) or args.ref",
+      };
+    const r = await dispatchScoped("page", "click", { ...a, ...(text ? { text } : {}) });
+    return tagResult({ ...r, action });
+  }
+
+  /**
+   * open_by_name {query, args:{kind?, section?}, tab?} — open an item by its
+   * name in ONE call on the named window, then bring that exact window to the
+   * front. kind: document (default) | project | workflow.
+   */
+  if (action === "open_by_name") {
+    const a = params.args ?? {};
+    const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+    const name = str(params.query) ?? str(a.name) ?? str(a.title) ?? str(a.query);
+    const id = str(a.id);
+    if (!name && !id)
+      return {
+        ok: false,
+        code: "INVALID_REQUEST",
+        error: "open_by_name needs query (the item's name) or args.id",
+      };
+    const kind = (str(a.kind) ?? "document").toLowerCase();
+    const plan = openByNamePlan(kind, { name, id, section: str(a.section) ?? str(a.tab) });
+    if (!plan) {
+      return {
+        ok: false,
+        code: "INVALID_REQUEST",
+        error: `open_by_name: unknown kind '${kind}' (document | project | workflow)`,
+      };
+    }
+    const r = await dispatchScoped(plan.view, plan.op, plan.args);
+    const explicit = Boolean(params.tab || params.connId || params.instanceId);
+    let focus: Record<string, unknown> | undefined;
+    if (r.ok && explicit && a.focus !== false) {
+      const target = resolveConnId(params);
+      if (target) {
+        const codename = resolveCodenames().get(target);
+        await dispatchToUI("window", "focus", {}, { connId: target, timeoutMs: 3000 }).catch(
+          () => undefined,
+        );
+        focus = {
+          connId: target,
+          codename,
+          desktop: codename ? await focusTabWindow(codename) : undefined,
+        };
+      }
+    }
+    return tagResult({ ...r, action, kind, ...(focus ? { focus } : {}) });
   }
 
   if (action === "list_views") {
     const r = await dispatchScoped("_meta", "list_views", {});
-    return tagResult({ ...r });
+    // The knowledge graph registers only while its page is mounted: say how to reach it.
+    const mounted = JSON.stringify(r.payload ?? "").includes(`"${KG_VIEW}"`);
+    return tagResult({ ...r, ...(mounted ? {} : { onDemandViews: [KG_ON_DEMAND_VIEW] }) });
   }
+
+  /**
+   * Knowledge graph: canonical name "knowledge-graph" (+ legacy "knowledge_graph").
+   * When the answering tab doesn't have the page mounted, open it and retry so
+   * one get_state / dispatch call works from anywhere.
+   */
+  const kgDispatch = async (op: string, args: Record<string, unknown>) => {
+    const tryOnce = async () => {
+      let r = await dispatchScoped(KG_VIEW, op, op === "get_state" ? { view: KG_VIEW } : args);
+      if (isViewNotRegistered(r)) {
+        const legacy = await dispatchScoped(
+          "knowledge_graph",
+          op,
+          op === "get_state" ? { view: "knowledge_graph" } : args,
+        );
+        if (!isViewNotRegistered(legacy)) r = legacy;
+      }
+      return r;
+    };
+    let r = await tryOnce();
+    if (!isViewNotRegistered(r)) return r;
+    const nav = await invokeLocalUIControlAction(
+      { ...params, action: "navigate", target: KG_PAGE_TARGET, args: undefined },
+      localNodeId,
+    );
+    if (nav.ok === false && !isViewNotRegistered(nav)) return { ...nav, opened: false };
+    for (let i = 0; i < 20; i++) {
+      await new Promise((res) => setTimeout(res, 400));
+      r = await tryOnce();
+      if (!isViewNotRegistered(r)) return { ...r, opened: KG_PAGE_TARGET };
+    }
+    return {
+      ok: false,
+      code: "VIEW_NOT_MOUNTED",
+      error: `Opened ${KG_PAGE_ROUTE} but the knowledge-graph view did not register (the tab may run an older UI bundle — reload it).`,
+    };
+  };
 
   if (action === "get_state") {
     const view = typeof params.view === "string" ? params.view.trim() : "";
     if (!view) return { ok: false, error: "view is required", code: "INVALID_REQUEST" };
+    if (isKgViewName(view)) return tagResult({ ...(await kgDispatch("get_state", {})) });
     const r = await dispatchScoped(view, "get_state", { view });
     return tagResult({ ...r });
   }
@@ -693,6 +1082,7 @@ async function invokeLocalUIControlAction(
       params.args && typeof params.args === "object" && !Array.isArray(params.args)
         ? params.args
         : {};
+    if (isKgViewName(view)) return tagResult({ ...(await kgDispatch(op, dispatchArgs)) });
     const r = await dispatchScoped(view, op, dispatchArgs);
     return tagResult({ ...r });
   }
@@ -931,8 +1321,57 @@ const uiControlHandlers: GatewayRequestHandlers = {
       interacted: params.interacted === true,
       route: typeof params.route === "string" ? params.route : undefined,
       title: typeof params.title === "string" ? params.title : undefined,
+      context: sanitizeScreenContext(params.context),
+      screen: sanitizeScreenGeometry(params.screen),
     });
     respond(true, { ok: true });
+  },
+
+  /** AI-first actions (read): every setting / primary button → its RPC or tool. */
+  "ui.actions.list": async ({ params, respond }) => {
+    const { listUiActions } = await import("../../ui-actions/registry.js");
+    const { actions } = await listUiActions({ includeDisabled: params.includeDisabled === true });
+    const plugin = typeof params.plugin === "string" ? params.plugin : undefined;
+    respond(true, { actions: actions.filter((a) => !plugin || a.pluginId === plugin) });
+  },
+  "ui.actions.search": async ({ params, respond }) => {
+    const q = typeof params.query === "string" ? params.query : "";
+    if (!q.trim())
+      return respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "query required"));
+    const { listUiActions, searchUiActions } = await import("../../ui-actions/registry.js");
+    const { actions } = await listUiActions();
+    const limit = typeof params.limit === "number" ? Math.min(20, Math.max(1, params.limit)) : 8;
+    respond(true, {
+      actions: searchUiActions(actions, q, { limit }).map((m) => ({
+        ...m.action,
+        confidence: m.confidence,
+      })),
+    });
+  },
+  "ui.actions.get": async ({ params, respond }) => {
+    const id = typeof params.id === "string" ? params.id : "";
+    const { getUiAction } = await import("../../ui-actions/registry.js");
+    const a = id ? await getUiAction(id) : undefined;
+    if (!a)
+      return respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, `unknown action ${id}`),
+      );
+    respond(true, { action: a });
+  },
+  /** Coverage table: every page / tab / setting → registered? navigable? settable? */
+  "ui.coverage": async ({ params, respond }) => {
+    const { computeCoverage } = await import("../../ui-actions/coverage.js");
+    const { getUiTargetRegistry } = await import("../../ui-targets/registry.js");
+    const { listUiActions } = await import("../../ui-actions/registry.js");
+    const [{ targets }, { actions }] = await Promise.all([getUiTargetRegistry(), listUiActions()]);
+    respond(
+      true,
+      computeCoverage(targets, actions, {
+        plugin: typeof params.plugin === "string" ? params.plugin : undefined,
+      }),
+    );
   },
 
   /** UI target registry (read): every navigable place / highlightable control. */

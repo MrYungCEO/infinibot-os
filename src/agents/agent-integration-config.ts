@@ -13,6 +13,7 @@
  */
 
 import type { CoderBackendId } from "./coder-backend/types.js";
+import { resolveDefaultCoderBackendId } from "./brain-choice.js";
 import { getAgentSecret } from "./agent-secret-store.js";
 import type { InfinibotConfig } from "../config/config.js";
 import type { AgentConfig } from "../config/types.agents.js";
@@ -32,8 +33,7 @@ export function findAgentConfigEntry(
 
 /** The global coder backend default (claude-code when unset). */
 export function globalCoderBackendId(cfg: InfinibotConfig | undefined): CoderBackendId {
-  const raw = (cfg as { coder?: { backend?: CoderBackendId } } | undefined)?.coder?.backend;
-  return raw ?? "claude-code";
+  return resolveDefaultCoderBackendId(cfg);
 }
 
 export type ResolvedCoderBackends = {

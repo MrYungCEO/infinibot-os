@@ -287,7 +287,7 @@ describe("callbacks", () => {
       chatId: OWNER,
       messageId: 1,
     });
-    expect(out.toast).toBe("Already denied by web-ui");
+    expect(out.toast).toMatch(/^Already denied by web-ui via the web app at \d\d:\d\d UTC\.$/);
     expect(getApprovalRequest(rec.id)!.status).toBe("denied");
   });
 

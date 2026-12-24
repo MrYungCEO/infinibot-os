@@ -29,6 +29,7 @@ import {
   formatRelativeTime,
   hashStr,
 } from './catalog-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function statusChipTone(status) {
   return statusTone(status) || toneForStatus(status) || 'neutral';
@@ -114,7 +115,7 @@ export function ProductCard({ product: p, accentTone, width, onPress, onMore, se
         styles.card,
         {
           width,
-          backgroundColor: withAlpha(colors.surface || colors.text, 0.55),
+          backgroundColor: colors.glassPanel,
           borderColor: selected ? accent : withAlpha(accent, 0.32),
           opacity: pressed ? 0.88 : 1,
           transform: [{ scale: pressed ? 0.985 : 1 }],
@@ -129,7 +130,7 @@ export function ProductCard({ product: p, accentTone, width, onPress, onMore, se
             hitSlop={10}
             accessibilityRole="button"
             accessibilityLabel={`More actions for ${p.name}`}
-            style={[styles.moreBtn, { backgroundColor: withAlpha(colors.surfaceDeep || colors.background, 0.6), borderColor: withAlpha(colors.text, 0.18) }]}
+            style={[styles.moreBtn, { backgroundColor: colors.glassThin, borderColor: withAlpha(colors.text, 0.18) }]}
           >
             <Ionicons name="ellipsis-horizontal" size={16} color={colors.text} />
           </Pressable>
@@ -230,7 +231,7 @@ export function ProductListRow({ product: p, accentTone, onPress, onMore, wide }
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   ph: { flex: 1, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   phWatermark: { position: 'absolute', right: -10, bottom: -14 },
   phInitials: { fontWeight: '800', letterSpacing: 1 },
@@ -251,4 +252,4 @@ const styles = StyleSheet.create({
   rowChips: { flexDirection: 'row', alignItems: 'center', gap: SPACE.xs, flexWrap: 'wrap' },
   rowRight: { alignItems: 'flex-end', gap: 3 },
   rowMore: { width: 32, height: 44, alignItems: 'center', justifyContent: 'center' },
-});
+}));

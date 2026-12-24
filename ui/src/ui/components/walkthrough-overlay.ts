@@ -4,7 +4,7 @@
  * The default response surface for voice-mode agents on any non-trivial reply.
  * Renders ONE scene at a time, large, with a fade+rise reveal animation. Each
  * scene carries its own narration chunk, shown as a caption and paced by
- * reading time (voice runs on Robovoice — there is no local text-to-speech);
+ * reading time (narration is not spoken aloud);
  * the next scene advances after reading time + `holdMs`, or on manual next /
  * → key.
  *
@@ -240,8 +240,7 @@ export class WalkthroughOverlay extends LitElement implements InteractiveOverlay
       return;
     }
     if (this.paused) return;
-    // Narration is shown as captions and paced by reading time: voice runs on
-    // Robovoice, InfiniBot has no local text-to-speech to read it aloud.
+    // Narration is shown as captions and paced by reading time (not spoken).
     if (scene.kind === "choice") return;
     if (this.payload?.autoAdvance === false) return;
     this.scheduleHoldAdvance((scene.holdMs ?? DEFAULT_HOLD_MS) + estimateReadMs(text));

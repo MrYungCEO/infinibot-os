@@ -1,6 +1,6 @@
 {
   "name": "infinibot",
-  "version": "2026.11.1",
+  "version": "2026.12.19",
   "description": "Personal AI assistant — multi-channel gateway with agent orchestration",
   "type": "module",
   "main": "dist/index.js",
@@ -103,7 +103,7 @@
     "docs:dev": "cd docs && mint dev",
     "docs:build": "node scripts/render-docs-static.mjs",
     "docs:lint": "cd docs && pnpm dlx --reporter append-only mint broken-links",
-    "build": "node scripts/clean-artifacts.mjs && pnpm canvas:a2ui:bundle && node --import tsx scripts/gen-infinibot-knowledge.ts && tsc -p tsconfig.json && node --import tsx scripts/canvas-a2ui-copy.ts && node --import tsx scripts/copy-hook-metadata.ts && node --import tsx scripts/copy-design-seeds.ts && node --import tsx scripts/copy-content-intel-pipeline.ts && node --import tsx scripts/write-build-info.ts && node scripts/verify-build.mjs",
+    "build": "node scripts/clean-artifacts.mjs && pnpm canvas:a2ui:bundle && node --import tsx scripts/gen-infinibot-knowledge.ts && tsc -p tsconfig.json && node --import tsx scripts/canvas-a2ui-copy.ts && node --import tsx scripts/copy-hook-metadata.ts && node --import tsx scripts/copy-design-seeds.ts && node --import tsx scripts/copy-content-intel-pipeline.ts && node --import tsx scripts/write-build-info.ts && node scripts/build-replica-agent.mjs && node scripts/verify-build.mjs",
     "ui-targets:gen": "node --import tsx scripts/ui-targets/gen-ui-targets.ts",
     "ui-targets:check": "node --import tsx scripts/ui-targets/gen-ui-targets.ts --check",
     "build:all": "pnpm build && pnpm ui:build",

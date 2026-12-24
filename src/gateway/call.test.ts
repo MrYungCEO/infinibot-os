@@ -8,6 +8,7 @@ let lastClientOptions: {
   url?: string;
   token?: string;
   password?: string;
+  preferSharedToken?: boolean;
   onHelloOk?: () => void | Promise<void>;
   onClose?: (code: number, reason: string) => void;
 } | null = null;
@@ -23,6 +24,12 @@ vi.mock("../config/config.js", async (importOriginal) => {
     loadConfig,
     resolveGatewayPort,
   };
+});
+
+let saasMode = false;
+vi.mock("../saas/config.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../saas/config.js")>();
+  return { ...actual, isSaasMode: () => saasMode };
 });
 
 vi.mock("../infra/tailnet.js", () => ({
@@ -92,14 +99,28 @@ describe("callGateway url resolution", () => {
     expect(lastClientOptions?.url).toBe("ws://127.0.0.1:18800");
   });
 
-  it("uses tailnet IP when local bind is tailnet and tailnet is present", async () => {
+  it("dials loopback (never the tailnet IP) when local bind is tailnet", async () => {
+    // The gateway always listens on a loopback alias; the tailnet IP vanishes
+    // whenever Tailscale is down, which broke every in-gateway self-call (1006).
     loadConfig.mockReturnValue({ gateway: { mode: "local", bind: "tailnet" } });
     resolveGatewayPort.mockReturnValue(18800);
     pickPrimaryTailnetIPv4.mockReturnValue("100.64.0.1");
 
     await callGateway({ method: "health" });
 
-    expect(lastClientOptions?.url).toBe("ws://100.64.0.1:18800");
+    expect(lastClientOptions?.url).toBe("ws://127.0.0.1:18800");
+  });
+
+  it("reports the loopback source with a tailnet note for tailnet binds", () => {
+    loadConfig.mockReturnValue({ gateway: { mode: "local", bind: "tailnet" } });
+    resolveGatewayPort.mockReturnValue(18789);
+    pickPrimaryTailnetIPv4.mockReturnValue("100.64.0.1");
+
+    const details = buildGatewayConnectionDetails();
+
+    expect(details.url).toBe("ws://127.0.0.1:18789");
+    expect(details.urlSource).toContain("local loopback");
+    expect(details.message).not.toContain("Gateway target: ws://100.64.0.1");
   });
 
   it("uses url override in remote mode even when remote url is missing", async () => {
@@ -373,5 +394,32 @@ describe("callGateway token resolution", () => {
     await callGateway({ method: "health", url: "wss://override.example/ws" });
 
     expect(lastClientOptions?.token).toBe("remote-token");
+  });
+});
+
+describe("callGateway on a hosted (SaaS) tenant", () => {
+  afterEach(() => {
+    saasMode = false;
+    delete process.env.INFINIBOT_GATEWAY_TOKEN;
+  });
+
+  it("loopback self-calls present the shared token, not a stored device token", async () => {
+    saasMode = true;
+    process.env.INFINIBOT_GATEWAY_TOKEN = "shared";
+    loadConfig.mockReturnValue({ gateway: { mode: "local", bind: "loopback" } });
+    resolveGatewayPort.mockReturnValue(18080);
+    await callGateway({ method: "agent.wait" });
+    expect(lastClientOptions?.token).toBe("shared");
+    expect(lastClientOptions?.preferSharedToken).toBe(true);
+  });
+
+  it("local installs and explicit URLs keep the stored device token first", async () => {
+    loadConfig.mockReturnValue({ gateway: { mode: "local", bind: "loopback" } });
+    resolveGatewayPort.mockReturnValue(18789);
+    await callGateway({ method: "health" });
+    expect(lastClientOptions?.preferSharedToken).toBe(false);
+    saasMode = true;
+    await callGateway({ method: "health", url: "wss://elsewhere.example/ws" });
+    expect(lastClientOptions?.preferSharedToken).toBe(false);
   });
 });

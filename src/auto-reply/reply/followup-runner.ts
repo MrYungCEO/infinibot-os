@@ -6,6 +6,12 @@ import { runWithModelFallback } from "../../agents/model-fallback.js";
 import { runCliAgent } from "../../agents/cli-runner.js";
 import { getCliSessionId } from "../../agents/cli-session.js";
 import { isCliProvider } from "../../agents/model-selection.js";
+import {
+  announceModelSwitch,
+  describeTurnModel,
+  isPinnedCliRun,
+  resolveAutoFallbackPolicy,
+} from "../../agents/model-pin.js";
 import { runEmbeddedPiAgent } from "../../agents/pi-embedded.js";
 import { resolveAgentIdFromSessionKey, type SessionEntry } from "../../config/sessions.js";
 import type { TypingMode } from "../../config/types.js";
@@ -127,6 +133,22 @@ export function createFollowupRunner(params: {
       let runResult: Awaited<ReturnType<typeof runEmbeddedPiAgent>>;
       let fallbackProvider = queued.run.provider;
       let fallbackModel = queued.run.model;
+      const requestedModel = { provider: queued.run.provider, model: queued.run.model };
+      // Same pin as the turn itself: a thread's picked CLI answers alone (model-pin.ts).
+      const pinnedCli = isPinnedCliRun({
+        ...requestedModel,
+        entry:
+          (queued.run.sessionKey ? sessionStore?.[queued.run.sessionKey] : undefined) ??
+          sessionEntry,
+        cfg: queued.run.config,
+      });
+      const autoPolicy = resolveAutoFallbackPolicy({
+        ...requestedModel,
+        entry:
+          (queued.run.sessionKey ? sessionStore?.[queued.run.sessionKey] : undefined) ??
+          sessionEntry,
+        cfg: queued.run.config,
+      });
       try {
         const fallbackResult = await runWithModelFallback({
           cfg: queued.run.config,
@@ -139,6 +161,8 @@ export function createFollowupRunner(params: {
             queued.run.config,
             resolveAgentIdFromSessionKey(queued.run.sessionKey),
           ),
+          ...(pinnedCli ? { strict: true, autoFallbackOnLimit: autoPolicy.allowed } : {}),
+          autoFallback: autoPolicy.allowed,
           run: (provider, model) => {
             // Subscription CLI routing (claude-cli, grok-cli, …): a message
             // queued behind a running turn must use the same CLI runner as
@@ -214,6 +238,25 @@ export function createFollowupRunner(params: {
         runResult = fallbackResult.result;
         fallbackProvider = fallbackResult.provider;
         fallbackModel = fallbackResult.model;
+        const usedModel = { provider: fallbackResult.provider, model: fallbackResult.model };
+        console.log(
+          describeTurnModel({
+            runId,
+            sessionKey: queued.run.sessionKey,
+            requested: requestedModel,
+            used: usedModel,
+            pinned: pinnedCli,
+          }),
+        );
+        if (!fallbackResult.healedFrom) {
+          announceModelSwitch({
+            runId,
+            sessionKey: queued.run.sessionKey,
+            requested: requestedModel,
+            used: usedModel,
+            attempts: fallbackResult.attempts,
+          });
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         defaultRuntime.error?.(`Followup agent failed before reply: ${message}`);

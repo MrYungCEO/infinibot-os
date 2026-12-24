@@ -1,4 +1,4 @@
-export type TtsProvider = "elevenlabs" | "openai" | "edge" | "kokoro";
+export type TtsProvider = "elevenlabs" | "openai" | "edge" | "kokoro" | "chatterbox";
 
 export type TtsMode = "final" | "all";
 
@@ -82,6 +82,23 @@ export type TtsConfig = {
     /** Playback rate. */
     speed?: number;
     /** Model override (defaults to "kokoro"). */
+    model?: string;
+  };
+  /** Chatterbox local server (Resemble AI, OpenAI-compatible; falls back to Kokoro). */
+  chatterbox?: {
+    /** Base URL (defaults to CHATTERBOX_API_URL env or http://127.0.0.1:8893). */
+    baseUrl?: string;
+    /** Voice: "default" (built-in) or the name of a reference clip in the server's voices/ dir. */
+    voice?: string;
+    /** Emotion intensity 0–2 (standard model only; Turbo ignores it). Default 0.5. */
+    exaggeration?: number;
+    /** Classifier-free guidance 0–1 (standard model only). Default 0.5. */
+    cfgWeight?: number;
+    /** Sampling temperature. Default 0.8. */
+    temperature?: number;
+    /** Give up and fall back to Kokoro after this long (ms). Default 20000. */
+    timeoutMs?: number;
+    /** Model id sent upstream (informational; the server picks turbo/standard). */
     model?: string;
   };
   /** Optional path for local TTS user preferences JSON. */

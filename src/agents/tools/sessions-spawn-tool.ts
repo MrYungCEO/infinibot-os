@@ -19,6 +19,8 @@ import {
 } from "../../federation/capability-router.js";
 import { registerRemoteSession } from "../../federation/remote-session-registry.js";
 import { callGateway } from "../../gateway/call.js";
+import { resolveAllowedSpawnTargets } from "../orchestration-access.js";
+import { checkSpawnLimits } from "../spawn-limits.js";
 import {
   isSubagentSessionKey,
   normalizeAgentId,
@@ -32,7 +34,15 @@ import { optionalStringEnum } from "../schema/typebox.js";
 import { buildSubagentSystemPrompt } from "../subagent-announce.js";
 import { registerSubagentRun } from "../subagent-registry.js";
 import { gateAgentSpawn } from "../agent-concurrency-gate.js";
+import { admitAgentSpawn, toolQueueReporter } from "../memory-admission.js";
 import { appendSpawnEvent } from "../spawn-ledger.js";
+import {
+  acceptSpawn,
+  findDuplicateSpawn,
+  markSpawnFailed,
+  markSpawnLaunched,
+  spawnRequestKey,
+} from "../spawn-accept.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, readStringParam } from "./common.js";
 import {
@@ -44,6 +54,8 @@ import {
 const SessionsSpawnToolSchema = Type.Object({
   task: Type.String(),
   label: Type.Optional(Type.String()),
+  /** Idempotency key: a retry with the same requestId returns the first run. */
+  requestId: Type.Optional(Type.String()),
   agentId: Type.Optional(Type.String()),
   model: Type.Optional(Type.String()),
   thinking: Type.Optional(Type.String()),
@@ -52,7 +64,12 @@ const SessionsSpawnToolSchema = Type.Object({
   timeoutSeconds: Type.Optional(Type.Number({ minimum: 0 })),
   cleanup: optionalStringEnum(["delete", "keep"] as const),
   // Federation: target node for cross-node spawning
-  node: Type.Optional(Type.String()),
+  node: Type.Optional(
+    Type.String({
+      description:
+        'Run on a paired device (federation). A device name/id pins it; "auto" = best healthy satellite (capabilities + load), else here; "local" = here. Omitted → the coder offload setting decides (default: satellites take spawns only while this machine is busy).',
+    }),
+  ),
   // Capability-based routing parameters
   requiredCapabilities: Type.Optional(Type.Array(Type.String())),
   preferredCapabilities: Type.Optional(Type.Array(Type.String())),
@@ -101,19 +118,37 @@ export function createSessionsSpawnTool(opts?: {
     description:
       "Spawn a background sub-agent run in an isolated session and announce the result back to the requester chat.",
     parameters: SessionsSpawnToolSchema,
-    execute: async (_toolCallId, args) => {
+    execute: async (_toolCallId, args, signal, onUpdate) => {
       const params = args as Record<string, unknown>;
       const task = readStringParam(params, "task", { required: true });
       // PLAN GATE (SaaS/hosted only — a no-op locally): refuse the spawn before
       // any side effect when the tenant is at its plan's concurrent-agent cap.
       // See src/agents/agent-concurrency-gate.ts.
       const planLimit = await gateAgentSpawn();
-      if (planLimit) return jsonResult({ status: "error", error: planLimit.message, ...planLimit });
+      if (planLimit)
+        return jsonResult({
+          status: "error",
+          error: planLimit.message,
+          ...planLimit,
+        });
+      const memLimit = await admitAgentSpawn("agent", {
+        signal,
+        onQueued: toolQueueReporter(onUpdate as Parameters<typeof toolQueueReporter>[0]),
+      });
+      if (memLimit)
+        return jsonResult({
+          status: "error",
+          error: memLimit.message,
+          ...memLimit,
+        });
       const label = typeof params.label === "string" ? params.label.trim() : "";
       const requestedAgentId = readStringParam(params, "agentId");
       const modelOverride = readStringParam(params, "model");
       const thinkingOverrideRaw = readStringParam(params, "thinking");
-      const nodeParam = readStringParam(params, "node");
+      const nodeRaw = readStringParam(params, "node")?.trim();
+      const nodeAuto = nodeRaw === "auto";
+      const nodeLocal = nodeRaw === "local";
+      const nodeParam = nodeAuto || nodeLocal ? undefined : nodeRaw;
       const cleanup =
         params.cleanup === "keep" || params.cleanup === "delete"
           ? (params.cleanup as "keep" | "delete")
@@ -148,9 +183,6 @@ export function createSessionsSpawnTool(opts?: {
             : undefined;
         return legacy ?? 0;
       })();
-      let modelWarning: string | undefined;
-      let modelApplied = false;
-
       const cfg = loadConfig();
 
       // ── Federation Cross-Node Spawn Path ──────────────────────────
@@ -160,7 +192,41 @@ export function createSessionsSpawnTool(opts?: {
       let autoRouteReason: string | undefined;
       let routingDecision: any = null;
 
-      if (!nodeParam && cfg.federation?.enabled && cfg.federation?.mode === "master") {
+      // Load/capability-aware placement over the federation registry (the
+      // ComputeRoutingService below is never initialised in production).
+      if (
+        !nodeParam &&
+        !nodeLocal &&
+        cfg.federation?.enabled &&
+        cfg.federation?.mode === "master"
+      ) {
+        try {
+          const fed = await import("../../gateway/server-methods/federation-work.js");
+          const pick = await fed.pickSatelliteForAgent({
+            requires: requiredCapabilities ?? [],
+            explicitAuto: nodeAuto,
+          });
+          if (pick.nodeId) {
+            autoRoutedNode = pick.nodeId;
+            autoRoutedNodeName = pick.nodeName;
+            autoRouteReason = pick.reason;
+          } else if (nodeAuto) {
+            console.log(`[sessions_spawn] node=auto stays local: ${pick.reason}`);
+          }
+        } catch (err) {
+          console.warn(
+            "[sessions_spawn] satellite placement check failed:",
+            err instanceof Error ? err.message : err,
+          );
+        }
+      }
+      if (
+        !autoRoutedNode &&
+        !nodeParam &&
+        !nodeLocal &&
+        cfg.federation?.enabled &&
+        cfg.federation?.mode === "master"
+      ) {
         try {
           // Check if explicit capabilities are provided
           if (requiredCapabilities && requiredCapabilities.length > 0) {
@@ -296,7 +362,9 @@ export function createSessionsSpawnTool(opts?: {
             // IMPORTANT: Write to the SPAWNED agent's store, not the calling agent's store
             const cfgForStore = loadConfig();
             const storeConfig = cfgForStore.session?.store;
-            const storePath = resolveStorePath(storeConfig, { agentId: targetAgentId });
+            const storePath = resolveStorePath(storeConfig, {
+              agentId: targetAgentId,
+            });
             void updateSessionStore(storePath, (store) => {
               const existing = store[remoteResult.sessionKey];
               // Create or update the entry with federation info
@@ -343,12 +411,15 @@ export function createSessionsSpawnTool(opts?: {
       // ── End Federation Cross-Node Path ────────────────────────────
       const { mainKey, alias } = resolveMainSessionAlias(cfg);
       const requesterSessionKey = opts?.agentSessionKey;
-      if (typeof requesterSessionKey === "string" && isSubagentSessionKey(requesterSessionKey)) {
-        return jsonResult({
-          status: "forbidden",
-          error: "sessions_spawn is not allowed from sub-agent sessions",
-        });
-      }
+      // Sub-agents may spawn too; depth + fan-out caps stop spawn loops.
+      const spawnLimit = checkSpawnLimits({
+        cfg,
+        requesterSessionKey,
+        requesterAgentId:
+          opts?.requesterAgentIdOverride ??
+          parseAgentSessionKey(requesterSessionKey ?? "")?.agentId,
+      });
+      if (spawnLimit) return jsonResult(spawnLimit);
       const requesterInternalKey = requesterSessionKey
         ? resolveInternalSessionKey({
             key: requesterSessionKey,
@@ -369,7 +440,10 @@ export function createSessionsSpawnTool(opts?: {
         ? normalizeAgentId(requestedAgentId)
         : requesterAgentId;
       if (targetAgentId !== requesterAgentId) {
-        const allowAgents = resolveAgentConfig(cfg, requesterAgentId)?.subagents?.allowAgents ?? [];
+        // No list = any configured agent (orchestration by default).
+        const allowAgents = resolveAllowedSpawnTargets(
+          resolveAgentConfig(cfg, requesterAgentId)?.subagents?.allowAgents,
+        );
         const allowAny = allowAgents.some((value) => value.trim() === "*");
         const normalizedTargetId = targetAgentId.toLowerCase();
         const allowSet = new Set(
@@ -392,6 +466,16 @@ export function createSessionsSpawnTool(opts?: {
       const childSessionKey = `agent:${targetAgentId}:subagent:${crypto.randomUUID()}`;
       const spawnedByKey = requesterInternalKey;
       const targetAgentConfig = resolveAgentConfig(cfg, targetAgentId);
+      // Archived on the agents page: kept in config, but not started any more.
+      const targetArchived = (cfg.agents?.list ?? []).some(
+        (a) => a?.id && normalizeAgentId(a.id) === targetAgentId && a.archived === true,
+      );
+      if (targetArchived && targetAgentId !== requesterAgentId) {
+        return jsonResult({
+          status: "forbidden",
+          error: `Agent "${targetAgentId}" is archived. Restore it on the Agents page (Customize › Restore) or pick another agent from agents_list.`,
+        });
+      }
 
       // ── Terminal-First Execution Path ──────────────────────────
       // If the target agent is configured with execution.mode = "terminal"
@@ -501,29 +585,6 @@ export function createSessionsSpawnTool(opts?: {
         }
         thinkingOverride = normalized;
       }
-      if (resolvedModel) {
-        try {
-          await callGateway({
-            method: "sessions.patch",
-            params: { key: childSessionKey, model: resolvedModel },
-            timeoutMs: 10_000,
-          });
-          modelApplied = true;
-        } catch (err) {
-          const messageText =
-            err instanceof Error ? err.message : typeof err === "string" ? err : "error";
-          const recoverable =
-            messageText.includes("invalid model") || messageText.includes("model not allowed");
-          if (!recoverable) {
-            return jsonResult({
-              status: "error",
-              error: messageText,
-              childSessionKey,
-            });
-          }
-          modelWarning = messageText;
-        }
-      }
       const childSystemPrompt = buildSubagentSystemPrompt({
         requesterSessionKey,
         requesterOrigin,
@@ -531,85 +592,184 @@ export function createSessionsSpawnTool(opts?: {
         label: label || undefined,
         task,
       });
-
+      // The gateway uses the idempotency key as the run id (server-methods/agent.ts),
+      // so the run id is known before the launch self-calls run.
       const childIdem = crypto.randomUUID();
-      let childRunId: string = childIdem;
-      try {
-        const response = (await callGateway({
-          method: "agent",
-          params: {
-            message: task,
-            sessionKey: childSessionKey,
-            channel: requesterOrigin?.channel,
-            idempotencyKey: childIdem,
-            deliver: false,
-            lane: AGENT_LANE_SUBAGENT,
-            extraSystemPrompt: childSystemPrompt,
-            thinking: thinkingOverride,
-            timeout: runTimeoutSeconds > 0 ? runTimeoutSeconds : undefined,
-            label: label || undefined,
-            spawnedBy: spawnedByKey,
-            groupId: opts?.agentGroupId ?? undefined,
-            groupChannel: opts?.agentGroupChannel ?? undefined,
-            groupSpace: opts?.agentGroupSpace ?? undefined,
-          },
-          timeoutMs: 10_000,
-        })) as { runId?: string };
-        if (typeof response?.runId === "string" && response.runId) {
-          childRunId = response.runId;
+
+      // The launch: model patch + `agent` self-call (each a fresh WS connection
+      // to this gateway — slow under load), then ledger + registry. With fast
+      // accept this runs AFTER the caller has its run id.
+      type LaunchOutcome =
+        | { ok: true; childRunId: string; modelApplied: boolean; modelWarning?: string }
+        | { ok: false; error: string; childRunId?: string };
+      const launch = async (): Promise<LaunchOutcome> => {
+        let modelApplied = false;
+        let modelWarning: string | undefined;
+        if (resolvedModel) {
+          try {
+            await callGateway({
+              method: "sessions.patch",
+              params: { key: childSessionKey, model: resolvedModel },
+              timeoutMs: 10_000,
+            });
+            modelApplied = true;
+          } catch (err) {
+            const messageText =
+              err instanceof Error ? err.message : typeof err === "string" ? err : "error";
+            const recoverable =
+              messageText.includes("invalid model") || messageText.includes("model not allowed");
+            if (!recoverable) return { ok: false, error: messageText };
+            modelWarning = messageText;
+          }
         }
-      } catch (err) {
-        const messageText =
-          err instanceof Error ? err.message : typeof err === "string" ? err : "error";
-        return jsonResult({
-          status: "error",
-          error: messageText,
-          childSessionKey,
+        let childRunId: string = childIdem;
+        try {
+          const response = (await callGateway({
+            method: "agent",
+            params: {
+              message: task,
+              sessionKey: childSessionKey,
+              channel: requesterOrigin?.channel,
+              idempotencyKey: childIdem,
+              deliver: false,
+              lane: AGENT_LANE_SUBAGENT,
+              extraSystemPrompt: childSystemPrompt,
+              thinking: thinkingOverride,
+              timeout: runTimeoutSeconds > 0 ? runTimeoutSeconds : undefined,
+              label: label || undefined,
+              spawnedBy: spawnedByKey,
+              groupId: opts?.agentGroupId ?? undefined,
+              groupChannel: opts?.agentGroupChannel ?? undefined,
+              groupSpace: opts?.agentGroupSpace ?? undefined,
+            },
+            timeoutMs: 10_000,
+          })) as { runId?: string };
+          if (typeof response?.runId === "string" && response.runId) {
+            childRunId = response.runId;
+          }
+        } catch (err) {
+          const messageText =
+            err instanceof Error ? err.message : typeof err === "string" ? err : "error";
+          return { ok: false, error: messageText, childRunId };
+        }
+
+        appendSpawnEvent({
+          v: 1,
+          ts: Date.now(),
+          event: "spawn.intent",
           runId: childRunId,
+          kind: "session",
+          task: task.slice(0, 500),
+          label: label || undefined,
+          requesterSessionKey: requesterInternalKey,
+          childSessionKey,
+        });
+        registerSubagentRun({
+          runId: childRunId,
+          childSessionKey,
+          requesterSessionKey: requesterInternalKey,
+          requesterOrigin,
+          requesterDisplayKey,
+          task,
+          cleanup,
+          label: label || undefined,
+          runTimeoutSeconds,
+          projectId: readStringParam(params, "projectId") || undefined,
+          projectHint: readStringParam(params, "projectHint") || undefined,
+        });
+
+        // Publish session spawned event
+        getEventBus().publish("session.spawned", {
+          sessionKey: childSessionKey,
+          runId: childRunId,
+          agentId: targetAgentId,
+          label: label || undefined,
+          parentSessionKey: spawnedByKey,
+        });
+        return { ok: true, childRunId, modelApplied, modelWarning };
+      };
+
+      if (!isSessionsFastAcceptEnabled()) {
+        const r = await launch();
+        if (!r.ok) {
+          return jsonResult({
+            status: "error",
+            error: r.error,
+            childSessionKey,
+            ...(r.childRunId ? { runId: r.childRunId } : {}),
+          });
+        }
+        return jsonResult({
+          status: "accepted",
+          childSessionKey,
+          runId: r.childRunId,
+          modelApplied: resolvedModel ? r.modelApplied : undefined,
+          warning: r.modelWarning,
         });
       }
 
-      appendSpawnEvent({
-        v: 1,
-        ts: Date.now(),
-        event: "spawn.intent",
-        runId: childRunId,
-        kind: "session",
-        task: task.slice(0, 500),
-        label: label || undefined,
+      // FAST ACCEPT: answer now, launch in the background. A retry of the same
+      // spawn (requestId, or same label+task within 2 min) returns the first run.
+      const requestKey = spawnRequestKey({
+        tool: "sessions_spawn",
         requesterSessionKey: requesterInternalKey,
-        childSessionKey,
-      });
-      registerSubagentRun({
-        runId: childRunId,
-        childSessionKey,
-        requesterSessionKey: requesterInternalKey,
-        requesterOrigin,
-        requesterDisplayKey,
+        requestId: readStringParam(params, "requestId"),
+        label: `${targetAgentId}\u0000${label}`,
         task,
-        cleanup,
-        label: label || undefined,
-        runTimeoutSeconds,
-        projectId: readStringParam(params, "projectId") || undefined,
-        projectHint: readStringParam(params, "projectHint") || undefined,
       });
-
-      // Publish session spawned event
-      getEventBus().publish("session.spawned", {
-        sessionKey: childSessionKey,
-        runId: childRunId,
-        agentId: targetAgentId,
-        label: label || undefined,
-        parentSessionKey: spawnedByKey,
+      const dup = findDuplicateSpawn(requestKey);
+      if (dup) {
+        return jsonResult({
+          status: "accepted",
+          deduplicated: true,
+          childSessionKey: dup.childSessionKey,
+          runId: dup.runId,
+          phase: dup.phase,
+          hint: "This repeats a spawn that was already accepted, so no second run was started.",
+        });
+      }
+      acceptSpawn({
+        runId: childIdem,
+        kind: "session",
+        tool: "sessions_spawn",
+        label: label || task.slice(0, 120),
+        task,
+        requesterSessionKey: requesterInternalKey,
+        childSessionKey,
+        requestKey: requestKey.key,
       });
-
+      void launch().then(
+        (r) => {
+          if (r.ok) {
+            if (r.childRunId !== childIdem) {
+              // Never expected (agent uses the idempotency key as run id).
+              markSpawnFailed(
+                childIdem,
+                `the gateway started the run under a different id (${r.childRunId})`,
+              );
+              return;
+            }
+            markSpawnLaunched(childIdem, r.modelWarning ? { message: r.modelWarning } : undefined);
+          } else {
+            markSpawnFailed(childIdem, r.error);
+          }
+        },
+        (err) => markSpawnFailed(childIdem, err instanceof Error ? err.message : String(err)),
+      );
       return jsonResult({
         status: "accepted",
         childSessionKey,
-        runId: childRunId,
-        modelApplied: resolvedModel ? modelApplied : undefined,
-        warning: modelWarning,
+        runId: childIdem,
+        phase: "launching",
+        hint: "Accepted; the run starts in the background. Await it with subagents_wait({runIds:[runId]}); a launch failure settles it as failed with the reason.",
       });
     },
   };
+}
+
+/** INFINIBOT_SPAWN_FAST_ACCEPT=0 restores the inline (blocking) launch. */
+function isSessionsFastAcceptEnabled(): boolean {
+  return !["0", "false", "off"].includes(
+    (process.env.INFINIBOT_SPAWN_FAST_ACCEPT ?? "").trim().toLowerCase(),
+  );
 }

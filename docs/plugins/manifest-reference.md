@@ -193,6 +193,7 @@ Everything the plugin registers must be declared here; registering something und
 | `contributes.mapRoom.props[]` | string[] | No | Enforced | Up to 12 props replacing the theme's furniture. |
 | `contributes.mapRoom.size` | `S` \| `M` \| `L` | No | Enforced | Room footprint. |
 | `contributes.mapRoom.placement` | `auto` \| `north` \| `east` \| `south` \| `west` | No | Enforced | Preferred side of the plugin district. |
+| `contributes.ui` | object | No | Enforced | AI-first registry: `targets[]` (addressable tabs / panels / per-item places, UiTarget shape) and `actions[]` (settings + primary buttons → `rpc` or `tool`, params schema, risk). Linted on load; see docs/gateway/ai-first.md. |
 | `contributes.learn` | object \| path | No | Enforced | Guided Learn tracks, inline or a `.json` file inside the plugin (see LEARN.md). |
 | `contributes.importers[].id` | string | No | Lenient | Data importer id (Setup › Plugins › Data). |
 | `contributes.importers[].label` | string | No | Lenient | Label. |

@@ -1,8 +1,7 @@
 /**
  * Wake Word Controller — on-device keyword spotter.
  *
- * Local voice is the default (Cloud voice (Robovoice) is an optional, free
- * choice). The wake listener is a lightweight keyword spotter on the browser's ON-DEVICE speech
+ * The wake listener is a lightweight keyword spotter on the browser's ON-DEVICE speech
  * recognizer (Web Speech API with `processLocally = true`): audio never leaves
  * the machine, no model the app downloads, and the spotter itself never
  * transcribes speech — a match fires the registered callback, which starts a

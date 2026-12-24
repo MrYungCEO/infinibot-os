@@ -13,6 +13,7 @@ import { BottomSheet, ListRow, SPACE, RADIUS, useUIKit } from '../../../ui-kit';
 import { withAlpha } from '../../../theme/color-utils';
 import { databaseRows, dbRowDetail, dbRowPreview, relTime } from '../grid-data';
 import { PanelEmpty, PanelError, PanelLoading, useRpc, withTimeout } from '../panel-kit';
+import { themedStyles } from '../../../theme/themed-styles';
 
 export function DatabasePanel({ panel, gateway, onPatch, refreshSignal }) {
   const { colors, type } = useUIKit();
@@ -102,7 +103,7 @@ export function DatabasePanel({ panel, gateway, onPatch, refreshSignal }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   flex: { flex: 1 },
   bar: { padding: SPACE.sm, paddingBottom: 0 },
@@ -112,4 +113,4 @@ const styles = StyleSheet.create({
   row: { paddingHorizontal: SPACE.md, paddingVertical: SPACE.sm, borderBottomWidth: StyleSheet.hairlineWidth, minHeight: 48, justifyContent: 'center', gap: 2 },
   chips: { gap: 0 },
   detail: { paddingVertical: SPACE.sm, borderBottomWidth: StyleSheet.hairlineWidth, gap: 2 },
-});
+}));

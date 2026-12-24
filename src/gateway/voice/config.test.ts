@@ -35,7 +35,7 @@ describe("normalizeVoiceConfig", () => {
   it("fills native defaults when mode=native", () => {
     const cfg = normalizeVoiceConfig({ mode: "native" });
     expect(cfg.stt.provider).toBe("native");
-    expect(cfg.tts.voice).toBe("am_puck");
+    expect(cfg.tts.voice).toBe("af_heart");
   });
 
   it("rejects invalid providers and falls back to the base default", () => {
@@ -78,5 +78,36 @@ describe("api key resolution", () => {
   it("anyCloudKeyInEnv detects a present cloud key", () => {
     process.env.OPENAI_API_KEY = "sk-x";
     expect(anyCloudKeyInEnv()).toBe(true);
+  });
+});
+
+describe("normalizeVoiceConfig stt.language / stt.vocabulary", () => {
+  it("keeps a valid language code and 'auto', drops junk", () => {
+    expect(normalizeVoiceConfig({ mode: "docker", stt: { language: "en" } }).stt.language).toBe(
+      "en",
+    );
+    expect(normalizeVoiceConfig({ mode: "docker", stt: { language: "auto" } }).stt.language).toBe(
+      "auto",
+    );
+    expect(
+      normalizeVoiceConfig({ mode: "docker", stt: { language: "english please" } }).stt.language,
+    ).toBeUndefined();
+  });
+  it("keeps string vocabulary terms only, trimmed and capped", () => {
+    const v = normalizeVoiceConfig({
+      mode: "docker",
+      stt: {
+        vocabulary: [
+          " Ankhu ",
+          3,
+          "",
+          "x".repeat(100),
+          ...Array.from({ length: 50 }, (_, i) => `t${i}`),
+        ],
+      },
+    }).stt.vocabulary!;
+    expect(v[0]).toBe("Ankhu");
+    expect(v[1]).toHaveLength(60);
+    expect(v).toHaveLength(40);
   });
 });

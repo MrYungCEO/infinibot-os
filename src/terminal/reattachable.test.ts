@@ -87,6 +87,15 @@ describe("classifyReattachable — cloud/codex agent panes", () => {
     expect(e.label).toContain("refactor auth");
   });
 
+  it("drops a reaped (dead) spawn session without error — history stays in the run", () => {
+    // The reaper killed this run's tmux session: it is no longer live, so the
+    // reattach list simply omits it instead of offering a broken entry.
+    expect(classifyReattachable(ctx({ liveIds: ["term-shell"], runs: [run] }))).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ runId: run.runId })]),
+    );
+    expect(classifyReattachable(ctx({ liveIds: [], runs: [run] }))).toEqual([]);
+  });
+
   it("classifies a codex spawn into the codex bucket", () => {
     const codexRun: SpawnRunLite = { ...run, coderBackend: "codex" };
     const [e] = classifyReattachable(

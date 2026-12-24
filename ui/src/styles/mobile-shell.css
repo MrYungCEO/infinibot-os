@@ -1,0 +1,128 @@
+/* ===========================================
+   Mobile shell (below 720 px) — pairs with <ib-mobile-nav>
+   (ui/src/ui/components/mobile-nav.ts), which sets on <html>:
+     data-mnav="simple|advanced"  the phone shell is active
+     data-mnav-top                the compact top bar is shown (not on Chat)
+     data-mnav-kb                 the on-screen keyboard is up (tabs hidden)
+   Everything here is keyed off those flags, so ≥720 px is untouched.
+   =========================================== */
+
+:root {
+  --mnav-top-h: 52px;
+  --mnav-tabs-h: 58px;
+}
+
+html[data-mnav] {
+  /* Space the bars take; content pads by these. */
+  --mnav-pad-top: 0px;
+  --mnav-pad-bottom: calc(var(--mnav-tabs-h) + env(safe-area-inset-bottom, 0px));
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+html[data-mnav][data-mnav-top] {
+  --mnav-pad-top: calc(var(--mnav-top-h) + env(safe-area-inset-top, 0px));
+}
+html[data-mnav][data-mnav-kb] {
+  --mnav-pad-bottom: 0px;
+}
+
+/* The desktop chrome is replaced by the phone bars. */
+html[data-mnav] infinibot-app > .shell > .topbar,
+html[data-mnav] infinibot-app > .shell > .nav,
+html[data-mnav] infinibot-app > .shell > aside.nav,
+html[data-mnav] .simple-menu-fab {
+  display: none !important;
+}
+/* "Back to chat" stays only above a full-screen chat panel (Chat is a tab now). */
+html[data-mnav] ib-simple-back-to-chat:not([over-panel]) {
+  display: none !important;
+}
+
+/* One full-width content track; the bars are fixed above/below it. */
+html[data-mnav] infinibot-app > .shell {
+  grid-template-columns: minmax(0, 1fr) !important;
+  grid-template-rows: minmax(0, 1fr) !important;
+  grid-template-areas: "content" !important;
+  --shell-topbar-height: 0px;
+  --nav-width: 0px;
+  height: 100dvh;
+  min-height: 0;
+  padding: var(--mnav-pad-top) 0 var(--mnav-pad-bottom) !important;
+  box-sizing: border-box;
+}
+/* Keyboard up: the shell is exactly the visible box (visualViewport), so the
+   composer sits right on the keyboard with no gap and nothing scrolls under
+   it. Android (interactive-widget=resizes-content) already shrinks 100dvh;
+   iOS overlays the keyboard and pans the page — top follows that pan. */
+html[data-mnav][data-mnav-kb] infinibot-app > .shell {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--ib-vv-top, 0px);
+  height: var(--ib-vvh, 100dvh);
+}
+html[data-mnav] infinibot-app > .shell > .content {
+  grid-area: content;
+  min-height: 0;
+  /* The old Simple-mode FAB spacing; the top bar now reserves its own room. */
+  padding-top: 12px !important;
+}
+html[data-mnav] infinibot-app > .shell > .content.content--webchat {
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+/* The "You're in Simple mode" banner floats above the tab bar, not under it,
+   as one slim row (it covered a third of the page on phones). */
+html[data-mnav] .simple-mode-banner {
+  bottom: calc(var(--mnav-pad-bottom) + 8px) !important;
+  flex-wrap: nowrap !important;
+  gap: 8px;
+  padding: 6px 4px 6px 12px;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+html[data-mnav] .simple-mode-banner__ico {
+  display: none;
+}
+html[data-mnav] .simple-mode-banner__text {
+  flex: 1 1 auto !important;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+html[data-mnav] .simple-mode-banner__btn {
+  margin-left: 0 !important;
+  min-height: 40px;
+  padding: 6px 12px;
+}
+html[data-mnav] .simple-mode-banner__x {
+  width: 40px;
+  height: 40px;
+}
+
+/* Pages' own sub-tab rows (Files | Directory map, Setup | Config …) scroll, never wrap off-screen. */
+html[data-mnav] .host-subtabs,
+html[data-mnav] .host-subtabs__list {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+/* The chats drawer / launchpad cover the whole phone: tuck the bars away. */
+html[data-mnav]:has(ib-simple-sidebar[open]) ib-mobile-nav {
+  visibility: hidden;
+}
+
+/* ...and keep the page under the open drawer: the Grid toolbar (z-index 10000)
+   drew over it. Only while open, so full-screen pages still cover the bars. */
+html[data-mnav]:has(ib-simple-sidebar[open]) infinibot-app > .shell > .content {
+  z-index: 0;
+  isolation: isolate;
+}
+
+/* Translated banners run longer than English (ja/de/ar…): one more line before clamping. */
+html[data-mnav]:not([lang="en"]) .simple-mode-banner__text {
+  -webkit-line-clamp: 3;
+}

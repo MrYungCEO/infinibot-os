@@ -4,7 +4,7 @@
  * A full-screen agent TUI (Claude Code, Codex) repaints with cursor moves and
  * spinners, so its raw PTY bytes are not text: cleaning them gives spinner
  * fragments ("✶ h i") and loses the answer. The old Voice Terminal (before the
- * Voice page moved onto Robovoice) read the CLI's JSONL transcript instead —
+ * Voice page moved onto a voice provider) read the CLI's JSONL transcript instead —
  * the exact assistant text plus an explicit end-of-turn marker. This module
  * brings that back for voice.cliRoute turns:
  *
@@ -29,7 +29,7 @@ import {
 
 export type CliTranscriptEvent =
   | { kind: "text"; text: string }
-  | { kind: "tool"; name: string }
+  | { kind: "tool"; name: string; detail?: string }
   | { kind: "end"; text?: string };
 
 export type CliTranscriptSource = {
@@ -142,7 +142,7 @@ export function transcriptLineEvents(raw: unknown): CliTranscriptEvent[] {
         if (b.type === "text" && typeof b.text === "string" && b.text.trim())
           out.push({ kind: "text", text: b.text.trim() });
         else if (b.type === "tool_use" && typeof b.name === "string")
-          out.push({ kind: "tool", name: b.name });
+          out.push({ kind: "tool", name: b.name, ...toolDetail(b.input) });
       }
     }
     if (raw.message.stop_reason === "end_turn") out.push({ kind: "end" });
@@ -176,7 +176,7 @@ export function transcriptLineEvents(raw: unknown): CliTranscriptEvent[] {
     (p.type === "function_call" || p.type === "custom_tool_call") &&
     typeof p.name === "string"
   )
-    return [{ kind: "tool", name: p.name }];
+    return [{ kind: "tool", name: p.name, ...toolDetail(p.arguments ?? p.input) }];
   if (type === "event_msg" && p.type === "agent_message" && typeof p.message === "string")
     return p.message.trim() ? [{ kind: "text", text: p.message.trim() }] : [];
   if (type === "event_msg" && p.type === "task_complete")
@@ -243,4 +243,25 @@ export function openCliTranscript(
       return events;
     },
   };
+}
+
+/** The speakable argument of a tool call (file, command, query, link), for spoken progress. */
+function toolDetail(input: unknown): { detail?: string } {
+  let v: unknown = input;
+  if (typeof input === "string") {
+    try {
+      v = JSON.parse(input);
+    } catch {
+      return input.trim() ? { detail: input.trim().slice(0, 160) } : {};
+    }
+  }
+  if (!v || typeof v !== "object") return {};
+  const o = v as Record<string, unknown>;
+  for (const k of ["file_path", "path", "command", "cmd", "pattern", "query", "url"]) {
+    const x = o[k];
+    if (typeof x === "string" && x.trim()) return { detail: x.trim().slice(0, 160) };
+    if (Array.isArray(x) && x.every((y) => typeof y === "string"))
+      return { detail: x.join(" ").slice(0, 160) };
+  }
+  return {};
 }

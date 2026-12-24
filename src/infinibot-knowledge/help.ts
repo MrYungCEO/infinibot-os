@@ -49,6 +49,8 @@ export type HelpInput = {
   question: string;
   /** Recent conversation text (e.g. your previous reply) — resolves "navigate there". */
   context?: string;
+  /** Nav target ids from the expert retrieval, best first (place fallback). */
+  placeHints?: string[];
 };
 
 export type HelpEnv = {
@@ -343,8 +345,12 @@ export function answerHelp(input: HelpInput, env: HelpEnv): HelpAnswer {
 
   const d = diagnose(`${searchText}`, hits, env.kb, env.state);
   const nonDoc = hits.filter((h) => h.entry.kind !== "doc");
+  const hinted = (input.placeHints ?? [])
+    .map((id) => env.kb.byId.get(id))
+    .find((e) => e && (e.route || e.tab));
   const placeEntry =
     (d.placeId ? env.kb.byId.get(d.placeId) : undefined) ??
+    (navIntent ? undefined : hinted) ??
     nonDoc.find((h) => h.entry.route || h.entry.tab)?.entry ??
     null;
   const flow = hits.find(
@@ -407,15 +413,10 @@ export function answerHelp(input: HelpInput, env: HelpEnv): HelpAnswer {
     state: d.state,
     stateAvailable: Boolean(env.state),
     reminders: [
-      "Use the breadcrumb exactly as given; don't add gear icons, menus or buttons that aren't in it.",
       navIntent
-        ? "The user asked to go there: call ui_control with navigate.call now (no question back), then say what you opened."
-        : "If the user asks to go there, call ui_control with navigate.call instead of asking which screen.",
-      "Use only option labels that appear in this answer (e.g. Off / Read-only / Trade with approval / Full access) — never invent others.",
-      "After navigating, STOP: don't scroll/find/click to hunt for the control. Tell the user where it is on the page (navigate.thenLookFor) and let them change owner settings (agent access, permissions, keys) themselves.",
-      "Describe controls only as the summary does (e.g. option cards vs dropdown; applies immediately vs Save). Never add buttons, gear icons or menus.",
-      "navigate.call is for YOU to execute with the ui_control tool — never paste it, JSON, tool names or tab ids into your reply. The user only sees the breadcrumb.",
-      "Never ask the user to run raw JSON/RPC when a UI control exists.",
+        ? "The user asked to go there: call ui_control with navigate.call now (no question back), then say what you opened in one sentence."
+        : "Answer from `diagnosis` + `expert.chunks` only, quoting their breadcrumbs, labels and ids exactly. Offer to open `place`; never paste navigate.call, JSON or tool names to the user.",
+      "After navigating, STOP: don't scroll/find/click to hunt for the control — say where it is on the page (navigate.thenLookFor).",
     ],
   };
 }

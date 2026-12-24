@@ -3,6 +3,11 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  processGroupSpawnOptions,
+  terminateProcessGroup,
+  trackProcessGroup,
+} from "../process/process-group.js";
 
 const log = createSubsystemLogger("autonomy.cli-planner");
 
@@ -316,15 +321,18 @@ function executeCli(options: CliPlannerOptions): Promise<string> {
     const child = spawn(binary, args, {
       stdio: [stdinMode, "pipe", "pipe"],
       env,
+      // Own process group so a timeout kills the whole CLI tree.
+      ...processGroupSpawnOptions(),
     });
+    const untrack = trackProcessGroup(child.pid);
+    child.on("exit", () => terminateProcessGroup(child, { graceMs: 2000 }));
+    child.on("close", () => untrack());
 
     let stdout = "";
     let stderr = "";
     let settled = false;
 
-    const safeKill = () => {
-      if (!child.killed) child.kill("SIGKILL");
-    };
+    const safeKill = () => terminateProcessGroup(child, { graceMs: 2000 });
 
     const finish = (err?: Error) => {
       if (settled) return;

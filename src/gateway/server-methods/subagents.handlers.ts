@@ -208,6 +208,8 @@ function buildUpdates(
 type SubagentStatusResult = {
   runId: string;
   sessionKey: string;
+  /** Session that spawned the run (lets global lists say who asked for it). */
+  requesterSessionKey?: string;
   label?: string;
   task: string;
   status: string;
@@ -243,11 +245,32 @@ type SubagentStatusResult = {
    * needing a separate detail fetch per task.
    */
   kanbanTaskId?: string;
+  /** Kanban project this run belongs to (via its kanban task) — the project page lists its runs. */
+  projectId?: string;
+  /** Directory the run works in (the project's workspace when spawned from one). */
+  workdir?: string;
   // Remote session info
   remote?: boolean;
   nodeId?: string;
   nodeName?: string;
 };
+
+/** kanbanTaskId → its project id (memoised briefly; list calls hit every run). */
+const taskProjectCache = new Map<string, { at: number; projectId: string | undefined }>();
+function projectIdForTask(kanbanTaskId: string | undefined): string | undefined {
+  if (!kanbanTaskId) return undefined;
+  const hit = taskProjectCache.get(kanbanTaskId);
+  if (hit && Date.now() - hit.at < 60_000) return hit.projectId;
+  let projectId: string | undefined;
+  try {
+    projectId = getTask(kanbanTaskId)?.projectId ?? undefined;
+  } catch {
+    projectId = undefined;
+  }
+  taskProjectCache.set(kanbanTaskId, { at: Date.now(), projectId });
+  if (taskProjectCache.size > 2000) taskProjectCache.clear();
+  return projectId;
+}
 
 function mergeRunAndProgress(
   run: SubagentRunRecord,
@@ -257,6 +280,7 @@ function mergeRunAndProgress(
   return {
     runId: run.runId,
     sessionKey: run.childSessionKey,
+    requesterSessionKey: run.requesterSessionKey || progress?.requesterSessionKey,
     label: progress?.label || run.label,
     task: truncate(progress?.task || run.task, TASK_TRUNCATE),
     status: progress?.status || (run.endedAt ? "completed" : "running"),
@@ -274,6 +298,8 @@ function mergeRunAndProgress(
     coderBackend: run.coderBackend ?? progress?.lastActivity?.coderBackend,
     respawnOfRunId: run.respawnOfRunId,
     kanbanTaskId: run.kanbanTaskId,
+    projectId: projectIdForTask(run.kanbanTaskId),
+    workdir: run.workdir,
     remote: false, // Local sessions are not remote
   };
 }
@@ -553,6 +579,7 @@ export const subagentsHandlers: GatewayRequestHandlers = {
         results.push({
           runId: progress.runId,
           sessionKey: progress.sessionKey,
+          requesterSessionKey: progress.requesterSessionKey,
           label: progress.label,
           task: truncate(progress.task, TASK_TRUNCATE),
           status: progress.status,
@@ -1332,7 +1359,8 @@ export const subagentsHandlers: GatewayRequestHandlers = {
     let killedTmux = false;
     if (run.durableSpawn === "tmux-coder") {
       const { killDurableRun } = await import("../../agents/coder-backend/durable-spawn.js");
-      killedTmux = killDurableRun(runId);
+      // A resumed run lives under its attempt's key (`<runId>-cN`), not the run id.
+      killedTmux = killDurableRun(run.durableKey ?? runId);
     }
     if (run.childPid) {
       try {

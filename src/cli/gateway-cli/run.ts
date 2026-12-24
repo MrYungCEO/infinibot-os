@@ -115,6 +115,27 @@ async function runGatewayCommand(opts: GatewayRunOpts) {
     await ensureDevGatewayConfig({ reset: Boolean(opts.reset) });
   }
 
+  // Instance transfer: an import left incomplete by a crash/reboot is resumed or
+  // rolled back BEFORE the config is read, so the gateway never boots half-imported.
+  try {
+    const { resolveSharedDir } = await import("../../config/paths.js");
+    const { applyPendingImports, recoverIncompleteImports } =
+      await import("../../transfer/import.js");
+    const stateDir = resolveSharedDir();
+    // Files that were locked during an import (Windows) go in place now, before
+    // anything opens them.
+    await applyPendingImports(stateDir, { log: (m) => defaultRuntime.log(m) });
+    const recovered = await recoverIncompleteImports(stateDir, {
+      log: (m) => defaultRuntime.log(m),
+    });
+    if (recovered.length) {
+      const { settleRecoveredPairings } = await import("../../transfer/direct.js");
+      await settleRecoveredPairings(stateDir, recovered);
+    }
+  } catch (err) {
+    defaultRuntime.error(`transfer boot recovery failed: ${String(err)}`);
+  }
+
   const cfg = loadConfig();
   // Propagate the wizard-saved Notion API key to NOTION_API_KEY so the many
   // legacy readers (kanban-sync, focus-tool, kanban-tool, business-income,
@@ -386,6 +407,20 @@ async function runGatewayCommand(opts: GatewayRunOpts) {
   try {
     await runGatewayLoop({
       runtime: defaultRuntime,
+      // Instance transfer: files that were locked during an import are put in
+      // place between the old and the new server. Still locked (the process
+      // keeps them open) → exit so the desktop app / watchdog starts a fresh
+      // process, whose boot puts them in place.
+      beforeRestart: async () => {
+        const { resolveSharedDir } = await import("../../config/paths.js");
+        const { applyPendingImports, GATEWAY_RESTART_EXIT_CODE } =
+          await import("../../transfer/import.js");
+        const res = await applyPendingImports(resolveSharedDir(), {
+          log: (m) => defaultRuntime.log(m),
+          lockRetryDelaysMs: [300, 1000],
+        });
+        return res.some((r) => r.remaining > 0) ? GATEWAY_RESTART_EXIT_CODE : null;
+      },
       start: async () => {
         // CLI-driven federation overrides. `--master-mode` flips on the
         // FederationHub at startup so the gateway accepts incoming

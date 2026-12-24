@@ -144,10 +144,49 @@ export const AgentDefaultsSchema = z
       .optional(),
     heartbeat: HeartbeatSchema,
     maxConcurrent: z.number().int().positive().optional(),
+    loopGuard: z
+      .object({
+        enabled: z.boolean().optional(),
+        maxToolCalls: z.number().int().positive().optional(),
+        maxEmptyResults: z.number().int().positive().optional(),
+        maxCyclePeriod: z.number().int().min(1).max(16).optional(),
+      })
+      .strict()
+      .optional(),
     subagents: z
       .object({
         maxConcurrent: z.number().int().positive().optional(),
+        // Spawn-tree caps (src/agents/spawn-limits.ts).
+        maxDepth: z.number().int().positive().max(10).optional(),
+        maxChildrenPerSession: z.number().int().positive().max(100).optional(),
         archiveAfterMinutes: z.number().int().positive().optional(),
+        reapFinishedAfterMinutes: z.number().int().nonnegative().optional(),
+        reapStaleAfterHours: z.number().int().nonnegative().optional(),
+        memoryGuard: z
+          .object({
+            softFloorMb: z.number().int().nonnegative().optional(),
+            hardFloorMb: z.number().int().nonnegative().optional(),
+            queueMaxWaitMinutes: z.number().nonnegative().optional(),
+          })
+          .strict()
+          .optional(),
+        diskGuard: z
+          .object({
+            alertFreeGb: z.number().nonnegative().optional(),
+            pauseFreeGb: z.number().nonnegative().optional(),
+            queueMaxWaitMinutes: z.number().nonnegative().optional(),
+          })
+          .strict()
+          .optional(),
+        worktreeCleanup: z
+          .object({
+            enabled: z.boolean().optional(),
+            graceHours: z.number().nonnegative().optional(),
+            stripBuildOutputAfterHours: z.number().nonnegative().optional(),
+            protectedPaths: z.array(z.string()).optional(),
+          })
+          .strict()
+          .optional(),
         model: z
           .union([
             z.string(),

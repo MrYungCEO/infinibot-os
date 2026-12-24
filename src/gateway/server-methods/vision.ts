@@ -9,34 +9,18 @@ import * as fs from "fs";
 import * as path from "path";
 import type { GatewayRequestHandlers } from "./types.js";
 import { grim, captureMonitor, captureAll } from "../../desktop/backends/hyprland/capture.js";
+import { resolveHyprInstance } from "../../desktop/backends/hyprland/instance.js";
 import { listMonitors } from "../../desktop/backends/hyprland/ipc.js";
 
 const execAsync = promisify(exec);
 
 const isWindows = process.platform === "win32";
 
-let hyprlandCheckCache: { available: boolean; checkedAt: number } | null = null;
-const HYPRLAND_CHECK_TTL_MS = 30_000;
-
 async function isHyprlandAvailable(): Promise<boolean> {
-  if (hyprlandCheckCache && Date.now() - hyprlandCheckCache.checkedAt < HYPRLAND_CHECK_TTL_MS) {
-    return hyprlandCheckCache.available;
-  }
-
-  let available = false;
-  if (process.env.HYPRLAND_INSTANCE_SIGNATURE) {
-    available = true;
-  } else {
-    try {
-      await execAsync("hyprctl version", { timeout: 2000 });
-      available = true;
-    } catch {
-      available = false;
-    }
-  }
-
-  hyprlandCheckCache = { available, checkedAt: Date.now() };
-  return available;
+  return resolveHyprInstance().then(
+    () => true,
+    () => false,
+  );
 }
 
 // Configuration
@@ -180,6 +164,10 @@ async function captureScreen(monitor = 0): Promise<CaptureResult> {
   }
   if (isWindows) {
     return captureScreenWindows();
+  }
+  if (process.platform === "linux") {
+    // Do not replace a concrete discovery failure with a generic unavailable message.
+    await resolveHyprInstance();
   }
   throw new Error(
     "Screen capture unavailable: no Hyprland session detected and platform is not Windows. " +

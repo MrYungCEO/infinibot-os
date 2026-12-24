@@ -41,6 +41,15 @@ export interface DesktopUpdateState {
   canSelfUpdate: boolean;
   downloadUrl: string;
   checkedAt?: number | null;
+  /** 2026.12.18+: the stage that failed, and why in plain English. */
+  stage?: "check" | "download" | "backup" | "install" | null;
+  reason?: string | null;
+  backingUp?: boolean;
+  backupPercent?: number;
+  /** 2026.12.20+: the user is copying the data folder by hand (native dialog open). */
+  manualBackup?: boolean;
+  /** Which automatic try is running (1 = the first). */
+  attempt?: number;
 }
 
 export interface DesktopUpdaterBridge {
@@ -48,6 +57,13 @@ export interface DesktopUpdaterBridge {
   check(): Promise<DesktopUpdateState>;
   download(): Promise<DesktopUpdateState>;
   install(): Promise<boolean>;
+  /** 2026.12.18+: restart the failed stage. */
+  retry?(): Promise<DesktopUpdateState>;
+  /**
+   * 2026.12.20+: after a failed backup, open the data folder and ask in a native
+   * dialog; installs only after the user's yes there.
+   */
+  manualBackup?(): Promise<boolean>;
   openDownload(): Promise<boolean>;
   onState(cb: (state: DesktopUpdateState) => void): () => void;
 }
@@ -195,7 +211,7 @@ export async function checkDesktopFeed(
   }
 }
 
-export type DesktopChipAction = "check" | "download" | "open-download" | "install" | null;
+export type DesktopChipAction = "check" | "download" | "open-download" | "install" | "retry" | "manual-backup" | null;
 
 export interface DesktopChipModel {
   kind: "muted" | "highlight" | "active" | "ok" | "error";
@@ -233,13 +249,23 @@ export function desktopChipModel(s: DesktopUpdateState): DesktopChipModel {
     case "downloading":
       return {
         kind: "active",
-        text: `Downloading ${v ?? "update"}… ${Math.round(s.percent)}%`,
+        text: `${(s.attempt ?? 1) > 1 ? "Trying again" : "Downloading"} ${v ?? "update"}… ${Math.round(s.percent)}%`,
         title: `Downloading InfiniBot ${v ?? ""}…`,
         action: null,
         spinning: true,
         progress: s.percent,
       };
     case "ready":
+      if (s.backingUp) {
+        return {
+          kind: "active",
+          text: `Backing up your data… ${Math.round(s.backupPercent ?? 0)}%`,
+          title: `Saving a copy of your data before InfiniBot ${v ?? ""} is installed.`,
+          action: null,
+          spinning: true,
+          progress: s.backupPercent ?? 0,
+        };
+      }
       return {
         kind: "highlight",
         text: `Restart to update → ${v ?? ""}`,
@@ -249,21 +275,51 @@ export function desktopChipModel(s: DesktopUpdateState): DesktopChipModel {
     case "up-to-date":
       return upToDate(s);
     case "error":
-      if (isNewer(v, s.currentVersion)) {
+      if (s.manualBackup) {
         return {
-          kind: "highlight",
-          text: `Update v${v} available — Download`,
-          title: `InfiniBot ${v} is available, but the automatic update failed${s.error ? `:\n${s.error}` : "."}\n\nClick to download the installer.`,
-          action: "open-download",
+          kind: "active",
+          text: "Waiting for your copy…",
+          title: "Copy your data folder, then answer the InfiniBot window.",
+          action: null,
+          spinning: true,
         };
       }
       return {
         kind: "error",
-        text: "Update check failed — retry",
-        title: `${s.error ?? "Couldn't reach the desktop update feed."}\n\nClick to retry.`,
-        action: "check",
+        text: "Try again",
+        title: s.error ?? "",
+        action: "retry",
       };
   }
+}
+
+/** The failed-update card: what happened, in words, next to the "Try again" button. */
+export function desktopErrorCopy(s: DesktopUpdateState): { heading: string; reason: string } | null {
+  if (s.status !== "error") return null;
+  const newer = isNewer(s.version, s.currentVersion);
+  return {
+    heading: newer ? `Update to ${s.version} didn't finish` : "Couldn't check for updates",
+    // Older desktop shells send only the raw error.
+    reason: s.reason || "Something interrupted the update. Nothing was changed.",
+  };
+}
+
+/** The backup failed and this shell can open the folder and ask. Older shells can't. */
+export function canBackUpManually(mode: DesktopMode, s: DesktopUpdateState | null): boolean {
+  return (
+    mode.kind === "ipc" &&
+    typeof mode.bridge.manualBackup === "function" &&
+    s?.status === "error" &&
+    s.stage === "backup" &&
+    !s.manualBackup
+  );
+}
+
+/** Simple view has no update strip: show the widget there only when it matters. */
+export function desktopUpdateNeedsAttention(s: DesktopUpdateState | null): boolean {
+  if (!s) return false;
+  if (s.status === "error") return isNewer(s.version, s.currentVersion) || s.stage === "check";
+  return /^(available|downloading|ready)$/.test(s.status) && isNewer(s.version, s.currentVersion);
 }
 
 function upToDate(s: DesktopUpdateState): DesktopChipModel {

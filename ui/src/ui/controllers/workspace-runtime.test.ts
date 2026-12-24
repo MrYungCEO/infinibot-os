@@ -247,3 +247,94 @@ describe("workspace runtime auto-start gating", () => {
     ).toBe(false);
   });
 });
+
+describe("workspace chat survives gateway reconnect", () => {
+  const mkClient = (history: unknown[] = []) => {
+    const unsub = vi.fn();
+    const c: any = {
+      subscribe: vi.fn(() => unsub),
+      request: vi.fn(async (method: string) => {
+        if (method === "chat.history") return { messages: history };
+        if (method === "sessions.list") return { sessions: [] };
+        return {};
+      }),
+    };
+    return { c, unsub };
+  };
+
+  it("rebinds the chat stream and timer when the client is replaced", async () => {
+    const { startWorkspacePolling, stopWorkspacePolling } = await import("./workspace.js");
+    const state: any = { workspaceState: createInitialWorkspaceState(), requestUpdate: vi.fn() };
+    const a = mkClient();
+    const b = mkClient();
+    startWorkspacePolling(state, a.c);
+    startWorkspacePolling(state, a.c); // same client → no duplicate
+    expect(a.c.subscribe).toHaveBeenCalledTimes(1);
+    startWorkspacePolling(state, b.c); // reconnect → new client
+    expect(a.unsub).toHaveBeenCalledTimes(1);
+    expect(b.c.subscribe).toHaveBeenCalledTimes(1);
+    stopWorkspacePolling();
+    expect(b.unsub).toHaveBeenCalledTimes(1);
+  });
+
+  it("polls history with backoff until a settled reply appears", async () => {
+    vi.useFakeTimers();
+    try {
+      const { pollAgentUntilSettled } = await import("./workspace.js");
+      const state: any = { workspaceState: createInitialWorkspaceState(), requestUpdate: vi.fn() };
+      state.workspaceState.agentSessionKey = "agent:coder:workspace-x";
+      let calls = 0;
+      const client: any = {
+        request: vi.fn(async (method: string) => {
+          if (method === "chat.history") {
+            calls++;
+            const msgs: unknown[] = [{ role: "user", content: "hi", timestamp: 1 }];
+            if (calls >= 3) msgs.push({ role: "assistant", content: "the folder is /p", timestamp: 2 });
+            return { messages: msgs };
+          }
+          return { sessions: [] };
+        }),
+      };
+      pollAgentUntilSettled(state, client, { delays: [10, 20, 30] });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(calls).toBe(3);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(calls).toBe(3); // stopped once settled
+      expect(state.workspaceState.agentMessages.at(-1).text).toBe("the folder is /p");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("queues a reload requested while a load is in flight", async () => {
+    const state: any = { workspaceState: createInitialWorkspaceState(), requestUpdate: vi.fn() };
+    state.workspaceState.agentSessionKey = "k";
+    let n = 0;
+    const client: any = {
+      request: vi.fn(async (m: string) => {
+        if (m === "chat.history") { n++; await new Promise((r) => setTimeout(r, 5)); return { messages: [] }; }
+        return { sessions: [] };
+      }),
+    };
+    const p = loadAgentHistory(state, client);
+    void loadAgentHistory(state, client);
+    await p;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(n).toBe(2);
+  });
+});
+
+describe("sendAgentMessage across a reconnect", () => {
+  it("sends chat.send on the replacement client, not the dead one", async () => {
+    const state: any = { workspaceState: createInitialWorkspaceState(), requestUpdate: vi.fn() };
+    state.workspaceState.agentSessionKey = "agent:coder:workspace-x";
+    state.workspaceState.agentInput = "hello";
+    const dead: any = { request: vi.fn(async () => { throw new Error("gateway not connected"); }) };
+    const live: any = { request: vi.fn(async (m: string) => (m === "chat.history" ? { messages: [] } : {})) };
+    state.client = live; // reconnect replaced the client before the send ran
+    await sendAgentMessage(state, dead);
+    expect(live.request).toHaveBeenCalledWith("chat.send", expect.objectContaining({ sessionKey: "agent:coder:workspace-x" }));
+    expect(dead.request).not.toHaveBeenCalled();
+    expect(state.workspaceState.agentError ?? null).toBeNull();
+  });
+});

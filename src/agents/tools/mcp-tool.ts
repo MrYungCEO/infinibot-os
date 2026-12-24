@@ -1,6 +1,6 @@
 /**
  * MCP Agent Tool
- * 
+ *
  * Exposes MCP server capabilities to agents via the mcp tool.
  */
 
@@ -13,13 +13,15 @@ import type { AgentToolResult } from "@mariozechner/pi-agent-core";
 
 const log = createSubsystemLogger("tools").child("mcp");
 
-const MCP_ACTIONS = ["list", "tools", "invoke", "status"] as const;
+const MCP_ACTIONS = ["list", "tools", "invoke", "status", "restart"] as const;
 
 const MCPToolSchema = Type.Object({
   action: stringEnum(MCP_ACTIONS),
   mcp: Type.Optional(Type.String({ description: "MCP server name" })),
   tool: Type.Optional(Type.String({ description: "Tool name to invoke" })),
-  args: Type.Optional(Type.Object({}, { additionalProperties: true, description: "Arguments for the tool" })),
+  args: Type.Optional(
+    Type.Object({}, { additionalProperties: true, description: "Arguments for the tool" }),
+  ),
   nodeId: Type.Optional(Type.String({ description: "Target node ID for federated MCPs" })),
   gatewayUrl: Type.Optional(Type.String()),
   gatewayToken: Type.Optional(Type.String()),
@@ -69,6 +71,7 @@ Actions:
 - **tools**: List all tools from all MCPs (or from specific MCP if 'mcp' param provided)
 - **invoke**: Call an MCP tool (requires 'mcp' and 'tool', optionally 'args')
 - **status**: Get status of all MCP client instances
+- **restart**: Hot-restart one configured external MCP server (requires 'mcp'), no gateway restart
 
 Examples:
 - List all MCPs: { "action": "list" }
@@ -80,7 +83,7 @@ Examples:
 
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
-      const action = readStringParam(params, "action") as typeof MCP_ACTIONS[number];
+      const action = readStringParam(params, "action") as (typeof MCP_ACTIONS)[number];
       const mcp = readStringParam(params, "mcp");
       const tool = readStringParam(params, "tool");
       const toolArgs = params.args as Record<string, unknown> | undefined;
@@ -98,7 +101,7 @@ Examples:
             const result = await callGatewayTool<{ servers: MCPServer[] }>(
               "mcp.servers.list",
               gwOpts,
-              { nodeId }
+              { nodeId },
             );
             const servers = result?.servers || [];
             if (servers.length === 0) {
@@ -106,8 +109,11 @@ Examples:
             }
             const lines = ["Available MCP Servers:"];
             for (const server of servers) {
-              const toolsInfo = server.tools && server.tools.length > 0 ? ` (${server.tools.length} tools)` : "";
-              lines.push(`- ${server.name}${toolsInfo} [${server.nodeName || "local"}] - ${server.status || "unknown"}`);
+              const toolsInfo =
+                server.tools && server.tools.length > 0 ? ` (${server.tools.length} tools)` : "";
+              lines.push(
+                `- ${server.name}${toolsInfo} [${server.nodeName || "local"}] - ${server.status || "unknown"}`,
+              );
             }
             return textResult(lines.join("\n"));
           }
@@ -117,7 +123,7 @@ Examples:
               const result = await callGatewayTool<{ tools: MCPToolDef[] }>(
                 "mcp.tools.get",
                 gwOpts,
-                { mcp }
+                { mcp },
               );
               const tools = result?.tools || [];
               if (tools.length === 0) {
@@ -132,7 +138,7 @@ Examples:
               const result = await callGatewayTool<{ tools: MCPToolDef[] }>(
                 "mcp.tools.list",
                 gwOpts,
-                {}
+                {},
               );
               const tools = result?.tools || [];
               if (tools.length === 0) {
@@ -160,10 +166,14 @@ Examples:
               return textResult("Error: invoke requires 'mcp' and 'tool' parameters");
             }
             log.info(`invoking MCP tool: ${mcp}.${tool}`, { args: toolArgs });
-            const result = await callGatewayTool<{ success: boolean; result?: unknown; error?: string }>(
+            const result = await callGatewayTool<{
+              success: boolean;
+              result?: unknown;
+              error?: string;
+            }>(
               "mcp.tools.invoke",
               { ...gwOpts, timeoutMs: gwOpts.timeoutMs ?? 30000 },
-              { mcp, tool, args: toolArgs || {}, nodeId }
+              { mcp, tool, args: toolArgs || {}, nodeId },
             );
             if (!result?.success) {
               return textResult(`MCP tool failed: ${result?.error || "Unknown error"}`);
@@ -179,22 +189,41 @@ Examples:
           }
 
           case "status": {
-            const result = await callGatewayTool<{ instances: MCPInstance[]; total: number; running: number }>(
-              "mcp.clients.status",
-              gwOpts,
-              {}
-            );
+            const result = await callGatewayTool<{
+              instances: MCPInstance[];
+              total: number;
+              running: number;
+            }>("mcp.clients.status", gwOpts, {});
             const lines = [`MCP Clients: ${result?.running || 0}/${result?.total || 0} running`];
             for (const inst of result?.instances || []) {
-              const toolsStr = inst.toolCount && inst.toolCount > 0 ? ` (${inst.toolCount} tools)` : "";
+              const toolsStr =
+                inst.toolCount && inst.toolCount > 0 ? ` (${inst.toolCount} tools)` : "";
               const errorStr = inst.error ? ` - Error: ${inst.error}` : "";
               lines.push(`- ${inst.name}: ${inst.status}${toolsStr}${errorStr}`);
             }
             return textResult(lines.join("\n"));
           }
 
+          case "restart": {
+            if (!mcp) return textResult("Error: restart requires 'mcp'");
+            const r = await callGatewayTool<{
+              status?: string;
+              toolCount?: number;
+              configured?: boolean;
+            }>(
+              "mcp.clients.restart",
+              { ...gwOpts, timeoutMs: gwOpts.timeoutMs ?? 45000 },
+              { name: mcp },
+            );
+            if (!r?.configured)
+              return textResult(`${mcp} is not configured (stopped if it was running).`);
+            return textResult(`${mcp}: ${r.status} (${r.toolCount ?? 0} tools)`);
+          }
+
           default:
-            return textResult(`Unknown action: ${action}. Valid actions: list, tools, invoke, status`);
+            return textResult(
+              `Unknown action: ${action}. Valid actions: ${MCP_ACTIONS.join(", ")}`,
+            );
         }
       } catch (err) {
         log.error(`mcp tool error: ${err}`);

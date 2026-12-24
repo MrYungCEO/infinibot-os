@@ -192,11 +192,40 @@ export function getStatus(cfg?: CodeSyncConfig): SyncStatus {
   };
 }
 
+/** Refs/remotes go into shell strings below — only allow plain names. */
+const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+
 export function sync(cfg?: CodeSyncConfig): SyncResult {
   const rp = getRepoPath(cfg?.repoPath);
   const remote = getRemote(cfg);
   const branch = getBranch(cfg);
   const role = getRole(cfg);
+
+  const guard = (message: string): SyncResult => {
+    const c = gitSafe("rev-parse HEAD", rp).stdout;
+    return {
+      ok: false,
+      action: "error",
+      beforeCommit: c,
+      afterCommit: c,
+      aheadBefore: 0,
+      behindBefore: 0,
+      message,
+      error: message,
+    };
+  };
+  if (!SAFE_NAME.test(remote) || !SAFE_NAME.test(branch) || branch.includes("..")) {
+    return guard(`refusing unsafe remote/branch name: ${remote} ${branch}`);
+  }
+  // Pull/push act on `branch`; ahead/behind is measured against HEAD. On any
+  // other checked-out branch that would push the wrong ref and merge
+  // ${remote}/${branch} into the feature branch — refuse instead (2026-12-06).
+  const current = gitSafe("rev-parse --abbrev-ref HEAD", rp).stdout;
+  if (current !== branch) {
+    return guard(
+      `checked out ${current || "(detached)"} but syncing ${branch}: switch branches or pass --branch ${current}`,
+    );
+  }
 
   const before = getCurrentCommit(rp);
   const abBefore = getAheadBehind(remote, branch, rp);

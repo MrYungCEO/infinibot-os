@@ -130,7 +130,11 @@ function preprocessFootnotes(src: string): string {
     if (!defs.has(key)) return full;
     if (!order.has(key)) order.set(key, ++counter);
     const n = order.get(key)!;
-    return `<sup class="footnote-ref" id="fnref-${n}"><a href="#fn-${n}">[${n}]</a></sup>`;
+    // Reference chip: hover shows the source; a URL in the definition is the link target.
+    const def = defs.get(key) ?? "";
+    const url = /https?:\/\/[^\s<>"')\]]+/.exec(def)?.[0]?.replace(/[.,;:!?]+$/, "");
+    const href = url ? escapeHtml(url) : `#fn-${n}`;
+    return `<sup class="footnote-ref ref-chip" id="fnref-${n}"><a href="${href}" title="${escapeHtml(def)}" data-ref="${n}">${n}</a></sup>`;
   });
 
   if (order.size === 0) return processed;

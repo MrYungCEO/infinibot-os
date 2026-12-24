@@ -2,6 +2,7 @@
  * Compact plain-text renderings for agents, voice and the AI summary prompt.
  * Always capped: one oversized tool result poisons a 128k voice session.
  */
+import { lifetimeLine, sumTotals, totalHoursLine } from "./totals.js";
 import type { DayIndexEntry, DayRollup } from "./types.js";
 
 export const COMPACT_CAP = 6000;
@@ -23,6 +24,7 @@ export function compactDay(d: DayRollup, max = COMPACT_CAP): string {
   lines.push(
     `Agent tasks: ${t.runs} (${t.verified} verified, ${t.unverified} unverified, ${t.failed} failed, ${t.needsYou} need you, ${t.running} running); ${hrs(t.agentMinutes)} of agent time; ${money(t.costUsd)} spent; ${t.activeHours} active hours.`,
   );
+  lines.push(`${totalHoursLine(sumTotals([{ ...t, date: d.date }]))}.`);
   lines.push(
     `Git: ${t.commits} commits + ${t.merges} merges in ${t.reposTouched} repos. Deploys: ${t.deploys}. Kanban: ${t.kanbanCompleted} done, ${t.kanbanCreated} created. Reports: ${t.reports}. Telegram sends: ${t.telegramSends}. Incidents: ${t.incidents}${t.oomKills ? ` (${t.oomKills} OOM)` : ""}.`,
   );
@@ -62,8 +64,13 @@ export function compactDay(d: DayRollup, max = COMPACT_CAP): string {
   return cap(lines.join("\n"), max);
 }
 
-export function compactRange(entries: DayIndexEntry[], max = COMPACT_CAP): string {
+export function compactRange(
+  entries: DayIndexEntry[],
+  max = COMPACT_CAP,
+  lifetime?: DayIndexEntry[],
+): string {
   if (!entries.length) return "No daily review data for that range.";
+  const tot = sumTotals(entries);
   const sum = (k: keyof DayIndexEntry) => entries.reduce((a, e) => a + (Number(e[k]) || 0), 0);
   const active = entries.filter((e) => e.net > 0);
   const avg = active.length
@@ -77,6 +84,8 @@ export function compactRange(entries: DayIndexEntry[], max = COMPACT_CAP): strin
   const lines = [
     `Daily review ${entries[0]!.date} to ${entries[entries.length - 1]!.date}: ${active.length} active days, average score ${avg}.`,
     `Totals: ${sum("verified")} verified tasks, ${sum("failed")} failed, ${sum("commits")} commits, ${sum("deploys")} deploys, ${sum("kanbanCompleted")} kanban done, ${money(sum("costUsd"))} spent, ${hrs(sum("agentMinutes"))} of agent time.`,
+    `${totalHoursLine(tot)}.`,
+    ...(lifetime?.length ? [lifetimeLine(sumTotals(lifetime))] : []),
     `Best days: ${best.map((b) => `${b.date} (${b.score})`).join(", ")}.`,
     `Where the time went: ${[...projects.entries()]
       .sort((a, b) => b[1] - a[1])

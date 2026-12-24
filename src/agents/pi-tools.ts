@@ -5,6 +5,7 @@ import {
   createWriteTool,
   readTool,
 } from "@mariozechner/pi-coding-agent";
+import { applyOwnerGates } from "./owner-access.js";
 import { createSecureLaneTool } from "../secure-mode/lane-tool.js";
 import { createSecureResearchTool } from "../secure-mode/research/tool.js";
 import { isLaunchPanelBrowserSession } from "../launch-panel/runtime.js";
@@ -209,6 +210,8 @@ export function createInfiniBotCodingTools(options?: {
   const launchPanelBrowserSession = isLaunchPanelBrowserSession(options?.sessionKey);
   const {
     agentId,
+    ownerAccess,
+    approvalsMode,
     globalPolicy,
     globalProviderPolicy,
     agentPolicy,
@@ -692,8 +695,15 @@ export function createInfiniBotCodingTools(options?: {
     wrapToolWithResultCap(tool, options?.toolResultMaxChars),
   );
 
+  // Owner full access: risky calls (restart, config writes, deletes, bulk
+  // sends…) become an approval request instead of running or being refused.
+  const gated =
+    ownerAccess || approvalsMode === "ask-risky"
+      ? applyOwnerGates(capped, { sessionKey: options?.sessionKey, agentId })
+      : capped;
+
   // NOTE: Keep canonical (lowercase) tool names here.
   // pi-ai's Anthropic OAuth transport remaps tool names to Claude Code-style names
   // on the wire and maps them back for tool dispatch.
-  return capped;
+  return gated;
 }

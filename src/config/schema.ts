@@ -110,6 +110,7 @@ const FIELD_LABELS: Record<string, string> = {
   "cliRouting.providers": "Subscription CLI Order",
   "cliRouting.models": "Subscription CLI Models",
   "cliRouting.fallbackToApi": "Fall Back To API Model",
+  "cliRouting.failover": "Fail Over To The Next CLI",
   "cliRouting.tools": "Give CLIs InfiniBot Tools",
   "cliRouting.allTraffic": "Route All Traffic Through CLIs",
   "update.channel": "Update Channel",
@@ -386,10 +387,63 @@ const FIELD_LABELS: Record<string, string> = {
   "plugins.registryUrl": "Plugin Marketplace Registry URL",
   "plugins.updates.check": "Check For Plugin Updates",
   "plugins.updates.intervalHours": "Plugin Update Check Interval (hours)",
+  "plugins.updates.autoAll": "Keep All Plugins Up To Date",
   "integrations.calendar.clientId": "Google OAuth Client ID",
   "integrations.calendar.clientSecret": "Google OAuth Client Secret",
   "integrations.calendar.refreshToken": "Google OAuth Refresh Token",
 };
+
+/** Help text for one voice persona (VoicePersonaSchema), reused for every place a persona lives. */
+function voicePersonaHelp(prefix: string): Record<string, string> {
+  const h: Record<string, string> = {
+    id: "Stable persona id (max 40 chars).",
+    name: "Display name of the persona.",
+    presetId: "Built-in preset this persona was created from, if any.",
+    card: "Short description shown on the persona card.",
+    icon: "Icon name for the persona card.",
+    prompt: "Extra instructions that make the agent speak as this character.",
+    speakingStyle: "One-line description of how the character talks (max 300 chars).",
+    speechSpeed: "Speaking speed multiplier, 0.5–2.",
+    delivery: '"loud" = the Energy: loud tone preset (maximum energy, loudest TTS settings).',
+    "style.casual": "How casual the speech is, 0–100.",
+    "style.humor": "How much humor, 0–100.",
+    "style.chatty": "How chatty / talkative, 0–100.",
+    "style.slang": "How much slang, 0–100.",
+    "style.pacing": "Pacing of speech: slow, steady or quick.",
+    "style.sentenceLength": "Preferred sentence length: short or medium.",
+    "style.warmth": "How warm the delivery is, 0–100.",
+    "style.energy": "How energetic the delivery is, 0–100.",
+    rules: "Do-this rules the character follows (up to 12).",
+    catchphrases: "Phrases the character likes to use (up to 12).",
+    avoid: "Words or phrases the character never says (up to 12).",
+    vocabulary: "Words and phrases the character may use (your own list, up to 40).",
+    "rewriter.mode": "Style rewriter: off, local (a local model) or brain (the agent's own model).",
+    "rewriter.runtime": "Local runtime that runs the rewriter model.",
+    "rewriter.model": "Model used by the style rewriter.",
+    "rewriter.strength": "How strongly replies are restyled, 0–100.",
+    "rewriter.budgetMs":
+      "Time budget for one rewrite in ms (50–5000); slower rewrites are skipped.",
+    "rewriter.device": "Run the rewriter on the gpu or the cpu.",
+    greeting: "What the character says when a call starts.",
+    signOff: "What the character says when a call ends.",
+    language: "Language the character speaks.",
+    accent: "Accent the character speaks with.",
+    tone: "Overall tone: neutral, street, formal, hype, dry, warm, calm, funny or exec.",
+    voiceMode:
+      '"user" (default) keeps your own voice settings; "custom" uses this persona\'s own tts.',
+  };
+  const tts = (key: string, what: string) => {
+    h[`${key}.engine`] =
+      `Text-to-speech engine for ${what} (auto, chatterbox, kokoro, openai, elevenlabs, deepgram or cartesia).`;
+    h[`${key}.voice`] = `Voice name or id for ${what}.`;
+    h[`${key}.speed`] = `Speaking speed for ${what}, 0.5–2.`;
+  };
+  tts("tts", "this persona");
+  tts("tts.fallback", "this persona's fallback voice");
+  tts("suggestedTts", "the voice suggested for this character (never applied on its own)");
+  tts("suggestedTts.fallback", "the suggested fallback voice");
+  return Object.fromEntries(Object.entries(h).map(([k, v]) => [`${prefix}.${k}`, v]));
+}
 
 const FIELD_HELP: Record<string, string> = {
   "meta.lastTouchedVersion": "Auto-set when InfiniBot writes the config.",
@@ -401,6 +455,8 @@ const FIELD_HELP: Record<string, string> = {
   "cliRouting.models": 'Model per CLI provider, e.g. { "claude-cli": "sonnet" }.',
   "cliRouting.fallbackToApi":
     "After every CLI fails, try the agent's normal API model (default: false).",
+  "cliRouting.failover":
+    "When the CLI answering a turn fails, re-run it on the next CLI in the order (default: false — the picked CLI answers alone and its error is shown).",
   "cliRouting.tools":
     "Give the CLI InfiniBot's tools (memory, kanban, notes, …) through the infinibot MCP server (default: true).",
   "cliRouting.allTraffic":
@@ -622,6 +678,8 @@ const FIELD_HELP: Record<string, string> = {
   "plugins.updates.check":
     "Periodically ask the registry whether installed plugins have updates (default on). Nothing is installed unless a plugin has auto-update on.",
   "plugins.updates.intervalHours": "Hours between background plugin update checks (default 12).",
+  "plugins.updates.autoAll":
+    "Update free plugins automatically (default on); paid plugins only when you turned auto-update on for them.",
   "plugins.installs.*.spec": "Original npm spec used for install (if source is npm).",
   "plugins.installs.*.sourcePath": "Original archive/path used for install (if any).",
   "plugins.installs.*.installPath":
@@ -741,6 +799,51 @@ const FIELD_HELP: Record<string, string> = {
     "Google OAuth Client Secret for Calendar/Gmail integration.",
   "integrations.calendar.refreshToken":
     "Google OAuth Refresh Token for Calendar/Gmail integration.",
+
+  "agents.defaults.loopGuard.enabled":
+    "Stop runs that repeat the same tool calls forever or keep getting empty results (default: on).",
+  "agents.defaults.loopGuard.maxToolCalls":
+    "Hard cap on tool calls per run. Default 40 for local models, 200 for cloud models.",
+  "agents.defaults.loopGuard.maxEmptyResults":
+    "Consecutive empty / no-new-information tool results before the agent is forced to answer (default 8).",
+  "agents.defaults.loopGuard.maxCyclePeriod":
+    "Longest repeating cycle of tool calls (in calls, 1–16) the guard looks for (default 8).",
+  "localRuntimes.localPinWaitSec":
+    "How long (seconds) a run pinned to a local model waits for its own runtime (queue, swap, drain) before giving up. Default 1800.",
+  "localRuntimes.noProgressTimeoutSec":
+    "Local runs time out after this many seconds with no progress (tokens or tool events) instead of a fixed wall clock. Default 600.",
+  "localRuntimes.fallbackFromLocal":
+    "When a run on a GPU-managed local model fails, try the configured fallbacks (cloud / CLI brains) and say so in chat. Default false: the run fails with a clear reason instead.",
+  "localRuntimes.autoClearGpu":
+    "When a local start is short of VRAM only because of idle Ollama models or voice services, unload them automatically and log it. Default true; false asks through the Clear GPU card.",
+  "localRuntimes.gpuWaitSec":
+    "How long (seconds) a run waits for the Clear GPU card before a VRAM shortfall fails it. Default 120.",
+  "messages.tts.chatterbox.baseUrl":
+    "Chatterbox server URL (default: CHATTERBOX_API_URL or http://127.0.0.1:8893).",
+  "messages.tts.chatterbox.voice":
+    '"default" (built-in) or the name of a reference clip in the Chatterbox server\'s voices/ folder.',
+  "messages.tts.chatterbox.exaggeration":
+    "Emotion intensity 0–2 (standard model only; Turbo ignores it). Default 0.5.",
+  "messages.tts.chatterbox.cfgWeight":
+    "Classifier-free guidance 0–1 (standard model only). Default 0.5.",
+  "messages.tts.chatterbox.temperature": "Sampling temperature (0.05–2). Default 0.8.",
+  "messages.tts.chatterbox.timeoutMs":
+    "Give up and fall back to Kokoro after this long, in ms (1000–120000). Default 20000.",
+  "messages.tts.chatterbox.model":
+    "Model id sent upstream (informational; the server picks Turbo or standard).",
+  "voice.personaLibrary.defaultPersonaId":
+    "The voice persona used when nothing more specific (agent, channel) picks one.",
+  "voice.personaLibrary.channelDefaults":
+    "Map of channel id → persona id: the persona used for calls and chats on that channel.",
+  "agents.list[].voice.activePersonaId": "The agent's currently active voice persona id.",
+  "agents.list[].voice.personaEnabled": "Turn the agent's voice persona on or off for calls.",
+  "agents.list[].voice.personaInChat":
+    "Also apply the active voice persona to the agent's written chat replies.",
+  "agents.list[].voice.personaRewrite":
+    "How replies are restyled into the persona: off, filter (fast rule-based) or llm (a model rewrites them).",
+  ...voicePersonaHelp("voice.personaLibrary.custom[]"),
+  ...voicePersonaHelp("voice.personaLibrary.overrides.*"),
+  ...voicePersonaHelp("agents.list[].voice.personas[]"),
 };
 
 const FIELD_PLACEHOLDERS: Record<string, string> = {

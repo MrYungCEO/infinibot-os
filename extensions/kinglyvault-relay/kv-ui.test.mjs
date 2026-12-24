@@ -1,7 +1,7 @@
 // node --test extensions/kinglyvault-relay/kv-ui.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { UiHub, forwardedPanel } from './kv-ui.mjs';
+import { COMMAND_OPS, KV_ROUTE_FAMILIES, UiHub, forwardedPanel } from './kv-ui.mjs';
 
 // The hub's timers are unref'd on purpose; keep the loop alive for the tests.
 const keepAlive = setInterval(() => {}, 1000);
@@ -101,4 +101,21 @@ test('forwardedPanel keeps table rows only when they fit', () => {
   const big = { rows: ['x'.repeat(30_000)] };
   assert.equal(forwardedPanel({ kind: 'table', panelId: 'a' }, { data: big, text: 't' }).data, undefined);
   assert.ok(forwardedPanel({ kind: 'table', panelId: 'a' }, { data: { rows: [] }, text: 't' }).data);
+});
+
+test('list_routes and navigate with params reach the tab unchanged (the tab owns the registry)', async () => {
+  const hub = new UiHub();
+  const t = tab(hub, 'tab-routes01', answerAll(hub, 'tab-routes01'));
+  assert.ok(COMMAND_OPS.includes('list_routes'));
+  assert.deepEqual(await hub.tool({ action: 'list_routes', group: 'library' }), { ok: true, did: 'list_routes' });
+  await hub.tool({ action: 'navigate', route: 'lesson', params: { courseId: 12, lessonId: 34 }, tab: 'quiz' });
+  const cmds = t.events.filter((e) => e.type === 'kv.ui');
+  assert.deepEqual(cmds[0].data.args, { group: 'library' });
+  assert.deepEqual(cmds[1].data.args, { route: 'lesson', params: { courseId: 12, lessonId: 34 }, tab: 'quiz' });
+});
+
+test('the route families hint names every top-level area', () => {
+  for (const p of ['/ai-chat', '/library', '/shop', '/community', '/admin?section=', '/course/<id>/lesson/<id>', '/infinibot/plugins/<id>', '/carousels', '/affiliates']) {
+    assert.ok(KV_ROUTE_FAMILIES.includes(p), p);
+  }
 });

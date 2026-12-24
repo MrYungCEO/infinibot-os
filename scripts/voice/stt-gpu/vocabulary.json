@@ -1,0 +1,5 @@
+{
+  "comment": "Default STT vocabulary for the GPU server. Used only when a request sends no `prompt`. The gateway sends its own prompt built from src/shared/stt/vocabulary.ts (keep the two lists in sync).",
+  "initialPrompt": "InfiniBot, KinglyVault, Kingly Intelligence Systems, Robovoice, FlyPic, Whop, Vector Games, Infinitrade, mesh map, gateway, coder, persona, Starter, Pro, Agency, web app.",
+  "hotwords": "InfiniBot KinglyVault Robovoice FlyPic Whop Infinitrade"
+}

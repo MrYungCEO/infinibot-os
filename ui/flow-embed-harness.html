@@ -1,0 +1,164 @@
+<!doctype html>
+<!--
+  Dev harness for the standalone <ib-flow-builder> bundle (not shipped).
+  Build first: pnpm -C ui flow-embed:build, then serve the repo root and open
+  /ui/flow-embed-harness.html?mode=live | offline | rich | compact
+  scripts/flows/flow-embed-shots.mjs screenshots it with puppeteer.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ib-flow-builder harness</title>
+    <style>
+      html, body { margin: 0; background: #070708; color: #e4e4e7; font-family: system-ui, sans-serif; }
+      main { max-width: 1400px; margin: 0 auto; padding: 24px; }
+      h1 { font-size: 18px; font-weight: 600; margin: 0 0 14px; color: #d4af37; }
+      @media (max-width: 600px) { main { padding: 10px; } h1 { font-size: 15px; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1 id="title">Flow builder harness</h1>
+      <div id="slot"></div>
+    </main>
+    <script type="module">
+      import { defineFlowBuilder, FLOW_BUILDER_VERSION, validateFlowGraph } from "/dist/flow-builder-embed/ib-flow-builder.js";
+      // Loading twice must not throw (KV can load the bundle more than once).
+      await import("/dist/flow-builder-embed/ib-flow-builder.js?again=1");
+      defineFlowBuilder();
+      defineFlowBuilder();
+
+      const mode = new URLSearchParams(location.search).get("mode") || "live";
+      document.getElementById("title").textContent = `ib-flow-builder ${FLOW_BUILDER_VERSION} · ${mode}`;
+
+      const CSV = "name,email,score\nAda Lovelace,ada@example.com,91\nBob Stone,bob@example.com,42\nCy Young,cy@example.com,77\nDee Park,dee@example.com,65\n";
+      const baseNodes = [
+        { id: "t1", type: "trigger.manual", x: 40, y: 60, config: { testPayload: {} } },
+        { id: "f1", type: "file.input", x: 320, y: 60, config: { source: "inline", inlineName: "leads.csv", inlineText: CSV } },
+        { id: "p1", type: "parse.csv", x: 600, y: 60, config: { delimiter: ",", header: true } },
+        { id: "k1", type: "transform.filter", label: "Keep hot leads", x: 880, y: 60, config: { field: "score", op: "gte", value: "70" } },
+        { id: "o1", type: "output.file", x: 1160, y: 60, config: { format: "csv", filename: "hot-leads" } },
+      ];
+      const baseEdges = [
+        { id: "e1", source: "t1", target: "f1" },
+        { id: "e2", source: "f1", target: "p1" },
+        { id: "e3", source: "p1", target: "k1" },
+        { id: "e4", source: "k1", target: "o1" },
+      ];
+      const richNodes = [
+        ...baseNodes.map((n) => (n.id === "o1" ? { ...n, x: 1160, y: 0 } : n)),
+        { id: "w1", type: "trigger.webhook", x: 40, y: 200, config: { auth: "hmac" } },
+        { id: "i1", type: "logic.if", label: "VIP?", x: 880, y: 220, config: { field: "score", op: "gte", value: "90" } },
+        { id: "h1", type: "http.request", label: "Post to CRM", x: 1160, y: 180, config: { method: "POST", url: "https://crm.example.com/leads" } },
+        { id: "a1", type: "ai.prompt", x: 1160, y: 320, config: { prompt: "Write a short hello for {{item.name}}", outputField: "hello" } },
+      ];
+      const richEdges = [
+        ...baseEdges,
+        { id: "e5", source: "w1", target: "f1" },
+        { id: "e6", source: "p1", target: "i1" },
+        { id: "e7", source: "i1", target: "h1", sourcePort: "true" },
+        { id: "e8", source: "i1", target: "a1", sourcePort: "false" },
+      ];
+      const graph = mode === "rich" ? { schema: 1, nodes: richNodes, edges: richEdges } : { schema: 1, nodes: baseNodes, edges: baseEdges };
+
+      const now = () => new Date().toISOString();
+      const flows = new Map();
+      const runs = new Map();
+      let files = [
+        { id: "file_1", name: "leads.csv", mime: "text/csv", size: 18234, kind: "input", createdAt: now(), expiresAt: new Date(Date.now() + 6 * 864e5).toISOString() },
+        { id: "file_2", name: "hot-leads.csv", mime: "text/csv", size: 4120, kind: "output", createdAt: now(), expiresAt: new Date(Date.now() + 29 * 864e5).toISOString(), runId: "run_old" },
+      ];
+      let version = 2;
+      const triggersFor = (g) =>
+        g.nodes.filter((n) => n.type.startsWith("trigger.")).map((n) => ({
+          nodeId: n.id, type: n.type, enabled: n.type !== "trigger.manual",
+          lastRunAt: new Date(Date.now() - 3600e3).toISOString(), lastStatus: "completed",
+          nextRunAt: null, hookUrl: n.type === "trigger.webhook" ? "https://kinglyvault.com/hooks/hk_8ZqP4xWm2LrT9vBn3KcY5aDf" : null,
+        }));
+      if (mode !== "offline") {
+        flows.set("flow_demo", {
+          id: "flow_demo", name: mode === "rich" ? "Sort my leads (with CRM)" : "Find my hot leads", version, updatedAt: now(),
+          triggers: triggersFor(graph), lastRun: null, templateKey: "lesson-175", graph, versions: [{ version, savedAt: now() }],
+        });
+        runs.set("run_old", {
+          id: "run_old", flowId: "flow_demo", status: "completed", trigger: "manual", startedAt: new Date(Date.now() - 3600e3).toISOString(),
+          finishedAt: new Date(Date.now() - 3600e3 + 4200).toISOString(), outputs: [{ id: "file_2", name: "hot-leads.csv", mime: "text/csv", size: 4120, downloadable: true }],
+          detail: { graphVersion: 2, outputs: [], nodes: graph.nodes.map((n) => ({ nodeId: n.id, type: n.type, status: "done", itemsIn: 4, itemsOut: 2 })) },
+        });
+        runs.set("run_fail", {
+          id: "run_fail", flowId: "flow_demo", status: "failed", trigger: "webhook", startedAt: new Date(Date.now() - 7200e3).toISOString(),
+          finishedAt: new Date(Date.now() - 7200e3 + 900).toISOString(), error: "Read CSV: the file was empty.", outputs: [], detail: null,
+        });
+      }
+      const live = mode !== "offline";
+      const order = graph.nodes.map((n) => n.id);
+      const host = {
+        capabilities: () => live
+          ? { live: true, files: true, webhookLog: true, limits: { plan: "Pro" } }
+          : { live: false, files: false, webhookLog: false, connectUrl: "https://kinglyvault.com/infinibot/connect" },
+        async listFlows() { return [...flows.values()]; },
+        async getFlow(id) { const f = flows.get(id); if (!f) throw new Error("Flow not found"); return structuredClone(f); },
+        async saveFlow(input) {
+          const id = input.id || `flow_${Math.random().toString(36).slice(2, 8)}`;
+          version += 1;
+          const doc = { id, name: input.name, version, updatedAt: now(), triggers: triggersFor(input.graph), lastRun: null, templateKey: input.templateKey ?? null, graph: input.graph, versions: [{ version, savedAt: now() }] };
+          flows.set(id, doc);
+          return { flow: structuredClone(doc), issues: validateFlowGraph(input.graph) };
+        },
+        async deleteFlow(id) { flows.delete(id); },
+        async runFlow(id) {
+          const run = { id: `run_${Date.now()}`, flowId: id, status: "running", trigger: "manual", startedAt: now(), outputs: [], tick: 0,
+            detail: { graphVersion: version, outputs: [], nodes: [] } };
+          runs.set(run.id, run);
+          return this.getRun(run.id);
+        },
+        async getRun(runId) {
+          const r = runs.get(runId);
+          if (!r) throw new Error("no run");
+          if (r.status === "running" || r.status === "waiting_approval") {
+            r.tick += 1;
+            const done = Math.min(order.length, r.tick);
+            r.detail.nodes = order.map((nid, i) => {
+              const n = graph.nodes.find((x) => x.id === nid);
+              const st = i < done - 1 ? "done" : i === done - 1 ? (n.type === "http.request" ? "waiting_approval" : "running") : "pending";
+              return { nodeId: nid, type: n.type, status: st, itemsIn: 4, itemsOut: st === "done" ? 2 : 0 };
+            });
+            if (r.tick > order.length) {
+              r.status = "completed";
+              r.finishedAt = now();
+              r.detail.nodes = r.detail.nodes.map((x) => ({ ...x, status: "done" }));
+              r.outputs = [{ id: "file_3", name: "hot-leads.csv", mime: "text/csv", size: 120, downloadable: true }];
+            }
+          }
+          const { tick, ...pub } = r;
+          return structuredClone(pub);
+        },
+        async listRuns(flowId) { return [...runs.values()].filter((r) => r.flowId === flowId).map(({ tick, ...r }) => structuredClone(r)).reverse(); },
+        async setTriggerEnabled() {},
+        async revealHookSecret(flowId, nodeId, rotate) { return { secret: rotate ? "example-rotated-hook-secret" : "example-hook-secret", hookUrl: "https://kinglyvault.com/hooks/hk_8ZqP4xWm2LrT9vBn3KcY5aDf" }; },
+        async listHookLog() {
+          return [
+            { id: "l1", at: new Date(Date.now() - 600e3).toISOString(), method: "POST", status: 202, outcome: "accepted", bytes: 81, headers: { "content-type": "application/json", "x-kv-signature": "v1=[redacted]" }, runId: "run_old" },
+            { id: "l2", at: new Date(Date.now() - 900e3).toISOString(), method: "POST", status: 401, outcome: "bad_signature", bytes: 64, headers: { "x-kv-signature": "v1=[redacted]" } },
+          ];
+        },
+        async listFiles() { return files; },
+        async uploadFile(f) { const e = { id: `file_${Date.now()}`, name: f.name, mime: f.type, size: f.size, kind: "input", createdAt: now(), expiresAt: new Date(Date.now() + 7 * 864e5).toISOString() }; files = [e, ...files]; return e; },
+        async downloadUrl(id) { return `data:text/plain,${encodeURIComponent("file " + id)}`; },
+        async deleteFile(id) { files = files.filter((f) => f.id !== id); },
+        async exportFlowJson() { return null; },
+      };
+
+      const el = document.createElement("ib-flow-builder");
+      el.host = host;
+      if (mode === "offline") el.template = { name: "Find my hot leads", graph, templateKey: "lesson-175" };
+      else el.flowId = "flow_demo";
+      if (mode === "compact") el.compact = true;
+      const log = (e) => console.log("[event]", e.type, JSON.stringify(e.detail).slice(0, 160));
+      ["flow-saved", "flow-run-finished", "flow-file-downloaded"].forEach((t) => el.addEventListener(t, log));
+      document.getElementById("slot").appendChild(el);
+      window.__fb = el;
+    </script>
+  </body>
+</html>

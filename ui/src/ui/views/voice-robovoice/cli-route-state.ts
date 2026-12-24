@@ -35,6 +35,11 @@ export type CliRoutePayload = {
   alive: boolean | null;
   approval?: { question: string; at: number };
   lastTurn?: { at: number; utterance: string; reply: string; firstSpokenMs: number | null; totalMs: number; path: string };
+  /**
+   * The picked voice brain failed on a recent turn (gateway voice-brain-pin.ts).
+   * Nothing else answered in its place; the caller heard `notice`.
+   */
+  brainFailure?: { model: string; reason: string; message: string; notice: string; at: number };
 };
 
 export type OpenSession = {

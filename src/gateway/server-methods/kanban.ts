@@ -62,6 +62,7 @@ import { ensureProjectDirectoryLink } from "../../databases/project-directory-li
 import { getAgencyOperationsStore } from "../../agency-operations/store.js";
 import { DEFAULT_AGENCY_ID } from "../../agency-operations/types.js";
 import { createListCache } from "./kanban-list-cache.js";
+import { normalizeProjectThumbnail, resolveProjectThumbnail } from "../../projects/thumbnail.js";
 
 const NOTION_API_URL = "https://api.notion.com/v1";
 const NOTION_VERSION = "2022-06-28";
@@ -128,6 +129,9 @@ function extractGitHubMetaPatch(patch: Record<string, any>): ProjectMetaPatch {
   if (HAS("githubLastSyncAt")) meta.githubLastSyncAt = patch.githubLastSyncAt ?? null;
   if (HAS("githubSyncStatus"))
     meta.githubSyncStatus = nullOrVal(patch.githubSyncStatus) as GitHubSyncStatus | null;
+  // Thumbnail rides the same local-only meta row (never synced to Notion).
+  if (HAS("thumbnail")) meta.thumbnail = normalizeProjectThumbnail(patch.thumbnail);
+  if (HAS("thumbnailSource")) meta.thumbnailSource = nullOrVal(patch.thumbnailSource);
   return meta;
 }
 
@@ -144,11 +148,15 @@ function attachGitHubMeta(
         githubLastSyncAt?: number;
         githubSyncStatus?: string;
         linkedInvoiceIds?: string[];
+        thumbnail?: string;
+        thumbnailSource?: string;
       }
     | null
     | undefined,
 ): void {
   if (!meta) return;
+  if (meta.thumbnail) project.thumbnail = meta.thumbnail;
+  if (meta.thumbnailSource) project.thumbnailSource = meta.thumbnailSource;
   if (meta.githubRepoUrl) project.githubRepoUrl = meta.githubRepoUrl;
   if (meta.githubRepoOwner && meta.githubRepoName) {
     project.githubRepo = { owner: meta.githubRepoOwner, name: meta.githubRepoName };
@@ -1281,6 +1289,14 @@ const _rawKanbanHandlers: GatewayRequestHandlers = {
           getStore().setProjectMeta(project.id, { businessId });
           (project as any).businessId = businessId;
         }
+        {
+          const thumb = normalizeProjectThumbnail((params as any).thumbnail);
+          if (thumb) {
+            getStore().setProjectMeta(project.id, { thumbnail: thumb, thumbnailSource: "link" });
+            (project as any).thumbnail = thumb;
+            (project as any).thumbnailSource = "link";
+          }
+        }
         if (notionUnavailable) (project as any).syncPending = true;
         respond(true, project);
         broadcastKanbanChanged({
@@ -1361,6 +1377,91 @@ const _rawKanbanHandlers: GatewayRequestHandlers = {
       });
     } catch (e) {
       respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
+    }
+  },
+
+  /**
+   * Project thumbnails. `action`:
+   *   "get"      → { thumbnail, thumbnailSource, resolved } (resolved is never blank:
+   *                explicit → cover → coverUrl → generated brand cover)
+   *   "generate" → screenshot the live URL / dev server (mode "auto" | "screenshot")
+   *                or a fresh generated brand cover (mode "cover"); persisted
+   *   "set"      → { thumbnail: url | data:image | files-root path, source? }
+   *   "clear"    → back to the generated default
+   */
+  "kanban.projects.thumbnail": async ({ params, respond }) => {
+    try {
+      const p = (params ?? {}) as {
+        id?: string;
+        action?: string;
+        mode?: string;
+        thumbnail?: string;
+        source?: string;
+        devUrl?: string;
+      };
+      const id = typeof p.id === "string" ? p.id.trim() : "";
+      if (!id) {
+        respond(false, undefined, { code: "INVALID_REQUEST", message: "id is required" });
+        return;
+      }
+      const action = p.action ?? "get";
+      const project = (localListProjects() as any[]).find(
+        (x) => x?.id === id || x?.notionId === id,
+      ) ?? { id, name: id };
+      const meta = getStore().getProjectMeta(id);
+      attachGitHubMeta(project, meta);
+      if (action === "get") {
+        respond(true, {
+          id,
+          thumbnail: project.thumbnail ?? null,
+          thumbnailSource: project.thumbnailSource ?? null,
+          resolved: resolveProjectThumbnail(project),
+        });
+        return;
+      }
+      if (action === "generate") {
+        const mode = p.mode === "screenshot" || p.mode === "cover" ? p.mode : "auto";
+        const { generateProjectThumbnail } = await import("../../projects/thumbnail-capture.js");
+        const out = await generateProjectThumbnail(project, { mode, devUrl: p.devUrl ?? null });
+        invalidateListCache("projects");
+        respond(true, { id, ...out });
+        broadcastKanbanChanged({ entity: "project", op: "update", id });
+        return;
+      }
+      if (action === "set") {
+        const thumb = normalizeProjectThumbnail(p.thumbnail);
+        if (!thumb) {
+          respond(false, undefined, {
+            code: "INVALID_REQUEST",
+            message: "thumbnail must be an http(s) URL, a data:image URI or a files-root path",
+          });
+          return;
+        }
+        const source =
+          typeof p.source === "string" && p.source
+            ? p.source
+            : /^data:|^https?:/i.test(thumb)
+              ? "link"
+              : "upload";
+        getStore().setProjectMeta(id, { thumbnail: thumb, thumbnailSource: source });
+        invalidateListCache("projects");
+        respond(true, { id, thumbnail: thumb, thumbnailSource: source });
+        broadcastKanbanChanged({ entity: "project", op: "update", id });
+        return;
+      }
+      if (action === "clear") {
+        getStore().setProjectMeta(id, { thumbnail: null, thumbnailSource: null });
+        invalidateListCache("projects");
+        respond(true, { id, thumbnail: null, thumbnailSource: null });
+        broadcastKanbanChanged({ entity: "project", op: "update", id });
+        return;
+      }
+      respond(false, undefined, { code: "INVALID_REQUEST", message: `unknown action "${action}"` });
+    } catch (e) {
+      respond(false, undefined, {
+        code: "INTERNAL_ERROR",
+        message: String((e as Error)?.message ?? e),
+      });
     }
   },
 
@@ -3290,6 +3391,7 @@ export const kanbanHandlers: GatewayRequestHandlers = proxyMethodsToMaster(_rawK
   "kanban.projects.list",
   "kanban.projects.create",
   "kanban.projects.update",
+  "kanban.projects.thumbnail",
   "kanban.projects.delete",
   "kanban.tasks.list",
   "kanban.tasks.create",

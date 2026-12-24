@@ -2,9 +2,8 @@ import type { LearnStep, LearnTrack } from "../types.js";
 
 /**
  * Voice — the Voice page (/voice): the voice terminal, speech providers
- * (local by default, Cloud voice (Robovoice) optional and free), wake words
- * and Live Action, and the holographic HUD. The lead appends a guarded
- * walkthrough for the optional Robovoice pipeline.
+ * (local by default, cloud voices on your own API keys optional), wake words
+ * and Live Action, and the holographic HUD.
  *
  * Tours never connect a call or open the microphone; those controls are
  * explained only.
@@ -21,7 +20,7 @@ function setupSteps(prefix = ""): LearnStep[] {
     {
       id: `${prefix}setup-card`,
       title: "Finish voice setup",
-      body: "Voice isn't ready yet, and this card shows the one step missing: setting up local voice, or allowing the microphone. **Local voice** is the default: it runs privately on your computer with no keys. **Cloud voice (Robovoice)** is an optional, free choice for when your computer can't run voice.",
+      body: "Voice isn't ready yet, and this card shows the one step missing: setting up local voice, or allowing the microphone. **Local voice** is the default: it runs privately on your computer with no keys. **Cloud voices** are optional: paste an OpenAI, Groq, Deepgram, ElevenLabs or Cartesia key in Setup › Voice when your computer can't run voice.",
       target: "learn:voice-setup-card",
       skipIf: noSetupCard,
     },
@@ -63,7 +62,7 @@ export const track: LearnTrack = {
   overview: [
     "Voice is a core way to use InfiniBot. The **Voice** page (Chat & Voice › Voice, `/voice`) is a voice terminal. You talk, an agent answers out loud, and you can watch its work in the transcript, the system log or a live terminal.",
     "",
-    "**Local voice** is the default: speech runs on your own computer (Whisper for hearing, Kokoro or Piper for speaking), private and free. **Cloud voice (Robovoice)** is an optional choice you pick yourself. It's free too, handy when your computer can't run voice, and you can switch back to local any time.",
+    "**Local voice** is the default: speech runs on your own computer (Whisper for hearing, Kokoro or Piper for speaking), private and free. **Cloud voices** are an optional choice you pick yourself: add a provider key (OpenAI, Groq, Deepgram, ElevenLabs or Cartesia) in Setup › Voice. Handy when your computer can't run voice, and you can switch back to local any time.",
     "",
     "This track covers:",
     "- **The voice terminal.** Session controls, the agent picker, the transcript and the footer.",
@@ -146,7 +145,7 @@ export const track: LearnTrack = {
         {
           id: "engine",
           title: "Local or cloud voice",
-          body: "**Local voice** is the default: Whisper and Kokoro or Piper run on this machine, so audio never leaves it. Ticks show which local models are present. **Cloud voice (Robovoice)** is optional and free; nothing switches to it unless you pick it.",
+          body: "**Local voice** is the default: Whisper and Kokoro or Piper run on this machine, so audio never leaves it. Ticks show which local models are present. Cloud voices run on your own provider keys; nothing switches to them unless you pick them.",
           target: ["learn:voice-speech-engine", "learn:voice-config"],
         },
         {
@@ -283,13 +282,13 @@ export const track: LearnTrack = {
       prompt: "What does voice use by default, and what's the opt-in alternative?",
       options: [
         "Cloud only, with no local option",
-        "Local voice by default; Cloud voice (Robovoice) is an optional, free choice",
+        "Local voice by default; cloud voices on your own keys are optional",
         "Text only until you install a plugin",
         "Only ElevenLabs",
       ],
       answer: 1,
       explain:
-        "Local voice keeps audio on your machine and needs no keys. Cloud voice (Robovoice) is free and only used if you pick it.",
+        "Local voice keeps audio on your machine and needs no keys. Cloud voices use your own provider keys and are only used if you pick them.",
     },
     {
       id: "wake",

@@ -26,6 +26,7 @@ import {
   type TimelineTextElement,
 } from "@hyperframes/core";
 
+import { effectiveZMap } from "./layers.js";
 import { findElementAnimationPreset } from "./element-animation-presets.js";
 import { applyPreset, applyTransitionSide } from "./motion-presets.js";
 import { resolveVariables, resolveProps } from "./variables.js";
@@ -447,13 +448,16 @@ function textElement(
     x: pct(p.x, widthPx, 0),
     y: pct(p.y, heightPx, 0),
     opacity: p.opacity ?? 1,
-    content,
+    content: content || NO_TEXT,
     color: p.color,
     fontSize,
     fontFamily: p.fontFamily,
     fontWeight: p.fontWeight,
   };
 }
+
+/** Zero-width space: non-empty for the generator, invisible on screen. */
+export const NO_TEXT = "\u200b";
 
 function shapeAsTextElement(clip: Clip, widthPx: number, heightPx: number): TimelineTextElement {
   const p = clip.props as ShapeClipProps;
@@ -470,7 +474,9 @@ function shapeAsTextElement(clip: Clip, widthPx: number, heightPx: number): Time
     x: pct(p.x, widthPx, 0),
     y: pct(p.y, heightPx, 0),
     opacity: p.opacity ?? 1,
-    content: "",
+    // The HyperFrames generator renders `content || name`, so an empty string
+    // would print the editor label ("BG Gradient", "Shape") over the video.
+    content: NO_TEXT,
   };
 }
 
@@ -784,6 +790,8 @@ export function compositionToHyperframes(
     return base;
   };
 
+  // Layer bands: banded compositions stack by band-clamped z (layers.ts); legacy ones use raw z.
+  const zById = effectiveZMap(comp);
   for (const rawClip of comp.clips) {
     const track = trackById.get(rawClip.trackId);
     if (track?.hidden) continue;
@@ -792,6 +800,7 @@ export function compositionToHyperframes(
     if (rawClip.kind === "null") continue;
     const clip: Clip = {
       ...rawClip,
+      z: zById.get(rawClip.id) ?? rawClip.z,
       props: effectiveProps(rawClip) as unknown as Clip["props"],
     };
 

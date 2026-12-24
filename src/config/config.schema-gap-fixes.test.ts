@@ -68,9 +68,7 @@ describe("config schema gap fixes", () => {
         },
       },
       notion: { incomeStreamsDbId: "income-db" },
-      voice: { robovoiceUrl: "http://127.0.0.1:3001" },
     });
-    expectRejected({ voice: { robovoiceUrl: "not-a-url" } });
   });
 
   it("accepts the kokoro TTS provider and its settings block", () => {

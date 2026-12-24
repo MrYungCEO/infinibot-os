@@ -4,12 +4,13 @@
  * (web: renderCertification in views/learn.ts; certificate via learn.guided.certificate)
  */
 import React from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { View, Text, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUIKit, SPACE, RADIUS, HIT, Card, Button, SectionTitle, EmptyState } from '../../ui-kit';
 import { withAlpha } from '../../theme/color-utils';
 import { certView, pluginAccent } from './learn-model';
 import { Ring, Monogram } from './parts';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function CertTab({ tracks, progress, plugins, source, onOpenTrack, onViewCert, busyTier }) {
   const { colors, type } = useUIKit();
@@ -103,7 +104,7 @@ export function CertTab({ tracks, progress, plugins, source, onOpenTrack, onView
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   head: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md },
   item: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: HIT.min },
   badges: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, marginTop: SPACE.sm },
@@ -118,4 +119,4 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     minHeight: 56,
   },
-});
+}));

@@ -19,6 +19,7 @@ import { openWebPath } from '../../../navigation/web-link';
 import { newSessionKey } from '../grid-model';
 import { relTime, sessionRows, shortKey } from '../grid-data';
 import { PanelError, PanelLoading, withTimeout } from '../panel-kit';
+import { themedStyles } from '../../../theme/themed-styles';
 
 export function SessionPanel({ panel, gateway, navigation, onPatch, refreshSignal }) {
   const { colors, type } = useUIKit();
@@ -59,9 +60,13 @@ export function SessionPanel({ panel, gateway, navigation, onPatch, refreshSigna
     if (path) openWebPath(navigation, path, title || link.label, { gateway });
   }, [navigation, gateway]);
 
+  const lastId = last?.id;
+  const sendRef = useRef(chat.send);
+  sendRef.current = chat.send;
+  const onReply = useCallback((text) => sendRef.current(text), []);
   const renderItem = useCallback(({ item }) => (
-    <ChatTurn turn={item} agentName="InfiniBot" sendReq={gateway?.sendReq} onOpenLink={openLink} />
-  ), [gateway?.sendReq, openLink]);
+    <ChatTurn turn={item} agentName="InfiniBot" sendReq={gateway?.sendReq} onOpenLink={openLink} latest={item.id === lastId} onReply={onReply} />
+  ), [gateway?.sendReq, openLink, lastId, onReply]);
 
   let body;
   if (chat.loading && chat.turns.length === 0) body = <View style={styles.pad}><TranscriptSkeleton /></View>;
@@ -101,7 +106,7 @@ export function SessionPanel({ panel, gateway, navigation, onPatch, refreshSigna
       </View>
       <View style={styles.flex}>{body}</View>
       <View style={styles.composer}>
-        <ChatComposer onSend={chat.send} onAbort={chat.abort} isStreaming={chat.isStreaming} disabled={!chat.connected} placeholder="Message this session" />
+        <ChatComposer queue={chat.queue} onSend={chat.send} onAbort={chat.abort} isStreaming={chat.isStreaming} disabled={!chat.connected} placeholder="Message this session" />
       </View>
 
       <BottomSheet visible={picker} onClose={() => setPicker(false)} title="Chat session" subtitle="Continue any session, or start a new one">
@@ -124,7 +129,7 @@ export function SessionPanel({ panel, gateway, navigation, onPatch, refreshSigna
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   flex: { flex: 1 },
   pad: { padding: SPACE.md },
@@ -134,4 +139,4 @@ const styles = StyleSheet.create({
   dot: { width: 7, height: 7, borderRadius: 4 },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: SPACE.xs, padding: SPACE.lg },
   composer: { paddingHorizontal: SPACE.sm, paddingBottom: SPACE.sm, paddingTop: SPACE.xs },
-});
+}));

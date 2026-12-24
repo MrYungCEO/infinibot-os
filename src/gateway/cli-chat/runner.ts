@@ -22,6 +22,7 @@ import path from "node:path";
 import { enrichedPathEnv, resolveBin } from "../../agents/coder-backend/bin-detect.js";
 import { applyCoderSpawnEnv } from "../../agents/coder-install/keys.js";
 import {
+  GROK_CANCELLED_TEXT,
   classifyCliFailure,
   describeCliFailure,
   isUnsupportedAccountMessage,
@@ -29,8 +30,21 @@ import {
   pickDetailLine,
   type CliFailureKind,
 } from "../../agents/cli-runner/stream.js";
+import { attachCliTurnImages, CliImageCollector } from "../../agents/cli-brains/cli-images.js";
+import {
+  codexPickerModels,
+  describeUnsupportedCodexModel,
+  isUnsupportedModelError,
+} from "../../agents/cli-brains/codex-account.js";
+import {
+  grokImageGuidance,
+  planCodexTurn,
+  type CodexTurnPlan,
+} from "../../agents/cli-brains/codex-launch.js";
+import type { CliMcpInjection } from "../../agents/cli-runner/mcp.js";
 import { commandLineFits } from "../../process/argv-budget.js";
 import { spawnCli } from "../../process/win-spawn.js";
+import { terminateProcessGroup, trackProcessGroup } from "../../process/process-group.js";
 
 export type CliChatBackend = "claude-code" | "codex" | "opencode" | "gemini" | "grok";
 
@@ -426,6 +440,7 @@ function opencodeParser(): CliStreamParser {
  */
 function grokParser(): CliStreamParser {
   let inText = false;
+  let sawText = false;
   return {
     feed(line) {
       const ev = parseJsonLine(line);
@@ -438,6 +453,7 @@ function grokParser(): CliStreamParser {
         if (text) {
           out.push({ kind: "text", text, mode: inText ? "append" : "block" });
           inText = true;
+          sawText = true;
         }
       } else if (ev.type === "tool_call") {
         inText = false;
@@ -477,6 +493,8 @@ function grokParser(): CliStreamParser {
       } else if (ev.type === "max_turns_reached") {
         out.push({ kind: "error", message: "Grok Build stopped: it reached its turn limit." });
       } else if (ev.type === "end") {
+        if (ev.stopReason === "cancelled" && !sawText)
+          out.push({ kind: "error", message: GROK_CANCELLED_TEXT });
         out.push({ kind: "done" });
       }
       return out;
@@ -588,11 +606,18 @@ export function buildCliChatLaunch(params: {
   platform?: NodeJS.Platform;
   /** Test seam: where prompt files go. */
   writePromptFile?: (body: string) => string;
+  /** Codex: per-turn `-c key=value` overrides (planCodexTurn). */
+  codexConfigArgs?: string[];
+  /** Args that connect InfiniBot's MCP server (go first, before any subcommand). */
+  mcpArgs?: string[];
+  /** Grok: per-turn instructions appended to the prompt (image routing). */
+  grokGuidance?: string | null;
 }): CliChatLaunch {
   const { backend, prompt } = params;
   const model = params.model?.trim() || null;
   const resumeId = params.resumeId?.trim() || null;
   const bin = CLI_CHAT_BINS[backend];
+  const mcpArgs = params.mcpArgs ?? [];
   // The prompt rides in argv only while the whole command line fits this
   // platform (Windows: 32,767 chars, 8,191 through cmd.exe; POSIX: 128 KiB
   // per arg). Otherwise it goes through stdin or a prompt file — a long
@@ -602,6 +627,7 @@ export function buildCliChatLaunch(params: {
   switch (backend) {
     case "claude-code": {
       const args = [
+        ...mcpArgs,
         "-p",
         "--output-format",
         "stream-json",
@@ -614,7 +640,7 @@ export function buildCliChatLaunch(params: {
       return { bin, args, stdin: prompt };
     }
     case "codex": {
-      const args: string[] = [];
+      const args: string[] = [...mcpArgs, ...(params.codexConfigArgs ?? [])];
       if (model) args.push("--model", model);
       args.push(
         "exec",
@@ -627,7 +653,7 @@ export function buildCliChatLaunch(params: {
       return { bin, args, stdin: prompt };
     }
     case "opencode": {
-      const args = ["run", "--format", "json"];
+      const args = [...mcpArgs, "run", "--format", "json"];
       if (model) args.push("--model", model);
       if (resumeId) args.push("--session", resumeId);
       // `opencode run` reads a non-TTY stdin as the message.
@@ -635,7 +661,7 @@ export function buildCliChatLaunch(params: {
       return { bin, args, stdin: prompt };
     }
     case "gemini": {
-      const args = ["-o", "stream-json", "--approval-mode", "yolo"];
+      const args = [...mcpArgs, "-o", "stream-json", "--approval-mode", "yolo"];
       if (model) args.push("-m", model);
       if (resumeId) args.push("-r", resumeId);
       // Without -p, a piped stdin is the headless prompt.
@@ -644,11 +670,14 @@ export function buildCliChatLaunch(params: {
     }
     case "grok": {
       // Headless Grok Build never reads piped stdin: -p, else --prompt-file.
-      const args = ["--output-format", "streaming-json", "--always-approve"];
+      const args = [...mcpArgs, "--output-format", "streaming-json", "--always-approve"];
       if (model) args.push("-m", model);
       if (resumeId) args.push("--resume", resumeId);
-      if (fits([...args, "-p", prompt])) return { bin, args: [...args, "-p", prompt] };
-      const file = (params.writePromptFile ?? writeChatPromptFile)(prompt);
+      const body = params.grokGuidance?.trim()
+        ? `${prompt}\n\n[InfiniBot note for this turn: ${params.grokGuidance.trim()}]`
+        : prompt;
+      if (fits([...args, "-p", body])) return { bin, args: [...args, "-p", body] };
+      const file = (params.writePromptFile ?? writeChatPromptFile)(body);
       return { bin, args: [...args, "--prompt-file", file], tempFiles: [file] };
     }
   }
@@ -782,6 +811,10 @@ export type CliTurnResult = {
   restarted: boolean;
   /** What kind of failure `error` is (set only when error is). */
   errorKind?: CliFailureKind;
+  /** Images the CLI generated this turn, copied into InfiniBot media (also MEDIA: lines in text). */
+  images?: string[];
+  /** The model the turn actually ran (after account validation), when known. */
+  model?: string | null;
 };
 
 export type CliTurnHandle = {
@@ -814,12 +847,40 @@ export function runCliChatTurn(params: {
   onProgress?: (acc: CliTurnAccumulator) => void;
   /** Test seam: spawn replacement. */
   spawnImpl?: typeof spawn;
+  /** Test seam: Codex model / override plan (default reads ~/.codex). */
+  planCodex?: typeof planCodexTurn;
+  /** Test seam: Grok image guidance (default reads ~/.grok). */
+  grokGuidance?: (prompt: string) => string | null;
+  /** InfiniBot's MCP server for this turn (mcp-session.ts prepareChatMcp). */
+  prepareMcp?: () => Promise<CliMcpInjection | null>;
+  /** Test seam: copy generated images into media (default: media store). */
+  attachImages?: typeof attachCliTurnImages;
 }): CliTurnHandle {
   let aborted = false;
   let current: ChildProcess | null = null;
   // spawnCli: Windows .cmd shims (codex.cmd, gemini.cmd, …) run via their real
   // target — a bare spawn() of a .cmd throws EINVAL (CVE-2024-27980).
   const spawnFn = params.spawnImpl ?? (spawnCli as unknown as typeof spawn);
+
+  // Key-less brains: Codex runs a model this account can use, and image
+  // requests go to the CLI's own image tool (agents/cli-brains/).
+  let codexPlan: CodexTurnPlan | null = null;
+  if (params.backend === "codex") {
+    try {
+      codexPlan = (params.planCodex ?? planCodexTurn)({
+        prompt: params.prompt,
+        requestedModel: params.model,
+      });
+    } catch {
+      codexPlan = null;
+    }
+  }
+  const grokGuidance =
+    params.backend === "grok" ? (params.grokGuidance ?? grokImageGuidance)(params.prompt) : null;
+  let turnModel: string | null = codexPlan ? codexPlan.model : params.model?.trim() || null;
+  const turnStartedAt = Date.now();
+  const images = new CliImageCollector();
+  let mcp: CliMcpInjection | null = null;
 
   const runOnce = (resumeId: string | null) =>
     new Promise<{
@@ -833,13 +894,22 @@ export function runCliChatTurn(params: {
       const bin = CLI_CHAT_BINS[params.backend];
       const command = resolveBin(bin) ?? bin;
       try {
-        launch = buildCliChatLaunch({ ...params, resumeId, command });
+        launch = buildCliChatLaunch({
+          ...params,
+          model: turnModel,
+          resumeId,
+          command,
+          codexConfigArgs: codexPlan?.configArgs,
+          mcpArgs: mcp?.args,
+          grokGuidance,
+        });
       } catch (err) {
         resolve({ acc, stderr: "", exitCode: null, spawnError: (err as Error).message });
         return;
       }
       const env = enrichedPathEnv({ ...process.env });
       applyCoderSpawnEnv(params.backend, env);
+      Object.assign(env, mcp?.env);
       // Never let a chat CLI inherit the gateway's own run context.
       delete env.INFINIBOT_SUBAGENT_RUN_ID;
       delete env.INFINIBOT_SUBAGENT_SESSION_KEY;
@@ -860,11 +930,22 @@ export function runCliChatTurn(params: {
         return;
       }
       current = child;
+      // Gateway exit kills the turn's whole tree; when the CLI itself exits,
+      // reap whatever it left in its group (its MCP bridges would otherwise
+      // linger as orphans, ~80 MB each).
+      const untrack = trackProcessGroup(child.pid);
+      child.on("exit", () => {
+        if (child.pid) terminateProcessGroup(child, { graceMs: 3000 });
+      });
       const parser = createCliStreamParser(params.backend);
       let buf = "";
       let stderr = "";
-      const timer = setTimeout(() => killTree(child, "SIGTERM"), TURN_TIMEOUT_MS);
+      const timer = setTimeout(() => {
+        killTree(child, "SIGTERM");
+        setTimeout(() => killTree(child, "SIGKILL"), 3000).unref?.();
+      }, TURN_TIMEOUT_MS);
       const handleLine = (line: string) => {
+        images.feedLine(line);
         const events = parser.feed(line);
         if (!events.length) return;
         for (const ev of events) acc.apply(ev);
@@ -889,6 +970,7 @@ export function runCliChatTurn(params: {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        untrack();
         for (const file of launch.tempFiles ?? []) {
           rmSync(path.dirname(file), { recursive: true, force: true });
         }
@@ -906,8 +988,23 @@ export function runCliChatTurn(params: {
       }
     });
 
-  const result = (async (): Promise<CliTurnResult> => {
+  const runTurn = async (): Promise<CliTurnResult> => {
     const resumeId = params.resumeId?.trim() || null;
+    if (params.prepareMcp) {
+      // No tools is better than no answer.
+      mcp = await params.prepareMcp().catch(() => null);
+      if (aborted) {
+        return {
+          text: "",
+          tools: [],
+          sessionId: null,
+          error: null,
+          aborted: true,
+          exitCode: null,
+          restarted: false,
+        };
+      }
+    }
     let run = await runOnce(resumeId);
     let restarted = false;
     const failedText = () => [...run.acc.errors, run.stderr].join("\n");
@@ -921,6 +1018,24 @@ export function runCliChatTurn(params: {
       restarted = true;
       run = await runOnce(null);
     }
+    // Codex rejected the model anyway (stale cache, plan changed mid-session):
+    // retry once on the account's first listed model, and say so.
+    let modelNote = codexPlan?.modelNote;
+    if (
+      !aborted &&
+      codexPlan &&
+      !run.acc.reply &&
+      (run.exitCode !== 0 || run.acc.errors.length) &&
+      isUnsupportedModelError(failedText())
+    ) {
+      const next = codexPickerModels(codexPlan.models).find((m) => m.slug !== turnModel);
+      if (next) {
+        const rejected = turnModel ?? "its default model";
+        turnModel = next.slug;
+        modelNote = `Codex refused ${rejected} on this account, so this reply used ${next.label} (${next.slug}) instead.`;
+        run = await runOnce(resumeId && !restarted ? resumeId : null);
+      }
+    }
     const { acc } = run;
     let rawError: string | null = null;
     if (run.spawnError) {
@@ -933,12 +1048,43 @@ export function runCliChatTurn(params: {
     let error: string | null = null;
     let errorKind: CliFailureKind | undefined;
     if (rawError) {
-      const h = humanizeCliChatError(params.backend, rawError);
-      error = h.message;
-      errorKind = h.kind;
+      if (codexPlan && isUnsupportedModelError(rawError)) {
+        error = describeUnsupportedCodexModel({
+          rawError,
+          account: codexPlan.account,
+          models: codexPlan.models,
+        });
+        errorKind = "plan_required";
+      } else {
+        const h = humanizeCliChatError(params.backend, rawError);
+        error = h.message;
+        errorKind = h.kind;
+      }
     }
+    // Images the CLI generated → InfiniBot media → MEDIA: lines on the reply.
+    let text = acc.reply;
+    let imagePaths: string[] = [];
+    if (!aborted) {
+      try {
+        const attached = await (params.attachImages ?? attachCliTurnImages)({
+          text,
+          streamPaths: images.paths,
+          codex:
+            params.backend === "codex"
+              ? { threadId: acc.sessionId, sinceMs: turnStartedAt }
+              : undefined,
+        });
+        text = attached.text;
+        imagePaths = attached.images.map((i) => i.path);
+      } catch {
+        /* reply without images rather than no reply */
+      }
+    }
+    if (modelNote && (text || error)) text = text ? `_${modelNote}_\n\n${text}` : `_${modelNote}_`;
     return {
-      text: acc.reply,
+      ...(imagePaths.length ? { images: imagePaths } : {}),
+      ...(codexPlan ? { model: turnModel } : {}),
+      text,
       tools: acc.tools,
       sessionId: acc.sessionId,
       error,
@@ -947,7 +1093,8 @@ export function runCliChatTurn(params: {
       restarted,
       ...(errorKind ? { errorKind } : {}),
     };
-  })();
+  };
+  const result = runTurn().finally(() => mcp?.cleanup().catch(() => undefined));
 
   return {
     result,

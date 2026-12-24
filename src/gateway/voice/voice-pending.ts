@@ -5,7 +5,8 @@
  * A voice turn must never hold the line. When the full agent or a tool takes
  * longer than the turn's speaking budget, or the caller talks over it, the
  * work is DETACHED instead of killed: it keeps running, its result is parked
- * here, and the next turn of the same call says it first ("Quick update: …").
+ * here, and the next turn of the same call says it first (composed from the
+ * result by voice-update-composer.ts, never a canned "quick update").
  * The whole text also lands in the session transcript as usual.
  *
  * "Stop" / "cancel that" on the call aborts what is still running.

@@ -12,7 +12,7 @@
  * "Open Agencies" goes to the full native Agency Operations screen at that section.
  */
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { BottomSheet, Button, ListRow, ProgressBar, SPACE, RADIUS, StatCard, StatusChip, useUIKit } from '../../../ui-kit';
@@ -22,6 +22,7 @@ import { usePluginAvailability } from '../../../components/PluginGate';
 import { AGENCY_SECTIONS } from '../grid-model';
 import { agencyRows, auditRows, employeeRows, humanize, relTime } from '../grid-data';
 import { PanelEmpty, PanelError, PanelLoading, PanelOpen, useRpc, withTimeout } from '../panel-kit';
+import { themedStyles } from '../../../theme/themed-styles';
 
 const T = 20000;
 
@@ -144,7 +145,7 @@ export function AgencyOpsPanel({ panel, gateway, navigation, onPatch, refreshSig
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   flex: { flex: 1 },
   pad: { padding: SPACE.sm, gap: SPACE.sm },
@@ -154,4 +155,4 @@ const styles = StyleSheet.create({
   approval: { borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.md, gap: SPACE.xs },
   row: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   alloc: { gap: SPACE.xs, paddingVertical: SPACE.xs },
-});
+}));

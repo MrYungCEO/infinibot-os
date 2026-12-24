@@ -5,7 +5,7 @@
  *   'primary'   gold gradient fill, obsidian label. The ONE place a large
  *               gold fill is allowed — a primary CTA. Use at most one per
  *               visible screen region.
- *   'secondary' filled with the surface tone + gold hairline border
+ *   'secondary' frosted glass + light hairline border
  *   'outline'   transparent + gold hairline border
  *   'ghost'     transparent, gold label, no border
  *   'danger'    error-toned outline (destructive actions)
@@ -94,8 +94,10 @@ export function Button({
   // 4.23:1 against pure white), deepen the fill rather than ship an
   // illegible CTA. Hue is preserved; on gold this is a no-op.
   const gradient = variant === 'primary' ? ensureFillOn(rawGradient, primaryLabel, 4.5) : rawGradient;
+  // On the brand pages a button that isn't ready yet is glass, so its label stays readable.
+  const waiting = colors.brand && variant === 'primary' && disabled && !loading;
   const labelColor =
-    variant === 'primary'
+    waiting ? colors.textSecondary : variant === 'primary'
       ? primaryLabel
       : variant === 'secondary'
         ? colors.text
@@ -109,14 +111,15 @@ export function Button({
     borderRadius: RADIUS.md,
   };
 
-  const skin =
-    variant === 'secondary'
-      ? { backgroundColor: withAlpha(colors.text || '#fff', 0.06), borderWidth: 1, borderColor: withAlpha(tone, 0.28) }
+  const skin = waiting
+    ? { backgroundColor: withAlpha(tone, 0.1), borderWidth: 1, borderColor: withAlpha(tone, 0.3) }
+    : variant === 'secondary'
+      ? { backgroundColor: colors.isLight ? 'rgba(255,255,255,0.6)' : 'rgba(255,255,255,0.09)', borderWidth: 1, borderColor: colors.borderStrong }
       : variant === 'outline' || variant === 'danger'
         ? { backgroundColor: 'transparent', borderWidth: 1, borderColor: withAlpha(tone, 0.45) }
         : variant === 'ghost'
           ? { backgroundColor: 'transparent' }
-          : null; // primary → gradient
+          : colors.brand ? { boxShadow: `0px 10px 24px -10px ${withAlpha(tone, 0.6)}` } : null; // primary → gradient
 
   const content = (
     <>
@@ -161,17 +164,17 @@ export function Button({
             skin,
             fullWidth && styles.fullWidth,
             { transform: [{ scale }] },
-            off && styles.off,
+            off && !waiting && styles.off,
             pressed && !off && { opacity: 0.9 },
             style,
           ]}
         >
-          {variant === 'primary' ? (
+          {variant === 'primary' && !waiting ? (
             <LinearGradient
-              colors={gradient}
+              colors={colors.brand ? ['#ffd974', '#fbbf24', '#dd9a12'] : gradient}
               start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={[StyleSheet.absoluteFill, { borderRadius: RADIUS.md }]}
+              end={colors.brand ? { x: 0, y: 1 } : { x: 1, y: 1 }}
+              style={[StyleSheet.absoluteFill, { borderRadius: RADIUS.md }, colors.brand && styles.lit]}
               pointerEvents="none"
             />
           ) : null}
@@ -207,14 +210,14 @@ export function IconButton({
   const { colors, type } = useUIKit();
   const reduceMotion = useReducedMotion();
   const off = disabled || loading;
-  const box = size === 'sm' ? 36 : size === 'lg' ? 52 : HIT.min;
+  const box = size === 'lg' ? 52 : HIT.min; // 'sm' only shrinks the glyph
   const iconSize = size === 'sm' ? 16 : size === 'lg' ? 22 : 19;
   const color = tone || colors.primary;
   const { scale, onIn, onOut } = usePressScale(!reduceMotion && !off);
 
   const skin =
     variant === 'solid'
-      ? { backgroundColor: withAlpha(color, 0.14), borderWidth: 1, borderColor: withAlpha(color, 0.32) }
+      ? { backgroundColor: colors.isLight ? 'rgba(255,255,255,0.6)' : 'rgba(255,255,255,0.09)', borderWidth: 1, borderColor: colors.borderStrong }
       : variant === 'outline'
         ? { backgroundColor: 'transparent', borderWidth: 1, borderColor: withAlpha(color, 0.32) }
         : { backgroundColor: 'transparent' };
@@ -251,7 +254,7 @@ export function IconButton({
         )}
         {badge !== undefined && badge !== null && badge !== 0 ? (
           <View style={[styles.badge, { backgroundColor: colors.error }]}>
-            <Text style={[type.caption, { color: '#fff' }]} numberOfLines={1}>
+            <Text style={[type.caption, { color: bestLabelOn(colors.error) }]} numberOfLines={1}>
               {badge}
             </Text>
           </View>
@@ -262,6 +265,7 @@ export function IconButton({
 }
 
 const styles = StyleSheet.create({
+  lit: { boxShadow: 'inset 0px 1px 0px 0px rgba(255,255,255,0.55)' },
   base: {
     flexDirection: 'row',
     alignItems: 'center',

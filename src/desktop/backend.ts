@@ -184,11 +184,13 @@ export interface DesktopBackend {
 let cachedBackend: DesktopBackend | undefined;
 
 /**
- * Resolve the desktop backend for this process. Cached after first call.
+ * Resolve the desktop backend for this process. A real backend is cached, but
+ * its Hyprland calls still rediscover their session; "none" is re-detected so
+ * logging into Hyprland after gateway startup needs no restart.
  * Pass `force` to re-detect (mostly useful in tests).
  */
 export async function getBackend(force = false): Promise<DesktopBackend> {
-  if (cachedBackend && !force) return cachedBackend;
+  if (cachedBackend && !force && cachedBackend.kind !== "none") return cachedBackend;
   const { detectBackend } = await import("./detect.js");
   cachedBackend = await detectBackend();
   return cachedBackend;

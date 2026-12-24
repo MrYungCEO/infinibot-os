@@ -1,0 +1,61 @@
+{
+ "threads": [
+  {
+   "threadKey": "sample threadKey 1",
+   "channel": "whatsapp",
+   "clientId": null,
+   "clientName": null,
+   "peerHandle": "sample peerHandle 1",
+   "peerDisplayName": null,
+   "assignedAgentId": null,
+   "lastMessageAt": 1795980003000,
+   "lastMessagePreview": "sample lastMessagePreview 1",
+   "lastDirection": "inbound",
+   "unreadCount": 0,
+   "messageCount": 1
+  },
+  {
+   "threadKey": "sample threadKey 2",
+   "channel": "whatsapp",
+   "clientId": null,
+   "clientName": null,
+   "peerHandle": "sample peerHandle 2",
+   "peerDisplayName": null,
+   "assignedAgentId": null,
+   "lastMessageAt": 1795980002000,
+   "lastMessagePreview": "sample lastMessagePreview 2",
+   "lastDirection": "inbound",
+   "unreadCount": 0,
+   "messageCount": 1
+  },
+  {
+   "threadKey": "sample threadKey 3",
+   "channel": "whatsapp",
+   "clientId": null,
+   "clientName": null,
+   "peerHandle": "sample peerHandle 3",
+   "peerDisplayName": null,
+   "assignedAgentId": null,
+   "lastMessageAt": 1795980001000,
+   "lastMessagePreview": "sample lastMessagePreview 3",
+   "lastDirection": "inbound",
+   "unreadCount": 0,
+   "messageCount": 3
+  },
+  {
+   "threadKey": "sample threadKey 4",
+   "channel": "whatsapp",
+   "clientId": null,
+   "clientName": null,
+   "peerHandle": "sample peerHandle 4",
+   "peerDisplayName": null,
+   "assignedAgentId": null,
+   "lastMessageAt": 1795980001000,
+   "lastMessagePreview": "sample lastMessagePreview 1",
+   "lastDirection": "inbound",
+   "unreadCount": 0,
+   "messageCount": 1
+  }
+ ],
+ "pendingApprovals": 0
+}

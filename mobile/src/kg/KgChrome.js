@@ -1,12 +1,12 @@
 /**
- * Native Knowledge Graph chrome — toolbar, legend (status + layer filters),
- * node-shape legend, Signals HUD (signals / activity / groups), mode hint,
- * toast with Undo, banners. Mirrors the web graph's phone layout: back /
- * count / search row + a swipeable tools strip (portrait), one row in
- * landscape; legend as a one-row strip.
+ * Native Knowledge Graph chrome — toolbar, Filters sheet (status, layers and
+ * the key), Signals HUD (signals / activity / groups), mode hint,
+ * toast with Undo, banners. Back / search /
+ * lock / filters row + a swipeable tools strip (portrait), one row in
+ * landscape: the graph keeps the rest of the screen.
  */
 import React from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import Svg, { Path } from 'react-native-svg';
 
@@ -58,74 +58,100 @@ export function Pill({ text, color = KG.dim, live }) {
 
 // ── Toolbar ─────────────────────────────────────────────────
 
-export function KgToolbar({ c, landscape, onBack, onGroupPress, can3d = true, secureSlot = null, secureBadge = null }) {
+export function KgToolbar({ c, landscape, onBack, onGroupPress, can3d = true, secure = null, secureBadge = null }) {
   const shown = c.nodes.length;
   const total = c.snapshot?.nodes.length ?? 0;
   const high = c.hudInsights.filter((i) => i.severity === 'high').length;
   const tools = (
-    <>
-      {/* Secure Mode toggle first: the lane switch is always in view. */}
-      {secureSlot}
-      {/* The renderer toggle leads the strip so it's always in view (the web's .kg-btn--mode). */}
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tools} style={landscape ? { flexShrink: 1 } : styles.toolStrip} testID="kg-tools">
       <KgModeButton c={c} can3d={can3d} />
-      <View style={styles.seg}>
-        <KgButton icon="scan-outline" on={c.selectMode} compact onPress={() => c.setModes(false, !c.selectMode)} testID="kg-select-mode" label={null} />
-        <KgButton icon="link-outline" on={c.linkMode} compact onPress={() => c.setModes(!c.linkMode, false)} testID="kg-link-mode" />
-      </View>
-      <KgButton icon="layers-outline" label={GROUP_MODES.find((g) => g.id === c.groupMode)?.label ?? 'Group'} onPress={onGroupPress} testID="kg-group" />
+      <KgButton icon="layers-outline" iconSize={15} style={styles.tool} label={GROUP_MODES.find((g) => g.id === c.groupMode)?.label ?? 'Group'} onPress={onGroupPress} testID="kg-group" />
       <View style={styles.conn}>
-        <Ionicons name="git-network-outline" size={14} color={KG.dim} style={{ marginHorizontal: 4 }} />
+        <Ionicons name="git-network-outline" size={13} color={KG.dim} style={{ marginHorizontal: 5 }} />
         {CONNECTIONS_MODES.map((m) => (
           <Pressable
             key={m.id}
             onPress={() => c.setConnectionsMode(m.id)}
+            hitSlop={{ top: 6, bottom: 6 }}
             style={[styles.connB, c.prefs.connections === m.id && styles.connOn]}
             testID={`kg-connections-${m.id}`}
             accessibilityRole="button"
+            accessibilityLabel={`Connections: ${m.label}`}
             accessibilityState={{ selected: c.prefs.connections === m.id }}
           >
             <Text style={[styles.connText, c.prefs.connections === m.id && { color: '#fff3cf' }]}>{m.label}</Text>
           </Pressable>
         ))}
       </View>
-      <KgButton icon="ellipse-outline" on={c.prefs.hulls} compact onPress={() => c.setHulls(!c.prefs.hulls)} testID="kg-hulls" />
-      <KgButton icon="radio-outline" label="Signals" on={c.hudOpen} onPress={() => c.toggleHud()} badge={c.hudInsights.length || null} hot={high > 0} testID="kg-signals" />
-      <KgButton icon="refresh" compact disabled={c.loading} onPress={() => void c.refresh(true)} testID="kg-refresh" />
-      <KgButton icon="expand-outline" compact onPress={() => c.resetView()} testID="kg-fit" />
-      <KgButton icon="options-outline" on={c.settingsOpen} compact onPress={() => { c.settingsOpen = !c.settingsOpen; c.emit(); }} testID="kg-settings" />
-    </>
+      <KgTool icon="scan-outline" name="Select nodes" on={c.selectMode} onPress={() => c.setModes(false, !c.selectMode)} testID="kg-select-mode" />
+      <KgTool icon="link-outline" name="Link nodes" on={c.linkMode} onPress={() => c.setModes(!c.linkMode, false)} testID="kg-link-mode" />
+      <KgTool icon="ellipse-outline" name="Group outlines" on={c.prefs.hulls} onPress={() => c.setHulls(!c.prefs.hulls)} testID="kg-hulls" />
+      <KgTool icon="expand-outline" name="Fit to screen" onPress={() => c.resetView()} testID="kg-fit" />
+      <KgTool icon="refresh" name="Refresh" disabled={c.loading} onPress={() => void c.refresh(true)} testID="kg-refresh" />
+      <KgButton icon="radio-outline" iconSize={15} style={styles.tool} label="Signals" on={c.hudOpen} onPress={() => c.toggleHud()} badge={c.hudInsights.length || null} hot={high > 0} testID="kg-signals" />
+      <KgTool icon="options-outline" name="Display settings" on={c.settingsOpen} onPress={() => c.toggleSettings()} testID="kg-settings" />
+    </ScrollView>
   );
+  const changes = c.filterChanges();
   return (
     <View style={styles.toolbar}>
       <View style={styles.row}>
-        <KgButton icon="chevron-back" compact onPress={onBack} testID="kg-back" />
-        <Text style={styles.title} numberOfLines={1}>{landscape ? 'GRAPH' : 'KNOWLEDGE GRAPH'}</Text>
-        {total > 0 ? <Text style={styles.count} numberOfLines={1} testID="kg-count">{shown}</Text> : null}
+        <Pressable onPress={onBack} hitSlop={6} style={({ pressed }) => [styles.back, pressed && { opacity: 0.6 }]} accessibilityRole="button" accessibilityLabel="Back" testID="kg-back">
+          <Ionicons name="chevron-back" size={24} color={KG.goldText} />
+        </Pressable>
         {secureBadge}
-        <TextInput
-          value={c.search}
-          onChangeText={(t) => c.setSearch(t)}
-          placeholder="Search projects, clients, notes…"
-          placeholderTextColor={KG.dimmer}
-          style={[kgStyles.input, styles.search]}
-          returnKeyType="search"
-          autoCorrect={false}
-          autoCapitalize="none"
-          clearButtonMode="while-editing"
-          testID="kg-search"
-        />
-        {landscape ? (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tools} style={{ flexShrink: 1 }}>
-            {tools}
-          </ScrollView>
+        <View style={styles.searchBox}>
+          <Ionicons name="search" size={15} color={KG.dim} />
+          <TextInput
+            value={c.search}
+            onChangeText={(t) => c.setSearch(t)}
+            placeholder={total > 0 ? `Search ${shown.toLocaleString()} nodes` : 'Search the graph'}
+            placeholderTextColor={KG.dim}
+            style={styles.search}
+            returnKeyType="search"
+            autoCorrect={false}
+            autoCapitalize="none"
+            clearButtonMode="while-editing"
+            accessibilityLabel="Search projects, clients and notes"
+            testID="kg-search"
+          />
+          {c.search && total > 0 ? <Text style={styles.count} numberOfLines={1} testID="kg-count">{shown}</Text> : null}
+        </View>
+        {landscape ? tools : null}
+        {secure ? (
+          <KgTool
+            icon={secure.on ? 'lock-closed' : 'lock-open-outline'}
+            name={`${secure.on ? 'Turn off' : 'Turn on'} Secure Mode`}
+            on={secure.on}
+            disabled={secure.disabled}
+            onPress={() => secure.onChange(!secure.on)}
+            style={styles.headBtn}
+            testID="secure-toggle"
+          />
         ) : null}
+        <KgTool icon="funnel-outline" name={changes ? `Filters, ${changes} changed` : 'Filters'} on={c.filtersOpen || changes > 0} badge={changes || null} onPress={() => c.toggleFilters()} style={styles.headBtn} testID="kg-filters-toggle" />
       </View>
-      {!landscape ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tools} testID="kg-tools">
-          {tools}
-        </ScrollView>
-      ) : null}
+      {landscape ? null : tools}
     </View>
+  );
+}
+
+/** An icon-only tool; `name` is what screen readers say. */
+function KgTool({ icon, name, on, badge, disabled, onPress, style, testID }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+      style={({ pressed }) => [styles.iconTool, on && styles.iconToolOn, style, disabled && { opacity: 0.45 }, pressed && { opacity: 0.6 }]}
+      accessibilityRole="button"
+      accessibilityLabel={name}
+      accessibilityState={{ selected: !!on, disabled: !!disabled }}
+      testID={testID}
+    >
+      <Ionicons name={icon} size={17} color={on ? '#fff3cf' : KG.fg} />
+      {badge ? <View style={styles.dotBadge}><Text style={styles.dotBadgeText}>{badge}</Text></View> : null}
+    </Pressable>
   );
 }
 
@@ -150,101 +176,6 @@ export function KgModeButton({ c, can3d = true }) {
   );
 }
 
-// ── Legend (filters) ────────────────────────────────────────
-
-/** Premium stroke chevron (up = collapse, down = expand). */
-function Chevron({ up, size = 14, color = KG.goldSoft }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 20 20">
-      <Path d={up ? 'M5 12.5 10 7.5 15 12.5' : 'M5 7.5 10 12.5 15 7.5'} stroke={color} strokeWidth={1.8} fill="none" strokeLinecap="round" strokeLinejoin="round" />
-    </Svg>
-  );
-}
-
-export function KgLegend({ c, landscape = false }) {
-  const lg = c.legend();
-  const { width } = useWindowDimensions();
-  // ≤ 640 px the web shows three link colours (.kg-legend-links :nth-child(n+4) hidden).
-  const links = REL_LEGEND.slice(0, width <= 640 ? 3 : 5);
-  // Landscape phones are short: the strip starts as its one-row summary
-  // (a tap opens it for this session); portrait follows the saved choice.
-  const open = landscape ? !!c.legendLandscapeOpen : c.prefs.legend !== 'closed';
-  const setOpen = (v) => {
-    if (landscape) {
-      c.legendLandscapeOpen = v;
-      c.emit();
-    } else c.setLegendOpen(v);
-  };
-  const toggle = (
-    <Pressable onPress={() => setOpen(!open)} hitSlop={8} style={styles.legendToggle} testID="kg-legend-toggle" accessibilityRole="button" accessibilityLabel={open ? 'Collapse filters' : 'Expand filters'}>
-      <Chevron up={open} />
-    </Pressable>
-  );
-  if (!open) {
-    const hOn = lg.health.filter((h) => h.on).length;
-    const kOn = lg.kinds.filter((k) => k.on).length;
-    return (
-      <Pressable onPress={() => setOpen(true)} style={[styles.legend, styles.legendClosed]} testID="kg-legend">
-        <Text style={styles.legendLabel}>STATUS</Text>
-        <Text style={styles.lchipCount}>{hOn}/{lg.health.length}</Text>
-        <Text style={styles.legendLabel}>LAYERS</Text>
-        <Text style={styles.lchipCount}>{kOn}/{lg.kinds.length}</Text>
-        <View style={{ flex: 1 }} />
-        {toggle}
-      </Pressable>
-    );
-  }
-  // The web legend strip: one wrapping flow of groups (STATUS chips, LAYERS
-  // chips, the size + link-colour key).
-  return (
-    <View style={styles.legend} testID="kg-legend">
-      <View style={styles.legendGroup} testID="kg-legend-status">
-        <Text style={styles.legendLabel}>STATUS</Text>
-        {lg.health.map((h) => (
-          <Pressable key={h.health} onPress={() => c.toggleHealth(h.health)} style={[styles.lchip, h.on ? styles.lchipOn : styles.lchipOff]} testID={`kg-health-${h.health}`} accessibilityState={{ selected: h.on }}>
-            <View style={[styles.ring, { backgroundColor: HEALTH_COLOR[h.health], shadowColor: HEALTH_COLOR[h.health] }]} />
-            <Text style={styles.lchipText}>{HEALTH_LABEL[h.health]}</Text>
-            <Text style={styles.lchipCount}>{h.count}</Text>
-          </Pressable>
-        ))}
-      </View>
-      <View style={styles.legendGroup} testID="kg-legend-layers">
-        <Text style={styles.legendLabel}>LAYERS</Text>
-        {lg.kinds.map((k) => (
-          <Pressable key={k.kind} onPress={() => c.toggleKind(k.kind)} style={[styles.lchip, k.on ? styles.lchipOn : styles.lchipOff]} testID={`kg-kind-${k.kind}`} accessibilityState={{ selected: k.on }}>
-            <View style={[styles.dot, { backgroundColor: KIND_PALETTE[k.kind] }, k.kind === 'client' && styles.hex]} />
-            <Text style={styles.lchipText}>{KIND_LABEL[k.kind]}</Text>
-            <Text style={styles.lchipCount}>{k.count}</Text>
-          </Pressable>
-        ))}
-        {lg.consolidated ? (
-          <Pressable onPress={() => c.toggleConsolidated()} style={[styles.lchip, c.showConsolidated ? styles.lchipOn : styles.lchipOff]} testID="kg-consolidated">
-            <Text style={styles.lchipText}>Consolidated</Text>
-            <Text style={styles.lchipCount}>{lg.consolidated}</Text>
-          </Pressable>
-        ) : null}
-      </View>
-      <View style={styles.legendGroup} testID="kg-legend-key">
-        <View style={styles.note}>
-          <View style={styles.sizeDots}>
-            <View style={[styles.sd, { width: 5, height: 5 }]} />
-            <View style={[styles.sd, { width: 8, height: 8 }]} />
-            <View style={[styles.sd, { width: 12, height: 12 }]} />
-          </View>
-          <Text style={styles.noteText}>size = connections</Text>
-        </View>
-        {links.map((cls) => (
-          <View key={cls} style={styles.lk}>
-            <View style={{ width: 16, height: Math.max(2, Math.round(REL_STYLES[cls].width)), borderRadius: 2, backgroundColor: REL_STYLES[cls].color, shadowColor: REL_STYLES[cls].color, shadowOpacity: 0.8, shadowRadius: 3, shadowOffset: { width: 0, height: 0 } }} />
-            <Text style={styles.lkText}>{REL_STYLES[cls].label}</Text>
-          </View>
-        ))}
-        {toggle}
-      </View>
-    </View>
-  );
-}
-
 // ── Node shapes (mirrors KIND_SHAPE) ────────────────────────
 
 const SHAPES = [
@@ -260,17 +191,90 @@ const SHAPES = [
   ['Knowledge', 'M10 7.5A2.5 2.5 0 1 1 9.99 7.5Z M10 2V5 M10 15V18 M2 10H5 M15 10H18 M4.5 4.5 6.5 6.5 M15.5 15.5 13.5 13.5 M15.5 4.5 13.5 6.5 M4.5 15.5 6.5 13.5'],
 ];
 
-export function KgShapeLegend({ style }) {
+// ── Filters ─────────────────────────────────────────────────
+
+function FilterChip({ label, count, color, hex, on, onPress, testID }) {
   return (
-    <View style={[styles.shapes, style]} pointerEvents="none" testID="kg-shape-legend">
-      {SHAPES.map(([label, d, color]) => (
-        <View key={label} style={styles.shapeItem}>
-          <Svg width={13} height={13} viewBox="0 0 20 20">
-            <Path d={d} stroke={color || 'rgba(228,228,231,0.75)'} strokeWidth={1.6} fill="none" strokeLinejoin="round" />
-          </Svg>
-          <Text style={styles.shapeText}>{label}</Text>
+    <Pressable
+      onPress={onPress}
+      hitSlop={{ top: 4, bottom: 4 }}
+      style={({ pressed }) => [styles.lchip, on && { backgroundColor: rgba(color, 0.14), borderColor: rgba(color, 0.5) }, pressed && { opacity: 0.6 }]}
+      accessibilityRole="switch"
+      accessibilityLabel={`${label}, ${count}`}
+      accessibilityState={{ checked: on }}
+      testID={testID}
+    >
+      <View style={[styles.dot, hex && styles.hex, on ? { backgroundColor: color } : { borderWidth: 1.5, borderColor: rgba(color, 0.7) }]} />
+      <Text style={[styles.lchipText, !on && { color: KG.dim }]}>{label}</Text>
+      <Text style={styles.lchipCount}>{count}</Text>
+    </Pressable>
+  );
+}
+
+/** Status + layer filters and the key, in one sheet. No backdrop: the graph updates behind it. */
+export function KgFilterSheet({ c, style }) {
+  const lg = c.legend();
+  const changes = c.filterChanges();
+  return (
+    <View style={[kgStyles.panel, styles.filters, style]} testID="kg-filters">
+      <View style={styles.filterHead}>
+        <Text style={kgStyles.panelTitle}>Filters</Text>
+        <Text style={styles.filterCount}>{c.nodes.length.toLocaleString()} shown</Text>
+        <View style={{ flex: 1 }} />
+        {changes ? (
+          <Pressable onPress={() => c.resetFilters()} hitSlop={8} accessibilityRole="button" testID="kg-filters-reset">
+            <Text style={styles.link}>Reset</Text>
+          </Pressable>
+        ) : null}
+        <Pressable onPress={() => c.toggleFilters()} hitSlop={10} accessibilityRole="button" accessibilityLabel="Close filters" testID="kg-filters-close">
+          <Ionicons name="close" size={20} color={KG.dim} />
+        </Pressable>
+      </View>
+      <ScrollView style={{ flexGrow: 0, flexShrink: 1 }} nestedScrollEnabled showsVerticalScrollIndicator={false}>
+        {/* A project view always shows every status, so there is nothing to pick. */}
+        {c.projectScope ? null : (
+          <>
+            <Text style={[kgStyles.label, { marginTop: 2 }]}>Project status</Text>
+            <View style={styles.chips}>
+              {lg.health.map((h) => (
+                <FilterChip key={h.health} label={HEALTH_LABEL[h.health]} count={h.count} color={HEALTH_COLOR[h.health]} on={h.on} onPress={() => c.toggleHealth(h.health)} testID={`kg-health-${h.health}`} />
+              ))}
+            </View>
+          </>
+        )}
+        <Text style={kgStyles.label}>Layers</Text>
+        <View style={styles.chips}>
+          {lg.kinds.map((k) => (
+            <FilterChip key={k.kind} label={KIND_LABEL[k.kind]} count={k.count} color={KIND_PALETTE[k.kind]} hex={k.kind === 'client'} on={k.on} onPress={() => c.toggleKind(k.kind)} testID={`kg-kind-${k.kind}`} />
+          ))}
+          {lg.consolidated ? <FilterChip label="Consolidated" count={lg.consolidated} color={KG.gold} on={!!c.showConsolidated} onPress={() => c.toggleConsolidated()} testID="kg-consolidated" /> : null}
         </View>
-      ))}
+        <Text style={kgStyles.label}>Key</Text>
+        <View style={styles.key} testID="kg-legend-key">
+          {c.renderer === '3d' ? SHAPES.map(([label, d, color]) => (
+            <View key={label} style={styles.shapeItem}>
+              <Svg width={14} height={14} viewBox="0 0 20 20">
+                <Path d={d} stroke={color || 'rgba(228,228,231,0.75)'} strokeWidth={1.6} fill="none" strokeLinejoin="round" />
+              </Svg>
+              <Text style={styles.shapeText}>{label}</Text>
+            </View>
+          )) : null}
+        </View>
+        <View style={[styles.key, { marginTop: 8 }]}>
+          <View style={styles.shapeItem}>
+            <View style={styles.sizeDots}>
+              {[5, 8, 12].map((n) => <View key={n} style={[styles.sd, { width: n, height: n }]} />)}
+            </View>
+            <Text style={styles.shapeText}>bigger = more connections</Text>
+          </View>
+          {REL_LEGEND.slice(0, 5).map((cls) => (
+            <View key={cls} style={styles.shapeItem}>
+              <View style={{ width: 16, height: Math.max(2, Math.round(REL_STYLES[cls].width)), borderRadius: 2, backgroundColor: REL_STYLES[cls].color }} />
+              <Text style={styles.shapeText}>{REL_STYLES[cls].label}</Text>
+            </View>
+          ))}
+        </View>
+      </ScrollView>
     </View>
   );
 }
@@ -455,47 +459,44 @@ export function KgBanner({ text, err, loading, style }) {
 }
 
 const styles = kgSheet({
-  toolbar: { paddingHorizontal: 10, paddingTop: 6, paddingBottom: 6, gap: 6, backgroundColor: 'rgba(212,175,55,0.05)', borderBottomWidth: 1, borderBottomColor: KG.borderSoft },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  title: { fontSize: 10, fontWeight: '700', letterSpacing: 3.2, color: KG.goldText, flexShrink: 0 },
-  count: { fontSize: 13, fontWeight: '700', color: mixHex(KG.gold, '#ffffff', 0.8), minWidth: 16, flexShrink: 0 },
-  search: { flex: 1, minWidth: 110, minHeight: 36, fontSize: 13 },
-  tools: { gap: 6, alignItems: 'center', paddingRight: 8 },
-  seg: { flexDirection: 'row', gap: 4 },
-  conn: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: KG.btnBorder, borderRadius: 9, height: 38, paddingRight: 3, backgroundColor: 'rgba(0,0,0,0.35)' },
-  connB: { paddingHorizontal: 9, height: 30, borderRadius: 7, justifyContent: 'center' },
+  toolbar: { paddingHorizontal: 10, paddingTop: 4, paddingBottom: 6, gap: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: KG.borderSoft },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  back: { width: 32, height: 40, marginLeft: -6, alignItems: 'center', justifyContent: 'center' },
+  count: { fontSize: 12, fontWeight: '700', color: mixHex(KG.gold, '#ffffff', 0.8), minWidth: 16, flexShrink: 0 },
+  searchBox: { flex: 1, minWidth: 110, height: 36, flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 11, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.07)' },
+  search: { flex: 1, minWidth: 0, height: 36, padding: 0, fontSize: 13, color: KG.fg },
+  // Edge to edge, so tools slide under the screen edge instead of being cut 10 px before it.
+  toolStrip: { flexGrow: 0, marginHorizontal: -10 },
+  tools: { gap: 4, alignItems: 'center', paddingHorizontal: 10 },
+  tool: { minHeight: 32, paddingHorizontal: 10, borderRadius: 999, borderColor: 'transparent', backgroundColor: 'rgba(255,255,255,0.06)' },
+  iconTool: { width: 36, height: 32, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
+  iconToolOn: { backgroundColor: KG.onBg },
+  headBtn: { width: 36, height: 36 },
+  dotBadge: { position: 'absolute', top: -1, right: -2, minWidth: 16, height: 16, paddingHorizontal: 4, borderRadius: 8, backgroundColor: KG.gold, alignItems: 'center', justifyContent: 'center' },
+  dotBadgeText: { color: '#14100a', fontSize: 10, fontWeight: '700' },
+  conn: { flexDirection: 'row', alignItems: 'center', borderRadius: 999, height: 32, paddingHorizontal: 3, backgroundColor: 'rgba(255,255,255,0.06)' },
+  connB: { paddingHorizontal: 9, height: 26, borderRadius: 999, justifyContent: 'center' },
   connOn: { backgroundColor: rgba(KG.gold, 0.24) },
   connText: { color: KG.dim, fontSize: 12, fontWeight: '600' },
-  modeBtn: { paddingHorizontal: 12, minWidth: 44, justifyContent: 'center' },
+  modeBtn: { minHeight: 32, borderRadius: 999, paddingHorizontal: 12, minWidth: 44, justifyContent: 'center' },
   modeText: { color: KG.fg, fontSize: 13, fontWeight: '700', letterSpacing: 0.5 },
   badge: { backgroundColor: rgba(KG.gold, 0.3), borderRadius: 999, paddingHorizontal: 6, minWidth: 18, alignItems: 'center' },
   badgeHot: { backgroundColor: 'rgba(240,82,95,0.5)' },
   badgeText: { color: '#fff3cf', fontSize: 10.5, fontWeight: '700' },
-  // .kg-legend: one wrapping flow, gap 5 (groups keep together, 10 px apart).
-  legend: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', rowGap: 5, columnGap: 12, paddingHorizontal: 10, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: rgba(KG.gold, 0.12), backgroundColor: 'rgba(212,175,55,0.02)' },
-  legendClosed: { flexWrap: 'nowrap', columnGap: 6, minHeight: 36 },
-  legendGroup: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5, flexShrink: 1, maxWidth: '100%' },
-  legendLabel: { fontSize: 9, letterSpacing: 2, color: mixHex(KG.gold, '#888888', 0.7), marginLeft: 2, marginRight: 1 },
-  legendToggle: { width: 28, height: 24, borderRadius: 7, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: rgba(KG.gold, 0.22) },
-  sep: { width: 1, height: 16, marginHorizontal: 4, backgroundColor: rgba(KG.gold, 0.22) },
-  // .kg-chip: pill, 1px gold 18 % border, padding 3 8, 0.7rem; .on gold 5 %, .off 38 %.
-  lchip: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 24, paddingHorizontal: 8, borderRadius: 999, borderWidth: 1, borderColor: rgba(KG.gold, 0.18) },
-  lchipOn: { backgroundColor: rgba(KG.gold, 0.05) },
-  lchipOff: { opacity: 0.38 },
-  lchipText: { color: KG.fg, fontSize: 10.5 },
-  lchipCount: { color: KG.dim, fontSize: 10, marginLeft: 1, fontVariant: ['tabular-nums'] },
-  ring: { width: 9, height: 9, borderRadius: 5, shadowOpacity: 0.7, shadowRadius: 4, shadowOffset: { width: 0, height: 0 } },
+  filters: { paddingTop: 10 },
+  filterHead: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 28, marginBottom: 4, flexShrink: 0 },
+  filterCount: { fontSize: 12, color: KG.dim, fontVariant: ['tabular-nums'] },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  lchip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 32, paddingHorizontal: 10, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
+  lchipText: { color: KG.fg, fontSize: 12 },
+  lchipCount: { color: KG.dim, fontSize: 11, fontVariant: ['tabular-nums'] },
   dot: { width: 8, height: 8, borderRadius: 4 },
   hex: { borderRadius: 1, transform: [{ rotate: '45deg' }], width: 7, height: 7 },
-  note: { flexDirection: 'row', alignItems: 'center', gap: 5, marginRight: 6 },
+  key: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 7, columnGap: 14 },
   sizeDots: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  sd: { borderRadius: 5, backgroundColor: rgba(KG.gold, 0.8) },
-  noteText: { color: '#efe6cf', fontSize: 10 },
-  lkText: { color: KG.dim, fontSize: 9.5 },
-  lk: { flexDirection: 'row', alignItems: 'center', gap: 4, marginRight: 6 },
-  shapes: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, columnGap: 9, paddingHorizontal: 9, paddingVertical: 6, borderRadius: 10, backgroundColor: 'rgba(7,6,12,0.78)', borderWidth: 1, borderColor: rgba(KG.gold, 0.26) },
-  shapeItem: { flexDirection: 'row', alignItems: 'center', gap: 3 },
-  shapeText: { color: 'rgba(228,228,231,0.75)', fontSize: 9.5 },
+  sd: { borderRadius: 6, backgroundColor: rgba(KG.gold, 0.8) },
+  shapeItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  shapeText: { color: KG.dim, fontSize: 11 },
   hudPill: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 34, paddingHorizontal: 12, borderRadius: 999, backgroundColor: 'rgba(8,6,15,0.86)', borderWidth: 1, borderColor: rgba(KG.gold, 0.35) },
   hudPillHot: { borderColor: 'rgba(240,82,95,0.6)' },
   hudPillN: { color: '#fff3cf', fontWeight: '800', fontSize: 13 },

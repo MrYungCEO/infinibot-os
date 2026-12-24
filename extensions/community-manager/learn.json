@@ -1,0 +1,184 @@
+{
+  "tracks": [
+    {
+      "id": "community-manager",
+      "title": "Community Manager",
+      "summary": "Set up a Discord bot that greets, moderates, answers tickets and guides members, testing each feature before it goes live.",
+      "overview": "**Community Manager** runs your Discord server for you. It lives at `/community`.\n\n- **Set up in 8 short steps.** Create a Discord bot (the wizard links straight to the right Developer Portal pages and shows which two switches to turn on), paste its token (InfiniBot stores it in its protected settings and never shows it again), invite it with a ready-made link, then pick your server.\n- **Choose your features.** Welcome greeting, moderation (scam links and banned claims; bans and kicks always wait for your OK), support tickets, verify + questions + leads, scheduled posts, a risk disclaimer for trading channels and private 1:1 guide threads.\n- **Channels and roles.** The wizard matches your channels and roles by name and can create any that are missing.\n- **Test before live.** Everything starts in **test mode**: the bot only notes what it would do. **Check my setup** gives a green/red checklist with a fix for every red item. **Send a test** posts a real sample only where staff can see it, and each feature gets its own **Go live** switch.\n- **Manage.** The dashboard shows what's on, health, recent actions with **Undo**, and a **Pause everything** switch.\n\nYou need a Discord server where you're the owner or have Manage Server. The tours below only open pages and point at things: they never save, post or change anything.",
+      "category": "Plugins",
+      "level": "beginner",
+      "order": 66,
+      "routes": ["/community"],
+      "signals": ["community-manager"],
+      "badge": {
+        "id": "community-manager",
+        "label": "Community captain",
+        "icon": "🛡️"
+      },
+      "walkthroughs": [
+        {
+          "id": "setup-tour",
+          "title": "Set up your Discord bot",
+          "summary": "Walk through the 8 setup steps: create the bot, paste the token, invite it, choose features and map channels.",
+          "estMinutes": 4,
+          "steps": [
+            {
+              "id": "steps",
+              "title": "Eight short steps",
+              "body": "Setup is split into eight steps. Each one saves as you go, so you can stop and come back. A green tick means a step is done.",
+              "route": "/community?step=1",
+              "target": "learn:community-steps",
+              "placement": "right"
+            },
+            {
+              "id": "create-bot",
+              "title": "Create your bot",
+              "body": "Follow these four cards in the Discord Developer Portal: make an app, turn on **Server Members** and **Message Content**, turn **Public Bot** off, then **Reset Token** and copy it. The pictures show exactly where to click.",
+              "target": "learn:community-create-bot",
+              "placement": "top"
+            },
+            {
+              "id": "token",
+              "title": "Paste the token",
+              "body": "Paste the token here and press **Check & save**. InfiniBot checks it with Discord, stores it in its protected settings and never shows it again. If InfiniBot's Discord connection is off, it offers to turn it on (one short restart).",
+              "route": "/community?step=2",
+              "target": "learn:community-token",
+              "placement": "bottom"
+            },
+            {
+              "id": "invite",
+              "title": "Invite the bot",
+              "body": "Copy or open this link, pick your server and press **Authorize**. It asks only for the permissions your chosen features need. Your server shows up here by itself; then pick it.",
+              "route": "/community?step=3",
+              "target": "learn:community-invite",
+              "placement": "bottom"
+            },
+            {
+              "id": "features",
+              "title": "Choose features",
+              "body": "Switch on the jobs you want help with. Each one has a one-line explanation. Nothing happens in your server yet: everything starts in test mode.",
+              "route": "/community?step=4",
+              "target": "learn:community-features",
+              "placement": "top"
+            },
+            {
+              "id": "mapping",
+              "title": "Channels and roles",
+              "body": "The wizard matches your channels and roles by name (marked **auto**). Anything marked **needed** but empty has a **Create** button that makes it for you. Staff channels such as the mod log and bot test are created private.",
+              "route": "/community?step=5",
+              "target": "learn:community-mapping",
+              "placement": "top"
+            }
+          ]
+        },
+        {
+          "id": "test-and-go-live",
+          "title": "Check, test and go live",
+          "summary": "Run Check my setup, send a test per feature and flip Go live one feature at a time.",
+          "estMinutes": 3,
+          "steps": [
+            {
+              "id": "check",
+              "title": "Check my setup",
+              "body": "One click checks your bot, its switches, the server, and every channel and role. Red items have a fix next to them: a link to the exact Discord page, a re-invite link, or a **Create** button.",
+              "route": "/community?step=7",
+              "target": "learn:community-check",
+              "placement": "bottom"
+            },
+            {
+              "id": "sendtest",
+              "title": "Send a test",
+              "body": "For each feature press **Send a test**: a real sample goes to your bot test channel or a private thread, never to members.",
+              "route": "/community?step=8",
+              "target": "learn:community-golive",
+              "placement": "top"
+            },
+            {
+              "id": "golive",
+              "title": "Then go live",
+              "body": "When the test looks right, flip **Go live** for that feature. You can switch any feature back to test mode later.",
+              "route": "/community?step=8",
+              "target": "learn:community-golive",
+              "placement": "top"
+            }
+          ]
+        },
+        {
+          "id": "manage-tour",
+          "title": "Run your community day to day",
+          "summary": "What's on, health, undo and the pause switch on the dashboard.",
+          "estMinutes": 2,
+          "steps": [
+            {
+              "id": "whats-on",
+              "title": "What's on",
+              "body": "Every feature with its state: **Off**, **Test mode** (only notes what it would do) or **Live**. **Manage** opens the Features tab with plain explanations, tests and switches.",
+              "route": "/community",
+              "target": "learn:community-features-summary",
+              "placement": "bottom"
+            },
+            {
+              "id": "health",
+              "title": "Health",
+              "body": "Run **Check my setup** any time, for example after changing channels in Discord. Anything that needs attention is listed with its fix.",
+              "target": "learn:community-health",
+              "placement": "bottom"
+            },
+            {
+              "id": "undo",
+              "title": "Recent actions and undo",
+              "body": "Test posts and threads, timeouts and bans show up here. **Undo** removes the post, closes the thread, lifts the timeout or unbans.",
+              "target": "learn:community-undo",
+              "placement": "left"
+            },
+            {
+              "id": "pause",
+              "title": "Pause everything",
+              "body": "One switch stops every action on Discord at once, whatever is live. Press it again to resume.",
+              "target": "learn:community-pause",
+              "placement": "bottom"
+            }
+          ]
+        }
+      ],
+      "quiz": [
+        {
+          "id": "cm-test-mode",
+          "prompt": "What does a newly switched-on feature do in your server?",
+          "options": [
+            "It acts on members straight away",
+            "It only notes what it would do (test mode) until you flip Go live",
+            "Nothing until you restart InfiniBot",
+            "It posts a test message to every channel"
+          ],
+          "answer": 1,
+          "explain": "Every feature starts in test mode: the bot only notes what it would do. Each feature gets its own Go live switch."
+        },
+        {
+          "id": "cm-send-test",
+          "prompt": "Where does Send a test post its sample?",
+          "options": [
+            "In your general channel",
+            "In a DM to every member",
+            "In your bot test channel or a private thread that only staff can see",
+            "Nowhere, it only shows a preview"
+          ],
+          "answer": 2,
+          "explain": "Send a test posts a real sample only where staff can see it, never to members."
+        },
+        {
+          "id": "cm-pause",
+          "prompt": "Something looks wrong on Discord. What stops every action at once?",
+          "options": [
+            "Pause everything",
+            "Deleting the bot token",
+            "Closing the InfiniBot tab",
+            "Check my setup"
+          ],
+          "answer": 0,
+          "explain": "Pause everything stops every action on Discord at once, whatever is live. Press it again to resume."
+        }
+      ]
+    }
+  ]
+}

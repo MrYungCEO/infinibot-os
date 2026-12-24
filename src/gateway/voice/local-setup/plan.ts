@@ -382,6 +382,18 @@ export function friendlyError(raw: string): FriendlyError {
       "Update or reinstall InfiniBot, then press Try again. Or use the Docker engine under Advanced.",
     );
   }
+  if (
+    /cuda[^\n]{0,60}out of memory|out of memory[^\n]{0,40}cuda|cudaerrormemoryallocation|outofmemoryerror/.test(
+      s,
+    )
+  ) {
+    return f(
+      "gpu-busy",
+      "Your graphics card is full",
+      "Another program is using the graphics card's memory, so the speech model can't load there.",
+      "Use the processor instead, pick a smaller speech model, or try again when the other job finishes.",
+    );
+  }
   if (/no space left|not enough space|disk quota/.test(s)) {
     return f(
       "disk",

@@ -102,10 +102,16 @@ export function gateActionFor(s: {
   sameClient: boolean;
   /** The last status read failed while the socket was down. */
   failedOffline?: boolean;
+  /** This member's setup is known finished; only a session end clears that. */
+  completed?: boolean;
 }): GateAction {
   const live = s.connected && s.hasClient;
   if (s.phase === null) return live ? "load" : "app";
-  if (s.phase === "done") return live && !s.sameClient ? "load" : "app";
+  if (s.phase === "done") {
+    if (!live || s.sameClient) return "app";
+    // A restart or wake must not swap the app for the boot screen again.
+    return s.completed ? "rebind" : "load";
+  }
   if (!live) return "show";
   if (s.phase === "required") return s.sameClient ? "show" : "rebind";
   if (s.phase === "error") return s.failedOffline || !s.sameClient ? "load" : "show";

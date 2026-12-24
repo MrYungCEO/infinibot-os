@@ -31,13 +31,13 @@ describe("federation.node.update for a satellite", () => {
       manifest: { name: "CEO laptop" },
     });
     hub.broadcastFleetUpdate.mockResolvedValue({ sent: ["CEO laptop"], skipped: [], failed: [] });
-    const res = await call({ nodeId: "lap", branch: "deploy/flypic-fixes-live" });
+    const res = await call({ nodeId: "lap", branch: "main" });
     expect(hub.broadcastFleetUpdate).toHaveBeenCalledWith({
       nodeIds: ["lap"],
       skipBuild: false,
-      branch: "deploy/flypic-fixes-live",
+      branch: "main",
     });
-    expect(res).toMatchObject({ success: true, nodeId: "lap", branch: "deploy/flypic-fixes-live" });
+    expect(res).toMatchObject({ success: true, nodeId: "lap", branch: "main" });
   });
 
   it("reports failure when nothing was sent", async () => {

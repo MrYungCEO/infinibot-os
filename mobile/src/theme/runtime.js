@@ -11,6 +11,7 @@
 // touching every screen file.
 
 import { resolveColors, DEFAULT_THEME, findPalette, resolveMode } from './palettes.js';
+import { solveLook } from './appearance/appearance-model.js';
 
 const DEFAULT_FONTS = {
   regular: 'Inter-Regular',
@@ -34,11 +35,20 @@ const COLOR_ALIASES = {
   brand: 'primary',
 };
 
+// The photo, dim and glass clarity behind the app (theme/appearance). They
+// decide how clear the glass can be and how firm text colours must be, so the
+// palette is resolved from both.
+let lookInput = { photo: null, dim: 0.25, clarity: 0.6, grid: null };
+function resolveAll(theme) {
+  const look = solveLook({ mode: resolveMode(theme.mode), ...lookInput });
+  return { look, colors: resolveColors(theme, look) };
+}
+
 // Live state shared across the whole app. Mutated by setActiveTheme().
 const state = {
   theme: { ...DEFAULT_THEME },
   background: DEFAULT_THEME.background,
-  colors: resolveColors(DEFAULT_THEME),
+  ...resolveAll(DEFAULT_THEME),
   fonts: { ...DEFAULT_FONTS },
   // Bumped on every setActiveTheme call so listeners can re-render. Useful
   // for the React context wrapper.
@@ -61,6 +71,20 @@ export function getActiveFonts() {
 
 export function getActiveBackground() {
   return state.background;
+}
+
+/** How the page behind everything looks: dim over the photo and the glass fills. */
+export function getActiveLook() {
+  return state.look;
+}
+
+/** Called when the background photo, its dim or the glass clarity changes. */
+export function setActiveLook({ photo, dim, clarity, grid }) {
+  const next = { photo: photo || null, dim, clarity, grid: grid || null };
+  if (Object.keys(next).every((k) => next[k] === lookInput[k])) return;
+  lookInput = next;
+  Object.assign(state, resolveAll(state.theme));
+  notify();
 }
 
 export function getThemeVersion() {
@@ -95,7 +119,7 @@ export function setActiveTheme(theme, options = {}) {
   }
   state.theme = next;
   state.background = next.background || 'gradient';
-  state.colors = resolveColors(next);
+  Object.assign(state, resolveAll(next));
   // Honor a font override from the palette tokens too, so a master picking
   // a custom `fontFamily` re-skins the mobile typography stack.
   const tokenFont = state.colors.fontFamily;
@@ -120,6 +144,10 @@ export function setActiveTheme(theme, options = {}) {
     // otherwise a previous `fontFamily` token would stick.
     state.fonts = { ...DEFAULT_FONTS };
   }
+  notify();
+}
+
+function notify() {
   state.version += 1;
   for (const listener of listeners) {
     try {

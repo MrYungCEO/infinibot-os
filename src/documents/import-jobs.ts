@@ -120,6 +120,11 @@ export interface ImportJobRecord {
   report: NotionImportReport;
   errorCount: number;
   error?: string;
+  /**
+   * Stable code for the UI's Reconnect state: NOT_CONFIGURED (no saved key)
+   * or NOTION_AUTH_FAILED (Notion answered 401 — invalid or revoked key).
+   */
+  errorCode?: string;
 }
 
 /** What RPC callers / the UI see (no store paths or owner bookkeeping). */
@@ -851,6 +856,7 @@ export class ImportJobManager {
     rec.attempts += 1;
     rec.startedAt ??= nowIso();
     rec.error = undefined;
+    rec.errorCode = undefined;
     rec.owner = { pid: this.pid, heartbeatAt: nowIso() };
     rec.progress = { ...emptyProgress(), phase: "starting" };
     this.persist(rec);
@@ -912,6 +918,8 @@ export class ImportJobManager {
       }
     };
 
+    /** The saved (not pasted) key this run used, so a 401 marks it invalid. */
+    let savedKeyInUse: string | null = null;
     try {
       const store = journalStore(this.storeFor(rec), journal);
       if (rec.parentId) {
@@ -925,12 +933,14 @@ export class ImportJobManager {
           this.inlineTokens.get(rec.id) ??
           (rec.tokenSource === "saved" ? await this.deps.resolveApiKey() : null);
         if (!apiKey) {
+          if (rec.tokenSource !== "inline") rec.errorCode = "NOT_CONFIGURED";
           throw new Error(
             rec.tokenSource === "inline"
               ? "The pasted Notion token isn't stored, so this import can't resume after a restart — start it again (pages already imported are skipped)"
-              : "Notion is not connected — add an integration token (Settings → Notion)",
+              : "Notion isn't connected yet. Connect Notion to use it.",
           );
         }
+        savedKeyInUse = this.inlineTokens.has(rec.id) ? null : apiKey;
         const { importNotion } = await import("./notion/api-import.js");
         const client: NotionClient = this.deps.createClient({
           apiKey,
@@ -1006,6 +1016,14 @@ export class ImportJobManager {
         this.finish(rec, "cancelled");
       } else {
         rec.error = errorMessage(err);
+        if (rec.kind === "notion" && !rec.errorCode) {
+          const check = await import("../databases/notion-key-check.js");
+          if (check.isNotionAuthStatus(check.notionErrorStatus(err))) {
+            rec.errorCode = check.NOTION_KEY_INVALID_CODE;
+            rec.error = check.NOTION_KEY_INVALID_MESSAGE;
+            check.noteNotionAuthFailure(savedKeyInUse);
+          }
+        }
         this.finish(rec, "failed");
       }
     } finally {
@@ -1058,11 +1076,9 @@ export async function importJobs(): Promise<ImportJobManager> {
   ]);
   manager ??= new ImportJobManager({
     dir: path.join(resolveSharedDir(), "documents-import-jobs"),
-    // SaaS: only the tenant's own token — never an operator NOTION_API_KEY env.
-    resolveApiKey: () => {
-      const key = getNotionApiKeyForImport();
-      return isSaasDocuments() && key && key === process.env.NOTION_API_KEY?.trim() ? null : key;
-    },
+    // The one resolver: in SaaS mode it never reads the process env, so the
+    // tenant's own saved key is used and an operator env key never is.
+    resolveApiKey: () => getNotionApiKeyForImport(),
     createClient: createNotionClient,
     broadcast: (event, payload) => events.broadcastDocumentsEvent(event, payload),
     documentsChanged: (rootIds) =>

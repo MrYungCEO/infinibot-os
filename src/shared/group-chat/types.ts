@@ -105,6 +105,21 @@ export type GroupChatMeta = {
   settings?: GroupRunSettings;
   /** Per-member overrides of `settings`, by agent id. */
   memberSettings?: Record<string, GroupRunSettings>;
+  /**
+   * CLI members (`cli-*`, see cli-members.ts): each one's own CLI session id,
+   * resumed on its next turn so the CLI keeps its context across the thread.
+   */
+  cliSessions?: Record<string, string>;
+  /**
+   * The title is the default (member names), not the user's: the first user
+   * message adds the topic ("Claude Code + Codex · Fix login bug").
+   */
+  autoTitle?: boolean;
+  /**
+   * Group photo (see photo.ts): `v` is the version/cache-buster of the 512px
+   * WebP the gateway stores; absent = the auto collage of member avatars.
+   */
+  photo?: { v: number; updatedAt: number };
   createdAt: number;
 };
 

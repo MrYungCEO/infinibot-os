@@ -1,5 +1,5 @@
 // Checks that the mobile "Voice" catalogue entry and infinibot://voice open the web
-// Voice page (/voice, the Robovoice console) in the WebSurface host.
+// InfiniBot call page; old infinibot://robovoice links land there too.
 // Bundles the navigation modules with esbuild (their extensionless RN imports
 // don't resolve under plain Node).  Run: node mobile/scripts/check-voice-route.mjs
 import { build } from "esbuild";

@@ -36,7 +36,99 @@ afterEach(() => {
   setLocalRuntimeManagerForTest(null);
 });
 
+describe("registry basalt concurrency", () => {
+  const cfg = (extra: Record<string, unknown> = {}) =>
+    ({
+      localRuntimes: {
+        runtimes: {
+          "basalt-x": {
+            kind: "systemd",
+            unit: "ib-basalt-x.service",
+            baseUrl: "http://127.0.0.1:8095/v1",
+            models: ["m"],
+            providers: ["p"],
+            engine: "basalt",
+            ...extra,
+          },
+        },
+      },
+    }) as unknown as InfinibotConfig;
+  function unitHome(env: string): string {
+    const home = fakeHome(false);
+    const dir = path.join(home, ".config/systemd/user");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "ib-basalt-x.service"), `[Service]\n${env}ExecStart=/x\n`);
+    return home;
+  }
+  it("queue width follows the unit's BASALT_MAX_RUNNING", () => {
+    const home = unitHome('Environment="BASALT_MAX_RUNNING=8"\n');
+    expect(resolveRuntimeSpecs(cfg(), { home }).find((s) => s.id === "basalt-x")?.parallel).toBe(8);
+    const four = unitHome('Environment="BASALT_MAX_RUNNING=4"\n');
+    expect(
+      resolveRuntimeSpecs(cfg(), { home: four }).find((s) => s.id === "basalt-x")?.parallel,
+    ).toBe(4);
+  });
+  it("defaults to 8 without the env and honors an explicit parallel", () => {
+    const home = unitHome("");
+    expect(resolveRuntimeSpecs(cfg(), { home }).find((s) => s.id === "basalt-x")?.parallel).toBe(8);
+    expect(
+      resolveRuntimeSpecs(cfg({ parallel: 2 }), { home }).find((s) => s.id === "basalt-x")
+        ?.parallel,
+    ).toBe(2);
+  });
+});
+
 describe("registry", () => {
+  it("registers llama.cpp units only when their provider is configured", () => {
+    const home = fakeHome(false);
+    const dir = path.join(home, ".config/systemd/user");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "llamacpp-orchestrator.service"), "[Service]\nExecStart=/x\n");
+    expect(resolveRuntimeSpecs({}, { home }).map((s) => s.id)).toEqual(["ollama"]);
+    const cfg = {
+      models: {
+        providers: {
+          "llamacpp-local": {
+            baseUrl: "http://127.0.0.1:8090/v1",
+            models: [{ id: "qwen3.8-27b" }],
+          },
+        },
+      },
+    } as unknown as InfinibotConfig;
+    const specs = resolveRuntimeSpecs(cfg, { home });
+    expect(specs.find((s) => s.id === "llamacpp-orchestrator")).toMatchObject({
+      kind: "systemd",
+      engine: "llamacpp",
+      unit: "llamacpp-orchestrator.service",
+      baseUrl: "http://127.0.0.1:8090/v1",
+      healthUrl: "http://127.0.0.1:8090/v1/models",
+      providers: ["llamacpp-local"],
+      models: ["qwen3.8-27b"],
+      startAtBoot: false,
+    });
+    // worker unit absent -> not registered even though nothing else is missing
+    expect(specs.some((s) => s.id === "llamacpp-worker")).toBe(false);
+    expect(findRuntimeForProvider(specs, "llamacpp-local", "qwen3.8-27b")?.id).toBe(
+      "llamacpp-orchestrator",
+    );
+  });
+
+  it("accepts engine llamacpp in config", () => {
+    const res = validateConfigObject({
+      localRuntimes: {
+        runtimes: {
+          x: {
+            kind: "systemd",
+            unit: "x.service",
+            baseUrl: "http://127.0.0.1:1/v1",
+            engine: "llamacpp",
+          },
+        },
+      },
+    });
+    expect(res.ok).toBe(true);
+  });
+
   it("auto-detects Ollama always and vLLM only when the unit exists", () => {
     expect(resolveRuntimeSpecs({}, { home: fakeHome(false) }).map((s) => s.id)).toEqual(["ollama"]);
     const specs = resolveRuntimeSpecs({}, { home: fakeHome(true) });

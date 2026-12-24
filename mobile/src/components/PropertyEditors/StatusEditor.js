@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 const STATUS_COLORS = {
   gray: { bg: '#787774', dot: '#787774' },
@@ -133,7 +134,7 @@ export function StatusEditor({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     maxHeight: 350,
   },
@@ -178,10 +179,10 @@ const styles = StyleSheet.create({
     borderColor: 'transparent',
     marginBottom: 4,
     marginHorizontal: SPACING.xs,
-    backgroundColor: COLORS.surface + '44',
+    backgroundColor: COLORS.glassThin,
   },
   optionItemSelected: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
   },
   statusDot: {
@@ -207,4 +208,4 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     marginTop: SPACING.sm,
   },
-});
+}));

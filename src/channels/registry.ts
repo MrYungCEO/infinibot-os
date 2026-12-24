@@ -1,18 +1,12 @@
 import type { ChannelMeta } from "./plugins/types.js";
 import type { ChannelId } from "./plugins/types.js";
 import { requireActivePluginRegistry } from "../plugins/runtime.js";
+import { CHAT_CHANNEL_ORDER } from "./channel-order.js";
 
 // Channel docking: add new core channels here (order + meta + aliases), then
 // register the plugin in its extension entrypoint and keep protocol IDs in sync.
-export const CHAT_CHANNEL_ORDER = [
-  "telegram",
-  "whatsapp",
-  "discord",
-  "googlechat",
-  "slack",
-  "signal",
-  "imessage",
-] as const;
+// CHAT_CHANNEL_ORDER itself lives in the import-free channel-order.ts.
+export { CHAT_CHANNEL_ORDER };
 
 export type ChatChannelId = (typeof CHAT_CHANNEL_ORDER)[number];
 

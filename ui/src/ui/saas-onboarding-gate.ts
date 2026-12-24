@@ -13,14 +13,18 @@
  * socket (gateActionFor in saas-setup-state.ts): they are never swapped for the
  * unconfigured app shell while the gateway sleeps, restarts or reconnects.
  *
- * No-op outside SaaS mode — the local setup wizard is untouched.
+ * Chat-first: the gate no longer replaces the app shell. Its phase (loading,
+ * required, error) is handed to the chat view (onboarding/chat-setup.ts), where
+ * the quickstart runs as a conversation and the composer is usable at once.
+ *
+ * No-op outside SaaS mode.
  */
-import type { TemplateResult } from "lit";
+import { markSetupScreen } from "./cloud/upsell-guard";
+import { html, type TemplateResult } from "lit";
 import type { AppViewState } from "./app-view-state";
 import type { GatewayBrowserClient } from "./gateway";
-import { lazySaasOnboarding } from "./lazy-views";
 import { loadAssistantIdentity } from "./controllers/assistant-identity";
-import { isSaasMode, onSaasSessionEnd } from "./saas-clerk";
+import { getSaasIdentity, isSaasMode, onSaasSessionEnd } from "./saas-clerk";
 import {
   describeSetupError,
   gateActionFor,
@@ -29,7 +33,14 @@ import {
   withTimeout,
   type GatePhase,
 } from "./saas-setup-state";
-import { renderSaasBootScreen, renderSaasSetupNotice } from "./saas-terminal-ambient";
+import {
+  getSaasChatSetup,
+  notifyChatSetupChanged,
+  requestChatSetupBrain,
+  setSaasChatSetup,
+  type SaasChatSetupSlot,
+} from "./onboarding/chat-setup";
+import { stepFromParam } from "./onboarding/setup-areas";
 import type { OnboardingStatus } from "./views/saas-onboarding";
 
 type OnboardingModule = typeof import("./views/saas-onboarding");
@@ -42,6 +53,8 @@ type Gate = {
   error?: string;
   /** The read failed while the socket was down: read again once it is back. */
   failedOffline?: boolean;
+  /** The member finished setup (not just skipped past a failed read). */
+  completed?: boolean;
   email?: string | null;
   /** Quickstart chunk, fetched during boot so the console follows the boot screen directly. */
   mod?: OnboardingModule;
@@ -61,13 +74,10 @@ export function setSaasOnboardingGateOverride(fn: GateOverride | null): void {
   override = fn;
 }
 
-/** New members see the boot sequence at least this long; everyone else is never delayed. */
-const BOOT_MIN_MS = 1100;
 
 /** Read the workspace's onboarding status into `current` (also the Retry action). */
 async function loadGate(current: Gate, state: AppViewState): Promise<void> {
   const { client } = current;
-  const started = performance.now();
   current.phase = "loading";
   current.error = undefined;
   current.failedOffline = false;
@@ -81,12 +91,13 @@ async function loadGate(current: Gate, state: AppViewState): Promise<void> {
       "Your workspace",
     );
     current.status = status;
-    current.email = me?.email ?? null;
+    // Resume progress is keyed by member: a failed saas.me must not lose it.
+    current.email = me?.email ?? getSaasIdentity()?.email ?? null;
+    current.completed = Boolean(status) && !status.required;
     if (status?.required) {
       // A failed chunk fetch falls back to the lazy loader below.
+      // No artificial boot hold: the chat is already on screen.
       current.mod = await import("./views/saas-onboarding").catch(() => undefined);
-      const hold = BOOT_MIN_MS - (performance.now() - started);
-      if (hold > 0) await new Promise((r) => setTimeout(r, hold));
     }
     current.phase = gatePhaseFor({ status });
   } catch (err) {
@@ -119,7 +130,10 @@ export function renderSaasOnboardingGate(state: AppViewState): TemplateResult | 
     phase: gate?.phase ?? null,
     sameClient: Boolean(gate && client && gate.client === client),
     failedOffline: gate?.failedOffline,
+    completed: gate?.completed,
   });
+  // No upgrade popup by itself (and none for a paying member) while setup is on screen.
+  markSetupScreen("saas-onboarding", !(action === "app" || !client));
   if (action === "app" || !client) return null;
   if (action === "load") {
     const current: Gate = { client, phase: "loading" };
@@ -131,53 +145,101 @@ export function renderSaasOnboardingGate(state: AppViewState): TemplateResult | 
   }
   if (!gate) return null;
 
-  if (gate.phase === "done") return null;
-  // Keep other overlays (proactive popups, upgrade nags…) off the setup screen.
-  if (document.body) document.body.dataset.authRoute = "1";
-  const current = gate;
-  if (current.phase === "error") {
-    return renderSaasSetupNotice({
-      testid: "saas-onboarding-error",
-      title: "Couldn't load your setup",
-      detail: current.error ?? "Your workspace didn't answer.",
-      actions: [
-        {
-          label: "Try again",
-          primary: true,
-          testid: "saas-onboarding-retry",
-          onClick: () => {
-            void loadGate(current, state);
-            state.requestUpdate?.();
-          },
-        },
-        {
-          label: "Open workspace anyway",
-          testid: "saas-onboarding-skip",
-          onClick: () => {
-            current.phase = "done";
-            state.requestUpdate?.();
-          },
-        },
-      ],
-    });
+  if (gate.phase === "done") {
+    if (getSaasChatSetup()) setSaasChatSetup(null);
+    return null;
   }
-  if (current.phase === "loading" || !current.status) return renderSaasBootScreen();
+  // Chat-first: setup never takes over the screen. The member lands in the
+  // chat (composer ready) and the quickstart runs there as a conversation
+  // (onboarding/chat-setup.ts → <webchat-view>).
+  publishChatSetup(gate, state);
+  return null;
+}
 
-  const requestUpdate = () => state.requestUpdate?.();
-  const render = (m: OnboardingModule) =>
-    m.renderSaasOnboarding({
-      client: current.client,
-      status: current.status!,
-      email: current.email,
-      requestUpdate,
-      onDone: () => {
-        current.phase = "done";
-        m.resetSaasOnboarding();
-        // Pick up the new assistant name/avatar right away.
-        void loadAssistantIdentity(state).then(requestUpdate);
+/** Hand the gate's current phase to the chat view (idempotent per gate + phase). */
+function publishChatSetup(current: Gate, state: AppViewState): void {
+  const requestUpdate = () => {
+    state.requestUpdate?.();
+    notifyChatSetupChanged();
+  };
+  const key = `${current.phase}:${current.mod ? "mod" : "nomod"}`;
+  const prev = getSaasChatSetup() as (SaasChatSetupSlot & { _gate?: Gate; _key?: string }) | null;
+  if (prev && prev._gate === current && prev._key === key) return;
+  if (current.phase === "loading" || !current.status) {
+    setSaasChatSetup({ phase: "loading", _gate: current, _key: key } as SaasChatSetupSlot);
+    return;
+  }
+  if (current.phase === "error") {
+    setSaasChatSetup({
+      phase: "error",
+      error: current.error ?? "Your workspace didn't answer.",
+      retry: () => {
+        void loadGate(current, state);
         requestUpdate();
       },
+      _gate: current,
+      _key: key,
+    } as SaasChatSetupSlot);
+    return;
+  }
+  // Required: steer to the chat once, where the setup conversation lives.
+  let brainLink = false;
+  if (!routedToChat.has(current)) {
+    routedToChat.add(current);
+    // /app/setup?step=model (a brain card, an error card, a typed link): the
+    // setup view never renders mid-setup, so open the conversation ON its AI
+    // brain step here instead of back at Step 1.
+    brainLink = stepFromParam(urlStep()) === "model";
+    if (state.tab !== "webchat") queueMicrotask(() => state.setTab?.("webchat" as never));
+  }
+  const props = (m: OnboardingModule, onFinished?: () => void) => ({
+    client: current.client,
+    status: current.status!,
+    email: current.email,
+    requestUpdate,
+    onDone: () => {
+      current.phase = "done";
+      current.completed = true;
+      m.resetSaasOnboarding();
+      setSaasChatSetup(null);
+      onFinished?.();
+      // Pick up the new assistant name/avatar right away.
+      void loadAssistantIdentity(state).then(requestUpdate);
+      requestUpdate();
+    },
+  });
+  const withMod = <T>(fn: (m: OnboardingModule) => T, fallback: T): T => {
+    if (current.mod) return fn(current.mod);
+    void import("./views/saas-onboarding").then((m) => {
+      current.mod = m;
+      publishChatSetup(current, state);
+      requestUpdate();
     });
-  if (current.mod) return render(current.mod);
-  return lazySaasOnboarding(render, requestUpdate) as TemplateResult;
+    return fallback;
+  };
+  let finishedHook: (() => void) | undefined;
+  setSaasChatSetup({
+    phase: "required",
+    render: ({ onLater, held, onFinished }) => {
+      finishedHook = onFinished;
+      return withMod((m) => m.renderSaasOnboardingChat(props(m, onFinished), { onLater, held }), html`<p class="ocs-text" data-testid="saas-setup-loading">One moment…</p>`);
+    },
+    hasChatProvider: () => withMod((m) => m.saasChatProviderReady(props(m)), false),
+    finishNow: () => withMod((m) => m.finishSaasNow(props(m, finishedHook)), Promise.resolve(false)),
+    focusBrain: () => withMod((m) => (m.focusSaasBrainStep(props(m)), true), false),
+    _gate: current,
+    _key: key,
+  } as SaasChatSetupSlot);
+  if (brainLink) requestChatSetupBrain();
 }
+
+function urlStep(): string | null {
+  try {
+    return new URLSearchParams(window.location.search).get("step");
+  } catch {
+    return null;
+  }
+}
+
+const routedToChat = new WeakSet<Gate>();
+

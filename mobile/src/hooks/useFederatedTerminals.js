@@ -124,7 +124,8 @@ export function useFederatedTerminals(gateway) {
       // tunneled shape can vary by code path — be defensive here too.
       const inner = res?.terminals ? res : res?.payload ?? res;
       const list = Array.isArray(inner?.terminals) ? inner.terminals : [];
-      return list.map((t) => mapTerminal(t, node));
+      // Subagent runs are view-only live tiles (terminals/live), never an xterm that resizes them.
+      return list.filter((t) => !/^spawn[-_]/.test(t.id || '')).map((t) => mapTerminal(t, node));
     } catch (err) {
       // Remote nodes can be offline; don't let one failure poison the list.
       console.debug(

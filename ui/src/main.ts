@@ -1,9 +1,20 @@
 import "./styles.css";
+import { bootI18n } from "./ui/i18n/boot";
+// Translate from the very first paint (sign-in gate, connect screen), not only once the app mounts.
+bootI18n();
 import "./styles/low-power.css";
+import "./styles/gpu-mode.css";
 // Set <html class="low-power"> BEFORE the heavy modules below read it, so weak
 // devices (older / ~8 GB / integrated GPU) skip animated WebGL backgrounds.
 import { applyLowPowerClass } from "./ui/perf";
 applyLowPowerClass();
+// Appearance → Background photo: paint the cached per-user photo + glass
+// clarity on the very first frame (the gateway copy hydrates on connect).
+import { bootAppearance } from "./ui/controllers/appearance-background";
+bootAppearance();
+// visionOS-style glass skins for shadow-DOM chrome (sidebar, Apps page).
+import { installGlassSkins } from "./ui/glass-skins";
+installGlassSkins();
 import { mountPerfOverlay } from "./ui/perf-overlay";
 mountPerfOverlay(); // ?perf=1 — live FPS / frame-time / draw-call HUD (app-wide)
 import "./ui/components/terminal-background"; // WebGL matrix background (gated by low-power)
@@ -27,6 +38,18 @@ applyCloudBootGlobals();
 // UI is served under a base path (/app on the cloud). No-op at the root.
 import { installAppBaseGuard } from "./ui/app-base";
 installAppBaseGuard();
+// A lazy page chunk that fails to fetch (network change, gateway blip, dist
+// swap) poisons the browser's module map until a reload; recover in place.
+import { installChunkRecovery, reportChunkFailure } from "./ui/chunk-recovery";
+installChunkRecovery();
+// A UI deployed while this tab was open (phones keep tabs alive for hours):
+// reload on return to the foreground, or offer a "New version" chip.
+import { installUiUpdateCheck } from "./ui/ui-update-check";
+installUiUpdateCheck();
+// One "/" + "@" + Ctrl/⌘K command & context menu for every chat composer
+// (textarea/input tagged data-ib-composer) — ui/src/ui/command-modal/.
+import { installCommandModal } from "./ui/command-modal/attach";
+installCommandModal();
 // Gateway HTTP routes require the gateway credential. Wrap fetch before any
 // view loads and mint the httpOnly session cookie (img/video/EventSource) from
 // whatever credential this browser already has; app-gateway.ts refreshes both
@@ -124,6 +147,12 @@ void (async () => {
     });
     await runFleetBoot();
   } else {
-    await import("./ui/app");
+    await import("./ui/app").catch((err: unknown) => {
+      // The app chunk never arrived: chunk-recovery reloads when it can; if it
+      // can't, show a Reload card instead of a black page.
+      reportChunkFailure(err);
+      setTimeout(() => (window as unknown as { __ibShowBootFailure?: () => void }).__ibShowBootFailure?.(), 4000);
+      throw err;
+    });
   }
 })();

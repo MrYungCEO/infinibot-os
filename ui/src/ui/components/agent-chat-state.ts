@@ -150,10 +150,11 @@ export function filterAgents(agents: GatewayAgentRow[], query: string): GatewayA
 }
 
 const CMO_SUGGESTIONS = [
+  "Research trending reels in my niche and give me 10 ranked hooks for my next video",
+  "What's going viral in my niche — and why?",
+  "Humanize my next caption so it sounds like me",
+  "Make 5 trial reels for my next idea",
   "Why are my top reels winning?",
-  "Audit my last 30 reels and find the pattern",
-  "Write a viral reel script in my voice",
-  "What format should I post more of?",
 ];
 
 const GENERIC_SUGGESTIONS = [

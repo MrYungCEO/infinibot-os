@@ -54,7 +54,7 @@ export const TAB_SYNONYMS: Partial<Record<Tab, string[]>> = {
     wallet: ["crypto wallet", "solana"],
     trading: ["trade", "trading terminal"],
     sites: ["site builder", "landing"],
-    workspace: ["per project workspace", "ide"],
+    workspace: ["app builder", "per project workspace", "workspace", "build an app", "ide"],
     docs: ["documentation", "help"],
     setup: ["wizard", "setup wizard"],
     budget: ["spend", "api spend"],

@@ -36,6 +36,8 @@ export const PROFILE_KINDS = Object.freeze({ SELF_HOSTED: 'self-hosted', CLOUD: 
  *   http://host:8080/       -> ws://host:8080
  *   https://gw.example.com  -> wss://gw.example.com          (443, e.g. tailscale serve)
  *   ws://host / wss://host  -> kept (a bare ws:// host gets :18789)
+ *   host:443                -> wss://host
+ *   fd7a:115c:a1e0::1       -> ws://[fd7a:115c:a1e0::1]:18789  (Tailscale IPv6)
  *
  * Returns '' for input that has no usable host.
  */
@@ -52,14 +54,25 @@ export function normalizeGatewayUrl(raw) {
   // Drop path/query/fragment and userinfo.
   let authority = v.split(/[/?#]/)[0].replace(/^.*@/, '');
   if (!authority || /\s/.test(authority)) return '';
-  const secure = scheme === 'wss' || scheme === 'https';
+  // A bare IPv6 address (two or more colons, no brackets) needs brackets.
+  if (!authority.startsWith('[') && (authority.match(/:/g) || []).length >= 2) {
+    if (!/^[0-9a-f:.]+$/i.test(authority)) return '';
+    authority = `[${authority}]`;
+  }
+  // "host:443" without a scheme is an https address.
+  const secure = scheme === 'wss' || scheme === 'https' || (!scheme && /:443$/.test(authority));
+  if (secure) authority = authority.replace(/:443$/, '');
   const hasPort = authority.startsWith('[')
     ? /\]:\d+$/.test(authority)
     : /:\d+$/.test(authority);
-  const host = authority.startsWith('[')
+  const port = hasPort ? /:(\d+)$/.exec(authority)[1] : '';
+  if (port && (Number(port) < 1 || Number(port) > 65535)) return '';
+  const host = (authority.startsWith('[')
     ? authority.slice(0, authority.indexOf(']') + 1)
-    : authority.replace(/:\d+$/, '');
+    : authority.replace(/:\d+$/, '')
+  ).toLowerCase().replace(/\.$/, ''); // MagicDNS names are sometimes copied with the root dot
   if (!host || host === '[]') return '';
+  authority = port ? `${host}:${port}` : host;
   // A secure URL without a port means 443 (reverse proxy / tailscale serve);
   // a plain one means the gateway's own port.
   if (!hasPort && !secure) authority = `${host}:${GATEWAY_DEFAULT_PORT}`;
@@ -73,14 +86,23 @@ export function httpOriginFromWs(wsUrl) {
   return n.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:');
 }
 
-/** True when a host is a Tailscale name or CGNAT (100.64/10) address. */
+/** True when a host is a Tailscale name, CGNAT (100.64/10) or Tailscale IPv6 address. */
 export function isTailscaleHost(wsUrl) {
   const n = normalizeGatewayUrl(wsUrl);
   if (!n) return false;
   const host = n.replace(/^wss?:\/\//, '').replace(/:\d+$/, '');
-  if (/\.ts\.net$/i.test(host)) return true;
+  if (/\.ts\.net$/i.test(host) || host.startsWith('[fd7a:115c:a1e0:')) return true;
   const ip = /^100\.(\d+)\.\d+\.\d+$/.exec(host);
   return Boolean(ip && Number(ip[1]) >= 64 && Number(ip[1]) <= 127);
+}
+
+function cleanAltUrls(list, primary) {
+  const out = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    const u = normalizeGatewayUrl(raw);
+    if (u && u !== primary && !out.includes(u)) out.push(u);
+  }
+  return out.slice(0, 4);
 }
 
 let idSeq = 0;
@@ -89,15 +111,20 @@ function newProfileId(kind) {
   return `${kind === PROFILE_KINDS.CLOUD ? 'cloud' : 'gw'}-${Date.now().toString(36)}-${idSeq}`;
 }
 
-/** Build a validated self-hosted profile, or throw with a user-facing message. */
 export function normalizeAuthMode(mode) {
   return mode === 'password' ? 'password' : mode === 'user' ? 'user' : 'token';
 }
 
-export function makeSelfHostedProfile({ gatewayUrl, secret = '', authMode = 'token', label, id, username } = {}) {
+/**
+ * Build a validated self-hosted profile, or throw with a user-facing message.
+ * `altUrls`: other addresses of the same gateway (Tailscale Serve, the 100.x
+ * address); the client walks them when the saved one stops answering.
+ */
+export function makeSelfHostedProfile({ gatewayUrl, secret = '', authMode = 'token', label, id, username, altUrls } = {}) {
   const url = normalizeGatewayUrl(gatewayUrl);
   if (!url) throw new Error(`Enter your gateway address, e.g. 192.168.1.20 or ws://my-pc:${GATEWAY_DEFAULT_PORT}`);
   const host = url.replace(/^wss?:\/\//, '');
+  const alts = cleanAltUrls(altUrls, url);
   return {
     id: id || newProfileId(PROFILE_KINDS.SELF_HOSTED),
     kind: PROFILE_KINDS.SELF_HOSTED,
@@ -105,6 +132,7 @@ export function makeSelfHostedProfile({ gatewayUrl, secret = '', authMode = 'tok
     gatewayUrl: url,
     authMode: normalizeAuthMode(authMode),
     secret: String(secret || '').trim(),
+    ...(alts.length ? { altUrls: alts } : {}),
     ...(normalizeAuthMode(authMode) === 'user' ? { username: String(username || '').trim() } : {}),
   };
 }
@@ -167,7 +195,8 @@ export function buildAuthHeaders(profile, { clerkToken = null } = {}) {
  *   https://host/…?gateway=…&token=…                          (web fallback)
  *   {"gatewayUrl":"ws://…","token":"…"}  / {"url":…,"password":…}  (JSON)
  *   ws://host:18789  (URL only — the user types the secret)
- * Returns { gatewayUrl, secret, authMode } or null.
+ * `alt` (JSON array, or comma-separated in a link) carries other addresses of
+ * the same gateway. Returns { gatewayUrl, secret, authMode, altUrls? } or null.
  */
 export function parsePairingPayload(raw) {
   const s = String(raw ?? '').trim();
@@ -179,7 +208,8 @@ export function parsePairingPayload(raw) {
       if (!url) return null;
       const pw = j.password ? String(j.password) : '';
       const tok = j.token ? String(j.token) : '';
-      return { gatewayUrl: url, secret: tok || pw, authMode: tok ? 'token' : pw ? 'password' : 'token' };
+      const alts = cleanAltUrls(j.alt || j.altUrls, url);
+      return { gatewayUrl: url, secret: tok || pw, authMode: tok ? 'token' : pw ? 'password' : 'token', ...(alts.length ? { altUrls: alts } : {}) };
     } catch {
       return null;
     }
@@ -191,7 +221,8 @@ export function parsePairingPayload(raw) {
     if (url) {
       const tok = params.token || '';
       const pw = params.password || '';
-      return { gatewayUrl: url, secret: tok || pw, authMode: tok ? 'token' : pw ? 'password' : 'token' };
+      const alts = cleanAltUrls(String(params.alt || '').split(','), url);
+      return { gatewayUrl: url, secret: tok || pw, authMode: tok ? 'token' : pw ? 'password' : 'token', ...(alts.length ? { altUrls: alts } : {}) };
     }
   }
   const url = normalizeGatewayUrl(s);
@@ -250,7 +281,7 @@ export function interpretFleetResolve(status, body, retryAfterHeader = null) {
   return {
     state: 'error',
     message: code === 'wake_failed' || code === 'provision_failed'
-      ? 'Your cloud workspace failed to start — try again.'
+      ? 'Your workspace didn’t start. Try again in a moment.'
       : code || b.message || `Cloud resolve failed (HTTP ${status}).`,
     retryable: status >= 500,
   };
@@ -359,7 +390,7 @@ export function gatewayHost(wsUrl) {
   return (authority.startsWith('[') ? authority.slice(0, authority.indexOf(']') + 1) : authority.replace(/:\d+$/, '')).toLowerCase();
 }
 
-/** Headline for an auth-halted connection, e.g. "Wrong gateway password for my-pc". */
+/** Headline for an auth-halted connection, e.g. "Wrong password for my-pc". */
 export function describeAuthFailure(failure, profile) {
   const host = gatewayHost(profile?.gatewayUrl) || 'this gateway';
   if (!failure) return '';
@@ -367,7 +398,7 @@ export function describeAuthFailure(failure, profile) {
   const mode = failure.authMode || profile?.authMode || 'password';
   const missing = /missing/.test(failure.reason || failure.message || '');
   const what = mode === 'token' ? 'token' : 'password';
-  return missing ? `${host} needs a gateway ${what}` : `Wrong gateway ${what} for ${host}`;
+  return missing ? `${host} needs a ${what}` : `Wrong ${what} for ${host}`;
 }
 
 /**
@@ -391,10 +422,12 @@ export function buildCredentialOffer({ profile, failure, bakedUrl, bakedSecret }
  * The pairing QR payload the web UI's Mobile page renders (JSON, matching
  * parsePairingPayload). Exactly one of password/token is set.
  */
-export function buildPairingPayload({ gatewayUrl, secret, authMode = 'password', label } = {}) {
+export function buildPairingPayload({ gatewayUrl, secret, authMode = 'password', label, altUrls } = {}) {
   const url = normalizeGatewayUrl(gatewayUrl);
   if (!url) return '';
   const out = { gatewayUrl: url };
+  const alts = cleanAltUrls(altUrls, url);
+  if (alts.length) out.alt = alts;
   if (secret) out[authMode === 'token' ? 'token' : 'password'] = String(secret);
   if (label) out.label = String(label);
   return JSON.stringify(out);

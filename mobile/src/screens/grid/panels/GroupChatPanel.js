@@ -26,6 +26,7 @@ import {
   describeOrder, latestRun, runSummary, relTime,
 } from '../grid-data';
 import { PanelEmpty, PanelError, PanelLoading, withTimeout } from '../panel-kit';
+import { themedStyles } from '../../../theme/themed-styles';
 
 const MODES = ['everyone', 'round-robin', 'moderator'];
 
@@ -538,7 +539,7 @@ function StepSheet({ visible, node, members, isNew, onClose, onSave, onRemove })
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   flex: { flex: 1 },
   bar: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, padding: SPACE.sm, borderBottomWidth: StyleSheet.hairlineWidth },
@@ -562,4 +563,4 @@ const styles = StyleSheet.create({
   step: { borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.md, gap: 2 },
   stepHead: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   actionsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, marginTop: SPACE.md },
-});
+}));

@@ -34,19 +34,20 @@ function localNodeId(): string {
   }
 }
 
-function isLocalPeer(peerId: string): boolean {
+export function isLocalPeer(peerId: string): boolean {
   if (!peerId) return false;
   if (peerId === "local") return true;
   return peerId === localNodeId();
 }
 
 /** Run a local files.* handler and capture its respond() into a result. */
-function invokeLocalHandler(
+export function invokeLocalHandler(
   opts: GatewayRequestHandlerOptions,
   method: string,
   params: Record<string, unknown>,
+  handlers: GatewayRequestHandlers = filesHandlers,
 ): Promise<{ ok: boolean; payload?: unknown; error?: ErrorShape }> {
-  const handler = filesHandlers[method];
+  const handler = handlers[method];
   if (!handler) {
     return Promise.resolve({
       ok: false,
@@ -83,7 +84,7 @@ function invokeLocalHandler(
 }
 
 /** Forward a files.* call to a remote peer via gateway.proxy.invoke. */
-async function invokeRemoteHandler(
+export async function invokeRemoteHandler(
   peerId: string,
   method: string,
   params: Record<string, unknown>,

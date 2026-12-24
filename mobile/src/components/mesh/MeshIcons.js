@@ -31,6 +31,11 @@ const PATHS = {
     <Path key="b" d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M4 15v4a1 1 0 0 0 1 1h4" strokeDasharray="2.5 2.5" />,
     <Path key="p" d="M13 13l7.5 2.6-3.3 1.4-1.4 3.3z" />,
   ],
+  sliders: () => [
+    <Path key="l" d="M4 8h9M19 8h1M4 16h1M11 16h9" />,
+    <Circle key="a" cx="16" cy="8" r="2.6" />,
+    <Circle key="b" cx="8" cy="16" r="2.6" />,
+  ],
   back: () => [<Path key="a" d="M15 5l-7 7 7 7" />],
   fit: () => [<Path key="a" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" />],
   plus: () => [<Path key="a" d="M12 5v14M5 12h14" />],

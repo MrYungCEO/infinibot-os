@@ -16,22 +16,17 @@
  *     reloads the registry) changes the provider set without extra wiring.
  *
  * Selection (`voice.backend` in infinibot.json):
- *   - "auto" (default / unset): "local" — voice runs on this machine, always.
- *     A plugin provider is NEVER chosen automatically (not even for a missing
- *     capability or when local fails): enabling or linking the Robovoice
- *     plugin does not switch voice to it. Cloud voice is an explicit choice
- *     (docs/voice/LOCAL-DEFAULT.md).
- *   - "<id>": that provider (e.g. "robovoice" = cloud voice for devices that
- *     can't run voice locally). If it isn't registered (plugin disabled/errored)
+ *   - "auto" (default / unset): "local" — this gateway's own voice (local
+ *     engines and/or the cloud STT/TTS providers the user added keys for).
+ *     A plugin provider is NEVER chosen automatically.
+ *   - "<id>": that provider. If it isn't registered (plugin disabled/errored)
  *     we fall back to "local" and report `fellBack`.
- * Per capability: if the selected provider lacks a capability (e.g. Robovoice
- * does STT/TTS inside its LiveKit agent and exposes no HTTP STT), that
+ * Per capability: if the selected provider lacks a capability, that
  * capability is served by "local".
  */
 
 import { loadConfig } from "../../config/config.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
-import { isFleetTenantMachineEnv } from "../../saas/fleet-config-guard.js";
 import type { SttProvider, TtsProvider } from "./types.js";
 import type { VoiceSafetyFlag } from "./commercial-safety.js";
 
@@ -67,15 +62,15 @@ export type VoiceProviderStatus = {
   ready: boolean;
   /** "local" | "self-hosted" | "cloud" — where the voice actually runs. */
   deployment?: "local" | "self-hosted" | "cloud";
-  /** One-line human summary ("Robovoice cloud · 3 characters"). */
+  /** One-line human summary ("Local voice · Speaches + Kokoro"). */
   detail?: string;
   /** Why it isn't ready (missing URL, unreachable, no credits, …). */
   error?: string;
   /** Commercial-safety labels (non-commercial models in use). */
   safety?: VoiceSafetyFlag[];
   /**
-   * Account the provider runs voice on (e.g. the Robovoice org + location), so
-   * the voice UI can show whose pipeline is live. Display-only, secret-free.
+   * Account the provider runs voice on (org + location), so the voice UI can
+   * show whose pipeline is live. Display-only, secret-free.
    */
   account?: {
     org?: string;
@@ -167,7 +162,7 @@ export function listVoiceProviders(): RegisteredVoiceProvider[] {
 }
 
 /** The configured selection: "auto" or a provider id. */
-export function configuredVoiceBackend(env: NodeJS.ProcessEnv = process.env): string {
+export function configuredVoiceBackend(): string {
   let v = "auto";
   try {
     const cfg = loadConfig() as { voice?: { backend?: unknown } };
@@ -176,23 +171,8 @@ export function configuredVoiceBackend(env: NodeJS.ProcessEnv = process.env): st
   } catch {
     /* keep "auto" */
   }
-  return hostedVoiceBackend(v, env);
+  return v;
 }
-
-/**
- * InfiniBot Cloud: a hosted tenant Machine (FLEET_TENANT_ID) has no local
- * voice stack — voice runs on the hosted Robovoice broker. There, "auto"
- * and "local" mean cloud voice; an explicit other provider id is kept.
- */
-export function hostedVoiceBackend(backend: string, env: NodeJS.ProcessEnv = process.env): string {
-  if (!isFleetTenantMachineEnv(env)) return backend;
-  return backend === "auto" || backend === LOCAL_VOICE_PROVIDER_ID
-    ? CLOUD_VOICE_PROVIDER_ID
-    : backend;
-}
-
-/** Provider id of the opt-in cloud voice (extensions/robovoice). */
-export const CLOUD_VOICE_PROVIDER_ID = "robovoice";
 
 export type VoiceProviderResolution = {
   provider: VoiceProvider | null;

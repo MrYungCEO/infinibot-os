@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { estimateTokens, generateSummary } from "@mariozechner/pi-coding-agent";
+import { isLocalOllamaModel, summarizeOnLocalModel } from "../local-runtimes/local-complete.js";
 
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
 
@@ -145,15 +146,17 @@ async function summarizeChunks(params: {
   let summary = params.previousSummary;
 
   for (const chunk of chunks) {
-    summary = await generateSummary(
-      chunk,
-      params.model,
-      params.reserveTokens,
-      params.apiKey,
-      params.signal,
-      params.customInstructions,
-      summary,
-    );
+    summary = isLocalOllamaModel(params.model)
+      ? await summarizeOnLocalModel({ ...params, messages: chunk, previousSummary: summary })
+      : await generateSummary(
+          chunk,
+          params.model,
+          params.reserveTokens,
+          params.apiKey,
+          params.signal,
+          params.customInstructions,
+          summary,
+        );
   }
 
   return summary ?? DEFAULT_SUMMARY_FALLBACK;

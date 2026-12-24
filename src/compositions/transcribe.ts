@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { withGpuLease } from "../infra/gpu-broker.js";
 
 import type { CaptionCue, CaptionWord } from "./types.js";
 
@@ -90,7 +91,14 @@ export async function transcribeMedia(opts: TranscribeOptions): Promise<Transcri
 
   log.info(`transcribe: model=${model} lang=${lang} maxWords=${maxWords} file=${opts.filePath}`);
 
-  const stdout = await runCapture(py, args, opts.signal);
+  // faster-whisper runs on CUDA when it can (device="auto"): hold a GPU broker lease so it never
+  // races a whole-card job (ComfyUI / video models) or an eviction of the resident LLM.
+  const stdout = await withGpuLease(
+    "captions-stt",
+    "infinibot:captions",
+    () => runCapture(py, args, opts.signal),
+    { priority: "owner", maxSec: 1800 },
+  );
   // Clean up the staged script — no need to keep it after the run.
   try {
     unlinkSync(scriptPath);

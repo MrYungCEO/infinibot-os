@@ -24,40 +24,56 @@ import {
 import * as Clipboard from 'expo-clipboard';
 import { Ionicons } from '@expo/vector-icons';
 import Markdown from 'react-native-markdown-display';
+import { NoTranslate } from '../i18n';
 
+import { useReducedMotion } from 'react-native-reanimated';
+import { InfiniFace } from '../infini/InfiniFace';
+import { useOnScreen } from '../hooks/useOnScreen';
 import { useChatTokens } from './chat-tokens';
 import { formatArgs } from './session-sync';
+import { RESPONSE_ACTIONS, thinkingLabel, toolElapsed, toolState } from './chat-parity';
 import { tap } from '../utils/haptics';
 import { TappableImage } from '../components/ImageViewer';
+import { ChatRich } from './rich/ChatRich';
+import { AgentMeshCard, turnSpawns } from './rich/AgentMeshCard';
+import { BrowserPanel } from './rich/BrowserPanel';
+import { PluginPanelBody, isPluginKind } from './rich/PluginPanelBody';
+import { openGatewayFile } from './rich/rich-http';
+import { chatFileTarget, prepareChatMarkdown, richOwnsImage } from './rich/rich-model';
+import { themedStyles } from '../theme/themed-styles';
+import { blockedByStorePolicy, storePolicy } from '../lib/store-policy';
+import { ReportSheet } from '../account/ReportSheet';
 
-const LOGO = require('../../assets/infinibot-logo.png');
 
 // ── avatar ────────────────────────────────────────────────────────────────
 
-/** The InfiniBot emblem in a round frame — the web's `.wc-avatar.chat-logo-avatar`. */
-export const BrandAvatar = memo(function BrandAvatar({ size, style }) {
+/**
+ * The InfiniBot agent's avatar: the animated Infini face from the voice page
+ * (InfiniFace), as a non-interactive avatar without the 2x aura. Only the
+ * current face animates (`live`, or a non-idle state such as "thinking" while
+ * a reply streams); older turns show the same face as a still frame, so a
+ * long transcript doesn't run a frame loop per message. Nothing animates while
+ * the chat is behind another tab.
+ */
+export const BrandAvatar = memo(function BrandAvatar({ size, style, state = 'idle', live = false }) {
   const t = useChatTokens();
   const s = size || t.size.avatar;
+  const reduced = useReducedMotion();
+  const onScreen = useOnScreen();
   return (
-    <View
-      style={[
-        {
-          width: s,
-          height: s,
-          borderRadius: s / 2,
-          borderWidth: 1,
-          borderColor: t.borderStrong,
-          backgroundColor: t.accentSoft,
-          overflow: 'hidden',
-          alignItems: 'center',
-          justifyContent: 'center',
-        },
-        style,
-      ]}
-    >
-      {/* The stock logo has wide transparent margins; scale to the emblem like
-          the web's object-view-box crop. */}
-      <Image source={LOGO} style={{ width: s * 1.62, height: s * 1.62 }} resizeMode="contain" accessibilityLabel="InfiniBot" />
+    <View style={[{ width: s, height: s, alignItems: 'center', justifyContent: 'center' }, style]}>
+      <InfiniFace
+        size={s}
+        state={state}
+        interactive={false}
+        aura={false}
+        particles={0}
+        swirl={1.18}
+        paused={!onScreen || (!live && state === 'idle')}
+        reducedMotion={reduced}
+        accessibilityLabel="InfiniBot"
+        testID="brand-avatar-face"
+      />
     </View>
   );
 });
@@ -153,6 +169,9 @@ function useMarkdown(t) {
       image: (node) => {
         const src = node.attributes?.src;
         if (!src) return null;
+        // Local files / the file route / media URLs: the rich block under the
+        // text shows them (with auth + lightbox), so don't draw them twice.
+        if (richOwnsImage(src)) return null;
         return (
           <View key={node.key} style={styles.mdImage}>
             <TappableImage uri={src} style={styles.mdImageInner} />
@@ -168,14 +187,46 @@ function useMarkdown(t) {
 const LinkPressContext = React.createContext(null);
 export const ChatLinkHandler = LinkPressContext.Provider;
 
-export const MarkdownText = memo(function MarkdownText({ text }) {
+/**
+ * Rich-reply actions a chat surface provides (web: the <ib-chat-rich> events):
+ *   onReply(text)          quick replies (```choices / numbered options)
+ *   onOpenMap()            the inline mesh card's "Map"
+ *   onOpenSession(key)     a mesh node's "Open its chat"
+ * Without a provider, media still renders and quick replies are read-only.
+ */
+const ChatRichContext = React.createContext({});
+export const ChatRichProvider = ChatRichContext.Provider;
+
+/**
+ * Markdown body. `rich` (assistant replies) applies the web's pre-pass:
+ * strip MEDIA:/choices directives, turn bare local paths into links to the
+ * gateway file route; tapping one opens / shares the file with auth.
+ */
+export const MarkdownText = memo(function MarkdownText({ text, rich = false }) {
   const t = useChatTokens();
   const { mdStyles, rules } = useMarkdown(t);
   const onLinkPress = React.useContext(LinkPressContext);
+  const body = useMemo(() => (rich ? prepareChatMarkdown(String(text || '')) : text), [rich, text]);
+  const handleLink = useCallback((url) => {
+    if (blockedByStorePolicy(url)) return false; // iOS: no external purchase links (3.1.1)
+    const file = chatFileTarget(url);
+    if (file) {
+      tap();
+      openGatewayFile(url, file.name).catch(() => {});
+      return false;
+    }
+    return onLinkPress ? onLinkPress(url) : true;
+  }, [onLinkPress]);
+  // Message bodies are user content: never auto-translated (web DOM translator
+  // skips data-i18n-skip, the native <Text> wrapper skips <NoTranslate>).
   return (
-    <Markdown style={mdStyles} rules={rules} mergeStyle onLinkPress={onLinkPress || undefined}>
-      {text}
-    </Markdown>
+    <View dataSet={{ i18nSkip: '1' }}>
+      <NoTranslate>
+        <Markdown style={mdStyles} rules={rules} mergeStyle onLinkPress={rich || onLinkPress || storePolicy().noDigitalPurchases ? handleLink : undefined}>
+          {body}
+        </Markdown>
+      </NoTranslate>
+    </View>
   );
 });
 
@@ -185,9 +236,11 @@ const ToolCard = memo(function ToolCard({ tool }) {
   const t = useChatTokens();
   const [open, setOpen] = useState(false);
   const args = formatArgs(tool.args);
-  const state = tool.pending ? 'running…' : tool.result ? 'completed' : 'called';
+  const state = toolState(tool);
+  const elapsed = toolElapsed(tool);
+  const failed = state === 'failed';
   return (
-    <View style={[styles.tool, { borderColor: t.border, backgroundColor: t.surface, borderRadius: t.radius.tool }]}>
+    <View style={[styles.tool, { borderColor: failed ? t.danger : t.border, backgroundColor: t.surface, borderRadius: t.radius.tool }]}>
       <Pressable
         onPress={() => { tap(); setOpen((v) => !v); }}
         style={styles.toolHead}
@@ -197,11 +250,11 @@ const ToolCard = memo(function ToolCard({ tool }) {
       >
         {tool.pending
           ? <ActivityIndicator size="small" color={t.accent} style={styles.toolSpin} />
-          : <Ionicons name="construct-outline" size={14} color={t.accent} />}
+          : <Ionicons name={failed ? 'alert-circle-outline' : 'construct-outline'} size={14} color={failed ? t.danger : t.accent} />}
         <Text style={[styles.toolName, { color: t.text, fontFamily: t.font.mono, fontSize: t.type.tool }]} numberOfLines={1}>
           {tool.name}
         </Text>
-        <Text style={[styles.toolState, { color: t.muted }]} numberOfLines={1}>{state}</Text>
+        <Text style={[styles.toolState, { color: failed ? t.danger : t.muted }]} numberOfLines={1}>{elapsed ? `${state} · ${elapsed}` : state}</Text>
         <Ionicons name={open ? 'chevron-down' : 'chevron-forward'} size={14} color={t.muted} />
       </Pressable>
       {open ? (
@@ -210,7 +263,7 @@ const ToolCard = memo(function ToolCard({ tool }) {
             <>
               <Text style={[styles.toolLbl, { color: t.muted }]}>ARGUMENTS</Text>
               <ScrollView style={[styles.toolPre, { backgroundColor: t.codeBg }]} nestedScrollEnabled>
-                <Text selectable style={{ color: t.text, fontFamily: t.font.mono, fontSize: 11.5 }}>{args}</Text>
+                <Text selectable style={{ color: t.text, fontFamily: t.font.mono, fontSize: 12 }}>{args}</Text>
               </ScrollView>
             </>
           ) : null}
@@ -218,7 +271,7 @@ const ToolCard = memo(function ToolCard({ tool }) {
             <>
               <Text style={[styles.toolLbl, { color: t.muted, marginTop: args ? 8 : 0 }]}>RESULT</Text>
               <ScrollView style={[styles.toolPre, { backgroundColor: t.codeBg }]} nestedScrollEnabled>
-                <Text selectable style={{ color: t.text, fontFamily: t.font.mono, fontSize: 11.5 }}>
+                <Text selectable style={{ color: t.text, fontFamily: t.font.mono, fontSize: 12 }}>
                   {tool.result.length > 6000 ? `${tool.result.slice(0, 6000)}\n… (${tool.result.length - 6000} more characters)` : tool.result}
                 </Text>
               </ScrollView>
@@ -240,7 +293,13 @@ const ToolCard = memo(function ToolCard({ tool }) {
  * web renderers), kept live on the kind's refresh interval, with a button to
  * the full web page.
  */
-export const PanelCard = memo(function PanelCard({ panel, sendReq, onOpenLink }) {
+export const PanelCard = memo(function PanelCard(props) {
+  // A live browser streams frames + takes input (rich/BrowserPanel.js); every
+  // other kind renders from its text view below.
+  return props.panel?.kind === 'browser' ? <BrowserPanel {...props} /> : <TextPanelCard {...props} />;
+});
+
+const TextPanelCard = memo(function TextPanelCard({ panel, sendReq, onOpenLink }) {
   const t = useChatTokens();
   const [result, setResult] = useState(null);
   const [error, setError] = useState(panel.error || null);
@@ -296,6 +355,9 @@ export const PanelCard = memo(function PanelCard({ panel, sendReq, onOpenLink })
       </View>
       {error ? (
         <Text style={[styles.panelError, { color: t.danger, backgroundColor: t.dangerSubtle }]}>{error}</Text>
+      ) : result?.data && isPluginKind(panel.kind) ? (
+        // Plugin kinds ship data blocks (tiles, list grid, actions…) — draw them natively.
+        <PluginPanelBody kind={panel.kind} data={result.data} sendReq={sendReq} onChanged={load} onOpenLink={onOpenLink} testID={`plugin-panel-${panel.kind}`} />
       ) : text ? (
         <ScrollView style={styles.panelBody} nestedScrollEnabled>
           <MarkdownText text={text} />
@@ -357,12 +419,62 @@ export function TypingDots() {
   );
 }
 
-// ── turns ─────────────────────────────────────────────────────────────────
+/** "Thinking… 12s" under a reply that has no text yet (web: webchat.ts:3008). */
+function ThinkingTimer({ startedAt }) {
+  const t = useChatTokens();
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  return (
+    <View style={styles.thinking} testID="chat-thinking">
+      <TypingDots />
+      <Text style={{ color: t.muted, fontSize: 12, fontFamily: t.font.medium }}>{thinkingLabel(startedAt, now)}</Text>
+    </View>
+  );
+}
 
-const UserTurn = memo(function UserTurn({ turn }) {
+function TurnAction({ icon, label, onPress, testID, color }) {
   const t = useChatTokens();
   return (
+    <Pressable
+      onPress={() => { tap(); onPress?.(); }}
+      hitSlop={8}
+      style={({ pressed }) => [styles.turnAction, { opacity: pressed ? 0.6 : 1 }]}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      testID={testID}
+    >
+      <Ionicons name={icon} size={14} color={color || t.mutedStrong} />
+    </Pressable>
+  );
+}
+
+// ── turns ─────────────────────────────────────────────────────────────────
+
+const UserTurn = memo(function UserTurn({ turn, onEdit, onRetry, idle }) {
+  const t = useChatTokens();
+  const [copied, setCopied] = useState(false);
+  const copy = useCallback(async () => {
+    try {
+      await Clipboard.setStringAsync(turn.text || '');
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {}
+  }, [turn.text]);
+  return (
     <View style={styles.user}>
+      {turn.files?.length ? (
+        <View style={styles.userImgs}>
+          {turn.files.map((f, i) => (
+            <View key={i} style={[styles.fileChip, { borderColor: t.border, backgroundColor: t.surface }]}>
+              <Ionicons name={String(f.mimeType).startsWith('video/') ? 'videocam-outline' : 'document-text-outline'} size={14} color={t.accent} />
+              <Text numberOfLines={1} style={{ color: t.text, fontSize: 12, maxWidth: 180 }}>{f.fileName}</Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
       {turn.images?.length ? (
         <View style={styles.userImgs}>
           {turn.images.map((uri, i) => (
@@ -391,15 +503,33 @@ const UserTurn = memo(function UserTurn({ turn }) {
         </View>
       ) : null}
       {turn.failed ? (
-        <Text style={[styles.failed, { color: t.danger }]}>Not sent — check the connection and try again.</Text>
+        <View style={styles.failedRow}>
+          <Text style={[styles.failed, { color: t.danger }]}>Not sent — check the connection and try again.</Text>
+          {onRetry ? (
+            <Pressable onPress={() => { tap(); onRetry(turn.id); }} hitSlop={8} accessibilityRole="button" accessibilityLabel="Retry sending" testID="chat-retry">
+              <Text style={{ color: t.accent, fontSize: 12, fontFamily: t.font.semiBold }}>Retry</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : turn.text && !turn.pending ? (
+        <View style={styles.userActions}>
+          <TurnAction icon={copied ? 'checkmark' : 'copy-outline'} label="Copy message" onPress={copy} color={copied ? t.accent : undefined} />
+          {onEdit && idle ? <TurnAction icon="create-outline" label="Edit and resend" onPress={() => onEdit(turn.text)} testID="chat-edit" /> : null}
+        </View>
       ) : null}
     </View>
   );
 });
 
-const AssistantTurn = memo(function AssistantTurn({ turn, agentName, sendReq, onOpenLink }) {
+const AssistantTurn = memo(function AssistantTurn({ turn, agentName, sendReq, onOpenLink, latest, onReply, canRegenerate, canContinue, onRegenerate, onContinue, onAction }) {
   const t = useChatTokens();
+  const rich = React.useContext(ChatRichContext);
+  const spawns = useMemo(() => turnSpawns(turn), [turn]);
   const [copied, setCopied] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  // App Review 1.2: every AI reply can be reported (and is then hidden).
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reported, setReported] = useState(false);
   const plain = useMemo(
     () => turn.blocks.filter((b) => b.kind === 'text').map((b) => b.text).join('\n\n'),
     [turn.blocks],
@@ -413,10 +543,17 @@ const AssistantTurn = memo(function AssistantTurn({ turn, agentName, sendReq, on
     } catch {}
   }, [plain]);
   const hasText = turn.blocks.some((b) => b.kind === 'text');
+  if (reported && !reportOpen) {
+    return (
+      <View style={styles.asst} testID="chat-reply-reported">
+        <Text style={{ color: t.muted, fontSize: 12.5, fontStyle: 'italic' }}>You reported this reply. It is hidden.</Text>
+      </View>
+    );
+  }
   return (
     <View style={styles.asst}>
       <View style={styles.asstHead}>
-        <BrandAvatar />
+        <BrandAvatar state={turn.streaming ? 'thinking' : 'idle'} live={Boolean(latest)} />
         <Text style={{ color: t.textStrong, fontFamily: t.font.semiBold, fontSize: t.type.asstName }} numberOfLines={1}>
           {agentName}
         </Text>
@@ -428,9 +565,28 @@ const AssistantTurn = memo(function AssistantTurn({ turn, agentName, sendReq, on
       </View>
       <View style={{ paddingLeft: t.size.assistantIndent }}>
         {turn.blocks.map((b, i) => {
-          if (b.kind === 'text') return <MarkdownText key={i} text={b.text} />;
+          if (b.kind === 'text') {
+            return (
+              <React.Fragment key={i}>
+                <MarkdownText text={b.text} rich />
+                <ChatRich
+                  text={b.text}
+                  streaming={Boolean(turn.streaming)}
+                  interactive={Boolean(latest) && !turn.streaming}
+                  onReply={onReply || rich.onReply}
+                />
+              </React.Fragment>
+            );
+          }
           if (b.kind === 'panel') return <PanelCard key={b.panel.panelId || i} panel={b.panel} sendReq={sendReq} onOpenLink={onOpenLink} />;
-          if (b.kind === 'tool') return <ToolCard key={b.tool.id || i} tool={b.tool} />;
+          if (b.kind === 'tool') {
+            return (
+              <React.Fragment key={b.tool.id || i}>
+                <ToolCard tool={b.tool} />
+                {!b.tool.pending && b.tool.result ? <ChatRich text={String(b.tool.result).slice(0, 20000)} mode="media" exclude={plain} /> : null}
+              </React.Fragment>
+            );
+          }
           if (b.kind === 'error') {
             return (
               <Text key={i} style={[styles.error, { color: t.danger, backgroundColor: t.dangerSubtle, borderColor: t.danger, borderRadius: t.radius.row }]}>
@@ -440,24 +596,76 @@ const AssistantTurn = memo(function AssistantTurn({ turn, agentName, sendReq, on
           }
           return null;
         })}
-        {turn.streaming && !hasText ? <TypingDots /> : null}
-        {!turn.streaming && plain ? (
-          <Pressable onPress={copy} hitSlop={8} style={styles.asstActions} accessibilityRole="button" accessibilityLabel="Copy reply">
-            <Ionicons name={copied ? 'checkmark' : 'copy-outline'} size={14} color={copied ? t.accent : t.mutedStrong} />
+        {spawns.length ? (
+          <AgentMeshCard spawns={spawns} agentName={agentName} sendReq={sendReq} onOpenMap={rich.onOpenMap} onOpenSession={rich.onOpenSession} />
+        ) : null}
+        {turn.streaming && !hasText ? (turn.startedAt ? <ThinkingTimer startedAt={turn.startedAt} /> : <TypingDots />) : null}
+        {canContinue && onContinue ? (
+          <Pressable onPress={() => { tap(); onContinue(); }} style={[styles.continueBtn, { borderColor: t.accent, borderRadius: t.radius.row }]} accessibilityRole="button" testID="chat-continue">
+            <Ionicons name="play-forward-outline" size={14} color={t.accent} />
+            <Text style={{ color: t.accent, fontFamily: t.font.semiBold, fontSize: 13 }}>Continue</Text>
           </Pressable>
+        ) : null}
+        {!turn.streaming && plain ? (
+          <View style={styles.asstActionsRow}>
+            <TurnAction icon={copied ? 'checkmark' : 'copy-outline'} label="Copy reply" onPress={copy} color={copied ? t.accent : undefined} />
+            {canRegenerate && onRegenerate ? <TurnAction icon="refresh-outline" label="Regenerate reply" onPress={onRegenerate} testID="chat-regenerate" /> : null}
+            {onAction ? <TurnAction icon="sparkles-outline" label="AI actions for this reply" onPress={() => setActionsOpen((v) => !v)} testID="chat-ai-actions" color={actionsOpen ? t.accent : undefined} /> : null}
+            <TurnAction icon="flag-outline" label="Report this AI reply" onPress={() => setReportOpen(true)} testID="chat-report" />
+          </View>
+        ) : null}
+        <ReportSheet
+          visible={reportOpen}
+          text={plain}
+          messageId={turn.id}
+          onClose={() => setReportOpen(false)}
+          onReported={() => setReported(true)}
+        />
+        {actionsOpen && onAction ? (
+          <View style={styles.aiActions} testID="chat-ai-actions-menu">
+            {RESPONSE_ACTIONS.map((a) => (
+              <Pressable
+                key={a.id}
+                onPress={() => { tap(); setActionsOpen(false); onAction(a, plain); }}
+                style={({ pressed }) => [styles.aiAction, { borderColor: t.borderNeutral, backgroundColor: pressed ? t.rowHover : t.surface }]}
+                accessibilityRole="button"
+              >
+                <Text style={{ color: t.text, fontSize: 12.5, fontFamily: t.font.medium }}>{a.label}</Text>
+              </Pressable>
+            ))}
+          </View>
         ) : null}
       </View>
     </View>
   );
 });
 
-export const ChatTurn = memo(function ChatTurn({ turn, agentName, sendReq, onOpenLink }) {
+/**
+ * One turn. Optional actions (web parity): onEdit / onRetry on user turns;
+ * onRegenerate / onContinue / onAction on replies, with canRegenerate /
+ * canContinue computed by the screen for the latest turn only.
+ */
+export const ChatTurn = memo(function ChatTurn({ turn, agentName, sendReq, onOpenLink, idle = true, latest = false, onReply, canRegenerate = false, canContinue = false, onEdit, onRetry, onRegenerate, onContinue, onAction }) {
   const t = useChatTokens();
   return (
     <View style={{ marginBottom: t.size.turnGap }}>
       {turn.role === 'user'
-        ? <UserTurn turn={turn} />
-        : <AssistantTurn turn={turn} agentName={agentName} sendReq={sendReq} onOpenLink={onOpenLink} />}
+        ? <UserTurn turn={turn} onEdit={onEdit} onRetry={onRetry} idle={idle} />
+        : (
+          <AssistantTurn
+            turn={turn}
+            agentName={agentName}
+            sendReq={sendReq}
+            onOpenLink={onOpenLink}
+            latest={latest}
+            onReply={onReply}
+            canRegenerate={canRegenerate}
+            canContinue={canContinue}
+            onRegenerate={onRegenerate}
+            onContinue={onContinue}
+            onAction={idle ? onAction : null}
+          />
+        )}
     </View>
   );
 });
@@ -492,12 +700,21 @@ export function TranscriptSkeleton() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   user: { alignItems: 'flex-end', gap: 4 },
   bubble: { borderWidth: 1 },
   userImgs: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'flex-end' },
   userImg: { width: 160, height: 160, borderRadius: 12, borderWidth: 1 },
-  failed: { fontSize: 11 },
+  failed: { fontSize: 12 },
+  failedRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  userActions: { flexDirection: 'row', gap: 4 },
+  fileChip: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
+  turnAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  asstActionsRow: { flexDirection: 'row', alignItems: 'center', marginLeft: -14, marginVertical: -8 },
+  aiActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingTop: 4, paddingBottom: 6 },
+  aiAction: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, minHeight: 44, justifyContent: 'center' },
+  thinking: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  continueBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', borderWidth: 1, paddingHorizontal: 12, minHeight: 44, marginBottom: 6 },
   asst: { gap: 6 },
   asstHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   asstModel: { flexShrink: 1 },
@@ -507,19 +724,19 @@ const styles = StyleSheet.create({
   typingDot: { width: 7, height: 7, borderRadius: 4 },
   code: { borderWidth: 1, marginBottom: 10, overflow: 'hidden' },
   codeHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 12, paddingRight: 8, paddingTop: 6 },
-  codeLang: { fontSize: 10.5, textTransform: 'lowercase' },
+  codeLang: { fontSize: 12, textTransform: 'lowercase' },
   codeCopy: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 7, paddingHorizontal: 8, paddingVertical: 3 },
-  codeCopyText: { fontSize: 11 },
+  codeCopyText: { fontSize: 12 },
   codeScroll: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 12 },
   mdImage: { marginBottom: 10 },
   mdImageInner: { width: '100%', aspectRatio: 1.5, borderRadius: 10 },
   tool: { borderWidth: 1, marginBottom: 10, overflow: 'hidden' },
-  toolHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, minHeight: 36 },
+  toolHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, minHeight: 44 },
   toolSpin: { transform: [{ scale: 0.7 }], width: 14, height: 14 },
   toolName: { flexShrink: 1 },
-  toolState: { flex: 1, fontSize: 11 },
+  toolState: { flex: 1, fontSize: 12 },
   toolBody: { paddingHorizontal: 10, paddingBottom: 10 },
-  toolLbl: { fontSize: 10, letterSpacing: 0.6, marginBottom: 4 },
+  toolLbl: { fontSize: 12, letterSpacing: 0.6, marginBottom: 4 },
   toolPre: { maxHeight: 220, borderRadius: 8, padding: 8 },
   panel: { borderWidth: 1, marginBottom: 10, overflow: 'hidden' },
   panelHead: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 },
@@ -534,4 +751,4 @@ const styles = StyleSheet.create({
   skelLine: { height: 12, borderRadius: 6 },
   panelOpen: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, minHeight: 44, borderTopWidth: StyleSheet.hairlineWidth },
   skel: { gap: 14, paddingTop: 8 },
-});
+}));

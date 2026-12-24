@@ -16,10 +16,11 @@
  *   · camera     the web's own BroadcastDirector + CameraDirector (compiled
  *                in) fed by the bridge's world events, flying an eased camera
  *                (cameraFlyTo), with pulses, the reticle and the LIVE caption;
- *   · assign     drag an agent onto a sector / plugin room → sessions.spawn,
+ *   · assign     hold an agent, then drag it onto a sector / plugin room → sessions.spawn,
  *                exactly as <world-interactions> drag-assign does;
  *   · bottom     heatmap missions, zoom controls, Recently completed;
- *   · touch      pinch / pan / double-tap zoom; tap agent → agent card (the
+ *   · touch      pinch / pan / throw / double-tap zoom, all on the UI thread
+ *                (useWorldCamera); a touch always wins over the directors; tap agent → agent card (the
  *                web hover card); long-press → action sheet (web context
  *                menu + radial menu); tap the Auditor → review threads,
  *                "Screenshots · N" → gallery;
@@ -30,40 +31,48 @@
  * The web logic it runs (layout, routing, review / card / rail / HUD maths) is
  * compiled from the web sources into lib/mesh/web-mesh.generated.js.
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, BackHandler, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AccessibilityInfo, ActivityIndicator, AppState, BackHandler, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
-import Animated from 'react-native-reanimated';
+import { runOnJS, useAnimatedReaction } from 'react-native-reanimated';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import Svg, { Circle, G } from 'react-native-svg';
+import Svg, { Circle } from 'react-native-svg';
 
 import { useAgentMesh } from '../hooks/useAgentMesh';
 import { useFederation } from '../hooks/useFederation';
 import { useRotationWhileFocused } from '../infini/orientation';
 import { navigateToScreen } from '../navigation/screen-registry';
+import { useDockSpace, useSceneDimensions } from '../lib/layout/use-layout';
+import { rosterAgentIdOf } from '../lib/agents/web-agents.generated';
 import { resolveDeepLink } from '../navigation/deep-links';
 import { resolveWebSurfaceConfig } from '../lib/web-surface';
-import { buildDistrict, buildIslands, buildStation, worldBounds } from '../lib/mesh/world';
+import { CENTER, buildDistrict, buildIslands, buildStation, worldBounds } from '../lib/mesh/world';
 import { AgentPlacer, isRestingStatus } from '../lib/mesh/placement';
 import { TOOL_SIGNAL_TTL_MS, buildPluginActivityIndex } from '../lib/mesh/web-mesh.generated';
 import { GALACTIC } from '../lib/mesh/mesh-assets';
 import { nativeHaptic } from '../lib/native-haptic';
 import { useWorldCamera } from '../components/mesh/useWorldCamera';
-import { AgentSprite, Auditor, HeatLayer, PacketLayer, StationLayer } from '../components/mesh/IsoWorld';
-import { agentOffset, keysInRect, packetHead, stepWalk } from '../lib/mesh/motion';
+import { StationPicture, WorldLayer } from '../components/mesh/WorldStage';
+import { LiveAgentLayer } from '../components/mesh/LiveAgentLayer';
+import { useAmbientPause } from '../components/AmbientBackground';
+import { PACKET_MS, keysInRect } from '../lib/mesh/motion';
+import { tapRadius } from '../lib/mesh/camera-control';
+import { drawnBounds } from '../lib/mesh/raster-plan';
+import { packetFlight, planWalks, segAt } from '../lib/mesh/walk';
 import {
-  AmbientDrift, DBLTAP_FLY_MS, DBLTAP_SCALE, DRAG_HIT_RADIUS, FOLLOW_FLY_MS, FOLLOW_REFLY_MS, FOLLOW_SCALE, POINTER_PAUSE_MS,
-  REJECT_MS, TOAST_MS, WHEEL_PAUSE_MS, accentAt, addPulse, clampFlyScale, createDirectors, dragAssignRequest, dropZoneAt, dropZones,
+  AmbientDrift, DBLTAP_FLY_MS, DBLTAP_SCALE, DRAG_HIT_RADIUS, FOLLOW_SCALE,
+  REJECT_MS, TOAST_MS, accentAt, addPulse, clampFlyScale, createDirectors, dragAssignRequest, dropZones,
   worldEventBeats,
 } from '../lib/mesh/director';
-import { DragAssignOverlay, FxOverlay, MeshToast } from '../components/mesh/MeshFx';
-import { IsoLabels, layoutLabels } from '../components/mesh/IsoLabels';
+import { DragAssignOverlay, FpsMeter, FxOverlay, LassoOverlay, MeshToast } from '../components/mesh/MeshFx';
+import { ScreenLabels, WorldLabels } from '../components/mesh/IsoLabels';
+import { labelModel, layoutLabels } from '../lib/mesh/label-layout';
 import { MeshHud } from '../components/mesh/MeshHud';
 import { MeshBottomBar } from '../components/mesh/MeshBottomBar';
 import { AgentCardSheet, DecisionSheet, MeshActionSheet } from '../components/mesh/MeshSheets';
-import { AuthImage, CompletedSheet, ReviewPanel, shotUrl, useCompletedEntries } from '../components/mesh/ReviewSheets';
+import { CompletedSheet, ReviewPanel, useCompletedEntries } from '../components/mesh/ReviewSheets';
 import { AgentFocusSheet } from '../components/AgentFocusSheet';
 import { BUILD_COLOR } from '../components/mesh/mesh-style';
 import { Mesh3DView, mesh3dAvailable } from '../components/mesh/Mesh3DView';
@@ -74,7 +83,15 @@ const MAX_K = 3.5;
 const PREFS_KEY = 'infinibot.mesh.native.prefs.v1';
 // Same key (and values) as the web page's 2D/3D choice; the web export shares it.
 const VIEW_KEY = 'infinibot.mesh.view';
-const FX_TICK_MS = 33; // the web runs renderFx() per rAF; directors are time-driven
+/** Tap an agent: fly it above the card sheet (fraction of the view height) over this long. */
+const TAP_FOCUS_LIFT = 0.16;
+const TAP_FOCUS_MS = 520;
+const FX_TICK_MS = 50; // directors are time-driven; the camera itself moves on the UI thread
+/** The auto-director leaves the map alone this long after the last finger lifts. */
+const TOUCH_WINS_MS = 5000;
+const FIT_MS = 420;
+const NO_HEAT = [];
+const NO_FX = { pulses: [], subject: null };
 const BG = GALACTIC.void;
 
 const PROVIDER_OF = {
@@ -104,6 +121,38 @@ function pointInPoly(pt, poly) {
   return ins;
 }
 
+/** The starfield, drawn once per screen size. */
+const Stars = memo(function Stars({ w, h }) {
+  const stars = useStars(w, h);
+  return (
+    <Svg width={w} height={h} style={StyleSheet.absoluteFill} pointerEvents="none">
+      {stars.map((s, i) => <Circle key={i} cx={s.x} cy={s.y} r={s.r} fill="#e6e2d3" fillOpacity={s.o} />)}
+    </Svg>
+  );
+});
+
+/** The same Set until its members change, so memoised layers are not redrawn. */
+function useStableSet(values) {
+  const sig = [...new Set(values)].sort().join('|');
+  return useMemo(() => new Set(sig ? sig.split('|') : []), [sig]);
+}
+
+/** Agents + world labels, redrawn at the map's resting zoom. */
+const WorldContents = memo(function WorldContents({ cam, agents, labels }) {
+  const { subscribe, strain, view, clock } = cam;
+  const [restK, setRestK] = useState(null);
+  const [level, setLevel] = useState(0);
+  useEffect(() => subscribe((c, rest) => { if (rest) setRestK((k) => (k && Math.abs(c.k / k - 1) < 0.002 ? k : c.k)); }), [subscribe]);
+  useAnimatedReaction(() => strain.value, (v, was) => { if (was !== null && v !== was) runOnJS(setLevel)(v); });
+  if (!restK) return null;
+  return (
+    <>
+      <LiveAgentLayer {...agents} clock={clock} restK={restK} strain={level} />
+      <WorldLabels {...labels} view={view} restK={restK} />
+    </>
+  );
+});
+
 function DirectorBtn({ label, onPress }) {
   return (
     <Pressable onPress={onPress} style={styles.directorBtn} accessibilityRole="button">
@@ -112,12 +161,28 @@ function DirectorBtn({ label, onPress }) {
   );
 }
 
-export function NeuralMeshScreen({ gateway, navigation, route }) {
-  const insets = useSafeAreaInsets();
-  const { width: winW, height: winH } = useWindowDimensions();
+/**
+ * `embedded` — drawn inside the Agents hub: the hub owns the header, the back
+ * button and the top safe area. `active` = false pauses rendering without
+ * losing the camera (another hub tab or bottom tab is in front). `onOffice`
+ * adds the third view of the web page (2D / 3D / Office); `onOpenAgent(id)`
+ * opens an agent's details.
+ */
+export function NeuralMeshScreen({ gateway, navigation, route, embedded = false, active = true, onOffice, onOpenAgent }) {
+  const safe = useSafeAreaInsets();
+  const dock = useDockSpace();
+  const insets = useMemo(
+    () => (embedded ? { top: 0, left: 0, right: 0, bottom: safe.bottom + dock.bottom } : safe),
+    [embedded, safe, dock.bottom],
+  );
+  const { width: winW, height: winH } = useSceneDimensions();
   const landscape = winW > winH;
-  const focused = useIsFocused();
+  const screenFocused = useIsFocused();
+  const focused = screenFocused && active;
   useRotationWhileFocused();
+  // The map is opaque: stop the app-wide breathing backdrop underneath it
+  // (two full-screen gradient layers animating every frame behind the map).
+  useAmbientPause(focused);
   // The 3D world follows the app's appearance theme (mode + primary accent).
   const { mode: themeMode, tokens: themeTokens } = useTheme();
   const meshTheme = useMemo(
@@ -132,7 +197,7 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
   const federation = useFederation(gateway);
 
   // ── Prefs (web: localStorage toggles) ────────────────────────────────────
-  const [prefs, setPrefs] = useState({ spread: true, autoFocus: true, broadcast: false, labelsHidden: false, activeOpen: false, hudDetails: null });
+  const [prefs, setPrefs] = useState({ spread: true, autoFocus: true, broadcast: false, labelsHidden: false, activeOpen: false, hudDetails: null, fps: false });
   useEffect(() => {
     AsyncStorage.getItem(PREFS_KEY).then((j) => { if (j) setPrefs((p) => ({ ...p, ...JSON.parse(j) })); }).catch(() => {});
   }, []);
@@ -198,14 +263,25 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
     [mesh.agents, mesh.tools, station, district, islands, roomFor, prefs.spread],
   );
   const agentByKey = useMemo(() => new Map(mesh.agents.map((a) => [a.sessionKey, a])), [mesh.agents]);
-  const activeZones = useMemo(() => new Set([...positions.values()].filter((p) => p.where === 'sector').map((p) => p.sectorId)), [positions]);
+  const activeZones = useStableSet([...positions.values()].filter((p) => p.where === 'sector').map((p) => p.sectorId));
+  const zones = useMemo(() => dropZones(station, district), [station, district]);
+  const drawn = useMemo(() => drawnBounds(bounds, CENTER), [bounds]);
+  // Where every agent is walking from and to (closed form: no ticking).
+  const walksRef = useRef(new Map());
+  const walks = useMemo(() => {
+    const prev = walksRef.current;
+    const next = planWalks(prev, positions, Date.now(), { spawnAt: prev.size ? station.concourse : null, jump: reducedMotion });
+    const same = next.size === prev.size && [...next].every(([key, seg]) => prev.get(key) === seg);
+    if (!same) walksRef.current = next;
+    return walksRef.current;
+  }, [positions, station, reducedMotion]);
 
   // ── Overlay state ────────────────────────────────────────────────────────
   // fxPausedUntil (agency-world-viz.ts): a touch pauses the auto-director so it
   // never fights the user; Broadcast backs off for 10 s (notePointerInteraction).
   const fxPausedUntil = useRef(0);
   const dirs = useRef(null);
-  const notePointer = (ms = POINTER_PAUSE_MS) => {
+  const notePointer = (ms = TOUCH_WINS_MS) => {
     dirs.current?.broadcast.notePointerInteraction();
     fxPausedUntil.current = Math.max(fxPausedUntil.current, performance.now() + ms);
   };
@@ -218,34 +294,53 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
   const [panel, setPanel] = useState(null); // { mode: 'thread'|'gallery', runId }
   const [following, setFollowing] = useState(null);
   const [caption, setCaption] = useState(null);
-  const labelsRef = useRef(null);
   const fitKRef = useRef(1);
+  /** The map is as fit() left it: nobody has moved it since. */
+  const framed = useRef(true);
   const handlers = useRef({});
+
+  const covered = !!(cardKey || sheet || panel || completedOpen || focusAgent);
+  // Nothing runs while the map is hidden: another tab, another view, the background.
+  const [foreground, setForeground] = useState(() => AppState.currentState !== 'background');
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (st) => setForeground(st !== 'background'));
+    return () => sub?.remove?.();
+  }, []);
+  const running = focused && foreground && !view3d;
 
   const cam = useWorldCamera({
     minK: MIN_K,
     maxK: MAX_K,
+    bounds,
+    drawn,
+    running,
+    reduceMotion: reducedMotion,
     onTap: (x, y) => handlers.current.tap?.(x, y),
     onLongPress: (x, y) => handlers.current.long?.(x, y),
     onDoubleTap: (x, y) => handlers.current.double?.(x, y),
-    onGestureStart: (kind) => notePointer(kind === 'pinch' ? WHEEL_PAUSE_MS : POINTER_PAUSE_MS),
+    // Finger down, moving or lifted: the auto-director waits from the last of them.
+    onGesture: (kind) => { notePointer(); if (kind === 'pan' || kind === 'pinch') framed.current = false; },
     lasso: director,
-    onLasso: (phase, x0, y0, x1, y1) => handlers.current.lasso?.(phase, x0, y0, x1, y1),
-    onAgentDrag: (phase, key, x, y) => handlers.current.drag?.(phase, key, x, y),
+    onLasso: (x0, y0, x1, y1) => handlers.current.lasso?.(x0, y0, x1, y1),
+    onAgentDrag: (phase, key, zone, x, y) => handlers.current.drag?.(phase, key, zone, x, y),
+    onPickUp: () => nativeHaptic('selection'),
     dragRadius: DRAG_HIT_RADIUS,
+    zones,
   });
-  const [lassoRect, setLassoRect] = useState(null);
 
-  const hitAgent = (sx, sy, radius = 70) => {
+  /** Nearest agent to a screen point, where it is walking right now; ≥ 28 px of finger room. */
+  const hitAgent = (sx, sy, roomy = 1) => {
     const w = cam.toWorld(sx, sy);
     if (!w) return null;
+    const now = Date.now();
     let best = null;
     let bd = Infinity;
-    for (const [key, p] of positions) {
+    for (const [key, seg] of walks) {
+      const p = segAt(seg, now);
       const d = Math.hypot(p.x - w.x, (p.y - 18) - w.y);
       if (d < bd) { bd = d; best = key; }
     }
-    return bd <= radius ? best : null;
+    return bd <= tapRadius(cam.get().k) * roomy ? best : null;
   };
   const roomAt = (sx, sy) => {
     const w = cam.toWorld(sx, sy);
@@ -258,8 +353,9 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
   };
   const flyToAgent = (key, zoom = 2.6) => {
     if (view3d) { mesh3dRef.current?.flyToAgent(key); return; }
-    const p = positions.get(key);
-    if (p) cam.flyTo(p.x, p.y - 20, fitKRef.current * zoom);
+    const p = agentPos(key);
+    if (p) cam.flyTo(p.x, p.y - 20, fitKRef.current * zoom, TAP_FOCUS_MS, { user: true });
+    framed.current = false;
     notePointer();
   };
 
@@ -289,6 +385,8 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
       { label: 'Show agent card', run: () => openCard(key) },
       { label: 'Agent details', run: () => setFocusAgent(a) },
     ];
+    const rosterId = onOpenAgent ? rosterAgentIdOf(a) : null;
+    if (rosterId) items.push({ label: 'Agent settings', run: () => onOpenAgent(rosterId) });
     if (a.runId) items.push({ label: 'Review thread', run: () => setPanel({ mode: 'thread', runId: a.runId }) }, { label: 'Screenshots', run: () => setPanel({ mode: 'gallery', runId: a.runId }) });
     items.push({ label: a.runId ? 'Open run in app' : 'Chat in app', run: () => openInApp(a) });
     items.push(
@@ -314,44 +412,46 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
   const fitPads = () => (landscape
     ? { padLeft: (hudBox.current.w ? hudBox.current.x + hudBox.current.w : hudWidth + 8) + 12, padRight: 56, padTop: 12, padBottom: 58 + insets.bottom }
     : { padX: 10, padTop: (hudBox.current.h ? hudBox.current.y + hudBox.current.h : 176) + 8, padBottom: 64 + insets.bottom });
-  const fit = () => {
+  const fit = (ms = FIT_MS) => {
     if (view3d) { mesh3dRef.current?.resetView(); return; }
     if (!cam.size.w) return;
-    const kk = cam.fitBox(bounds, fitPads());
+    framed.current = true;
+    const kk = cam.fitBox(bounds, { ...fitPads(), ms });
     if (kk) fitKRef.current = kk;
   };
 
   handlers.current = {
     // Director: drag-lasso a group (director-mode.ts), screen-space rect.
-    lasso: (phase, x0, y0, x1, y1) => {
-      if (phase !== 'end') { setLassoRect({ x0, y0, x1, y1 }); return; }
-      setLassoRect(null);
-      if (!cam.cam) return;
+    lasso: (x0, y0, x1, y1) => {
+      const c = cam.get();
+      if (!c) return;
+      const now = Date.now();
       const pts = new Map();
-      for (const [key, p] of positions) pts.set(key, { x: p.x * cam.cam.k + cam.cam.x, y: (p.y - 18) * cam.cam.k + cam.cam.y });
+      for (const [key, seg] of walks) {
+        const p = segAt(seg, now);
+        pts.set(key, { x: p.x * c.k + c.x, y: (p.y - 18) * c.k + c.y });
+      }
       const hit = keysInRect(pts, x0, y0, x1, y1);
       if (hit.length) {
         nativeHaptic('selection');
         setPicked((prev) => new Set([...prev, ...hit]));
       }
     },
-    // Drag-to-assign (world-interactions drag-assign.ts): a drag that starts on
-    // an agent carries it; dropping on a sector / plugin room fires the web's
+    // Drag-to-assign (world-interactions drag-assign.ts): hold an agent, then
+    // carry it; dropping on a sector / plugin room fires the web's
     // sessions.spawn, anywhere else flashes the reject marker.
-    drag: (phase, key, x, y) => {
+    drag: (phase, key, hovered, x, y) => {
       const a = agentByKey.get(key);
-      if (!a) return;
-      const w = cam.toWorld(x, y);
-      const hovered = w ? dropZoneAt(zones, w.x, w.y) : null;
+      if (!a || phase === 'cancel') { setDragState(null); return; }
       if (phase === 'start') {
         notePointer();
         nativeHaptic('medium');
         setReject(null);
-        setDragState({ key, x, y, hovered, label: a.label || a.sessionKey });
+        setDragState({ key, cam: cam.get(), hovered, label: a.label || a.sessionKey });
         return;
       }
-      if (phase === 'move') {
-        setDragState((d) => (d ? { ...d, x, y, hovered } : d));
+      if (phase === 'hover') {
+        setDragState((d) => (d ? { ...d, hovered } : d));
         return;
       }
       setDragState(null);
@@ -359,14 +459,14 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
         assign(a, hovered);
       } else {
         nativeHaptic('error');
-        setReject({ x, y });
+        setReject({ x, y, cam: cam.get() });
         showToast('No drop zone here', 'err');
         setTimeout(() => setReject(null), REJECT_MS);
       }
     },
     tap: (x, y) => {
       notePointer();
-      const hit = labelsRef.current?.hits?.find((h) => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
+      const hit = labelsAt(cam.get())?.hits?.find((h) => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
       if (hit?.kind === 'auditor') { nativeHaptic('selection'); setPanel({ mode: 'thread', runId: null }); return; }
       if (hit?.kind === 'screenshots') { nativeHaptic('selection'); setPanel({ mode: 'gallery', runId: null }); return; }
       if (hit?.kind === 'thumb') { nativeHaptic('selection'); setPanel({ mode: 'gallery', runId: hit.shot.runId || null }); return; }
@@ -376,6 +476,14 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
           nativeHaptic('selection');
           setPicked((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
           return;
+        }
+        // Focus: glide the agent into the clear space above its card.
+        const p = agentPos(key);
+        const c = cam.get();
+        if (p && c) {
+          const kk = Math.max(c.k, clampFlyScale(DBLTAP_SCALE));
+          framed.current = false;
+          cam.flyTo(p.x, p.y + (cam.size.h * TAP_FOCUS_LIFT) / kk, kk, TAP_FOCUS_MS, { user: true });
         }
         openCard(key);
         return;
@@ -390,35 +498,42 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
     long: (x, y) => {
       notePointer();
       nativeHaptic('medium');
-      const key = hitAgent(x, y, 90);
+      const key = hitAgent(x, y, 1.3);
       if (key) { setSheet(agentMenu(key)); return; }
       setSheet({
         title: 'Agent Mesh',
         items: [
-          { label: 'Fit every agent in view', run: fit },
+          { label: 'Fit every agent in view', run: () => fit() },
           { label: 'Bulk review last 5 completions', run: () => mesh.actions.bulkReview(5).then(() => nativeHaptic('success')) },
           { label: 'Review threads', run: () => setPanel({ mode: 'thread', runId: null }) },
           { label: 'Screenshot gallery', run: () => setPanel({ mode: 'gallery', runId: null }) },
+          { label: prefs.fps ? 'Hide frame rate' : 'Show frame rate', run: () => setPref('fps', (v) => !v) },
           { sep: true },
           { label: 'Cancel', run: () => {} },
         ],
       });
     },
     double: (x, y) => {
-      // handleFxDblClick: fly to the nearest agent (120 px) at 1.6× over 700 ms.
-      const key = hitAgent(x, y, 120);
+      framed.current = false;
+      // handleFxDblClick: on an agent, fly to it at 1.6× over 700 ms; elsewhere
+      // (or when already that close) zoom in on the spot under the finger.
+      const key = hitAgent(x, y, 1.3);
       const p = key ? agentPos(key) : null;
-      if (p) cam.animateTo(p.x, p.y, clampFlyScale(DBLTAP_SCALE), DBLTAP_FLY_MS);
-      else cam.zoomBy(2, x, y);
+      if (p && cam.get().k < DBLTAP_SCALE * 0.95) cam.flyTo(p.x, p.y, clampFlyScale(DBLTAP_SCALE), DBLTAP_FLY_MS, { user: true });
+      else cam.zoomBy(2, x, y, 320);
       notePointer();
     },
   };
 
-  // Fit once the view has a size, and again when the world grows (rooms / islands) or rotates.
+  // Fit once the view has a size and again when it rotates; when the world grows
+  // (rooms / islands) or the HUD changes height only if nobody moved the map.
   const fitSig = `${cam.size.w}x${cam.size.h}|${Math.round(bounds.minX)}|${Math.round(bounds.maxX)}|${Math.round(bounds.maxY)}|${hudSig}`;
+  const fitSize = useRef(null);
   useEffect(() => {
     if (!cam.size.w) return;
-    fit();
+    if (fitSize.current === cam.size && !framed.current) return;
+    fitSize.current = cam.size;
+    fit(0);
   }, [fitSig]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Auto-focus (CameraDirector), Broadcast (BroadcastDirector) and Follow ─
@@ -427,8 +542,8 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
   // is ambientDriftStep. The FX tick below is renderFx()'s director half.
   const drift = useMemo(() => new AmbientDrift(station), [station]);
   const live = useRef({});
-  live.current = { positions, agentByKey, nodes: mesh.nodes, station, cam, drift, following, view3d };
-  const agentPos = (key) => shownRef.current.get(key) || positions.get(key) || null;
+  live.current = { positions, agentByKey, nodes: mesh.nodes, station, cam, drift, following, view3d, agents: mesh.agents };
+  const agentPos = (key) => (walksRef.current.has(key) ? segAt(walksRef.current.get(key), Date.now()) : null);
   const agentPosRef = useRef(agentPos);
   agentPosRef.current = agentPos;
   if (!dirs.current) {
@@ -436,29 +551,34 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
       now: () => performance.now(),
       agentExists: (k) => live.current.positions.has(k),
       agentWorldPos: (k) => agentPosRef.current(k),
-      flyTo: (x, y, scale, ms) => live.current.cam.animateTo(x, y, clampFlyScale(scale), ms),
+      flyTo: (x, y, scale, ms) => live.current.cam.flyTo(x, y, clampFlyScale(scale), ms),
       ambientDrift: () => {
         const t = live.current.drift.step();
-        live.current.cam.animateTo(t.x, t.y, clampFlyScale(t.scale), t.ms);
+        live.current.cam.flyTo(t.x, t.y, clampFlyScale(t.scale), t.ms);
       },
       getPausedUntil: () => fxPausedUntil.current,
       onFocus: (f) => setCaption(f && f.caption ? f.caption : null),
     });
   }
-  useEffect(() => { dirs.current.camera.setEnabled(!!prefs.autoFocus); }, [prefs.autoFocus]);
-  useEffect(() => { dirs.current.broadcast.setEnabled(!!prefs.broadcast); }, [prefs.broadcast]);
+  // Reduce Motion: the map never flies off on its own.
+  useEffect(() => { dirs.current.camera.setEnabled(!!prefs.autoFocus && !reducedMotion); }, [prefs.autoFocus, reducedMotion]);
+  useEffect(() => { dirs.current.broadcast.setEnabled(!!prefs.broadcast && !reducedMotion); }, [prefs.broadcast, reducedMotion]);
   useEffect(() => () => { dirs.current?.broadcast.destroy(); dirs.current?.camera.destroy(); }, []);
 
   const pulsesRef = useRef([]);
   const lastStatus = useRef(new Map());
-  const followFlyAt = useRef(0);
+  // Pulses, reticle and packets now on the map. React hears of one when it
+  // appears or goes; the UI thread animates it in between.
+  const [fx, setFx] = useState(NO_FX);
+  const [flights, setFlights] = useState([]);
+  const fxSig = useRef('');
+  const flightSig = useRef('');
   useEffect(() => {
-    if (!focused || !cam.size.w) return undefined;
+    if (!running || !cam.ready) return undefined;
     const t = setInterval(() => {
       const L = live.current;
-      // 3D on screen: Mesh3DView drains the bridge queue for its beams.
-      if (!L.cam.cam || L.view3d) return;
       const now = performance.now();
+      const wall = Date.now();
       const events = mesh.drainWorldEvents();
       if (events.length) {
         const atrium = L.station.zones.find((z) => z.id === 'command-atrium')?.center;
@@ -466,37 +586,42 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
         for (const b of beats) { dirs.current.broadcast.noteEvent(b); dirs.current.camera.noteEvent(b); }
         for (const key of pulses) {
           const pos = agentPosRef.current(key);
-          pulsesRef.current = addPulse(pulsesRef.current, key, pos ? accentAt(L.station, pos.x, pos.y) : '#7dd3fc', now);
+          pulsesRef.current = addPulse(pulsesRef.current, key, pos ? accentAt(L.station, pos.x, pos.y) : '#7dd3fc', wall);
         }
       }
-      pulsesRef.current = pulsesRef.current.filter((p) => now - p.born < p.ttl);
+      pulsesRef.current = pulsesRef.current.filter((p) => wall - p.born < p.ttl);
       dirs.current.broadcast.tick();
       dirs.current.camera.tick();
-      if (L.following) {
-        if (!L.positions.has(L.following)) setFollowing(null);
-        else if (now - followFlyAt.current > FOLLOW_REFLY_MS) {
-          const p = agentPosRef.current(L.following);
-          if (p) L.cam.animateTo(p.x, p.y, clampFlyScale(FOLLOW_SCALE), FOLLOW_FLY_MS);
-          followFlyAt.current = now;
-        }
+      if (L.following && !L.positions.has(L.following)) setFollowing(null);
+
+      const key = L.following || dirs.current.broadcast.getCurrentSubject() || null;
+      const at = key ? agentPosRef.current(key) : null;
+      const subject = at ? { key, color: L.following ? '#fbbf24' : accentAt(L.station, at.x, at.y) } : null;
+      const sig = `${subject ? subject.key + subject.color : ''}|${pulsesRef.current.map((p) => p.key + p.born).join()}`;
+      if (sig !== fxSig.current) { fxSig.current = sig; setFx({ pulses: pulsesRef.current, subject }); }
+
+      const next = [];
+      for (const pk of mesh.packets()) {
+        if (wall - pk.born > PACKET_MS) continue;
+        const from = L.agents.find((a) => a.runId === pk.runId);
+        const f = packetFlight(pk, from ? L.positions.get(from.sessionKey) : null, L.station.exec.auditor);
+        if (f) next.push(f);
       }
+      const fsig = next.map((f) => f.id).join();
+      if (fsig !== flightSig.current) { flightSig.current = fsig; setFlights(next); }
     }, FX_TICK_MS);
     return () => clearInterval(t);
-  }, [focused, cam.size.w > 0]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { followFlyAt.current = 0; }, [following]);
-  const fx = {
-    pulses: () => pulsesRef.current,
-    pos: (key) => agentPosRef.current(key),
-    subject: () => {
-      const key = following || dirs.current?.broadcast.getCurrentSubject() || null;
-      if (!key) return null;
-      const p = agentPosRef.current(key);
-      return { key, color: following ? '#fbbf24' : p ? accentAt(station, p.x, p.y) : '#7dd3fc' };
-    },
-  };
+  }, [running, cam.ready]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Follow: the camera chases the agent's walk on the UI thread.
+  const followWalk = following ? walks.get(following) || null : null;
+  const followCam = cam.follow;
+  useEffect(() => {
+    if (followWalk) framed.current = false;
+    followCam(followWalk, clampFlyScale(FOLLOW_SCALE));
+  }, [followWalk, followCam]);
 
   // ── Drag-to-assign + toast ───────────────────────────────────────────────
-  const zones = useMemo(() => dropZones(station, district), [station, district]);
   const [dragState, setDragState] = useState(null);
   const [reject, setReject] = useState(null);
   const [toast, setToast] = useState(null);
@@ -530,7 +655,7 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
   }, [params?.focus, params?.review, params?.sessionKey, params?.runId, params?._ts]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const p = pending.current;
-    if (!p || !mesh.loaded || !cam.cam) return;
+    if (!p || !mesh.loaded || !cam.ready) return;
     const id = p.focus || p.sessionKey || p.runId;
     if (id) {
       const a = mesh.agents.find((x) => x.sessionKey === id || x.runId === id);
@@ -547,11 +672,11 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
       p.review = null;
     }
     if (!p.focus && !p.sessionKey && !p.runId && !p.review) pending.current = null;
-  }, [mesh.loaded, mesh.version, cam.cam]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mesh.loaded, mesh.version, cam.ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Android back: close the topmost layer first, then leave.
   useFocusEffect(useCallback(() => {
-    if (Platform.OS !== 'android') return undefined;
+    if (Platform.OS !== 'android' || !active) return undefined;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (sheet) { setSheet(null); return true; }
       if (focusAgent) { setFocusAgent(null); return true; }
@@ -562,12 +687,12 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
       return false;
     });
     return () => sub.remove();
-  }, [sheet, focusAgent, panel, completedOpen, cardKey, director]));
+  }, [sheet, focusAgent, panel, completedOpen, cardKey, director, active]));
 
   // ── Derived for render ───────────────────────────────────────────────────
   const completedEntries = useCompletedEntries({ completed: mesh.completed, screenshots: mesh.screenshots, threads: mesh.threads, threadsVersion: mesh.threadsVersion });
   const heatBlobs = useMemo(() => {
-    if (!heat) return [];
+    if (!heat) return NO_HEAT;
     const vals = mesh.agents.map((a) => {
       const v = heat === 'credit_burn' ? mesh.feeds.burn[a.sessionKey] || 0
         : heat === 'failure_rate' ? mesh.feeds.failure[a.sessionKey] || 0
@@ -575,20 +700,23 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
       return { a, v };
     });
     const max = Math.max(0, ...vals.map((x) => x.v));
-    if (!max) return [];
+    if (!max) return NO_HEAT;
     return vals.filter((x) => x.v > 0 && positions.get(x.a.sessionKey)).map((x, i) => ({ key: x.a.sessionKey, id: i, t: x.v / max, ...positions.get(x.a.sessionKey) }));
   }, [heat, mesh.agents, mesh.feeds, positions]);
   const reviewActive = useMemo(() => mesh.threads.list().some((t) => Date.now() - (t.summary?.lastTs || 0) < 60_000), [mesh.threadsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
-  const labels = useMemo(() => (cam.cam ? layoutLabels({
-    cam: cam.cam, station, district, islands, agents: mesh.agents, positions, auditor: station.exec.auditor,
-    screenshotCount: mesh.screenshotTotal || mesh.screenshots.length, screenshots: mesh.screenshots, size: cam.size,
-  }) : null), [cam.cam, cam.size, station, district, islands, mesh.agents, positions, mesh.screenshotTotal, mesh.screenshots]);
-  labelsRef.current = labels;
-  const stars = useStars(winW, winH);
+  const model = useMemo(() => labelModel({ station, district, islands, agents: mesh.agents, positions }), [station, district, islands, mesh.agents, positions]);
+  const shotCount = mesh.screenshotTotal || mesh.screenshots.length;
+  const shots = useMemo(() => mesh.screenshots.slice(0, 6), [mesh.screenshots]);
+  /** Labels + tap targets in screen px for a camera (worked out when a finger asks). */
+  const labelsAt = (c) => (c ? layoutLabels({ cam: c, station, district, islands, agents: mesh.agents, positions, auditor: station.exec.auditor, screenshotCount: shotCount, screenshots: mesh.screenshots, size: cam.size, model }) : null);
 
   // Verification hook on the web export (mirrors the web mesh's window.__meshHover).
   useEffect(() => {
     if (Platform.OS !== 'web') return undefined;
+    const onScreen = (p) => {
+      const c = cam.ready ? cam.view.value : null;
+      return p && c ? { x: p.x * c.k + c.x, y: p.y * c.k + c.y } : null;
+    };
     globalThis.__agentMesh = {
       event: (topic, payload) => mesh.injectEvent(topic, payload),
       view: (v) => { if (v) setView(v); return view3d ? '3d' : '2d'; },
@@ -611,15 +739,14 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
       version: () => mesh.version,
       events: () => mesh.eventStats(),
       packet: (runId) => mesh.pushPacket({ runId, seq: Date.now(), kind: 'submission', to: 'reviewer', from: 'worker', title: 'verify' }),
-      motion: () => [...motion.entries()].map(([k, v]) => [k.slice(-8), Math.round(v.x * 10) / 10, Math.round(v.y * 10) / 10, !!v.walking]),
+      motion: () => [...walks].map(([k, seg]) => { const p = segAt(seg, Date.now()); return [k.slice(-8), Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10, seg.ms > 0 && Date.now() < seg.t0 + seg.ms]; }),
       picked: () => [...picked],
       director: (on) => setDirector(!!on),
-      lasso: (x0, y0, x1, y1) => handlers.current.lasso('end', x0, y0, x1, y1),
-      walkTest: (key) => { const p = positions.get(key); if (p) shownRef.current.set(key, { x: p.x - 300, y: p.y + 150 }); return !!p; },
-      heads: () => packetHeads.length,
+      lasso: (x0, y0, x1, y1) => handlers.current.lasso(x0, y0, x1, y1),
+      heads: () => flights.length,
       hud: () => mesh.hud,
-      cam: () => cam.cam,
-      fly: (x, y, kk) => { notePointer(); cam.flyTo(x, y, kk); },
+      cam: () => (cam.ready ? { ...cam.view.value } : null),
+      fly: (x, y, kk) => { notePointer(); cam.place(kk, cam.size.w / 2 - x * kk, cam.size.h / 2 - y * kk); },
       directors: () => ({
         autoFocus: dirs.current.camera.isEnabled(),
         broadcast: dirs.current.broadcast.isEnabled(),
@@ -627,11 +754,10 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
         broadcastSubject: dirs.current.broadcast.getCurrentSubject(),
         caption,
         pulses: pulsesRef.current.length,
-        flying: cam.flying(),
         pausedFor: Math.max(0, fxPausedUntil.current - performance.now()),
       }),
-      zones: () => zones.map((z) => ({ id: z.id, name: z.name, kind: z.kind, screen: cam.cam ? { x: z.x * cam.cam.k + cam.cam.x, y: z.y * cam.cam.k + cam.cam.y } : null })),
-      agentScreen: (key) => { const p = agentPos(key); return p && cam.cam ? { x: p.x * cam.cam.k + cam.cam.x, y: (p.y - 18) * cam.cam.k + cam.cam.y } : null; },
+      zones: () => zones.map((z) => ({ id: z.id, name: z.name, kind: z.kind, screen: onScreen(z) })),
+      agentScreen: (key) => { const p = agentPos(key); return p ? onScreen({ x: p.x, y: p.y - 18 }) : null; },
       assignDryRun: (on) => { assignLog.current.dryRun = !!on; return assignLog.current.dryRun; },
       assignCalls: () => assignLog.current.calls.slice(),
       toast: () => toast,
@@ -639,86 +765,73 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
       follow: (key) => setFollowing(key || null),
       inject: (events) => mesh.injectWorldEvents(events),
       exec: () => station.exec.center,
-      screen: (x, y) => { const p = positions.get(x); return p && cam.cam ? { x: p.x * cam.cam.k + cam.cam.x, y: p.y * cam.cam.k + cam.cam.y } : null; },
+      screen: (key) => onScreen(positions.get(key)),
       tap: (x, y) => handlers.current.tap(x, y),
       long: (x, y) => handlers.current.long(x, y),
     };
     return () => { delete globalThis.__agentMesh; };
   });
 
-  // Ambient motion + packets: an 8 fps clock re-renders only the agent layer
-  // (the station layer is memoised), paused while a sheet covers the map.
-  const [clock, setClock] = useState(0);
-  const covered = !!(cardKey || sheet || panel || completedOpen || focusAgent);
-  useEffect(() => {
-    if (covered || view3d) return undefined;
-    const t = setInterval(() => setClock(Date.now()), 125);
-    return () => clearInterval(t);
-  }, [covered, view3d]);
-  // Agents walk to new desks / beds at the web's 60 px/s instead of jumping.
-  const shownRef = useRef(new Map());
-  const lastStep = useRef(0);
-  const placedOnce = useRef(false);
-  const walked = useMemo(() => {
-    const now = clock || Date.now();
-    const dt = lastStep.current ? (now - lastStep.current) / 1000 : 0;
-    lastStep.current = now;
-    const next = stepWalk(shownRef.current, positions, covered ? 10 : dt, { spawnAt: placedOnce.current ? station.concourse : null });
-    if (positions.size) placedOnce.current = true;
-    shownRef.current = next;
-    return next;
-  }, [clock, positions, covered, station]);
-  const motion = useMemo(() => {
-    const m = new Map();
-    const tSec = (clock || Date.now()) / 1000;
-    for (const a of mesh.agents) {
-      const w = walked.get(a.sessionKey);
-      const base = positions.get(a.sessionKey);
-      const off = w?.walking ? { x: 0, y: -Math.abs(Math.sin(tSec * 9)) * 2 } : agentOffset(a, base?.where, tSec);
-      m.set(a.sessionKey, w && base ? { x: w.x - base.x + off.x, y: w.y - base.y + off.y, walking: !!w.walking } : off);
-    }
-    return m;
-  }, [clock, mesh.agents, positions, walked]);
-  // Drag-to-assign hit targets: every agent's body centre on screen (the
-  // walked position), handed to the pan worklet. Off in Director (lasso owns drags).
-  useEffect(() => {
-    const c = cam.cam;
-    if (!c || director) { cam.setDragTargets([], []); return; }
-    const keys = [];
-    const pts = [];
-    for (const [key, p] of walked) {
-      keys.push(key);
-      pts.push(p.x * c.k + c.x, (p.y - 18) * c.k + c.y);
-    }
-    cam.setDragTargets(keys, pts);
-  }, [walked, cam.cam, director]); // eslint-disable-line react-hooks/exhaustive-deps
-  const packetHeads = useMemo(() => {
-    const now = clock || Date.now();
-    const out = [];
-    for (const pk of mesh.packets()) {
-      const w = mesh.agents.find((a) => a.runId === pk.runId);
-      const head = packetHead(pk, w ? positions.get(w.sessionKey) : null, station.exec.auditor, now);
-      if (head) out.push({ id: pk.id, color: pk.color, ...head });
-    }
-    return out;
-  }, [clock, mesh, positions, station]);
-
   const sortedAgents = useMemo(
     () => mesh.agents.filter((a) => positions.get(a.sessionKey)).sort((x, y) => positions.get(x.sessionKey).y - positions.get(y.sessionKey).y),
     [mesh.agents, positions],
   );
+  const setDragTargets = cam.setDragTargets;
+  useEffect(() => { setDragTargets([...walks.keys()], [...walks.values()]); }, [walks, setDragTargets]);
+  // Idle loops hold still under a sheet, as before; walks and the camera go on.
+  const agentProps = useMemo(
+    () => ({ sortedAgents, positions, walks, paused: covered || !running, reduceMotion: reducedMotion, flights, cardKey, picked, following, director }),
+    [sortedAgents, positions, walks, covered, running, reducedMotion, flights, cardKey, picked, following, director],
+  );
+  const labelProps = useMemo(
+    () => ({ model, hidden: prefs.labelsHidden, station, shots, httpBase }),
+    [model, prefs.labelsHidden, station, shots, httpBase],
+  );
   const cardAgent = cardKey ? agentByKey.get(cardKey) || null : null;
   const cardThread = cardAgent?.runId ? mesh.threads.get(cardAgent.runId) : null;
   const cardRecord = cardAgent ? mesh.completed.find((r) => (cardAgent.runId && r.runId === cardAgent.runId) || r.childSessionKey === cardAgent.sessionKey) || null : null;
-  const k = cam.cam?.k || 1;
+
+  const viewToggle = (
+    <View
+      style={[styles.viewToggle, embedded && !landscape ? styles.viewToggleInline : landscape ? { right: 10, top: 8 } : { right: 10, top: (hudBox.current.h ? hudBox.current.y + hudBox.current.h : 120) + 8 }]}
+      accessibilityRole="tablist"
+      testID="mesh-view-toggle"
+    >
+      {['2d', '3d'].map((v) => (
+        <Pressable
+          key={v}
+          onPress={() => { nativeHaptic('selection'); setView(v); }}
+          style={[styles.viewBtn, (v === '3d') === view3d && styles.viewBtnOn]}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: (v === '3d') === view3d }}
+          accessibilityLabel={v === '3d' ? '3D world view' : '2D map view'}
+          testID={`mesh-view-${v}`}
+        >
+          <Text style={[styles.viewBtnText, (v === '3d') === view3d && styles.viewBtnTextOn]}>{v.toUpperCase()}</Text>
+        </Pressable>
+      ))}
+      <Pressable
+        onPress={() => {
+          nativeHaptic('selection');
+          if (onOffice) onOffice();
+          else navigateToScreen(navigation, { screen: 'OfficeScreen', title: 'Office' }, { gateway });
+        }}
+        style={styles.viewBtn}
+        accessibilityRole="tab"
+        accessibilityState={{ selected: false }}
+        accessibilityLabel="3D office view"
+        testID="mesh-view-office"
+      >
+        <Text style={styles.viewBtnText}>{embedded ? 'Office' : 'OFFICE'}</Text>
+      </Pressable>
+    </View>
+  );
 
   return (
     <GestureHandlerRootView style={styles.root}>
       <View style={[styles.fill, { paddingTop: insets.top, paddingLeft: landscape ? insets.left : 0, paddingRight: landscape ? insets.right : 0 }]} testID="mesh-screen">
         <View style={styles.fill} onLayout={cam.onLayout}>
-          <Svg width={winW} height={winH} style={StyleSheet.absoluteFill} pointerEvents="none">
-            {stars.map((s, i) => <Circle key={i} cx={s.x} cy={s.y} r={s.r} fill="#e6e2d3" fillOpacity={s.o} />)}
-          </Svg>
+          <Stars w={winW} h={winH} />
           {view3d ? (
             <Mesh3DView
               ref={mesh3dRef}
@@ -734,6 +847,7 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
               active={focused && !covered}
               onAgentPress={(key) => {
                 if (director) { nativeHaptic('selection'); setPicked((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; }); return; }
+                mesh3dRef.current?.scene?.flyToAgent(key, 14, 0.35);
                 openCard(key);
               }}
               onZonePress={(id, zone) => {
@@ -748,66 +862,29 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
             />
           ) : (
           <GestureDetector gesture={cam.gesture}>
-            <Animated.View style={[styles.fill, cam.canvasStyle]} collapsable={false} testID="mesh-canvas">
-              {cam.cam ? (
-                <Svg width={cam.size.w} height={cam.size.h} style={StyleSheet.absoluteFill}>
-                  <G transform={`translate(${cam.cam.x} ${cam.cam.y}) scale(${k})`}>
-                    <StationLayer station={station} district={district} islands={islands} activeZones={activeZones} activeRooms={activeZones} showSigns={k >= 0.8} />
-                    <HeatLayer blobs={heatBlobs} />
-                    <Auditor p={station.exec.auditor} active={reviewActive} />
-                    <PacketLayer heads={packetHeads} />
-                    {sortedAgents.map((a) => (
-                      <AgentSprite
-                        key={a.sessionKey}
-                        a={a}
-                        p={positions.get(a.sessionKey)}
-                        dx={motion.get(a.sessionKey)?.x || 0}
-                        dy={motion.get(a.sessionKey)?.y || 0}
-                        selected={a.sessionKey === cardKey || picked.has(a.sessionKey) || a.sessionKey === following}
-                        dimmed={director && picked.size > 0 && !picked.has(a.sessionKey)}
-                      />
-                    ))}
-                  </G>
-                </Svg>
+            <View style={styles.fill} collapsable={false} testID="mesh-canvas">
+              {cam.ready ? (
+                <>
+                  <WorldLayer view={cam.view}>
+                    <StationPicture cam={cam} size={cam.size} drawn={drawn} station={station} district={district} islands={islands} activeZones={activeZones} heatBlobs={heatBlobs} reviewActive={reviewActive} />
+                    <WorldContents cam={cam} agents={agentProps} labels={labelProps} />
+                  </WorldLayer>
+                  <ScreenLabels model={model} cam={cam} size={cam.size} auditor={station.exec.auditor} shotCount={shotCount} />
+                  <FxOverlay fx={fx} walks={walks} view={cam.view} clock={cam.clock} reduceMotion={reducedMotion} />
+                </>
               ) : null}
-              {labels?.thumbs?.map((t) => (
-                <View key={t.key} pointerEvents="none" style={[styles.thumb, { left: t.x, top: t.y, width: t.w, borderColor: t.shot.verdict === 'pass' ? '#22c55e' : t.shot.verdict === 'fail' ? '#ef4444' : '#64748b' }]}>
-                  <AuthImage uri={shotUrl(httpBase, t.shot.thumbUrl || t.shot.path)} style={{ width: '100%', height: t.h }} />
-                  <Text style={[styles.thumbLabel, { fontSize: 9 * t.scale }]} numberOfLines={1}>{t.shot.label || t.shot.route}</Text>
-                </View>
-              ))}
-              <IsoLabels layout={labels} size={cam.size} labelsHidden={prefs.labelsHidden} />
-              <FxOverlay cam={cam.cam} size={cam.size} fx={fx} />
-            </Animated.View>
+            </View>
           </GestureDetector>
           )}
 
-          <View
-            style={[styles.viewToggle, landscape ? { right: 10, top: 8 } : { right: 10, top: (hudBox.current.h ? hudBox.current.y + hudBox.current.h : 120) + 8 }]}
-            accessibilityRole="tablist"
-            testID="mesh-view-toggle"
-          >
-            {['2d', '3d'].map((v) => (
-              <Pressable
-                key={v}
-                onPress={() => { nativeHaptic('selection'); setView(v); }}
-                style={[styles.viewBtn, (v === '3d') === view3d && styles.viewBtnOn]}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: (v === '3d') === view3d }}
-                accessibilityLabel={v === '3d' ? '3D world view' : '2D map view'}
-                testID={`mesh-view-${v}`}
-              >
-                <Text style={[styles.viewBtnText, (v === '3d') === view3d && styles.viewBtnTextOn]}>{v.toUpperCase()}</Text>
-              </Pressable>
-            ))}
-          </View>
+          {embedded && !landscape ? null : viewToggle}
 
-          <DragAssignOverlay drag={dragState} zones={zones} cam={cam.cam} size={cam.size} reject={reject} />
+          <DragAssignOverlay drag={dragState} zones={zones} cam={dragState?.cam || reject?.cam} size={cam.size} reject={reject} pointer={cam.pointer} />
 
           <MeshHud
             live={mesh.connected}
             count={mesh.agents.length}
-            onBack={leave}
+            onBack={embedded ? undefined : leave}
             onFit={() => { notePointer(); setFollowing(null); fit(); }}
             broadcast={prefs.broadcast}
             onBroadcast={() => setPref('broadcast', (v) => !v)}
@@ -825,16 +902,19 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
             activeOpen={prefs.activeOpen}
             onToggleActive={() => setPref('activeOpen', (v) => !v)}
             onAgentPress={(key) => { flyToAgent(key); openCard(key); }}
+            slim={embedded}
+            viewToggle={embedded && !landscape ? viewToggle : null}
             width={hudWidth}
             compact={landscape}
-            detailsOpen={prefs.hudDetails ?? landscape}
-            onToggleDetails={() => setPref('hudDetails', (v) => !(v ?? landscape))}
+            detailsOpen={prefs.hudDetails ?? (landscape && !embedded)}
+            fps={prefs.fps}
+            onToggleFps={view3d ? undefined : () => setPref('fps', (v) => !v)}
+            onToggleDetails={() => setPref('hudDetails', (v) => !(v ?? (landscape && !embedded)))}
             onLayout={(e) => { const l = e.nativeEvent.layout; hudBox.current = { x: l.x, y: l.y, w: l.width, h: l.height }; setHudSig(`${Math.round(l.width)}x${Math.round(l.height)}`); }}
           />
 
-          {lassoRect ? (
-            <View pointerEvents="none" style={[styles.lasso, { left: Math.min(lassoRect.x0, lassoRect.x1), top: Math.min(lassoRect.y0, lassoRect.y1), width: Math.abs(lassoRect.x1 - lassoRect.x0), height: Math.abs(lassoRect.y1 - lassoRect.y0) }]} />
-          ) : null}
+          {director && !view3d ? <LassoOverlay pointer={cam.pointer} /> : null}
+          {prefs.fps && !view3d ? <FpsMeter watch={cam.watchFps} bottom={insets.bottom + 62} /> : null}
           {director ? (
             <View style={[styles.directorBar, { bottom: insets.bottom + 60 }]} testID="mesh-director-bar">
               <Text style={styles.directorText}>{picked.size ? `${picked.size} selected` : 'Drag to lasso agents, or tap them'}</Text>
@@ -853,8 +933,8 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
             onHeat={(m) => { nativeHaptic('selection'); setHeat(m); }}
             completedCount={completedEntries.length}
             onCompleted={() => { nativeHaptic('selection'); setCompletedOpen(true); }}
-            onZoomIn={() => { notePointer(WHEEL_PAUSE_MS); if (view3d) mesh3dRef.current?.zoomBy(0.8); else cam.zoomBy(1.25); }}
-            onZoomOut={() => { notePointer(WHEEL_PAUSE_MS); if (view3d) mesh3dRef.current?.zoomBy(1.25); else cam.zoomBy(0.8); }}
+            onZoomIn={() => { notePointer(); if (view3d) mesh3dRef.current?.zoomBy(0.8); else cam.zoomBy(1.25); }}
+            onZoomOut={() => { notePointer(); if (view3d) mesh3dRef.current?.zoomBy(1.25); else cam.zoomBy(0.8); }}
             onFit={() => { notePointer(); fit(); }}
             labelsHidden={prefs.labelsHidden}
             onToggleLabels={() => setPref('labelsHidden', (v) => !v)}
@@ -960,14 +1040,12 @@ export function NeuralMeshScreen({ gateway, navigation, route }) {
 
 const styles = StyleSheet.create({
   viewToggle: { position: 'absolute', flexDirection: 'row', padding: 3, gap: 2, borderRadius: 12, backgroundColor: 'rgba(8,7,4,0.86)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(212,175,55,0.5)' },
-  viewBtn: { minWidth: 44, minHeight: 32, paddingHorizontal: 10, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  viewToggleInline: { position: 'relative', height: 36, borderRadius: 11, borderColor: 'rgba(212,175,55,0.45)' },
+  viewBtn: { minWidth: 42, minHeight: 28, paddingHorizontal: 10, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   viewBtnOn: { backgroundColor: '#d4af37' },
-  viewBtnText: { color: '#e8dcc0', fontSize: 12, fontWeight: '800', letterSpacing: 1 },
+  viewBtnText: { color: '#e8dcc0', fontSize: 12.5, fontWeight: '700', letterSpacing: 0.3 },
   viewBtnTextOn: { color: '#0b0904' },
-  root: { flex: 1, backgroundColor: BG },
-  lasso: { position: 'absolute', borderWidth: 1.5, borderColor: '#e9c46a', backgroundColor: 'rgba(233,196,106,0.12)', borderStyle: 'dashed' },
-  thumb: { position: 'absolute', borderWidth: 2, borderRadius: 6, overflow: 'hidden', backgroundColor: '#0b0b0d' },
-  thumbLabel: { color: '#f4f4f5', fontWeight: '700', paddingHorizontal: 4, paddingVertical: 2, backgroundColor: 'rgba(0,0,0,0.75)' },
+  root: { flex: 1, backgroundColor: BG, overflow: 'hidden' },
   fill: { flex: 1 },
   loading: { position: 'absolute', alignSelf: 'center', top: '45%', alignItems: 'center', gap: 8 },
   loadingText: { color: '#99927d', fontSize: 12 },

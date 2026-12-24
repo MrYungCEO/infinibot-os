@@ -23,6 +23,7 @@ import {
   revisionLabel,
   typeById,
 } from './documents-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function makeMarkdownStyles(colors, type) {
   const mono = type.mono.fontFamily;
@@ -492,7 +493,7 @@ export function FilterSheet({ visible, onClose, categories, category, onCategory
   );
 }
 
-const st = StyleSheet.create({
+const st = themedStyles(() => ({
   glyph: { borderRadius: 999, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   wrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
@@ -505,4 +506,4 @@ const st = StyleSheet.create({
   swatch: { width: 28, height: 28, borderRadius: 14, borderWidth: 2 },
   editor: { borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.md, marginVertical: SPACE.xs },
   banner: { borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.md, marginBottom: SPACE.sm },
-});
+}));

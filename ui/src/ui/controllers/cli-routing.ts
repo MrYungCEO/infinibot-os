@@ -241,6 +241,56 @@ export function openSignInWindow(url: string): boolean {
   }
 }
 
+/**
+ * Open a blank tab NOW, inside the user's click, so it can be pointed at the
+ * provider's sign-in page when the gateway hands the link back a moment later.
+ * Browsers (Safari, Firefox, Chrome after a few seconds) block a
+ * window.open() that runs after an await; a tab opened during the click is
+ * always allowed. Null when blocked, or in the desktop app (its sign-in pages
+ * open in the default browser through the main process, no popup involved).
+ */
+export function preopenSignInWindow(account = "your account"): Window | null {
+  if (desktopBridge() || typeof window === "undefined") return null;
+  let w: Window | null = null;
+  try {
+    w = window.open("", "_blank");
+  } catch {
+    return null;
+  }
+  if (!w) return null;
+  try {
+    const safe = account.replace(/[<>&"]/g, "");
+    w.document.title = `Opening ${safe} sign-in…`;
+    w.document.body.style.cssText =
+      "margin:0;display:grid;place-items:center;height:100vh;background:#0b0b0d;color:#e9e3d0;font:16px system-ui,sans-serif";
+    w.document.body.textContent = `Opening the ${safe} sign-in page…`;
+  } catch {
+    /* some browsers hand back a restricted proxy: the tab still works */
+  }
+  return w;
+}
+
+/** Point a tab opened by preopenSignInWindow at the sign-in link. False when it was closed. */
+export function navigatePreopened(w: Window | null | undefined, url: string): boolean {
+  if (!w || !/^https?:\/\//i.test(url)) return false;
+  try {
+    if (w.closed) return false;
+    w.location.replace(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Close a pre-opened tab that never got a sign-in link (already signed in, failed, cancelled). */
+export function closePreopened(w: Window | null | undefined): void {
+  try {
+    if (w && !w.closed) w.close();
+  } catch {
+    /* ignore */
+  }
+}
+
 /** Copy text to the clipboard; false when the browser refused. */
 export async function copyText(text: string): Promise<boolean> {
   try {
@@ -320,6 +370,8 @@ export class CliRoutingModel implements ReactiveController {
   private watchUntil = 0;
   private installTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private loginTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Blank tabs opened at click time, waiting for each backend's sign-in link. */
+  private preopened = new Map<string, Window>();
   private alive = false;
 
   constructor(
@@ -340,6 +392,7 @@ export class CliRoutingModel implements ReactiveController {
     for (const t of this.installTimers.values()) clearTimeout(t);
     this.installTimers.clear();
     for (const id of Object.keys(this.logins)) void this.cancelLogin(id);
+    for (const id of [...this.preopened.keys()]) this.dropPreopened(id);
   }
 
   backend(id: string | null | undefined): CliRoutingBackendView | null {
@@ -390,12 +443,16 @@ export class CliRoutingModel implements ReactiveController {
     }
   }
 
-  /** One real test turn; on success the gateway switches routing on with this account first. */
-  async connect(provider: string): Promise<CliConnectResult> {
+  /**
+   * One real test turn; on success the gateway switches routing on with this
+   * account first. `model` is tested and saved in the same step.
+   */
+  async connect(provider: string, opts: { model?: string } = {}): Promise<CliConnectResult> {
     const c = await this.client();
     if (!c) return { ok: false, code: "subscription_failed", message: "InfiniBot isn't connected yet. Try again in a moment." };
     try {
-      const res = await c.request<CliConnectResult>("cliRouting.connect", { provider }, { timeoutMs: 120_000 });
+      const params = opts.model ? { provider, model: opts.model } : { provider };
+      const res = await c.request<CliConnectResult>("cliRouting.connect", params, { timeoutMs: 120_000 });
       if (res.ok && res.status) this.status = res.status;
       return res;
     } catch (err) {
@@ -413,11 +470,25 @@ export class CliRoutingModel implements ReactiveController {
    * tab and polls the session; terminal mode shows the terminal (unless
    * `showTerminal` is false) and polls cliRouting.status.
    */
-  async login(b: CliRoutingBackendView, opts: { mode?: "terminal"; showTerminal?: boolean } = {}): Promise<CliLoginResult> {
+  async login(
+    b: CliRoutingBackendView,
+    opts: { mode?: "terminal"; showTerminal?: boolean; preopened?: Window | null } = {},
+  ): Promise<CliLoginResult> {
     const c = await this.client();
-    if (!c) throw new Error("Not connected to InfiniBot yet.");
+    if (!c) {
+      closePreopened(opts.preopened);
+      throw new Error("Not connected to InfiniBot yet.");
+    }
     await this.cancelLogin(b.id);
-    const res = await c.request<CliLoginResult>("cliRouting.login", opts.mode ? { provider: b.id, mode: opts.mode } : { provider: b.id });
+    if (opts.preopened) this.preopened.set(b.id, opts.preopened);
+    let res: CliLoginResult;
+    try {
+      res = await c.request<CliLoginResult>("cliRouting.login", opts.mode ? { provider: b.id, mode: opts.mode } : { provider: b.id });
+    } catch (err) {
+      this.dropPreopened(b.id);
+      throw err;
+    }
+    if (res.mode !== "browser") this.dropPreopened(b.id);
     if (res.mode === "browser") {
       this.logins = {
         ...this.logins,
@@ -478,9 +549,21 @@ export class CliRoutingModel implements ReactiveController {
     }
   }
 
+  /** Close the click-time tab for this backend if it never got a link. */
+  private dropPreopened(backendId: string): void {
+    closePreopened(this.preopened.get(backendId));
+    this.preopened.delete(backendId);
+  }
+
+  /** A sign-in tab is waiting for this backend's link (tests + the connect sheet). */
+  hasPreopened(backendId: string): boolean {
+    return this.preopened.has(backendId);
+  }
+
   async cancelLogin(backendId: string): Promise<void> {
     clearTimeout(this.loginTimers.get(backendId));
     this.loginTimers.delete(backendId);
+    this.dropPreopened(backendId);
     const l = this.logins[backendId];
     if (!l) return;
     const next = { ...this.logins };
@@ -505,17 +588,24 @@ export class CliRoutingModel implements ReactiveController {
     let next: CliLoginState = { ...l, session: s };
     if (s.url && s.url !== l.openedUrl) {
       next.urlAt = Date.now();
-      // Opened as soon as the link exists (still inside the click's activation
-      // window in most browsers), and again if the CLI moves on to a new link.
-      next = { ...next, openedUrl: s.url, opened: openSignInWindow(s.url) };
+      // The tab opened during the click gets the link (never popup-blocked);
+      // else open one now (desktop app, or the CLI moved on to a new link).
+      const pre = this.preopened.get(backendId);
+      this.preopened.delete(backendId);
+      const opened = navigatePreopened(pre, s.url) || openSignInWindow(s.url);
+      next = { ...next, openedUrl: s.url, opened };
     }
     this.logins = { ...this.logins, [backendId]: next };
     this.changed();
     if (s.status === "succeeded") {
+      this.dropPreopened(backendId);
       void this.load(true).then(() => this.hooks.onSignedIn?.(backendId));
       return;
     }
-    if (LOGIN_DONE.includes(s.status)) return;
+    if (LOGIN_DONE.includes(s.status)) {
+      this.dropPreopened(backendId);
+      return;
+    }
     clearTimeout(this.loginTimers.get(backendId));
     this.loginTimers.set(
       backendId,

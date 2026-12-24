@@ -20,6 +20,7 @@ import "../components/doc-agent-panel.js";
 import type { AppViewState } from "../app-view-state.js";
 import type { GatewayBrowserClient } from "../gateway.js";
 import { icons } from "../icons.js";
+import { NOTION_RECONNECT_COPY } from "../lib/notion-reconnect";
 import {
   type DatabaseRecord,
   type DatabaseRow,
@@ -43,6 +44,7 @@ import {
   getTitleProperty,
   importFromNotion,
   discoverNotionDatabases,
+  reconnectNotionForImport,
   toggleImportSelection,
   selectAllImportable,
   isSyncEnabled,
@@ -1610,12 +1612,13 @@ function renderImportDialog(state: AppViewState, client: GatewayBrowserClient, s
     s.importDiscovered_loaded = false;
     s.importSelectedIds = new Set();
     s.importDiscoveryError = null;
+    s.importKeyProblem = null;
     s.importLog = [];
     state.requestUpdate?.();
   };
   return html`
     <div class="dbx-modal-bg" @click=${close}>
-      <div class="dbx-modal" style="max-width:640px; width:100%;" @click=${(e: MouseEvent) => e.stopPropagation()}>
+      <div class="dbx-modal" style="max-width:min(640px, calc(100vw - 24px)); width:100%;" @click=${(e: MouseEvent) => e.stopPropagation()}>
         <h3>Import from Notion</h3>
         <p class="dbx-hint">
           Pick which Notion databases to import as local tables. Each import creates a
@@ -1625,6 +1628,19 @@ function renderImportDialog(state: AppViewState, client: GatewayBrowserClient, s
 
         ${s.importDiscovering
           ? html`<div class="dbx-import-loading">Discovering databases…</div>`
+          : s.importKeyProblem
+            ? html`
+                <div class="dbx-import-error dbx-notion-reconnect" role="alert" data-notion-key-state=${s.importKeyProblem}>
+                  <div>
+                    <b>${NOTION_RECONNECT_COPY[s.importKeyProblem].title}</b>
+                    <div class="dbx-hint" style="margin:2px 0 0;">${NOTION_RECONNECT_COPY[s.importKeyProblem].body}</div>
+                  </div>
+                  <button class="dbx-btn" ?disabled=${!!s.importReconnecting}
+                    @click=${() => reconnectNotionForImport(state, client)}>
+                    ${s.importReconnecting ? "Waiting for the key…" : NOTION_RECONNECT_COPY[s.importKeyProblem].cta}
+                  </button>
+                </div>
+              `
           : s.importDiscoveryError
             ? html`
                 <div class="dbx-import-error">
@@ -2487,8 +2503,11 @@ const DATABASES_STYLES = `
   border: 1px solid rgba(250,204,21,0.2);
   border-radius: 12px;
   padding: 20px;
-  min-width: 400px;
-  max-width: 90vw;
+  box-sizing: border-box;
+  /* Never wider than a phone screen (min-width 400px used to push the dialog
+     off the right edge at 390px). */
+  min-width: min(400px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -2525,6 +2544,14 @@ const DATABASES_STYLES = `
   border-radius: 8px;
   margin-top: 10px;
 }
+.dbx-notion-reconnect {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dbx-notion-reconnect > div { flex: 1 1 220px; min-width: 0; }
 .dbx-import-empty {
   padding: 16px 14px;
   font-size: 12px;

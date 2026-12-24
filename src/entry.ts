@@ -15,6 +15,12 @@ import { installProcessWarningFilter } from "./infra/warnings.js";
 import { attachChildProcessBridge } from "./process/child-process-bridge.js";
 
 process.title = "infinibot";
+// libuv's threadpool (async fs, dns.lookup, crypto, zlib) defaults to 4
+// threads. On 2026-11-04 a node.list RPC (one async readFile) took 984 s
+// while slow DNS / disk work held all four threads under load ~114; every
+// channel's file I/O queued behind it. libuv reads this lazily on first use,
+// and the respawned/child gateway processes inherit it.
+if (!process.env.UV_THREADPOOL_SIZE?.trim()) process.env.UV_THREADPOOL_SIZE = "16";
 installProcessWarningFilter();
 migrateLegacyStateDir();
 // One-shot rescue of stale repo-local state/ data (business.json + databases.db)

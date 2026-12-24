@@ -11,8 +11,9 @@
  * uses a sandboxed <iframe srcDoc> with the same viewer page.
  */
 import React, { useMemo } from 'react';
-import { View, Platform, StyleSheet } from 'react-native';
+import { View, Platform } from 'react-native';
 import { WebView } from 'react-native-webview';
+import { themedStyles } from '../../theme/themed-styles';
 
 // PDF.js pinned to a release that renders cleanly in WKWebView + Android WebView.
 const PDFJS_VER = '3.11.174';
@@ -128,7 +129,7 @@ export function DocumentFrame({ kind = 'pdf', base64, onMessage, style }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   fill: { flex: 1, overflow: 'hidden' },
   web: { flex: 1, backgroundColor: 'transparent' },
-});
+}));

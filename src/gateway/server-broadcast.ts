@@ -13,6 +13,19 @@ const EVENT_SCOPE_GUARDS: Record<string, string[]> = {
   "exec.approval.resolved": [APPROVALS_SCOPE],
   "approval.requested": [APPROVALS_SCOPE],
   "approval.resolved": [APPROVALS_SCOPE],
+  "channel.pairing.changed": [APPROVALS_SCOPE],
+  // Agent → user input (questions / secret requests): only the clients that can answer.
+  "user_input.requested": [APPROVALS_SCOPE],
+  "user_input.resolved": [APPROVALS_SCOPE],
+  // Schedule chat cards + proposals: the clients that can confirm them.
+  "schedule_chat.requested": [APPROVALS_SCOPE],
+  "schedule_chat.resolved": [APPROVALS_SCOPE],
+  "setup_offer.requested": [APPROVALS_SCOPE],
+  "setup_offer.updated": [APPROVALS_SCOPE],
+  "setup_offer.resolved": [APPROVALS_SCOPE],
+  // Live session list + output: same bar as the terminal.* methods.
+  "terminal.live.changed": [ADMIN_SCOPE],
+  "terminal.live.output": [ADMIN_SCOPE],
   "device.pair.requested": [PAIRING_SCOPE],
   "device.pair.resolved": [PAIRING_SCOPE],
   "node.pair.requested": [PAIRING_SCOPE],
@@ -43,7 +56,9 @@ export function createGatewayBroadcaster(params: { clients: Set<GatewayWsClient>
       connIds?: ReadonlySet<string>;
     },
   ) => {
-    const eventSeq = ++seq;
+    // Targeted events carry no seq: everyone else would see the number skip and
+    // report a missed event ("event gap detected").
+    const eventSeq = opts?.connIds ? undefined : ++seq;
     const frame = JSON.stringify({
       type: "event",
       event,

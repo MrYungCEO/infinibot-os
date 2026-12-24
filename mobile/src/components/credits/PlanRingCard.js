@@ -15,6 +15,7 @@ import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'rea
 import Svg, { Circle } from 'react-native-svg';
 
 import { providerLabel } from './backend-brand';
+import { COLORS } from '../../constants/theme';
 
 const usd = (n) => {
   if (!Number.isFinite(n)) return '$0';
@@ -90,7 +91,7 @@ function Ring({ pct, label, color, track }) {
           />
         )}
       </Svg>
-      <Text style={{ color: '#fff8d8', fontSize: 16, fontWeight: '800' }}>{label}</Text>
+      <Text style={{ color: COLORS.text, fontSize: 16, fontWeight: '800' }}>{label}</Text>
     </View>
   );
 }
@@ -219,7 +220,7 @@ function makeStyles(colors) {
   const border = colors.border || colors.primary + '33';
   return StyleSheet.create({
     card: {
-      backgroundColor: colors.cardBg || colors.surface,
+      backgroundColor: colors.glassPanel,
       borderColor: border,
       borderWidth: 1,
       borderRadius: 14,
@@ -239,7 +240,7 @@ function makeStyles(colors) {
     pickerRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 },
     planChip: {
       flex: 1, borderWidth: 1, borderColor: border, borderRadius: 6,
-      paddingHorizontal: 8, paddingVertical: 5, backgroundColor: colors.background + '55',
+      paddingHorizontal: 8, paddingVertical: 5, backgroundColor: colors.glassThin,
     },
     planChipText: { color: colors.text, fontSize: 11 },
     autoToggle: {
@@ -258,14 +259,14 @@ function makeStyles(colors) {
     body: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 12 },
     used: { color: colors.text, fontSize: 20, fontWeight: '800' },
     limit: { color: colors.textMuted, fontSize: 11, marginTop: 1 },
-    reset: { color: colors.textMuted, fontSize: 11, marginTop: 1, opacity: 0.85 },
+    reset: { color: colors.textMuted, fontSize: 11, marginTop: 1 },
     foot: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12 },
     refreshBtn: {
       borderWidth: 1, borderColor: border, borderRadius: 8,
       paddingHorizontal: 14, paddingVertical: 6, minWidth: 76, alignItems: 'center',
     },
     refreshText: { color: colors.text, fontSize: 11, letterSpacing: 0.5, textTransform: 'uppercase' },
-    msg: { color: colors.textMuted, fontSize: 10, flex: 1, opacity: 0.7 },
+    msg: { color: colors.textMuted, fontSize: 10, flex: 1 },
   });
 }
 

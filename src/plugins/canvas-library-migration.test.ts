@@ -48,13 +48,13 @@ describe("canvas-library enablement migration", () => {
   it("existing install with canvases: enabled once, allow-list extended, other entries kept", () => {
     seed(3);
     const config = {
-      plugins: { allow: ["robovoice"], entries: { robovoice: { enabled: true } } },
+      plugins: { allow: ["flypic"], entries: { flypic: { enabled: true } } },
     } as unknown as InfinibotConfig;
     const res = applyCanvasLibraryMigration({ config, stateDir: dir });
     expect(res.change).toMatch(/kept ON/);
-    expect(res.config.plugins?.allow).toEqual(["robovoice", "canvas-library"]);
+    expect(res.config.plugins?.allow).toEqual(["flypic", "canvas-library"]);
     expect(res.config.plugins?.entries?.["canvas-library"]).toEqual({ enabled: true });
-    expect(res.config.plugins?.entries?.robovoice).toEqual({ enabled: true });
+    expect(res.config.plugins?.entries?.flypic).toEqual({ enabled: true });
     // Re-run on the written config: explicit → recorded, no change (idempotent).
     const again = applyCanvasLibraryMigration({ config: res.config, stateDir: dir });
     expect(again.change).toBeNull();

@@ -1,14 +1,17 @@
 /**
- * orientation — the app is portrait-only, except the Infini call screen,
- * which may rotate to landscape (bigger face, side panels).
+ * orientation — the app follows the phone: every screen works in portrait and
+ * landscape, so nothing locks the orientation by default.
  *
- * Runtime locks (expo-screen-orientation) rather than app.json alone, because
- * Expo Go doesn't apply the app's orientation setting and native builds need
- * app.json "default" for landscape to be possible at all:
+ * Runtime calls (expo-screen-orientation) rather than app.json alone, because
+ * Expo Go doesn't apply the app's orientation setting, and installs updated
+ * over an older build may still hold its portrait lock.
  *
- *   lockPortrait()              — app start + whenever the Infini screen blurs
- *   useRotationWhileFocused()   — unlock while the Infini screen is focused
+ *   allowRotation()             — app start; also releases a lock
+ *   useRotationWhileFocused()   — makes sure the focused screen can rotate
+ *   lockPortrait()              — for a screen with a real reason; pair it with
+ *                                 allowRotation() on blur. Nothing uses it today.
  *
+ * The user's own rotation lock (control centre / quick settings) still wins.
  * All calls are best-effort: no-ops on web and when the native module is
  * missing (an older dev client), never throw.
  */
@@ -40,14 +43,11 @@ export function allowRotation() {
   );
 }
 
-/** Let the focused screen rotate freely; snap back to portrait on blur/unmount. */
+/** Make sure the focused screen can rotate. Leaving it changes nothing: the rest of the app rotates too. */
 export function useRotationWhileFocused() {
   useFocusEffect(
     useCallback(() => {
       void allowRotation();
-      return () => {
-        void lockPortrait();
-      };
     }, []),
   );
 }

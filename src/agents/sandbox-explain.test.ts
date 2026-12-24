@@ -57,6 +57,7 @@ describe("sandbox explain helpers", () => {
     expect(policy.allow).toEqual([
       "memory_search",
       "memory_get",
+      "knowledge_graph",
       "read",
       "write",
       "edit",

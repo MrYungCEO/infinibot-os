@@ -5,7 +5,7 @@
  * warnings, notes, DM, warn, kick, ban, unban, moderation history).
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text } from 'react-native';
 import {
   Card,
   ListRow,
@@ -46,6 +46,7 @@ import {
   titleCase,
 } from './vault-model';
 import { Avatar, KV, OptionChips, SectionError } from './vault-ui';
+import { themedStyles } from '../../theme/themed-styles';
 
 const PAGE = 50;
 
@@ -432,7 +433,7 @@ function MemberSheet({ ctx, member, onClose, onChanged }) {
 
           <Card padded>
             <Text style={[type.label, { color: colors.textSecondary, marginBottom: SPACE.xs }]}>Member info</Text>
-            <KV label="Vault ID" value={member.id} />
+            <KV label="Member ID" value={member.id} />
             <KV label="Discord ID" value={member.discordId} />
             <KV label="Joined" value={formatDate(member.joinedAt)} mono={false} />
             <KV label="Last active" value={member.lastActive ? timeAgo(member.lastActive) : 'Never'} mono={false} />
@@ -610,13 +611,13 @@ function AddMemberSheet({ ctx, visible, onClose, onCreated }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   row: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, flexWrap: 'wrap' },
   metaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.xs, alignItems: 'center' },
   hero: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, justifyContent: 'flex-end' },
   footer: { flexDirection: 'row', justifyContent: 'flex-end', gap: SPACE.sm },
   warnRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md },
-});
+}));
 
 export default VaultMembers;

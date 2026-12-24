@@ -32,6 +32,13 @@ infinibot --update
 - `--tag <dist-tag|version>`: override the npm dist-tag or version for this update only.
 - `--json`: print machine-readable `UpdateRunResult` JSON.
 - `--timeout <seconds>`: per-step timeout (default is 1200s).
+- `--without-backup`: skip the automatic backup after you copied your data folder yourself. It always asks in a terminal; `--yes` and `--json` can't answer it.
+
+## Backup before updating
+
+Every update first makes a verified backup of your data folder (`~/.infinibot`). If that fails, the update stops and nothing changes.
+In a terminal InfiniBot then shows which folder to copy and asks whether you made a copy; only your yes there continues.
+Without a verified backup, InfiniBot can't restore your data automatically if the update goes wrong.
 
 Note: downgrades require confirmation because older versions can break configuration.
 

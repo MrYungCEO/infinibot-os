@@ -136,7 +136,7 @@ export type MediaToolsConfig = {
   video?: MediaUnderstandingConfig;
 };
 
-export type ToolProfileId = "minimal" | "coding" | "messaging" | "full";
+export type ToolProfileId = "minimal" | "coding" | "messaging" | "full" | "owner";
 
 export type ToolPolicyConfig = {
   allow?: string[];
@@ -222,6 +222,8 @@ export type AgentToolsConfig = {
   };
   /** Exec tool defaults for this agent. */
   exec?: ExecToolConfig;
+  /** Orchestration by default: false turns it off; sharedRooms keeps it in group chats. */
+  orchestration?: { enabled?: boolean; sharedRooms?: boolean };
   sandbox?: {
     tools?: {
       allow?: string[];

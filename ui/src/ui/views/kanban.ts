@@ -1,7 +1,10 @@
 import { html, nothing } from "lit";
 import { icons } from "../icons";
 import "../components/doc-agent-panel";
-import { ensureCovers, monogramFor, renderCoverBanner, renderCoverThumb } from "../components/object-cover";
+import { ensureCovers } from "../components/object-cover";
+import { pickProjectIcon } from "../../../../src/projects/thumbnail.js";
+import { renderProjectThumb } from "../projects/project-thumb";
+import "../projects/project-hero";
 import { renderProjectReports } from "../components/report-associations";
 import { renderProjectRelations } from "../components/project-relations";
 import "../components/people-chips";
@@ -29,6 +32,7 @@ import {
 import {
   initProjectsRecentlyCompleted,
   renderProjectsRecentlyCompleted,
+  recentlyCompletedWeekLabel,
 } from "../components/projects-recently-completed";
 import { managedInterval, type SchedulerHandle } from "../perf/visibility-scheduler";
 import kanbanGlassCss from "./work-glass/kanban.css?inline";
@@ -106,6 +110,8 @@ const PRIORITY_CONFIG: Record<string, { dot: string; color: string }> = {
 
 // ── Types ──────────────────────────────────
 export type KanbanViewProps = {
+  /** Open (or create) the project's workspace — files, terminal, coder agents (projects/project-workspace.ts). */
+  onOpenWorkspace?: (project: KanbanProject) => void | Promise<void>;
   loading: boolean;
   /** Cached data is already displayed; background revalidation is in progress. */
   refreshing?: boolean;
@@ -1603,6 +1609,21 @@ let _boardTab: KanbanBoardTab = "tasks";
 export function setKanbanBoardTab(tab: KanbanBoardTab): void {
   _boardTab = tab;
 }
+
+/**
+ * Show a board tab of the open project AND load its data (deep links, agent
+ * open_project_page). The tab's own button owns the fetch (switchTab), so we
+ * wait for it to render and press it. Resolves false when the project board
+ * never appeared.
+ */
+export async function showKanbanBoardTab(tab: KanbanBoardTab, timeoutMs = 6000): Promise<boolean> {
+  _boardTab = tab;
+  const { deepQuery, waitForElement } = await import("../control-bus-dom");
+  const btn = await waitForElement(() => deepQuery(`[data-board-tab="${tab}"]`) as HTMLButtonElement | null, timeoutMs);
+  if (!btn) return false;
+  btn.click();
+  return true;
+}
 let _notionBlocks: any[] = [];
 let _notionBlocksLoading = false;
 let _notionSubPages: { id: string; title: string; type: string }[] = [];
@@ -2872,7 +2893,9 @@ function renderProjectGalleryCard(
   const isIconSvg = project.customIcon?.startsWith('icon:') ?? false;
   const iconId = isIconSvg && project.customIcon ? project.customIcon.replace('icon:', '') : null;
   const iconData = iconId ? ICON_SET.find(i => i.id === iconId) : null;
-  const displayIcon = hasCustomIcon ? (isIconSvg ? null : project.customIcon) : identity.icon;
+  // Default identity icon is a Lucide SVG (same pick as the generated thumbnail), never an emoji.
+  const identityIcon = (icons as Record<string, unknown>)[pickProjectIcon(project)] ?? icons.layers;
+  const displayIcon = hasCustomIcon ? (isIconSvg ? null : project.customIcon) : identityIcon;
   const iconColor = project.iconColor || identity.accentColor;
 
   const textColorValue = project.textColor ? COLOR_PALETTE.text.find(c => c.id === project.textColor)?.color : null;
@@ -2908,19 +2931,16 @@ function renderProjectGalleryCard(
          @dragend=${opts?.onDragEnd}>
       <div class="gc-glow"></div>
       <div class="gc-inner" style="${bgColorValue ? `background: ${bgColorValue};` : ''}">
-        <!-- Cover thumbnail (components/object-cover.ts); .gc-inner clips it -->
-        ${renderCoverThumb({ requestUpdate: () => _rerender() } as any, props.client, "project", project.id, {
-          height: 76,
-          seed: project.id || project.name,
-          monogram: monogramFor(project.name),
-          radius: "0",
-        })}
-        ${parentProject ? html`
-          <div class="gc-parent-badge" title="Sub-project of ${parentProject.name}">
-            <span class="gc-parent-badge-icon">⤷</span>
-            <span class="gc-parent-badge-name">${parentProject.name}</span>
-          </div>
-        ` : nothing}
+        <!-- Project thumbnail (projects/project-thumb.ts): upload / screenshot / generated cover — never blank -->
+        <div class="gc-thumb">
+          ${renderProjectThumb({ requestUpdate: () => _rerender() }, props.client, project, { height: "100%", radius: "0", scrim: true, coverTitle: false })}
+          ${parentProject ? html`
+            <div class="gc-parent-badge gc-parent-badge--on-thumb" title="Sub-project of ${parentProject.name}">
+              <span class="gc-parent-badge-icon">${icons.layers}</span>
+              <span class="gc-parent-badge-name">${parentProject.name}</span>
+            </div>
+          ` : nothing}
+        </div>
         <div class="gc-header" style="background: ${identity.gradient}">
           <div class="gc-avatar" style="${hasCustomIcon && !isIconSvg ? '' : `color: ${iconColor}`}">
             ${iconData ? html`
@@ -3025,6 +3045,48 @@ function renderProjectGalleryCard(
   `;
 }
 
+
+/** House header (design pack: eyebrow + gradient H1 + lede + primary action) and KPI tiles. */
+function renderProjectsHouseHeader(props: KanbanViewProps) {
+  const projects = props.projects.filter((p) => !(p as { archived?: boolean }).archived);
+  const active = projects.filter((p) => p.status === "In progress" || p.status === "Updating").length;
+  // Same number the Recently completed strip shows (one source: its feed).
+  const weekAgo = Date.now() - 7 * 86_400_000;
+  const doneThisWeek = recentlyCompletedWeekLabel()
+    ?? String(props.tasks.filter((t) => (t.status === "done" || t.done) && (t.updatedAt ?? 0) >= weekAgo).length);
+  const openTasks = props.tasks.filter((t) => !(t.status === "done" || t.done)).length;
+  const liveRuns = [..._subagentByTaskId.values()].filter((b) => /run|start|work|progress|pending|queue/i.test(b.status)).length;
+  const tiles: Array<{ label: string; value: number | string; sub: string; tone: "gold" | "ok" | "warn" | "idle" }> = [
+    { label: "Active", value: active, sub: "in progress or updating", tone: active ? "gold" : "idle" },
+    { label: "Tasks done · 7 days", value: doneThisWeek, sub: "same as Recently completed", tone: "ok" },
+    { label: "Open tasks", value: openTasks, sub: "across every board", tone: openTasks ? "warn" : "idle" },
+    { label: "Coder runs live", value: liveRuns, sub: "agents building now", tone: liveRuns ? "gold" : "idle" },
+  ];
+  return html`
+    <header class="pj-house" data-testid="projects-house-header">
+      <div class="pj-house-row">
+        <div class="pj-house-text">
+          <div class="pj-eyebrow">Work · Projects</div>
+          <h1 class="pj-h1">Everything you're <span>building</span></h1>
+          <p class="pj-lede">Every project has its cover, its App Builder and its agents. Open one to build.</p>
+        </div>
+        <button class="pj-primary" data-learn-id="projects-new" @click=${() => { _showCreateProjectDialog = true; _createProjectForm = { name: "", description: "" }; _rerender(); }}>
+          ${icons.plus}<span>New project</span>
+        </button>
+      </div>
+      <div class="pj-kpis">
+        ${tiles.map((t) => html`
+          <div class="pj-kpi">
+            <span class="pj-kpi-dot pj-kpi-dot--${t.tone}"></span>
+            <span class="pj-kpi-label">${t.label}</span>
+            <span class="pj-kpi-value">${t.value}</span>
+            <span class="pj-kpi-sub">${t.sub}</span>
+          </div>`)}
+      </div>
+    </header>
+  `;
+}
+
 // ── Gallery View ──────────────────────────────────
 function renderGallery(props: KanbanViewProps) {
   const { projects, galleryFilter, gallerySearch, gallerySort } = props;
@@ -3100,7 +3162,7 @@ function renderGallery(props: KanbanViewProps) {
       { requestUpdate: () => _rerender() } as any,
       props.client,
       "project",
-      props.projects.map((p) => p.id),
+      props.projects.flatMap((p) => (p.notionId && p.notionId !== p.id ? [p.id, p.notionId] : [p.id])),
     );
   }
 
@@ -3453,15 +3515,20 @@ function renderGallery(props: KanbanViewProps) {
     ${renderCreateProjectDialog()}
     ${renderEditProjectDialog()}
     ${renderCreateTaskDialogGlobal()}
-    <div class="gallery-toolbar" data-learn-id="projects-toolbar">
+    ${renderProjectsHouseHeader(props)}
+    <div class="gallery-toolbar ${_mobileFiltersOpen ? "gallery-toolbar--more-open" : ""}" data-learn-id="projects-toolbar">
+      <button class="gallery-more-btn" aria-expanded=${String(_mobileFiltersOpen)}
+        @click=${() => { _mobileFiltersOpen = !_mobileFiltersOpen; _rerender(); }}>
+        ${icons.settings}<span>${_mobileFiltersOpen ? "Fewer options" : "View, sort & sync"}</span>
+      </button>
       <div class="gallery-filters">
         <div class="gallery-view-toggle" data-learn-id="projects-view-toggle">
           <button class="gallery-view-btn ${_projectsViewMode === 'gallery' ? 'active' : ''}"
             data-learn-id="projects-view-grid"
-            @click=${() => { _projectsViewMode = "gallery"; _rerender(); }} title="Grid View">⊞</button>
+            @click=${() => { _projectsViewMode = "gallery"; _rerender(); }} title="Grid view" aria-label="Grid view">${icons.layoutGrid}</button>
           <button class="gallery-view-btn ${_projectsViewMode === 'kanban' ? 'active' : ''}"
             data-learn-id="projects-view-kanban"
-            @click=${() => { _projectsViewMode = "kanban"; _rerender(); }} title="Kanban View">⫏</button>
+            @click=${() => { _projectsViewMode = "kanban"; _rerender(); }} title="Board view" aria-label="Board view">${icons.kanban}</button>
         </div>
         ${renderBusinessFilterDropdown({
           currentId: getBizFilter(),
@@ -3488,7 +3555,7 @@ function renderGallery(props: KanbanViewProps) {
           `)}
         </div>
         ${galleryFilter !== "tasks" && _projectsViewMode === "gallery" ? html`
-          <button class="gallery-filter-btn ${_hideSubProjects ? 'active' : ''}"
+          <button class="gallery-filter-btn gallery-subproj-btn ${_hideSubProjects ? 'active' : ''}"
             @click=${() => { _hideSubProjects = !_hideSubProjects; setHideSubProjects(_hideSubProjects); _rerender(); }}
             title="Toggle sub-project visibility">
             ${_hideSubProjects ? icons.folder : icons.folder} ${_hideSubProjects ? 'Show Sub-Projects' : 'Hide Sub-Projects'}
@@ -3515,12 +3582,7 @@ function renderGallery(props: KanbanViewProps) {
             <span class="btn-add-icon">+</span>
             <span>Task</span>
           </button>
-        ` : html`
-          <button class="btn-add-new" data-learn-id="projects-new" @click=${() => { _showCreateProjectDialog = true; _createProjectForm = { name: "", description: "" }; _rerender(); }} title="New Project">
-            <span class="btn-add-icon">+</span>
-            <span>Project</span>
-          </button>
-        `}
+        ` : nothing}
         <button class="btn-icon" @click=${props.onRefresh} title="Refresh">↻</button>
         ${renderNotionSyncChip(props.client)}
         ${props.onNotionSync ? html`
@@ -5129,10 +5191,21 @@ function renderSubProjectsTab(props: KanbanViewProps, project: KanbanProject) {
   `;
 }
 
+const _missingProjectRetries = new Map<string, number>();
+let _mobileFiltersOpen = false;
+
 function renderBoard(props: KanbanViewProps) {
   const { projects, tasks, selectedProjectId } = props;
   const project = projects.find(p => p.id === selectedProjectId);
   if (!project) {
+    // A Notion-backed list can come back partial under load: re-fetch a few
+    // times before calling the project missing (the link may be fine).
+    const tries = _missingProjectRetries.get(selectedProjectId ?? "") ?? 0;
+    if (selectedProjectId && tries < 3 && !props.loading) {
+      _missingProjectRetries.set(selectedProjectId, tries + 1);
+      setTimeout(() => props.onRefresh(), 1500 + tries * 2500);
+      return html`<div class="board-empty">Loading project…</div>`;
+    }
     return html`<div class="board-empty">Project not found. <button class="btn-link" @click=${props.onBackToGallery}>Back to Projects</button></div>`;
   }
 
@@ -5434,12 +5507,19 @@ function renderBoard(props: KanbanViewProps) {
     ${renderCreateTaskDialog()}
     ${renderTaskDetail()}
     ${renderFilePreviewModal(props)}
-    <!-- Notion-style cover banner (components/object-cover.ts) -->
-    <div style="padding:12px 16px 0;">
-      ${renderCoverBanner(coverHost, props.client, "project", project.id, {
-        height: 168,
-        seed: project.id || project.name,
-      })}
+    <!-- Project hero (projects/project-hero.ts): thumbnail (upload / link /
+         regenerate / live screenshot) + build panel (workspace, spawn coder,
+         live runs, recent commits, preview). -->
+    <div class="board-hero-wrap">
+      <ib-project-hero
+        .client=${props.client}
+        .project=${project}
+        .taskIds=${projectTasks.map((t) => t.id)}
+        @open-workspace=${(e: CustomEvent<{ project: KanbanProject; done?: () => void }>) => {
+          void Promise.resolve(props.onOpenWorkspace?.(project)).finally(() => e.detail?.done?.());
+        }}
+        @thumbnail-changed=${() => _rerender()}
+      ></ib-project-hero>
     </div>
     <div class="board-toolbar">
       <div class="board-toolbar-left">
@@ -5487,13 +5567,13 @@ function renderBoard(props: KanbanViewProps) {
           ${_projectHeaderPopoverOpenFor === project.id ? renderProjectHeaderPopover(props, project) : nothing}
         </div>
         <div class="board-tab-switcher">
-          <button class="board-tab-btn ${_boardTab === "tasks" ? "active" : ""}" @click=${() => switchTab("tasks")}>${icons.fileText} Tasks</button>
-          <button class="board-tab-btn ${_boardTab === "content" ? "active" : ""}" @click=${() => switchTab("content")}>${icons.penLine} Content</button>
-          <button class="board-tab-btn ${_boardTab === "files" ? "active" : ""}" @click=${() => switchTab("files")}>${icons.folder} Files</button>
-          <button class="board-tab-btn ${_boardTab === "notes" ? "active" : ""}" @click=${() => switchTab("notes")}>${icons.penLine} Notes</button>
-          <button class="board-tab-btn ${_boardTab === "subprojects" ? "active" : ""}" @click=${() => switchTab("subprojects")}>${icons.chevronDown} Sub-Projects</button>
+          <button class="board-tab-btn ${_boardTab === "tasks" ? "active" : ""}" role="tab" aria-selected=${_boardTab === "tasks" ? "true" : "false"} data-board-tab="tasks" @click=${() => switchTab("tasks")}>${icons.fileText} Tasks</button>
+          <button class="board-tab-btn ${_boardTab === "content" ? "active" : ""}" role="tab" aria-selected=${_boardTab === "content" ? "true" : "false"} data-board-tab="content" @click=${() => switchTab("content")}>${icons.penLine} Content</button>
+          <button class="board-tab-btn ${_boardTab === "files" ? "active" : ""}" role="tab" aria-selected=${_boardTab === "files" ? "true" : "false"} data-board-tab="files" @click=${() => switchTab("files")}>${icons.folder} Files</button>
+          <button class="board-tab-btn ${_boardTab === "notes" ? "active" : ""}" role="tab" aria-selected=${_boardTab === "notes" ? "true" : "false"} data-board-tab="notes" @click=${() => switchTab("notes")}>${icons.penLine} Notes</button>
+          <button class="board-tab-btn ${_boardTab === "subprojects" ? "active" : ""}" role="tab" aria-selected=${_boardTab === "subprojects" ? "true" : "false"} data-board-tab="subprojects" @click=${() => switchTab("subprojects")}>${icons.chevronDown} Sub-Projects</button>
           ${hasNotion && hasSubPages ? html`
-            <button class="board-tab-btn ${_boardTab === "subpages" ? "active" : ""}" @click=${() => switchTab("subpages")}>${icons.fileText} Sub-Pages</button>
+            <button class="board-tab-btn ${_boardTab === "subpages" ? "active" : ""}" role="tab" aria-selected=${_boardTab === "subpages" ? "true" : "false"} data-board-tab="subpages" @click=${() => switchTab("subpages")}>${icons.fileText} Sub-Pages</button>
           ` : nothing}
         </div>
       </div>
@@ -5553,7 +5633,16 @@ function renderBoard(props: KanbanViewProps) {
               <span class="column-count">${tasksByStatus[col.id]?.length || 0}</span>
             </div>
             <div class="kanban-column-content">
-              ${tasksByStatus[col.id]?.map(renderTaskCard)}
+              ${tasksByStatus[col.id]?.length
+                ? tasksByStatus[col.id]!.map(renderTaskCard)
+                : html`<div class="kb-col-empty" data-testid="kanban-column-empty">
+                    <span class="kb-col-empty-icon">${col.id === "done" ? icons.check : col.id === "in_progress" ? icons.zap : icons.fileText}</span>
+                    <span class="kb-col-empty-title">${col.id === "done" ? "Nothing finished yet" : col.id === "in_progress" ? "Nothing in progress" : `No ${col.label.toLowerCase()} tasks`}</span>
+                    <span class="kb-col-empty-sub">Drag a task here${col.id === "todo" ? " or add one" : ""}.</span>
+                    ${col.id === "todo"
+                      ? html`<button class="kb-col-empty-btn" @click=${() => { _showCreateDialog = true; _createForm = { title: "", description: "", status: "todo", priority: "medium" }; _rerender(); }}>${icons.plus}<span>Add task</span></button>`
+                      : nothing}
+                  </div>`}
             </div>
           </div>
         `)}
@@ -7100,6 +7189,7 @@ function renderSkeletonGallery() {
   const card = () => html`
     <div class="gc gc-skeleton" aria-hidden="true">
       <div class="gc-inner">
+        <div class="gc-thumb skeleton-box" style="border-radius:0"></div>
         <div class="gc-header" style="background:rgba(255,255,255,0.03)">
           <div class="skeleton-box" style="width:36px;height:36px;border-radius:10px;flex-shrink:0"></div>
           <div style="flex:1;display:flex;flex-direction:column;gap:6px">
@@ -7579,6 +7669,95 @@ function kanbanStyles() {
         opacity: 1;
       }
       
+
+      .kb-col-empty { margin: 10px 6px; padding: 22px 14px; border-radius: 14px; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center;
+        background: linear-gradient(160deg, rgba(255,255,255,.03), rgba(255,255,255,.008)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--g-primary, #d4af37) 12%, transparent); }
+      .kb-col-empty-icon { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; color: var(--g-primary, #d4af37);
+        background: color-mix(in srgb, var(--g-primary, #d4af37) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--g-primary, #d4af37) 26%, transparent); }
+      .kb-col-empty-icon svg { width: 17px; height: 17px; }
+      .kb-col-empty-title { font: 650 13.5px/1.3 var(--glass-font, inherit); color: #ece6d6; }
+      .kb-col-empty-sub { font-size: 12.5px; color: color-mix(in srgb, #ece6d6 58%, transparent); }
+      .kb-col-empty-btn { margin-top: 6px; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 10px; cursor: pointer;
+        border: 1px solid color-mix(in srgb, var(--g-primary, #d4af37) 40%, transparent); background: color-mix(in srgb, var(--g-primary, #d4af37) 10%, transparent);
+        color: #f3e2b0; font: 650 13px/1 var(--glass-font, inherit); }
+      .kb-col-empty-btn svg { width: 15px; height: 15px; }
+
+      /* ═══ Projects house header + KPI tiles (design pack) ═══ */
+      .pj-house { padding: 18px 4px 6px; display: flex; flex-direction: column; gap: 16px; }
+      .pj-house-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+      .pj-house-text { min-width: 0; }
+      .pj-eyebrow { font: 700 11px/1 var(--glass-font, inherit); letter-spacing: .14em; text-transform: uppercase; color: var(--g-primary, #d4af37); }
+      .pj-h1 { margin: 8px 0 6px; font: 800 34px/1.08 var(--glass-font, inherit); letter-spacing: -.025em; color: #fbf6ea; }
+      .pj-h1 span { background: linear-gradient(90deg, #fff7e2 0%, var(--g-primary, #d4af37) 70%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+      .pj-lede { margin: 0; font-size: 14.5px; color: color-mix(in srgb, #ece6d6 70%, transparent); }
+      .pj-primary { display: inline-flex; align-items: center; gap: 8px; height: 42px; padding: 0 18px; border: 0; border-radius: 12px; cursor: pointer;
+        font: 700 14px/1 var(--glass-font, inherit); color: #17120a;
+        background: linear-gradient(180deg, #f6e3a6 0%, var(--g-primary, #d4af37) 55%, #a9831f 100%);
+        box-shadow: 0 10px 26px -14px rgba(212,175,55,.8), inset 0 1px 0 rgba(255,255,255,.5); transition: transform .14s ease, filter .14s ease; }
+      .pj-primary:hover { transform: translateY(-1px); filter: brightness(1.05); }
+      .pj-primary:active { transform: scale(.97); }
+      .pj-primary svg { width: 17px; height: 17px; }
+      .pj-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+      .pj-kpi { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border-radius: 16px;
+        background: linear-gradient(160deg, rgba(255,255,255,.045), rgba(255,255,255,.012)), rgba(12,11,9,.55);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--g-primary, #d4af37) 16%, transparent), 0 14px 30px -22px rgba(0,0,0,.9); }
+      .pj-kpi-label { font: 700 11px/1 var(--glass-font, inherit); letter-spacing: .12em; text-transform: uppercase; color: color-mix(in srgb, #ece6d6 66%, transparent); }
+      .pj-kpi-value { font: 800 30px/1.05 var(--glass-font, inherit); font-variant-numeric: tabular-nums; color: #fbf6ea; letter-spacing: -.02em; }
+      .pj-kpi-sub { font-size: 12.5px; color: color-mix(in srgb, #ece6d6 58%, transparent); }
+      .pj-kpi-dot { position: absolute; top: 14px; right: 14px; width: 8px; height: 8px; border-radius: 50%; }
+      .pj-kpi-dot--gold { background: var(--g-primary, #d4af37); box-shadow: 0 0 10px var(--g-primary, #d4af37); }
+      .pj-kpi-dot--ok { background: #3fb67a; box-shadow: 0 0 10px #3fb67a; }
+      .pj-kpi-dot--warn { background: #e2a33b; box-shadow: 0 0 10px #e2a33b; }
+      .pj-kpi-dot--idle { background: #5b5b60; }
+      .gallery-view-btn svg { width: 15px; height: 15px; display: block; }
+      @media (max-width: 720px) {
+        .pj-house { padding-top: 6px; gap: 12px; }
+        .pj-h1 { font-size: 26px; }
+        .pj-primary { width: 100%; justify-content: center; height: 46px; }
+        .pj-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+        .pj-kpi-value { font-size: 24px; }
+      }
+
+      /* Thumbnail — 16:9-ish band at the top of every card (never blank) */
+      .gc-thumb {
+        position: relative;
+        flex: 0 0 auto;
+        aspect-ratio: 2 / 1;
+        overflow: hidden;
+        border-bottom: 1px solid rgba(212,175,55,0.14);
+      }
+      .gc-thumb .ib-pthumb img { transition: transform 0.6s cubic-bezier(0.16, 1, 0.3, 1); }
+      .gc:hover .gc-thumb .ib-pthumb img { transform: scale(1.045); }
+      .gc-avatar svg { width: 18px; height: 18px; }
+      /* One seamless glass card: no tinted strip or seam under the cover, larger readable meta. */
+      .kb-g1 .gc .gc-inner { border-radius: 20px; }
+      .kb-g1 .gc:active { transform: scale(.97); }
+      .kb-g1 .gc:focus-visible, .kb-g1 .pj-primary:focus-visible, .kb-g1 .kb-col-empty-btn:focus-visible, .kb-g1 .gallery-filter-btn:focus-visible { outline: 2px solid var(--g-primary, #d4af37); outline-offset: 3px; }
+      @media (prefers-reduced-motion: no-preference) {
+        .kb-g1 .gallery-grid > .gc { animation: pj-rise .42s cubic-bezier(.16,1,.3,1) both; }
+        .kb-g1 .gallery-grid > .gc:nth-child(2) { animation-delay: .04s; } .kb-g1 .gallery-grid > .gc:nth-child(3) { animation-delay: .08s; }
+        .kb-g1 .gallery-grid > .gc:nth-child(4) { animation-delay: .12s; } .kb-g1 .gallery-grid > .gc:nth-child(n+5) { animation-delay: .16s; }
+        @keyframes pj-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+      }
+      .kb-g1 .project-relations-strip { font-size: 13px; }
+      .kb-g1 .project-relations-strip :is(p, span, small, em) { color: color-mix(in srgb, #ece6d6 74%, transparent); }
+      /* Board columns share the row; task titles get their own line above the badges. */
+      .kb-g1 .kanban-board > .kanban-column { flex: 1 1 0; min-width: 260px; width: auto; }
+      .kb-g1 .task-card-header { flex-wrap: wrap; row-gap: 6px; }
+      .kb-g1 .task-card-header > .task-card-title { flex: 1 1 100%; min-width: 0; }
+      .kb-g1 .gc-glow { border-radius: 21px; }
+      .kb-g1 .gc .gc-header { background: transparent !important; border-bottom: 0; padding: 12px 16px 2px; }
+      .kb-g1 .gc-thumb { border-bottom: 0; }
+      .kb-g1 .gc-status { font-size: 11.5px; padding: 4px 10px; }
+      .kb-g1 .gc-meta-item { font-size: 12.5px; color: color-mix(in srgb, #ece6d6 72%, transparent); }
+      .kb-g1 .gc-desc { font-size: 13px; color: color-mix(in srgb, #ece6d6 70%, transparent); }
+      .kb-g1 .gc-tag { font-size: 11.5px; }
+      .board-hero-wrap { padding: 12px 0 4px; }
+      .gc-parent-badge--on-thumb { position: absolute; left: 10px; bottom: 9px; z-index: 2; max-width: calc(100% - 20px); padding: 4px 9px !important;
+        border-radius: 999px; background: rgba(8,8,8,.66); color: #f1dfae !important; font-size: 11px !important; backdrop-filter: blur(6px); }
+      .gc-parent-badge--on-thumb .gc-parent-badge-icon svg { width: 11px; height: 11px; }
+      .gallery-more-btn { display: none; }
+
       /* Header */
       .gc-header {
         padding: 14px 16px;

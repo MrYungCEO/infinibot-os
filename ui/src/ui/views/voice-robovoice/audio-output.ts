@@ -1,13 +1,12 @@
 /**
- * Audio devices of a Robovoice call in this browser: which speaker plays the
+ * Audio devices of a voice call in this browser: which speaker plays the
  * agent, how loud, which microphone is sent — and a detector for the one
  * failure a caller can't see: the agent answered (text arrived) but no voice
  * audio did.
  *
  * Device ids are per browser + origin, so the choice lives in this browser's
  * localStorage (same place as the microphone pick), not in the gateway's voice
- * config. The TTS provider / voice is Robovoice's and is edited on the
- * Pipeline and Voice agents tabs.
+ * config. The TTS provider / voice is set in Setup › Voice.
  *
  * Pure helpers are unit-tested; the browser ones take their globals as
  * arguments where a test needs to fake them.
@@ -18,6 +17,7 @@ export const AUDIO_KEYS = {
   output: "infinibot.voice.outputDeviceId",
   volume: "infinibot.voice.outputVolume",
   fallbackVoice: "infinibot.voice.fallbackVoice",
+  fallbackVoiceURI: "infinibot.voice.fallbackVoiceURI",
 } as const;
 
 export type AudioPrefs = {
@@ -211,10 +211,9 @@ export const SILENT_LOOKBACK_MS = 12_000;
 export const SILENT_GRACE_MS = 6_000;
 
 /**
- * "The agent answered in text but no voice arrived." Robovoice publishes each
- * agent line as text; its audio is a separate track. When the speech step
- * fails on Robovoice (provider error, exhausted credits) the text still comes
- * and the track stays silent — which a caller only experiences as nothing.
+ * "The agent answered in text but no voice arrived." Each agent line arrives
+ * as text; its audio is separate. When the speech step fails (provider error,
+ * a missing key) the text still comes and the audio stays silent — which a caller only experiences as nothing.
  *
  *   noteAudio(t)        agent audio energy was heard at t
  *   noteReply(id, t)    an agent line arrived at t → check at t + grace
@@ -258,14 +257,74 @@ export class SilentReplyDetector {
   }
 }
 
-/** Speak text with the browser's own voice (the last-resort fallback: free, local, always there). */
-export function speakWithBrowserVoice(text: string, opts: { volume: number; lang?: string | null }): boolean {
+// ── fallback voice pick ─────────────────────────────────────────────────────
+
+/** The bits of a SpeechSynthesisVoice the pick looks at. */
+export type VoiceLike = Pick<SpeechSynthesisVoice, "name" | "voiceURI" | "lang"> & { default?: boolean; localService?: boolean };
+
+/** Linux speech-dispatcher engines (espeak & co.) — the robotic voices nobody wants by default. */
+const ROBOTIC_VOICE = /espeak|mbrola|festival|flite|pico(tts)?\b|speech[- ]?dispatcher|\bsam\b/i;
+/** Names that mark a high-quality (neural / cloud) voice — preferred when nothing is picked. */
+const NATURAL_HINT = /natural|neural|online|google|premium|enhanced|siri|kokoro|elevenlabs/i;
+
+export function isRoboticVoice(v: Pick<VoiceLike, "name" | "voiceURI">): boolean {
+  return ROBOTIC_VOICE.test(v.name) || ROBOTIC_VOICE.test(v.voiceURI);
+}
+
+/** The voice this browser saved for the fallback ("" = never picked). */
+export function loadFallbackVoiceURI(store: Store | null = storage()): string {
+  try {
+    return store?.getItem(AUDIO_KEYS.fallbackVoiceURI) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveFallbackVoiceURI(uri: string, store: Store | null = storage()): void {
+  try {
+    if (uri) store?.setItem(AUDIO_KEYS.fallbackVoiceURI, uri);
+    else store?.removeItem(AUDIO_KEYS.fallbackVoiceURI);
+  } catch {
+    /* private mode */
+  }
+}
+
+/**
+ * Which voice the fallback speaks with:
+ *   1. the voice the user saved on this device (even a robotic one — they chose it),
+ *   2. otherwise the best natural voice listed (neural / cloud names first, then
+ *      the page language, then the browser default),
+ *   3. otherwise null — never an espeak-style robotic voice nobody picked.
+ */
+export function pickFallbackVoice<V extends VoiceLike>(voices: readonly V[], savedURI: string, lang?: string | null): V | null {
+  if (savedURI) {
+    const saved = voices.find((v) => v.voiceURI === savedURI);
+    if (saved) return saved;
+  }
+  const natural = voices.filter((v) => !isRoboticVoice(v));
+  if (!natural.length) return null;
+  const want = (lang ?? "").toLowerCase().split("-")[0];
+  const score = (v: V) =>
+    (NATURAL_HINT.test(v.name) ? 4 : 0) + (want && v.lang.toLowerCase().startsWith(want) ? 2 : 0) + (v.default ? 1 : 0);
+  return natural.reduce((best, v) => (score(v) > score(best) ? v : best));
+}
+
+/**
+ * Speak text with the browser's own voice (the last-resort fallback: free, local).
+ * Returns false — and stays silent — when no voice was picked and only robotic
+ * ones are installed.
+ */
+export function speakWithBrowserVoice(text: string, opts: { volume: number; lang?: string | null; voiceURI?: string }): boolean {
   const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
   if (!synth || typeof SpeechSynthesisUtterance === "undefined" || !text.trim()) return false;
   try {
+    const lang = opts.lang ?? (typeof navigator !== "undefined" ? navigator.language : null);
+    const voice = pickFallbackVoice(synth.getVoices(), opts.voiceURI ?? "", lang);
+    if (!voice) return false;
     const u = new SpeechSynthesisUtterance(text.trim());
+    u.voice = voice;
+    u.lang = voice.lang;
     u.volume = clampVolume(opts.volume);
-    if (opts.lang) u.lang = opts.lang;
     synth.speak(u);
     return true;
   } catch {

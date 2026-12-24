@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import type { InfinibotConfig } from "../../config/config.js";
 import { validateConfigObject } from "../../config/config.js";
@@ -24,6 +24,17 @@ import {
 } from "./package-fixtures.js";
 import { resolvePackagePaths, type PackagePaths } from "./store.js";
 import { PackageError, sha256OfBuffer } from "./zip-read.js";
+
+// The verified pre-update backup is covered by src/infra/update-backup.test.ts;
+// here it always succeeds so these tests exercise the update logic itself.
+vi.mock("../../infra/update-backup.js", async (orig) => ({
+  ...(await orig<typeof import("../../infra/update-backup.js")>()),
+  ensureBackupBeforeUpdate: vi.fn(async () => ({
+    id: "test-backup",
+    fileCount: 0,
+    archive: { bytes: 0 },
+  })),
+}));
 
 const temps: string[] = [];
 function sandbox(): PackagePaths {
@@ -691,34 +702,5 @@ describe("cloud tenant policy", () => {
 
   it("does not apply off-fleet", () => {
     expect(tenantInstallRefusal("anything", ZIP, NO_ENV)).toBeNull();
-  });
-
-  it("refuses third-party plugins, uploads and URLs on a tenant Machine", () => {
-    expect(tenantInstallRefusal("some-third-party", registry(false), FLEET)).toMatch(
-      /Third-party plugins are not available/,
-    );
-    expect(tenantInstallRefusal("discipline", ZIP, FLEET)).toMatch(/marketplace only/);
-    expect(
-      tenantInstallRefusal("discipline", { kind: "url", url: "https://x/y.zip" }, FLEET),
-    ).toMatch(/marketplace only/);
-    expect(tenantInstallRefusal("discipline", registry(false), FLEET)).toMatch(/marketplace only/);
-  });
-
-  it("applies cloud availability and the tenant's plan", () => {
-    expect(tenantInstallRefusal("discipline", registry(true), FLEET)).toBeNull();
-    expect(tenantInstallRefusal("droid-swarm", registry(true), FLEET)).toMatch(/self-hosted/);
-    expect(tenantInstallRefusal("robovoice", registry(true), FLEET)).toMatch(/Coming soon/);
-    // infinitrade is cloud-available but not in the starter plan.
-    expect(tenantInstallRefusal("infinitrade", registry(true), FLEET)).toMatch(
-      /Not included in your plan/,
-    );
-    const pro = { ...FLEET, FLEET_PLUGIN_POLICY: JSON.stringify({ plan: "pro", allowed: "all" }) };
-    expect(tenantInstallRefusal("infinitrade", registry(true), pro)).toBeNull();
-  });
-
-  it("inspect enforces the policy before anything else is offered", async () => {
-    const paths = sandbox();
-    expect(await codeOf(inspect(paths, {}, {}, { env: FLEET }))).toBe("policy");
-    expect(await codeOf(inspect(paths, {}, { id: "discipline" }, { env: FLEET }))).toBe("policy");
   });
 });

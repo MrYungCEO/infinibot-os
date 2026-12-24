@@ -300,7 +300,11 @@ export function renderBrowserSetup(
         width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: hidden;
       }
       .bz-page > *, .bz-card, .bz-ext-panel { min-width: 0; box-sizing: border-box; }
-      .bz-page live-browser-panel { display: block; width: 100%; min-width: 0; overflow: hidden; }
+      /* Never let the column squeeze a section: an overflow:hidden flex item has
+         min-height 0, and flex-shrink crushed the live browser to 0 px tall
+         (421ae3bbb). Sections keep their content height; the page scrolls. */
+      .bz-page > * { flex-shrink: 0; }
+      .bz-page live-browser-panel { display: block; width: 100%; min-width: 0; }
       .bz-header {
         display: flex; align-items: center; justify-content: space-between;
         gap: 16px; flex-wrap: wrap;

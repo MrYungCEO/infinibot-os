@@ -42,8 +42,8 @@ describe("registerTelegramNativeCommands (plugin auth)", () => {
         setMyCommands: vi.fn().mockResolvedValue(undefined),
         sendMessage: vi.fn(),
       },
-      command: (name: string, handler: (ctx: unknown) => Promise<void>) => {
-        handlers[name] = handler;
+      command: (name: string | string[], handler: (ctx: unknown) => Promise<void>) => {
+        for (const n of [name].flat()) handlers[n] = handler;
       },
     } as const;
 
@@ -82,6 +82,7 @@ describe("registerTelegramNativeCommands (plugin auth)", () => {
       message: {
         chat: { id: 123, type: "private" },
         from: { id: 111, username: "nope" },
+        text: "/plugin",
         message_id: 10,
         date: 123456,
       },

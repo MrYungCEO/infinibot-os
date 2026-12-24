@@ -65,6 +65,8 @@ export async function resolveBootstrapContextForRun(params: {
   sessionId?: string;
   agentId?: string;
   warn?: (message: string) => void;
+  /** Tighter per-file cap (local brains with a small context window). */
+  maxCharsCap?: number;
 }): Promise<{
   bootstrapFiles: WorkspaceBootstrapFile[];
   contextFiles: EmbeddedContextFile[];
@@ -74,9 +76,13 @@ export async function resolveBootstrapContextForRun(params: {
   // bootstrap hard for voice sessions so the TOOLS.md workspace bootstrap
   // (and friends) can't push the prompt over the model context window.
   const voiceScoped = isVoiceSessionKey(params.sessionKey ?? params.sessionId);
-  const maxChars = voiceScoped
+  const configured = voiceScoped
     ? Math.min(VOICE_BOOTSTRAP_MAX_CHARS, resolveBootstrapMaxChars(params.config))
     : resolveBootstrapMaxChars(params.config);
+  const maxChars =
+    params.maxCharsCap && params.maxCharsCap > 0
+      ? Math.min(params.maxCharsCap, configured)
+      : configured;
   const contextFiles = buildBootstrapContextFiles(bootstrapFiles, {
     maxChars,
     warn: params.warn,

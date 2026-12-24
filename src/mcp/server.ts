@@ -16,7 +16,14 @@ import {
 } from "../infra/device-auth-store.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { buildDeviceAuthPayload } from "../gateway/device-auth.js";
-import { createInfinibotAdapter, type InfinibotAdapterHandle } from "./infinibot-adapter.js";
+import {
+  createInfinibotAdapter,
+  createInfinibotAdapterDeferred,
+  type CallReplay,
+  type ExternalToolMeta,
+  type InfinibotAdapterHandle,
+} from "./infinibot-adapter.js";
+import { readToolCache, safeGatewayUrl, writeToolCache } from "./tool-cache.js";
 import { MCP_ORCHESTRATOR_LINES } from "../agents/mcp-orchestrator-prompt.js";
 
 /**
@@ -56,6 +63,10 @@ export function formatCompletionPush(payload: Record<string, unknown>): {
 
 // InfiniBot Protocol Constants
 const PROTOCOL_VERSION = 3;
+
+const KEEPALIVE_PING_MS = 20_000;
+/** Generous: a busy gateway can stall for over a minute without being gone. */
+const KEEPALIVE_DEAD_MS = 100_000;
 
 export interface McpServerHandle {
   stop(): Promise<void>;
@@ -108,6 +119,12 @@ function httpBridgeAuthorized(req: import("http").IncomingMessage, secrets: stri
   });
 }
 
+/** The gateway socket went away while a call was in flight. */
+class GatewayClosedError extends Error {}
+
+/** Error code of a replayed call the gateway has no record of (tool-call-replay.ts). */
+const REPLAY_UNKNOWN = "REPLAY_UNKNOWN";
+
 export async function runMcpServer(options: {
   gatewayUrl?: string; // e.g. ws://127.0.0.1:18789
   gatewayToken?: string;
@@ -123,11 +140,17 @@ export async function runMcpServer(options: {
   rejectUnauthorized?: boolean; // Set to false to allow self-signed certs
   /** Override the MCP "source" tag that flows into activity events. */
   source?: string;
+  /** Re-read the gateway credential after the gateway refused ours. */
+  refreshCredential?: () => Promise<{ token?: string; password?: string }>;
+  /** Gateway link health (stdio bridge → supervisor). */
+  onStatus?: (state: "connected" | "reconnecting" | "down", error?: string) => void;
+  /** A tool call was put on the gateway socket. */
+  onDispatched?: (callId: string) => void;
 }): Promise<McpServerHandle> {
   lastOptions = options;
   const url = options.gatewayUrl || "ws://127.0.0.1:18789";
-  const token = options.gatewayToken || "";
-  const password = options.gatewayPassword || "";
+  let token = options.gatewayToken || "";
+  let password = options.gatewayPassword || "";
   const source = options.source ?? "mcp";
   const role = "operator";
   const scopes = ["operator.admin"];
@@ -156,6 +179,15 @@ export async function runMcpServer(options: {
   let sendQueuedConnect: (() => void) | null = null;
   // Set once the MCP Server exists; relays completion events to the client.
   let completionPush: ((payload: Record<string, unknown>) => void) | null = null;
+  // Set once the adapter exists; re-fetches tools after a gateway reconnect.
+  let refreshTools: (() => void) | null = null;
+  let everConnected = false;
+  let lastConnectError: string | null = null;
+  /** Cuts the current reconnect pause short (a tool call is waiting). */
+  let wakeReconnect: (() => void) | null = null;
+  // Stdio bridges reconnect for as long as their CLI lives; the HTTP sidecar
+  // keeps the bounded start it always had.
+  const persistent = !options.httpPort;
 
   const rejectPendingRequests = (err: Error) => {
     for (const [id, pending] of requestMap) {
@@ -210,7 +242,7 @@ export async function runMcpServer(options: {
 
   const connectToGateway = async () => {
     let attempts = 0;
-    const maxAttempts = 10;
+    const maxAttempts = persistent ? Number.POSITIVE_INFINITY : 10;
 
     while (attempts < maxAttempts) {
       attempts++;
@@ -266,7 +298,13 @@ export async function runMcpServer(options: {
               if (pending) {
                 requestMap.delete(msg.id);
                 if (msg.ok) pending.resolve(msg.payload);
-                else pending.reject(new Error(msg.error?.message || "Request failed"));
+                else
+                  pending.reject(
+                    Object.assign(new Error(msg.error?.message || "Request failed"), {
+                      code: msg.error?.code,
+                      authRejected: msg.error?.details?.kind === "auth",
+                    }),
+                  );
               }
             }
           } catch (err) {
@@ -283,8 +321,28 @@ export async function runMcpServer(options: {
           logInfo(`WS closed: ${code} ${reason}`);
           isConnected = false;
           ws = null;
-          rejectPendingRequests(new Error(`Gateway connection closed (${code})`));
+          rejectPendingRequests(new GatewayClosedError(`Gateway connection closed (${code})`));
+          // Come back by ourselves. This used to wait for the next tool call,
+          // so a CLI that only listened stayed cut off after a gateway restart.
+          if (everConnected && persistent && !stopped) {
+            options.onStatus?.("reconnecting", `gateway connection closed (${code})`);
+            void ensureGatewayConnected().catch(() => undefined);
+          }
         });
+
+        // A half-open socket (sleep, network change) never emits "close".
+        let lastSeenAt = Date.now();
+        const seen = () => {
+          lastSeenAt = Date.now();
+        };
+        socket.on("message", seen);
+        socket.on("pong", seen);
+        const keepalive = setInterval(() => {
+          if (Date.now() - lastSeenAt > KEEPALIVE_DEAD_MS) socket.terminate();
+          else if (socket.readyState === WebSocket.OPEN) socket.ping();
+        }, KEEPALIVE_PING_MS);
+        keepalive.unref?.();
+        socket.once("close", () => clearInterval(keepalive));
 
         await new Promise<void>((resolve, reject) => {
           const handshakeTimeout = 8000;
@@ -336,7 +394,9 @@ export async function runMcpServer(options: {
                 settle();
               },
               reject: (err) => {
-                if (token) {
+                // A rejected device token must not be offered again as long as
+                // there is a shared credential to connect with instead.
+                if (token || password) {
                   clearDeviceAuthToken({ deviceId: deviceIdentity.deviceId, role });
                 }
                 settle(err);
@@ -364,6 +424,12 @@ export async function runMcpServer(options: {
           });
         });
 
+        // After a gateway restart the tool set may differ: refresh (the
+        // adapter announces a change with tools/list_changed).
+        if (everConnected) refreshTools?.();
+        everConnected = true;
+        lastConnectError = null;
+        options.onStatus?.("connected");
         return; // Success
       } catch (err) {
         if (ws) {
@@ -371,9 +437,30 @@ export async function runMcpServer(options: {
           ws = null;
         }
         isConnected = false;
-        if (attempts === maxAttempts) throw err;
+        if (stopped || attempts >= maxAttempts) throw err;
+        lastConnectError = err instanceof Error ? err.message : String(err);
         logInfo(`Connection failed, retrying: ${err}`);
-        await new Promise((r) => setTimeout(r, 2000));
+        if (attempts === 5) {
+          logError(`gateway not reachable yet at ${safeGatewayUrl(url)}: ${lastConnectError}`);
+        }
+        options.onStatus?.(attempts >= 5 ? "down" : "reconnecting", lastConnectError);
+        // The credential may have been changed while this CLI was running.
+        if ((err as { authRejected?: boolean })?.authRejected && options.refreshCredential) {
+          const next = await options.refreshCredential().catch(() => null);
+          if (next?.token || next?.password) {
+            token = next.token ?? "";
+            password = next.password ?? "";
+          }
+        }
+        const pause = persistent ? Math.min(15_000, 300 * 1.8 ** Math.min(attempts, 10)) : 2_000;
+        await new Promise<void>((r) => {
+          const timer = setTimeout(r, pause * (0.8 + Math.random() * 0.4));
+          wakeReconnect = () => {
+            clearTimeout(timer);
+            r();
+          };
+        });
+        wakeReconnect = null;
       }
     }
   };
@@ -387,16 +474,106 @@ export async function runMcpServer(options: {
     await connectPromise;
   };
 
-  await ensureGatewayConnected();
+  // Stdio mode answers the MCP `initialize` handshake at once: the gateway
+  // WS handshake, external-MCP discovery and the (slow) agent.tools.list run
+  // in the background, and tools/list is served from the disk cache until
+  // the live list lands. HTTP sidecar mode keeps the old blocking start.
+  const stdioMode = !options.httpPort;
+  const cacheEnabled =
+    stdioMode &&
+    !["0", "false", "off"].includes((process.env.INFINIBOT_MCP_TOOL_CACHE ?? "").toLowerCase());
+  const connectWaitMs = Math.max(
+    1_000,
+    // Long enough to sit out a gateway restart.
+    Number(process.env.INFINIBOT_MCP_CONNECT_WAIT_MS) || 90_000,
+  );
+
+  if (!stdioMode) await ensureGatewayConnected();
+  else {
+    void ensureGatewayConnected().catch((err) => {
+      logError(
+        `gateway not reachable yet at ${safeGatewayUrl(url)}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+  }
+
+  // Calls made before the WS is up wait for it, bounded, with a clear error.
+  const awaitGateway = async () => {
+    if (isConnected && ws?.readyState === WebSocket.OPEN) return;
+    wakeReconnect?.();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        ensureGatewayConnected(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `InfiniBot gateway at ${safeGatewayUrl(url)} is not reachable yet (still connecting after ${Math.round(connectWaitMs / 1000)} s${lastConnectError ? `: ${lastConnectError}` : ""}). Is the gateway running? Retry shortly.`,
+                ),
+              ),
+            connectWaitMs,
+          );
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
 
   // JSON-RPC helper used by the infinibot adapter to reach the gateway.
   const callGateway = async (
     method: string,
     params: unknown = {},
-    callOpts?: { timeoutMs?: number },
+    callOpts?: { timeoutMs?: number; replay?: CallReplay },
   ): Promise<unknown> => {
-    await ensureGatewayConnected();
-    const socket = ws;
+    const replay = callOpts?.replay;
+    if (!replay) return await sendOnce(method, params, callOpts?.timeoutMs);
+    // A tool call outlives the connection it was sent on: it is sent again
+    // under the same id, and the gateway answers a known id with the result of
+    // the run it already started.
+    let mayHaveRun = replay.replay;
+    for (;;) {
+      try {
+        return await sendOnce(
+          method,
+          {
+            ...(params as Record<string, unknown>),
+            callId: replay.callId,
+            ...(mayHaveRun ? { replay: true } : {}),
+          },
+          callOpts?.timeoutMs,
+          () => {
+            options.onDispatched?.(replay.callId);
+          },
+        );
+      } catch (err) {
+        if (err instanceof GatewayClosedError && !stopped) {
+          mayHaveRun = true;
+          continue;
+        }
+        if ((err as { code?: string })?.code !== REPLAY_UNKNOWN) throw err;
+        // The gateway restarted in between and doesn't know the call.
+        if (!replay.safe) {
+          throw new Error(
+            "The InfiniBot gateway restarted while this call was running, so it may or may not have gone through. Check the result before trying again.",
+          );
+        }
+        mayHaveRun = false;
+      }
+    }
+  };
+
+  const sendOnce = async (
+    method: string,
+    params: unknown,
+    timeoutMs?: number,
+    onSent?: () => void,
+  ): Promise<unknown> => {
+    await awaitGateway();
+    const socket = ws as WebSocket | null;
     if (!isConnected || !socket || socket.readyState !== WebSocket.OPEN) {
       throw new Error("Not connected to gateway");
     }
@@ -407,7 +584,7 @@ export async function runMcpServer(options: {
           requestMap.delete(id);
           reject(new Error(`Timeout calling method: ${method}`));
         }
-      }, callOpts?.timeoutMs ?? 60_000);
+      }, timeoutMs ?? 60_000);
       requestMap.set(id, {
         resolve: (value) => {
           clearTimeout(timeout);
@@ -420,6 +597,7 @@ export async function runMcpServer(options: {
       });
       try {
         socket.send(JSON.stringify({ type: "req", id, method, params }));
+        onSent?.();
       } catch (err) {
         requestMap.delete(id);
         clearTimeout(timeout);
@@ -429,98 +607,48 @@ export async function runMcpServer(options: {
     });
   };
 
-  // Pre-fetch tools exposed by external MCP servers running under this
-  // gateway (e.g. excalidraw, notion). Without this, Claude Code only
-  // sees the agent registry plus the generic `mcp` tool, and has to
-  // call mcp.invoke({mcp:"excalidraw",tool:"create_batch",...}) to draw.
-  // Surfacing each external MCP tool directly as <mcp>_<tool> lets
-  // Claude pick them just like any other tool.
-  const externalStaticTools = await (async () => {
-    try {
-      const list = (await callGateway("mcp.tools.list", {
-        sessionKey: options.defaultSessionKey,
-      })) as {
-        tools?: Array<{ mcp?: string; name?: string; description?: string; inputSchema?: unknown }>;
-      };
-      const tools = Array.isArray(list?.tools) ? list.tools : [];
-      return tools
-        .filter((t) => typeof t?.mcp === "string" && typeof t?.name === "string")
-        .map((t) => {
-          const mcp = t.mcp!;
-          const tool = t.name!;
-          const flatName = `${mcp}_${tool}`;
-          const desc = t.description?.trim() || `${tool} (via ${mcp} MCP)`;
-          const inputSchema = (
-            t.inputSchema && typeof t.inputSchema === "object"
-              ? t.inputSchema
-              : { type: "object", properties: {} }
-          ) as Record<string, unknown>;
-          return {
-            name: flatName,
-            description: `[${mcp}] ${desc}`,
-            inputSchema,
-            handler: async (args: Record<string, unknown>) => {
-              try {
-                const result = (await callGateway("mcp.tools.invoke", {
-                  mcp,
-                  tool,
-                  args,
-                })) as { content?: Array<{ type?: string; text?: string }> } | unknown;
-                const content =
-                  result &&
-                  typeof result === "object" &&
-                  Array.isArray((result as { content?: unknown[] }).content)
-                    ? (result as { content: Array<{ type?: string; text?: string }> }).content.map(
-                        (c) => ({
-                          type: "text" as const,
-                          text: typeof c.text === "string" ? c.text : JSON.stringify(c),
-                        }),
-                      )
-                    : [{ type: "text" as const, text: JSON.stringify(result, null, 2) }];
-                return { content };
-              } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err);
-                return {
-                  content: [
-                    { type: "text" as const, text: `Error invoking ${mcp}.${tool}: ${msg}` },
-                  ],
-                  isError: true,
-                };
-              }
-            },
-          };
-        });
-    } catch (err) {
-      // Gateway might not have any external MCPs running — that's
-      // fine, the adapter still gets the agent-registry tools.
-      logInfo("external MCP discovery skipped", err instanceof Error ? err.message : String(err));
-      return [];
-    }
-  })();
-
-  if (externalStaticTools.length > 0) {
-    const byMcp = new Map<string, number>();
-    for (const t of externalStaticTools) {
-      const mcpName = t.name.split("_")[0];
-      byMcp.set(mcpName, (byMcp.get(mcpName) ?? 0) + 1);
-    }
-    const summary = [...byMcp.entries()].map(([m, n]) => `${m}:${n}`).join(", ");
-    logInfo(`exposing ${externalStaticTools.length} tools from external MCPs (${summary})`);
+  const cached = cacheEnabled ? readToolCache(url, options.defaultSessionKey) : null;
+  if (cacheEnabled) {
+    logInfo(
+      cached
+        ? `serving ${cached.agentTools.length} cached tools (+${cached.externalTools.length} external) until the live list loads`
+        : "no tool cache yet — first tools/list waits for the gateway",
+    );
   }
 
   // Build the MCP server by auto-deriving tools from the gateway's registry.
-  const adapter: InfinibotAdapterHandle = await createInfinibotAdapter({
+  // External MCP servers under the gateway (excalidraw, notion…) are
+  // surfaced as flat <mcp>_<tool> tools so Claude picks them directly.
+  const adapterOptions = {
     callGateway,
     defaultSessionKey: options.defaultSessionKey,
     defaultSessionLabel: options.defaultSessionLabel,
     source,
-    staticTools: externalStaticTools,
+    includeExternalMcpTools: true,
     instructions: MCP_ORCHESTRATOR_LINES.join("\n"),
-    log: (level, msg, meta) => {
+    log: (level: "info" | "warn" | "error", msg: string, meta?: unknown) => {
       if (level === "error") logError(msg, meta);
       else logInfo(msg, meta);
     },
-  });
+    ...(cacheEnabled
+      ? {
+          seed: cached ?? undefined,
+          onToolsLoaded: (data: {
+            agentTools: Array<{ name: string; description?: string; inputSchema?: unknown }>;
+            externalTools: ExternalToolMeta[];
+            changed: boolean;
+          }) => {
+            if (data.changed || !cached) {
+              writeToolCache(url, options.defaultSessionKey, data);
+            }
+          },
+        }
+      : {}),
+  };
+  const adapter: InfinibotAdapterHandle = stdioMode
+    ? createInfinibotAdapterDeferred({ ...adapterOptions, deferInitialLoad: true })
+    : await createInfinibotAdapter(adapterOptions);
+  refreshTools = () => void adapter.refresh().catch(() => {});
   const server = adapter.server;
   completionPush = (payload) => {
     const { content, meta } = formatCompletionPush(payload);
@@ -536,9 +664,11 @@ export async function runMcpServer(options: {
       .notification({ method: "notifications/claude/channel", params: { content, meta } })
       .catch(() => {});
   };
-  logInfo(
-    `Registered ${adapter.toolCount} tools from agent registry (+ ${externalStaticTools.length} external MCP tools)`,
-  );
+  if (!stdioMode) {
+    logInfo(
+      `Registered ${adapter.toolCount} tools from agent registry (+ ${adapter.externalToolCount} external MCP tools)`,
+    );
+  }
 
   // Optional HTTP bridge — thin REST wrapper over the same gateway calls, kept
   // for backwards compatibility with callers that scraped /mcp/* endpoints.
@@ -651,6 +781,8 @@ export async function runMcpServer(options: {
     async stop() {
       _running = false;
       stopped = true;
+      wakeReconnect?.();
+      adapter.close();
       connectPromise = null;
       rejectPendingRequests(new Error("MCP server stopped"));
       if (httpServer) {

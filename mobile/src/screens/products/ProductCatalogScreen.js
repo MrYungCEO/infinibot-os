@@ -14,7 +14,8 @@
  * full editor, create dialog, Notion import + pull.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, FlatList, RefreshControl, StyleSheet, ScrollView, Linking, useWindowDimensions } from 'react-native';
+import { View, Text, FlatList, RefreshControl, StyleSheet, ScrollView, Linking } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
@@ -37,7 +38,7 @@ import {
   toneColor,
 } from '../../ui-kit';
 import { PluginGate } from '../../components/PluginGate';
-import { navigateToScreen, SCREEN_SECTIONS, flattenScreens } from '../../navigation/screen-registry';
+import { navigateToScreen } from '../../navigation/screen-registry';
 import { withAlpha } from '../../theme/color-utils';
 import {
   DEFAULT_BUSINESS_ID,
@@ -73,6 +74,7 @@ import { ProductCard, ProductListRow, statusChipTone } from './ProductVisuals';
 import { ProductDetail } from './ProductDetail';
 import { ProductForm } from './ProductForm';
 import { NotionImport } from './NotionImport';
+import { themedStyles } from '../../theme/themed-styles';
 
 const VIEW_KEY = 'infinibot-products-view';
 const ACCENTS_KEY = 'infinibot-product-accents:v1';
@@ -92,7 +94,7 @@ function errMsg(e) {
 
 export function ProductCatalogScreen({ navigation, gateway }) {
   const { colors, type } = useUIKit();
-  const { width, height } = useWindowDimensions();
+  const { width, height } = useSceneDimensions();
   const landscape = width > height;
   const connected = gateway?.status === 'connected';
 
@@ -320,8 +322,7 @@ export function ProductCatalogScreen({ navigation, gateway }) {
   const cardW = Math.floor((width - gutter * 2 - gap * (columns - 1)) / columns);
 
   const goPortfolio = () => {
-    const entry = flattenScreens(SCREEN_SECTIONS).find((e) => e.key === 'kisproducts');
-    if (!navigateToScreen(navigation, entry, { gateway })) navigation?.navigate?.('ProductRegistry');
+    if (!navigateToScreen(navigation, { businessScreen: 'ProductRegistry', title: 'Product Registry' }, { gateway })) navigation?.navigate?.('ProductRegistry');
   };
 
   // ── header ──────────────────────────────────────────────────────
@@ -488,7 +489,7 @@ export function ProductCatalogScreen({ navigation, gateway }) {
           style={[
             styles.listItem,
             {
-              backgroundColor: withAlpha(colors.surface || colors.text, 0.5),
+              backgroundColor: colors.glassPanel,
               borderColor: colors.border,
               borderTopLeftRadius: index === 0 ? RADIUS.lg : 0,
               borderTopRightRadius: index === 0 ? RADIUS.lg : 0,
@@ -706,7 +707,7 @@ export function ProductCatalogScreen({ navigation, gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   statsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   hChips: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingVertical: 2 },
   toolbar: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, justifyContent: 'space-between' },
@@ -717,6 +718,6 @@ const styles = StyleSheet.create({
   sheetFooter: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: SPACE.sm, flexWrap: 'wrap' },
   groupLabel: { marginTop: SPACE.sm },
   swatchRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, alignItems: 'center' },
-});
+}));
 
 export default ProductCatalogScreen;

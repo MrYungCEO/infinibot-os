@@ -10,8 +10,12 @@
  *   network.tailscale.remote.verify   fetch the ts.net link, green only when it answers
  *   network.tailscale.remote.remove   remove ONLY this gateway's mapping on one port
  *   network.tailscale.remote.open     open an allowlisted URL in this computer's browser
+ *   network.tailscale.dashboardLink   the MagicDNS dashboard link + live status
+ *                                     ({withAccess:true} adds accessUrl with the token)
  */
 import { resolveGatewayPort } from "../../config/paths.js";
+import { withAccessToken } from "../../infra/tailscale-dashboard-link.js";
+import { readLiveDashboardLink } from "../../infra/tailscale-dashboard-link-live.js";
 import { openUrl } from "../../commands/onboard-helpers.js";
 import {
   createRemoteLink,
@@ -40,6 +44,19 @@ function portParam(v: unknown): number | null {
 }
 
 export const tailscaleRemoteHandlers: GatewayRequestHandlers = {
+  "network.tailscale.dashboardLink": async ({ params, respond }) => {
+    try {
+      const { link, token } = await readLiveDashboardLink();
+      // The token only leaves the gateway on an explicit "Copy link with access".
+      if (params?.withAccess === true && link.url && link.access.canShareAccess && token) {
+        link.accessUrl = withAccessToken(link.url, token);
+      }
+      respond(true, link);
+    } catch (err) {
+      fail(respond, err);
+    }
+  },
+
   "network.tailscale.remote.status": async ({ respond }) => {
     try {
       respond(true, await readRemoteStatus(resolveGatewayPort()));

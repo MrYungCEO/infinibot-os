@@ -13,6 +13,7 @@ import type { GatewayBrowserClient } from "../gateway";
 import type { Tab } from "../navigation";
 import { icon } from "../icons";
 import { ensureHomeGlassStyles } from "./home-glass";
+import { requestChatSetup } from "../onboarding/chat-setup";
 import {
   FIRST_RUN_ITEMS,
   firstRunProgress,
@@ -39,9 +40,10 @@ interface ItemDef {
   go: (host: FirstRunHost) => void;
 }
 
+/** Guided setup runs as a conversation in the chat (chat-first onboarding). */
 function openSetupWizard(host: FirstRunHost): void {
-  window.dispatchEvent(new CustomEvent("infinibot:setup-section", { detail: { section: "wizard" } }));
-  host.setTab("setup" as Tab);
+  requestChatSetup();
+  host.setTab("webchat" as Tab);
 }
 
 async function openWelcomeWalkthrough(host: FirstRunHost): Promise<void> {
@@ -81,7 +83,7 @@ const ITEMS: Record<FirstRunItemId, ItemDef> = {
   },
   voice: {
     title: "Talk to it",
-    desc: "Voice runs on this machine: open the Voice page and connect to talk to an agent or a CLI agent. Cloud voice (Robovoice) is optional for devices that can't run voice locally.",
+    desc: "Voice runs on this machine: open the Voice page and connect to talk to an agent or a CLI agent. Cloud voices on your own API key (Setup › Voice) are optional for devices that can't run voice locally.",
     cta: "Open Voice",
     optional: true,
     icon: "mic",

@@ -23,6 +23,7 @@ import {
 import {
   getEmailSettings,
   getWebhookSecret,
+  resolvePublicEmailBase,
   saveEmailSettings,
   type EmailSettings,
 } from "../email/config.js";
@@ -123,6 +124,7 @@ export const emailHubHandlers = defineHubHandlers({
       subject: typeof p.subject === "string" ? p.subject : undefined,
       html: typeof p.html === "string" ? p.html : undefined,
       text: typeof p.text === "string" ? p.text : undefined,
+      layout: typeof p.layout === "string" ? p.layout : undefined,
     });
     changed(ctx, "template", r.template.id);
     return r;
@@ -138,6 +140,7 @@ export const emailHubHandlers = defineHubHandlers({
       subject: typeof p.subject === "string" ? p.subject : undefined,
       html: typeof p.html === "string" ? p.html : undefined,
       text: typeof p.text === "string" ? p.text : undefined,
+      layout: typeof p.layout === "string" ? p.layout : undefined,
       contactId: optStr(p, "contactId"),
     }),
 
@@ -310,6 +313,8 @@ export const emailHubHandlers = defineHubHandlers({
   // Settings
   "hub.email.settings.get": (_p, { db }) => ({
     settings: getEmailSettings(db),
+    /** The base actually used in outgoing email (null ⇒ direct links, no tracking). */
+    publicEmailBase: resolvePublicEmailBase(db),
     webhookSecretSet: !!getWebhookSecret(db),
   }),
   "hub.email.settings.save": (p, ctx) => {
@@ -339,6 +344,7 @@ export const emailHubHandlers = defineHubHandlers({
       subject: typeof p.subject === "string" ? p.subject : undefined,
       html: typeof p.html === "string" ? p.html : undefined,
       text: typeof p.text === "string" ? p.text : undefined,
+      layout: typeof p.layout === "string" ? p.layout : undefined,
       fromName: optStr(p, "fromName"),
       fromEmail: optStr(p, "fromEmail"),
       replyTo: optStr(p, "replyTo"),

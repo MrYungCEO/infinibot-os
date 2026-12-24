@@ -28,14 +28,15 @@ import type {
   ExternalRef,
   PropertyValue,
 } from "./types.js";
+import { getNotionApiKeyForImport } from "./notion-config.js";
 
 const NOTION_API_URL = "https://api.notion.com/v1";
 const NOTION_VERSION = "2022-06-28";
 const RATE_DELAY_MS = 350;
 
 function resolveApiKey(override?: string): string {
-  const key = override || process.env.NOTION_API_KEY;
-  if (!key) throw new Error("No Notion API key provided.");
+  const key = override || getNotionApiKeyForImport();
+  if (!key) throw new Error("Notion isn't connected yet. Connect Notion to use it.");
   return key;
 }
 
@@ -71,20 +72,29 @@ function richTextPlain(rich: any[] | undefined): string {
 function mapNotionValueToLocal(nv: any): PropertyValue | null {
   if (!nv) return null;
   switch (nv.type) {
-    case "title": return { type: "title", text: richTextPlain(nv.title) };
-    case "rich_text": return { type: "richText", markdown: richTextPlain(nv.rich_text) };
-    case "select": return { type: "select", optionId: nv.select?.id ?? null };
-    case "status": return { type: "status", optionId: nv.status?.id ?? null };
+    case "title":
+      return { type: "title", text: richTextPlain(nv.title) };
+    case "rich_text":
+      return { type: "richText", markdown: richTextPlain(nv.rich_text) };
+    case "select":
+      return { type: "select", optionId: nv.select?.id ?? null };
+    case "status":
+      return { type: "status", optionId: nv.status?.id ?? null };
     case "multi_select":
       return { type: "multiSelect", optionIds: (nv.multi_select ?? []).map((o: any) => o.id) };
     case "date":
       if (!nv.date) return { type: "date", iso: null };
       return { type: "date", iso: nv.date.start ?? null };
-    case "number": return { type: "number", value: nv.number ?? null };
-    case "checkbox": return { type: "checkbox", checked: Boolean(nv.checkbox) };
-    case "url": return { type: "url", url: nv.url ?? null };
-    case "email": return { type: "email", email: nv.email ?? null };
-    case "phone_number": return { type: "phone", phone: nv.phone_number ?? null };
+    case "number":
+      return { type: "number", value: nv.number ?? null };
+    case "checkbox":
+      return { type: "checkbox", checked: Boolean(nv.checkbox) };
+    case "url":
+      return { type: "url", url: nv.url ?? null };
+    case "email":
+      return { type: "email", email: nv.email ?? null };
+    case "phone_number":
+      return { type: "phone", phone: nv.phone_number ?? null };
     case "files":
       return {
         type: "files",
@@ -93,11 +103,16 @@ function mapNotionValueToLocal(nv: any): PropertyValue | null {
           url: f.file?.url ?? f.external?.url ?? "",
         })),
       };
-    case "relation": return { type: "relation", rowIds: (nv.relation ?? []).map((r: any) => r.id) };
-    case "people": return { type: "person", personIds: (nv.people ?? []).map((p: any) => p.id) };
-    case "created_time": return { type: "createdAt", iso: nv.created_time };
-    case "last_edited_time": return { type: "updatedAt", iso: nv.last_edited_time };
-    default: return null;
+    case "relation":
+      return { type: "relation", rowIds: (nv.relation ?? []).map((r: any) => r.id) };
+    case "people":
+      return { type: "person", personIds: (nv.people ?? []).map((p: any) => p.id) };
+    case "created_time":
+      return { type: "createdAt", iso: nv.created_time };
+    case "last_edited_time":
+      return { type: "updatedAt", iso: nv.last_edited_time };
+    default:
+      return null;
   }
 }
 
@@ -128,7 +143,9 @@ function localValueToNotion(
     case "date":
       if (value.type === "date") return { date: value.iso ? { start: value.iso } : null };
       if (value.type === "dateRange") {
-        return value.start ? { date: { start: value.start, end: value.end ?? undefined } } : { date: null };
+        return value.start
+          ? { date: { start: value.start, end: value.end ?? undefined } }
+          : { date: null };
       }
       return null;
     case "number":
@@ -170,8 +187,7 @@ function buildNotionProperties(
     const notionEntry = notionSchema[titleProp.name];
     if (notionEntry?.type === "title") {
       const val = row.values[titleProp.id];
-      const text =
-        val?.type === "title" ? val.text : row.title || "";
+      const text = val?.type === "title" ? val.text : row.title || "";
       out[titleProp.name] = { title: [{ type: "text", text: { content: text } }] };
     }
   }

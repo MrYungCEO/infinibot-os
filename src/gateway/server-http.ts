@@ -23,6 +23,7 @@ import {
 } from "./control-ui.js";
 import { handleMobileWebHttpRequest } from "./mobile-web-static.js";
 import { handleBackupHttpRequest } from "./backup-http.js";
+import { handleTransferHttpRequest, handleTransferInboxRequest } from "./transfer-http.js";
 import { handleQuickstartHttpRequest } from "./quickstart-ui.js";
 import { handleVoiceConnectionRequest } from "./server-voice-connection.js";
 import { handleVoiceChatRequest } from "./server-voice-chat.js";
@@ -38,9 +39,19 @@ import {
   handleVoiceChatCancelRequest,
 } from "./server-voice-stream.js";
 import { handleVoiceSttRequest } from "./server-voice-stt.js";
-import { handleVoiceTurnRequest } from "./server-voice-turn.js";
+import { handleVoicePartialRequest, handleVoiceTurnRequest } from "./server-voice-turn.js";
 import { handleDesignPreviewRequest } from "./server-design-static.js";
 import { handleWorkspacePreviewRequest } from "./workspace-preview-http.js";
+import { handleWorkspaceForgeHttpRequest } from "./workspace-forge-http.js";
+import { handleWorkspaceLibraryHttpRequest } from "./workspace-library-http.js";
+import { setWorkspaceTicketMount, unwrapWorkspaceTicketUrl } from "./workspace-preview-ticket.js";
+import {
+  handleChatFileRequest,
+  handleChatUnfurlRequest,
+  setChatFileDirectoryLoader,
+} from "./chat-rich-http.js";
+import { resolveStateDir } from "../config/paths.js";
+import { getDirectoryStore } from "../directories/store.js";
 import {
   handleWorkspaceDevProxyRequest,
   handleWorkspaceDevProxyUpgrade,
@@ -64,6 +75,10 @@ import {
   resolveHookDeliver,
 } from "./hooks.js";
 import { applyHookMappings } from "./hooks-mapping.js";
+import {
+  emitWorkflowAppEvent,
+  hasWorkflowAppEventListeners,
+} from "../workflows/triggers/app-events.js";
 import { handleOpenAiHttpRequest } from "./openai-http.js";
 import { handleOpenResponsesHttpRequest } from "./openresponses-http.js";
 import { handleToolsInvokeHttpRequest } from "./tools-invoke-http.js";
@@ -72,6 +87,7 @@ import { handleVideoSwiftHttpRequest } from "./video-swift-http.js";
 import { handleCompositionAssetsUploadRequest } from "./compositions-assets-http.js";
 import { handleCompositionPreviewRequest } from "./compositions-preview-http.js";
 import { handleCompositionThumbnailRequest } from "./composition-thumbs-http.js";
+import { handleOfficeAssetsHttpRequest } from "./office-assets-http.js";
 import { handlePluginAssetRequest } from "./plugin-assets-http.js";
 import { handleGlassesLiveRequest } from "./glasses-live-http.js";
 import { handleLoopsWebhookRequest } from "./loops-webhook-http.js";
@@ -94,6 +110,12 @@ import { handleReportsHttpRequest } from "./reports-http.js";
 import { handlePairingRequest } from "./server-pairing-http.js";
 import { handleRunStreamRequest } from "./server-runs-http.js";
 import { handleWorkflowEngineRequest } from "./server-workflow-engine-http.js";
+import { handleWorkflowTriggersApiRequest } from "./server-workflow-triggers-http.js";
+import { createWorkflowTriggerHttpHandler } from "./workflow-trigger-http.js";
+import { getWorkflowTriggerManager } from "../workflows/triggers/runtime.js";
+
+// Public, self-authenticating workflow trigger webhooks (/hooks/wf/<triggerId>).
+const handleWorkflowTriggerWebhook = createWorkflowTriggerHttpHandler(getWorkflowTriggerManager);
 import { handleUsersLoginRequest } from "./users-login-http.js";
 import { handleAccessHttpRequest } from "./access-http.js";
 import type { PluginHttpRequestHandler } from "./server/plugins-http.js";
@@ -145,6 +167,16 @@ function hookTokenMatches(given: string, expected: string | undefined): boolean 
   const a = createHash("sha256").update(given).digest();
   const b = createHash("sha256").update(expected).digest();
   return timingSafeEqual(a, b);
+}
+
+/** Fan a Gmail watcher push out as `gmail.message.received` workflow app events. */
+function emitGmailAppEvents(payload: Record<string, unknown>): void {
+  if (!hasWorkflowAppEventListeners()) return;
+  const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  for (const m of messages) {
+    if (m && typeof m === "object")
+      emitWorkflowAppEvent("gmail.message.received", { ...(m as Record<string, unknown>) });
+  }
 }
 
 export type HooksRequestHandler = (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
@@ -207,6 +239,7 @@ export function createHooksRequestHandler(
 
     const payload = typeof body.value === "object" && body.value !== null ? body.value : {};
     const headers = normalizeHookHeaders(req);
+    if (subPath === "gmail") emitGmailAppEvents(payload as Record<string, unknown>);
 
     if (subPath === "wake") {
       const normalized = normalizeWakePayload(payload as Record<string, unknown>);
@@ -291,6 +324,30 @@ export function createHooksRequestHandler(
   };
 }
 
+/**
+ * Keep idle keep-alive sockets open longer than the reverse proxies in front
+ * of the gateway (`tailscale serve`, Go's http.Transport: 90 s idle reuse).
+ * With Node's 5 s default the gateway closed a socket the proxy was about to
+ * reuse: "read: connection reset by peer" in tailscaled and an empty-body 502
+ * for the browser — POSTs (a spoken utterance on /api/voice/stt) are never
+ * retried by the proxy, so the words were lost. headersTimeout must exceed
+ * keepAliveTimeout (Node rule) or Node drops the socket first anyway.
+ */
+export const GATEWAY_KEEP_ALIVE_MS = 120_000;
+export function applyProxyFriendlyKeepAlive(
+  server: Pick<HttpServer, "keepAliveTimeout" | "headersTimeout">,
+): void {
+  server.keepAliveTimeout = GATEWAY_KEEP_ALIVE_MS;
+  server.headersTimeout = Math.max(server.headersTimeout ?? 0, GATEWAY_KEEP_ALIVE_MS + 5_000);
+}
+
+// Workspace page project folders are chat-file roots too (rich chat media).
+setChatFileDirectoryLoader(() =>
+  getDirectoryStore(resolveStateDir())
+    .list()
+    .map((e) => e.path),
+);
+
 export function createGatewayHttpServer(opts: {
   canvasHost: CanvasHostHandler | null;
   controlUiEnabled: boolean;
@@ -351,6 +408,7 @@ export function createGatewayHttpServer(opts: {
     : createHttpServer((req, res) => {
         void handleRequest(req, res);
       });
+  applyProxyFriendlyKeepAlive(httpServer);
 
   async function handleRequest(req: IncomingMessage, res: ServerResponse) {
     // Don't interfere with WebSocket upgrades; ws handles the 'upgrade' event.
@@ -366,6 +424,52 @@ export function createGatewayHttpServer(opts: {
     // unaffected.
     if (req.url && req.url.startsWith("/federation/")) {
       req.url = req.url.slice("/federation".length);
+    }
+
+    // Federation replica sync (agents, pins, plugins, plugin data). Not behind
+    // gateway auth: it authenticates the satellite's signed device credential
+    // itself (same checks as federation register). See federation/replica/.
+    if (req.url && req.url.startsWith("/replica/")) {
+      const { handleReplicaHttpRequest } =
+        await import("../federation/replica/gateway-integration.js");
+      if (await handleReplicaHttpRequest(req, res)) return;
+    }
+
+    // Federation pairing code redemption (unauthenticated by design: the
+    // single-use, 10-minute, rate-limited code IS the credential). Returns the
+    // signed invite the master minted for this code. See pairing-code.ts.
+    if (req.url && req.url.startsWith("/federation-pair/") && req.method === "GET") {
+      const { getPairingCodeStore } = await import("../federation/pairing-code.js");
+      const code = decodeURIComponent(
+        req.url.slice("/federation-pair/".length).split("?")[0] ?? "",
+      );
+      const ip = req.socket.remoteAddress ?? "?";
+      const result = getPairingCodeStore().redeem(code, ip);
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("Cache-Control", "no-store");
+      if (result.ok) {
+        res.statusCode = 200;
+        res.end(
+          JSON.stringify({
+            ok: true,
+            invite: result.entry.encodedInvite,
+            label: result.entry.label,
+          }),
+        );
+      } else {
+        res.statusCode = result.reason === "rate-limited" || result.reason === "locked" ? 429 : 404;
+        res.end(JSON.stringify({ ok: false, reason: result.reason }));
+      }
+      return;
+    }
+
+    // Hosted cloud Workspace previews: the iframe is cross-site, so its
+    // credential is a signed ticket in the path (/~wt/<ticket>/api/workspace/…).
+    // Verified + stripped here; the request then routes like a normal one.
+    const workspaceTicket = unwrapWorkspaceTicketUrl(req.url, req.method);
+    if (workspaceTicket) {
+      req.url = workspaceTicket.url;
+      setWorkspaceTicketMount(req, workspaceTicket.mount);
     }
 
     // Hosted cloud: the control UI is a static site on another origin
@@ -394,6 +498,12 @@ export function createGatewayHttpServer(opts: {
         (pathname.startsWith("/plugins/") || pathname.startsWith("/api/")) &&
         !handlePluginRequest?.isSelfAuthRoute?.(pathname);
       const publicPluginAsset = handlePluginRequest?.isPublicAsset(pathname, method) === true;
+      // Workflow trigger webhooks authenticate per trigger (token / HMAC / none)
+      // and must win over the generic /hooks handler's token check.
+      if (await handleWorkflowTriggerWebhook(req, res)) return;
+      // Instance-transfer inbox: authenticates with the one-time pairing token
+      // (src/transfer/direct.ts), so another instance can stream a bundle here.
+      if (await handleTransferInboxRequest(req, res)) return;
       if (await handleHooksRequest(req, res)) return;
       if (await handleSlackHttpRequest(req, res)) return;
       if (
@@ -433,7 +543,8 @@ export function createGatewayHttpServer(opts: {
       }
       const ticketRead =
         routeClass === "protected" &&
-        documentsTicketAuthorizesRead(method, new URL(req.url ?? "/", "http://gateway.local"));
+        (Boolean(workspaceTicket) ||
+          documentsTicketAuthorizesRead(method, new URL(req.url ?? "/", "http://gateway.local")));
       if (routeClass === "protected" && !ticketRead) {
         if (method === "OPTIONS") {
           handleProtectedPreflight(req, res);
@@ -506,6 +617,7 @@ export function createGatewayHttpServer(opts: {
       if (await handleCompositionAssetsUploadRequest(req, res)) return;
       if (await handleCompositionPreviewRequest(req, res)) return;
       if (await handleCompositionThumbnailRequest(req, res)) return;
+      if (await handleOfficeAssetsHttpRequest(req, res)) return;
       if (await handleGlassesLiveRequest(req, res)) return;
       if (await handleLoopsWebhookRequest(req, res)) return;
       if (await handleWhopWebhookRequest(req, res)) return;
@@ -570,6 +682,16 @@ export function createGatewayHttpServer(opts: {
       // HMAC-signed public /mobile-apk/<file> link (must beat the SPA fallback).
       if (await handleMobileApkHttpRequest(req, res)) return;
 
+      // User-workflow triggers REST API (/api/workflow-triggers/*)
+      if (
+        await handleWorkflowTriggersApiRequest(req, res, {
+          auth: resolvedAuth,
+          trustedProxies,
+          preAuthorized: routeClass === "protected",
+        })
+      )
+        return;
+
       // Proactive WorkflowEngine REST API (/api/workflow-engine/*)
       if (
         await handleWorkflowEngineRequest(req, res, {
@@ -608,6 +730,8 @@ export function createGatewayHttpServer(opts: {
       // Local voice call turns (Voice page, built-in provider): SSE reply from
       // the voice-turn seam — direct CLI routing, gateway agent, spawn updates.
       if (await handleVoiceTurnRequest(req, res)) return;
+      // Streaming STT partials / speculative-turn confirm / barge-in cancel.
+      if (await handleVoicePartialRequest(req, res)) return;
 
       // Kokoro TTS proxy for the browser.
       if (await handleVoiceTtsRequest(req, res)) return;
@@ -621,6 +745,9 @@ export function createGatewayHttpServer(opts: {
       // Workspace UI — static file serving for the Preview pane iframe.
       if (await handleWorkspaceDevProxyRequest(req, res)) return;
       if (await handleWorkspacePreviewRequest(req, res)) return;
+      // Workspace Live / Replay — UI Forge run shots, builds and replay MP4s.
+      if (await handleWorkspaceForgeHttpRequest(req, res)) return;
+      if (await handleWorkspaceLibraryHttpRequest(req, res)) return;
 
       // Documents workspace — uploads, original files, embedded assets.
       if (await handleDocumentsHttpRequest(req, res)) return;
@@ -640,8 +767,9 @@ export function createGatewayHttpServer(opts: {
       // Voice configuration endpoints (settings, voices)
       if (await handleVoiceConfigRequest(req, res)) return;
 
-      // (The old /api/settings|voices|wake|setup proxy to ROBOVOICE_URL stays gone:
-      // Robovoice is reached only through the linked plugin.)
+      // Rich chat: local files named in replies, link previews, reader view.
+      if (handleChatFileRequest(req, res)) return;
+      if (await handleChatUnfurlRequest(req, res)) return;
 
       // Serve media files (browser screenshots, etc.)
       if (handleMediaFileRequest(req, res, { basePath: controlUiBasePath })) return;
@@ -663,6 +791,7 @@ export function createGatewayHttpServer(opts: {
       // Backup download/restore — GET /backup/download streams a
       // zip; POST /backup/restore accepts a multipart upload and
       // rotates the existing install to .bak-<ts>.
+      if (await handleTransferHttpRequest(req, res)) return;
       if (await handleBackupHttpRequest(req, res)) return;
 
       if (controlUiEnabled) {

@@ -1,7 +1,7 @@
 /**
- * Workspace templates + component snippets — a 1:1 copy of the web library
+ * App Builder templates + component snippets — a 1:1 copy of the web library
  * (ui/src/ui/controllers/workspace-templates.ts), transpiled to plain JS so
- * the native Workspace page scaffolds byte-identical files.
+ * the native App Builder page scaffolds byte-identical files.
  *
  * The CSS/HTML inside the template FILE CONTENTS is project data written to
  * the user's workspace (it carries its own colours) — it is never used to

@@ -9,6 +9,7 @@ import {
 } from "./pi-embedded-helpers.js";
 import type { EmbeddedPiSubscribeContext } from "./pi-embedded-subscribe.handlers.types.js";
 import { appendRawStream } from "./pi-embedded-subscribe.raw-stream.js";
+import { isRetryableOverflowAssistant } from "./pi-embedded-subscribe.overflow.js";
 import {
   extractAssistantText,
   extractAssistantThinking,
@@ -163,6 +164,9 @@ export function handleMessageEnd(
   if (msg?.role !== "assistant") return;
 
   const assistantMessage = msg as AssistantMessage;
+  // A context-overflow error is usually followed by pi's compact-and-retry:
+  // remember it so agent_end does not end the chat turn on the error.
+  ctx.state.overflowErrorPending = isRetryableOverflowAssistant(assistantMessage);
   promoteThinkingTagsToBlocks(assistantMessage);
 
   const rawText = extractAssistantText(assistantMessage);

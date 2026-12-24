@@ -111,3 +111,17 @@ export function deleteAgentSecret(ref: string | null | undefined, opts?: StoreOp
     writeStore(store, opts);
   }
 }
+
+/**
+ * Every stored reference whose key part is `key` (e.g. all
+ * `vault://agents/<id>/notion-api-key`), `vault://agents/main/<key>` first.
+ * Reads names only — nothing is decrypted.
+ */
+export function listAgentSecretRefsForKey(key: string, opts?: StoreOpts): string[] {
+  const suffix = `/${key}`;
+  const refs = Object.keys(readStore(opts)).filter(
+    (r) => r.startsWith(`${VAULT_PREFIX}agents/`) && r.endsWith(suffix),
+  );
+  const main = agentSecretRef("main", key);
+  return refs.sort((a, b) => (a === main ? -1 : b === main ? 1 : a.localeCompare(b)));
+}

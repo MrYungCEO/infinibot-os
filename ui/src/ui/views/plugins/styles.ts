@@ -11,7 +11,7 @@ export const PLUGINS_STYLES = css`
     display: block;
     padding: 16px;
     color: var(--pp-fg);
-    font-family: var(--font-body, inherit);
+    font-family: var(--glass-font, "Inter", system-ui, -apple-system, "Segoe UI", sans-serif);
     /* Body text: --card-foreground, not --text — the palette applier writes a
        dark-theme --text inline on :root even in light mode (core bug). */
     --pp-fg: var(--card-foreground, var(--text, #e4e4e7));

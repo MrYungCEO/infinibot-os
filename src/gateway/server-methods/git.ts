@@ -108,9 +108,9 @@ export const gitHandlers: GatewayRequestHandlers = {
     try {
       const cwd = resolveRepo(params);
       const current = safeGit("rev-parse --abbrev-ref HEAD", cwd) ?? "";
-      const localRaw = git("branch --format=%(refname:short)", cwd);
+      const localRaw = git('branch "--format=%(refname:short)"', cwd);
       const local = localRaw ? localRaw.split("\n").filter(Boolean) : [];
-      const remoteRaw = safeGit("branch -r --format=%(refname:short)", cwd);
+      const remoteRaw = safeGit('branch -r "--format=%(refname:short)"', cwd);
       const remote = remoteRaw ? remoteRaw.split("\n").filter(Boolean) : [];
 
       respond(true, { current, local, remote });
@@ -150,21 +150,25 @@ export const gitHandlers: GatewayRequestHandlers = {
     try {
       const cwd = resolveRepo(params);
       const limit = typeof params?.limit === "number" ? Math.min(params.limit, 100) : 20;
-      const format = "--format=%H|%h|%an|%ae|%at|%s";
+      // No shell metacharacters and no quoting: execSync runs through /bin/sh
+      // on Linux/macOS and cmd.exe on Windows. "|" pipes in both, and cmd.exe
+      // ignores single quotes (Windows satellites failed with "'%h' is not
+      // recognized"). Fields are split on the ASCII unit separator instead.
+      const format = "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%s";
       const raw = git(`log ${format} -n ${limit}`, cwd);
       const commits = raw
         ? raw
             .split("\n")
             .filter(Boolean)
             .map((line) => {
-              const [hash, short, author, email, ts, ...msgParts] = line.split("|");
+              const [hash, short, author, email, ts, ...msgParts] = line.split("\x1f");
               return {
                 hash,
                 short,
                 author,
                 email,
                 date: new Date(parseInt(ts, 10) * 1000).toISOString(),
-                message: msgParts.join("|"),
+                message: msgParts.join("\x1f"),
               };
             })
         : [];

@@ -61,12 +61,9 @@ import {
   selectorFrom,
   type UiSelectorInput,
 } from "./agent-device.js";
-import { execFile } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
+import { runCommandWithTimeout } from "../process/exec.js";
 
 /**
  * Ask Claude Code for one action. One-shot and non-interactive: the model sees a
@@ -75,11 +72,19 @@ const execFileAsync = promisify(execFile);
  * nothing and tries again.
  */
 async function askClaude(prompt: string): Promise<string> {
-  const { stdout } = await execFileAsync("claude", ["-p", prompt, "--output-format", "json"], {
-    timeout: 120_000,
-    maxBuffer: 4 * 1024 * 1024,
+  // killTree: a hung `claude -p` (and the MCP servers it started) dies as a
+  // whole group on timeout instead of lingering as an orphan.
+  const res = await runCommandWithTimeout(["claude", "-p", prompt, "--output-format", "json"], {
+    timeoutMs: 120_000,
     env: process.env,
+    killTree: true,
   });
+  if (res.code !== 0) {
+    throw new Error(
+      `claude -p failed (${res.signal ?? `exit ${res.code}`}): ${res.stderr.trim().slice(0, 300)}`,
+    );
+  }
+  const stdout = res.stdout;
   try {
     const parsed = JSON.parse(stdout) as { result?: unknown; content?: unknown };
     if (typeof parsed.result === "string") return parsed.result;

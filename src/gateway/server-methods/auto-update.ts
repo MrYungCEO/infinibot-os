@@ -9,6 +9,7 @@ import {
   type AutoUpdateCheckResult,
   type AutoUpdateConfig,
 } from "../../infra/auto-update.js";
+import { offerManualBackup, redeemManualBackup } from "../../infra/manual-backup.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
@@ -134,7 +135,7 @@ export const autoUpdateHandlers: GatewayRequestHandlers = {
   /**
    * Manually trigger an update apply (if update available)
    */
-  "update.auto.apply": async ({ params, respond }) => {
+  "update.auto.apply": async ({ params, respond, client }) => {
     const server = getAutoUpdateServer();
     if (!server) {
       respond(
@@ -163,9 +164,16 @@ export const autoUpdateHandlers: GatewayRequestHandlers = {
       sessionKey,
       note,
       restartDelayMs,
+      manualBackupConfirmed: redeemManualBackup(
+        client,
+        "source",
+        (params as { manualBackupToken?: unknown }).manualBackupToken,
+      ),
     });
+    const manualBackup =
+      result.result?.reason === "backup-failed" ? offerManualBackup(client, "source") : undefined;
 
-    respond(true, { result }, undefined);
+    respond(true, { result, ...(manualBackup ? { manualBackup } : {}) }, undefined);
   },
 
   /**

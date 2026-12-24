@@ -490,6 +490,7 @@ export const registerTelegramHandlers = ({
       });
     } catch (err) {
       runtime.error?.(danger(`callback handler failed: ${String(err)}`));
+      throw err;
     }
   });
 
@@ -841,6 +842,8 @@ export const registerTelegramHandlers = ({
       });
     } catch (err) {
       runtime.error?.(danger(`handler failed: ${String(err)}`));
+      // Rethrow so the lane guard in bot.ts tells the user (never silent).
+      throw err;
     }
   });
 };

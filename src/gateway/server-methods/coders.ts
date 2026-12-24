@@ -5,6 +5,10 @@
  *   coders.status                  (read)  per-coder install/auth/job state
  *   coders.install / update / uninstall    start a job; poll coders.status
  *   coders.test                            run `<bin> --version`
+ *   coders.repair                          remove + reinstall (broken installs)
+ *   coders.selftest                        tiny real prompt → green check / friendly error
+ *   coders.updateAll                       update every outdated CLI, one at a time
+ *   coders.autoUpdate.get / set            opt-in background updates (every 6 h)
  *   coders.setKey / clearKey               BYOK key → auth-profile store
  *   coders.setDefault                      coder.backend in config
  *   coders.login.start/poll/submit/cancel  browser / device-code sign-in
@@ -52,9 +56,22 @@ import {
   invalidateCoderStatus,
 } from "../../agents/coder-install/status.js";
 import { resolveBin } from "../../agents/coder-backend/bin-detect.js";
+import {
+  planUpdates,
+  readAutoUpdate,
+  runSelfTest,
+  runUpdatePlan,
+  updateRoute,
+  writeAutoUpdate,
+} from "../../agents/coder-install/maintenance.js";
+import type { CoderJob } from "../../agents/coder-install/installer.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 
-export const CODERS_READ_METHODS = ["coders.catalog", "coders.status"] as const;
+export const CODERS_READ_METHODS = [
+  "coders.catalog",
+  "coders.status",
+  "coders.autoUpdate.get",
+] as const;
 
 /** Admin-only (deliberately unclassified). Listed for docs/tests. */
 export const CODERS_ADMIN_METHODS = [
@@ -62,6 +79,10 @@ export const CODERS_ADMIN_METHODS = [
   "coders.update",
   "coders.uninstall",
   "coders.test",
+  "coders.repair",
+  "coders.selftest",
+  "coders.updateAll",
+  "coders.autoUpdate.set",
   "coders.setKey",
   "coders.clearKey",
   "coders.setDefault",
@@ -117,6 +138,53 @@ function catalogView(e: CoderCatalogEntry) {
     keyEnvVars: allowedKeyEnvVars(e.id),
   };
 }
+
+function progressListener(context: GatewayRequestHandlerOptions["context"] | null) {
+  return (job: CoderJob) => {
+    if (job.finishedAt) invalidateCoderStatus();
+    try {
+      context?.broadcast("coders:progress", {
+        coderId: job.coderId,
+        action: job.action,
+        phase: job.phase,
+        ok: job.ok,
+        error: job.error,
+        version: job.version,
+        log: job.log,
+      });
+    } catch {
+      /* best-effort */
+    }
+  };
+}
+
+let lastContext: GatewayRequestHandlerOptions["context"] | null = null;
+let updateAllRunning: Promise<unknown> | null = null;
+
+/** Background updates: opt-in, every 6 h, never more than one sweep at a time. */
+const AUTO_UPDATE_EVERY_MS = 6 * 60 * 60_000;
+async function autoUpdateSweep(): Promise<void> {
+  const st = readAutoUpdate();
+  if (!st.enabled || updateAllRunning) return;
+  if (st.lastRunAt && Date.now() - st.lastRunAt < AUTO_UPDATE_EVERY_MS - 60_000) return;
+  if (!coderInstallPolicy().allowed) return;
+  const { coders } = await allCoderStatuses({ checkUpdates: true });
+  const plan = planUpdates(coders);
+  writeAutoUpdate({
+    ...st,
+    lastRunAt: Date.now(),
+    lastResult: plan.map((p) => `${p.id} ${p.from ?? "?"}→${p.to ?? "latest"}`),
+  });
+  if (!plan.length) return;
+  updateAllRunning = runUpdatePlan(plan, { listener: progressListener(lastContext) }).finally(
+    () => {
+      updateAllRunning = null;
+    },
+  );
+  await updateAllRunning;
+}
+const autoTimer = setInterval(() => void autoUpdateSweep().catch(() => {}), 30 * 60_000);
+autoTimer.unref?.();
 
 function jobHandler(action: JobAction) {
   return async ({ params, respond, context }: GatewayRequestHandlerOptions) => {
@@ -174,7 +242,62 @@ export const codersHandlers: GatewayRequestHandlers = {
   },
 
   "coders.install": jobHandler("install"),
-  "coders.update": jobHandler("update"),
+  "coders.repair": jobHandler("repair"),
+  // Update picks the right route: managed reinstall, the CLI's own updater
+  // (`claude update` for the native install), or a managed copy in front.
+  "coders.update": async (opts) => {
+    const entry = entryOr404(opts.params, opts.respond);
+    if (!entry) return;
+    const st = await coderStatus(entry);
+    const action = updateRoute(entry, st).action ?? "update";
+    return jobHandler(action)(opts);
+  },
+
+  "coders.selftest": async ({ params, respond }) => {
+    const entry = entryOr404(params, respond);
+    if (!entry) return;
+    try {
+      respond(true, await runSelfTest(entry.id));
+    } catch (err) {
+      fail(respond, "INTERNAL_ERROR", cleanLogText((err as Error).message ?? String(err)));
+    }
+  },
+
+  "coders.updateAll": async ({ params, respond, context }) => {
+    lastContext = context;
+    if (updateAllRunning) {
+      fail(respond, "BUSY", "Updates are already running.");
+      return;
+    }
+    const { coders } = await allCoderStatuses({ checkUpdates: true });
+    const plan = planUpdates(coders, { includeBroken: params.includeBroken === true });
+    respond(true, { ok: true, plan });
+    if (!plan.length) return;
+    updateAllRunning = runUpdatePlan(plan, { listener: progressListener(context) })
+      .then((results) => {
+        try {
+          context.broadcast("coders:progress", { action: "update-all", phase: "done", results });
+        } catch {
+          /* best-effort */
+        }
+      })
+      .finally(() => {
+        updateAllRunning = null;
+      });
+  },
+
+  "coders.autoUpdate.get": ({ respond, context }) => {
+    lastContext = context;
+    respond(true, { ...readAutoUpdate(), everyHours: AUTO_UPDATE_EVERY_MS / 3_600_000 });
+  },
+
+  "coders.autoUpdate.set": ({ params, respond, context }) => {
+    lastContext = context;
+    const cur = readAutoUpdate();
+    const next = writeAutoUpdate({ ...cur, enabled: params.enabled === true });
+    respond(true, { ...next, everyHours: AUTO_UPDATE_EVERY_MS / 3_600_000 });
+    if (next.enabled) void autoUpdateSweep().catch(() => {});
+  },
   "coders.uninstall": jobHandler("uninstall"),
 
   "coders.test": async ({ params, respond }) => {
@@ -257,7 +380,8 @@ export const codersHandlers: GatewayRequestHandlers = {
       ) as Record<string, unknown>;
       await writeConfigFile({
         ...current,
-        coder: { ...coder, backend: entry.backend },
+        // An explicit pick: the onboarding brain choice never replaces it.
+        coder: { ...coder, backend: entry.backend, backendSetBy: "user" },
       } as Parameters<typeof writeConfigFile>[0]);
       respond(true, { ok: true, backend: entry.backend });
     } catch (err) {

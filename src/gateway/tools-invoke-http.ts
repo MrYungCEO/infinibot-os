@@ -1,4 +1,5 @@
 import { noteFleetActivity } from "../saas/fleet-idle.js";
+import { checkOwnerGate } from "../agents/owner-access.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { createInfiniBotTools } from "../agents/infinibot-tools.js";
@@ -57,7 +58,9 @@ function mergeActionIntoArgsIfSupported(params: {
   if (!action) return args;
   if (args.action !== undefined) return args;
   // TypeBox schemas are plain objects; many tools define an `action` property.
-  const schemaObj = toolSchema as { properties?: Record<string, unknown> } | null;
+  const schemaObj = toolSchema as {
+    properties?: Record<string, unknown>;
+  } | null;
   const hasAction = Boolean(
     schemaObj &&
     typeof schemaObj === "object" &&
@@ -135,6 +138,8 @@ export async function handleToolsInvokeHttpRequest(
     profile,
     providerProfile,
     profileAlsoAllow,
+    ownerAccess,
+    approvalsMode,
     providerProfileAlsoAllow,
   } = resolveEffectiveToolPolicy({ config: cfg, sessionKey });
   const profilePolicy = resolveToolProfilePolicy(profile);
@@ -142,7 +147,10 @@ export async function handleToolsInvokeHttpRequest(
 
   const mergeAlsoAllow = (policy: typeof profilePolicy, alsoAllow?: string[]) => {
     if (!policy?.allow || !Array.isArray(alsoAllow) || alsoAllow.length === 0) return policy;
-    return { ...policy, allow: Array.from(new Set([...policy.allow, ...alsoAllow])) };
+    return {
+      ...policy,
+      allow: Array.from(new Set([...policy.allow, ...alsoAllow])),
+    };
   };
 
   const profilePolicyWithAlsoAllow = mergeAlsoAllow(profilePolicy, profileAlsoAllow);
@@ -260,12 +268,35 @@ export async function handleToolsInvokeHttpRequest(
       action,
       args,
     });
+    // Owner full access: risky calls ask for approval first (src/agents/owner-access.ts).
+    const block =
+      ownerAccess || approvalsMode === "ask-risky"
+        ? checkOwnerGate({
+            toolName,
+            args: (toolArgs ?? {}) as Record<string, unknown>,
+            sessionKey,
+            agentId,
+          })
+        : null;
+    if (block) {
+      sendJson(res, 200, {
+        ok: true,
+        result: {
+          content: [{ type: "text", text: JSON.stringify(block, null, 2) }],
+          details: block,
+        },
+      });
+      return true;
+    }
     const result = await (tool as any).execute?.(`http-${Date.now()}`, toolArgs);
     sendJson(res, 200, { ok: true, result });
   } catch (err) {
     sendJson(res, 400, {
       ok: false,
-      error: { type: "tool_error", message: err instanceof Error ? err.message : String(err) },
+      error: {
+        type: "tool_error",
+        message: err instanceof Error ? err.message : String(err),
+      },
     });
   }
 

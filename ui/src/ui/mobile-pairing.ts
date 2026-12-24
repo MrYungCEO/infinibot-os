@@ -53,13 +53,28 @@ export function pickPairingGatewayUrl(i: PairingUrlInputs): string {
   return "";
 }
 
+/**
+ * Every other way to reach this gateway, best first, so a phone that cannot use
+ * the main address (Tailscale Serve off, MagicDNS off) still connects. Only
+ * when the main address is not an explicit override.
+ */
+export function pairingAltUrls(i: PairingUrlInputs): string[] {
+  if (i.override?.trim()) return [];
+  const port = i.port && i.port > 0 ? i.port : GATEWAY_DEFAULT_PORT;
+  const main = pickPairingGatewayUrl(i);
+  const all = [i.serveUrl, i.tailnetHostname, i.tailscaleAddress].map((u) => (u?.trim() ? toWs(u, port) : ""));
+  return [...new Set(all)].filter((u) => u && u !== main);
+}
+
 /** JSON payload for the QR. A password wins over a token (the gateway's auth mode). */
 export function buildMobilePairingPayload(opts: {
   gatewayUrl: string;
   password?: string | null;
   token?: string | null;
+  alt?: string[];
 }): string {
-  const out: { gatewayUrl: string; password?: string; token?: string } = { gatewayUrl: opts.gatewayUrl };
+  const out: { gatewayUrl: string; password?: string; token?: string; alt?: string[] } = { gatewayUrl: opts.gatewayUrl };
+  if (opts.alt?.length) out.alt = opts.alt;
   if (opts.password) out.password = opts.password;
   else if (opts.token) out.token = opts.token;
   return JSON.stringify(out);

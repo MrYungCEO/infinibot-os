@@ -21,10 +21,11 @@
  *                                     unless the route is "cli": it never
  *                                     starts a billed API LLM turn.
  *
- * Gateway-side, so Robovoice (or any voice provider calling the voice-LLM
+ * Gateway-side, so any voice provider calling the voice-LLM
  * seam) follows the switch with no change of its own.
  */
 
+import { lastVoiceBrainFailure } from "../voice/voice-brain-pin.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
 import { interruptKeysFor } from "../voice/voice-cli-output.js";
 import { buildVoiceBrainCatalog } from "../voice/voice-brain-catalog.js";
@@ -82,7 +83,13 @@ async function routePayload() {
           (await cliRunning(h, route.target.terminalId, route.target.cliType ?? "shell"));
     }
   }
-  return { route, alive, ...voiceCliSessionState(route.target) };
+  const brainFailure = lastVoiceBrainFailure(route.mode === "api" ? route.model : null);
+  return {
+    route,
+    alive,
+    ...voiceCliSessionState(route.target),
+    ...(brainFailure ? { brainFailure } : {}),
+  };
 }
 
 function parseTarget(raw: unknown): VoiceCliTarget | null {
@@ -275,6 +282,8 @@ export const voiceCliRouteHandlers: GatewayRequestHandlers = {
           callKey: "voice-page-test",
           provider: "voice-page",
           callerIsOwner: true,
+          // This RPC tests the CLI-session route itself: an explicit pick.
+          useCliRoute: true,
           onDelta: (t) => spoken.push({ ms: Date.now() - started, text: t }),
         },
         {

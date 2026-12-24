@@ -148,6 +148,7 @@ export function addPulse(list, key, color, now, mobileLike = true) {
 
 /** One pulse's rings at age k∈[0,1) — renderFx() (r2 is desktop-only). */
 export function pulseRings(p, now, mobileLike = true) {
+  'worklet';
   const k = (now - p.born) / p.ttl;
   if (k < 0 || k >= 1) return null;
   const out = {

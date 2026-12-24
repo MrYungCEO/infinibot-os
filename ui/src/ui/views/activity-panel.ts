@@ -586,6 +586,27 @@ export function renderActivityFeedBody(state: AppViewState, client: GatewayBrows
 
 // ── Topbar Button ────────────────────────────────────────────
 
+/** Open / close the floating activity panel (the topbar button and the mega-nav share this). */
+export async function toggleActivityPanel(state: AppViewState): Promise<void> {
+  state.activityPanelOpen = !state.activityPanelOpen;
+  if (state.activityPanelOpen) {
+    await ensureActivityPanelData(state);
+  } else {
+    teardownActivityPanel(state);
+  }
+  state.requestUpdate?.();
+}
+
+/** Live counts for the activity entry: running sessions / sub-agents and runs done today. */
+export function activityPanelSummary(state: AppViewState): { active: number; subagents: number; doneToday: number } {
+  const activeSessions = state.agentActivityState?.sessions?.filter((s) => s.active) ?? [];
+  return {
+    active: activeSessions.length,
+    subagents: activeSessions.filter((s) => s.kind === "subagent").length,
+    doneToday: getRecentlyCompletedTodayCount(),
+  };
+}
+
 export function renderActivityPanelButton(state: AppViewState) {
   const as = state.agentActivityState;
   const activeSessions = as?.sessions?.filter((s) => s.active) ?? [];
@@ -605,15 +626,7 @@ export function renderActivityPanelButton(state: AppViewState) {
         cursor:pointer; border:none; position:relative;
         ${hasActive ? `border:1px solid ${P.goldBorder};` : ""}
       "
-      @click=${async () => {
-        state.activityPanelOpen = !state.activityPanelOpen;
-        if (state.activityPanelOpen) {
-          await ensureActivityPanelData(state);
-        } else {
-          teardownActivityPanel(state);
-        }
-        state.requestUpdate?.();
-      }}
+      @click=${() => toggleActivityPanel(state)}
       title="${title}"
     >
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

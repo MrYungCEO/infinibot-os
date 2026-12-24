@@ -122,6 +122,11 @@ type CachedSnapshot = {
 
 let cached: CachedSnapshot | null = null;
 
+/** Drop the cached snapshot (after a knowledge-graph write) so the next read is fresh. */
+export function invalidateGraphSnapshotCache(): void {
+  cached = null;
+}
+
 export const ALL_KINDS: GraphNodeKind[] = [
   "project",
   "task",
@@ -716,7 +721,13 @@ async function collectRelations(g: GraphBuilder): Promise<void> {
       const fk = RELATION_KIND[String(r.fromType)];
       const tk = RELATION_KIND[String(r.toType)];
       if (!fk || !tk) continue;
-      g.link(nid(fk, r.fromId), nid(tk, r.toId), humaniseEdge(String(r.edge)) || "relates to");
+      // Knowledge-graph links may carry a free-text label ("inspired by").
+      const label = typeof r.meta?.label === "string" ? r.meta.label.trim().slice(0, 60) : "";
+      g.link(
+        nid(fk, r.fromId),
+        nid(tk, r.toId),
+        label || humaniseEdge(String(r.edge)) || "relates to",
+      );
     }
   } catch (err) {
     warnSkip("relations", err);

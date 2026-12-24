@@ -22,3 +22,19 @@ export function subscribeLicenseState(cb: (state: LicenseState) => void): () => 
   cb({ plan: "vip", features: [], expiresAt: null, source: "self-hosted" });
   return () => {};
 }
+
+export const PLAN_FEATURES: Record<string, string[]> = { free: [], starter: [], ceo: [], vip: [] };
+
+export function getLicenseState(): LicenseState {
+  return { plan: "vip", features: [], expiresAt: null, source: "self-hosted" };
+}
+
+export async function refreshLicenseState(): Promise<LicenseState> {
+  return getLicenseState();
+}
+
+export function meetsTier(_have: Plan | string | null | undefined, _need: Plan | string): boolean {
+  return true;
+}
+
+export function __setReplayTelemetrySink(_fn: (feature: string, action: string, plan: string) => void): void {}

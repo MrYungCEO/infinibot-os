@@ -88,3 +88,19 @@ export function getPluginPanelKinds(): NonNullable<PluginRegistry["panelKinds"]>
 export function getPluginGatewayHandlers(): PluginRegistry["gatewayHandlers"] {
   return state.registry?.gatewayHandlers ?? {};
 }
+
+const GATEWAY_REGISTRY = Symbol.for("infinibot.gatewayPluginRegistry");
+type GatewayRegistryHolder = { [GATEWAY_REGISTRY]?: PluginRegistry };
+
+/**
+ * The registry the running gateway dispatches from (RPC, HTTP routes,
+ * services). A hot reload swaps a plugin inside THIS object, so every
+ * consumer that holds it sees the new code.
+ */
+export function setGatewayPluginRegistry(registry: PluginRegistry): void {
+  (globalThis as GatewayRegistryHolder)[GATEWAY_REGISTRY] = registry;
+}
+
+export function getGatewayPluginRegistry(): PluginRegistry | null {
+  return (globalThis as GatewayRegistryHolder)[GATEWAY_REGISTRY] ?? null;
+}

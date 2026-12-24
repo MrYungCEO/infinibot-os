@@ -16,7 +16,13 @@
  * tenant's onboarding row), so a reload resumes where the member left off.
  */
 
+import type { ChapterId } from "../onboarding/story";
+
 export type StepKey =
+  | "welcome"
+  | "goal"
+  | "win"
+  | "plan"
   | "identity"
   | "keys"
   | "channels"
@@ -29,19 +35,33 @@ export type StepDef = {
   key: StepKey;
   label: string;
   hint: string;
+  /** Which of the five story chapters (onboarding/story.ts) it belongs to. */
+  chapter: ChapterId;
+  /** Optional extra inside its chapter. */
+  extra?: boolean;
   /** Needs a private gateway this plan doesn't have: informational, skippable. */
   locked?: boolean;
 };
 
+/**
+ * The one story (onboarding/story.ts): 1 Welcome · 2 AI brain · 3 Your goal ·
+ * 4 First win · 5 Your plan. Every step the quickstart had before is still
+ * here: naming the assistant opens the story, channels / integrations /
+ * business / notes / voice are optional extras of the first win.
+ */
 export const ALL_STEPS: readonly StepDef[] = [
-  { key: "identity", label: "Identity", hint: "Name your assistant" },
-  { key: "keys", label: "Model keys", hint: "Bring your own key" },
-  { key: "channels", label: "Channels", hint: "Where you chat" },
-  { key: "connect", label: "Integrations", hint: "Tools and MCP" },
-  { key: "business", label: "Business", hint: "Context and brand" },
-  { key: "import", label: "Import notes", hint: "Obsidian or Notion" },
-  { key: "voice", label: "Voice", hint: "Optional cloud voice" },
-  { key: "finish", label: "Activate", hint: "Review and unlock" },
+  { key: "welcome", label: "Welcome", hint: "Meet your AI team", chapter: "welcome" },
+  { key: "identity", label: "Name it", hint: "Name your assistant", chapter: "welcome" },
+  { key: "keys", label: "AI brain", hint: "Use your AI login", chapter: "brain" },
+  { key: "goal", label: "Your goal", hint: "Course + plugin", chapter: "goal" },
+  { key: "win", label: "First win", hint: "Done in 5 minutes", chapter: "win" },
+  { key: "channels", label: "Channels", hint: "Where you chat", chapter: "win", extra: true },
+  { key: "connect", label: "Integrations", hint: "Tools and MCP", chapter: "win", extra: true },
+  { key: "business", label: "Business", hint: "Context and brand", chapter: "win", extra: true },
+  { key: "import", label: "Import notes", hint: "Obsidian or Notion", chapter: "win", extra: true },
+  { key: "voice", label: "Voice", hint: "Optional cloud voice", chapter: "win", extra: true },
+  { key: "plan", label: "Your plan", hint: "Free to Agency", chapter: "plan" },
+  { key: "finish", label: "Activate", hint: "Review and unlock", chapter: "plan" },
 ];
 
 /** The slice of the onboarding status the step list depends on. */
@@ -72,12 +92,12 @@ export function stepsFor(status: StepStatus): StepDef[] {
       // Imports land in Documents on the member's private machine; the
       // serverless surface has no documents store, so it's a hosted-plan step.
       if (Array.isArray(status.imports) && status.imports.length) out.push(step);
-      else if (serverless) out.push({ ...step, hint: "Hosted plans", locked: true });
+      else if (serverless) out.push({ ...step, hint: "Comes with Pro", locked: true });
       continue;
     }
     if (step.key === "channels" || step.key === "connect") {
       if (hasConnectors(status)) out.push(step);
-      else if (serverless) out.push({ ...step, hint: "Hosted plans", locked: true });
+      else if (serverless) out.push({ ...step, hint: "Comes with Pro", locked: true });
       continue;
     }
     if (step.key === "business" && !Array.isArray(status.businessIndustries)) continue;

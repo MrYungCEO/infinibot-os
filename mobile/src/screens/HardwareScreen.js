@@ -19,6 +19,7 @@ import { COLORS, FONTS, SPACING } from '../constants/theme';
 import { GlassCard } from '../components/GlassCard';
 import { withAlpha } from '../theme/color-utils';
 import { useHardware } from '../hooks/useHardware';
+import { themedStyles } from '../theme/themed-styles';
 
 const VIEW_MODE_STORAGE_KEY = '@moltbot/hardware_view_mode';
 
@@ -403,7 +404,7 @@ function FleetNodeCard({ node, expanded, onToggle }) {
                   <Text style={styles.fleetMemValue}>
                     <Text style={{ color: COLORS.success }}>↑ </Text>
                     {fmtBytes(iface.txBytesPerSec, 0)}/s
-                    <Text style={{ color: '#60a5fa' }}>   ↓ </Text>
+                    <Text style={{ color: COLORS.info }}>   ↓ </Text>
                     {fmtBytes(iface.rxBytesPerSec, 0)}/s
                   </Text>
                 </View>
@@ -928,7 +929,7 @@ export default HardwareScreen;
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   content: { padding: SPACING.lg, paddingBottom: 88 },
 
   // Navigation
@@ -971,7 +972,7 @@ const styles = StyleSheet.create({
   },
 
   // Divider
-  divRow: { height: 1, backgroundColor: 'rgba(255,255,255,0.05)', marginVertical: SPACING.sm },
+  divRow: { height: 1, backgroundColor: COLORS.glassThin, marginVertical: SPACING.sm },
 
   // Header card
   headerRow:     { flexDirection: 'row', alignItems: 'center' },
@@ -988,7 +989,7 @@ const styles = StyleSheet.create({
   metricsRow: { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.md },
   miniCard: {
     flex: 1,
-    backgroundColor: withAlpha(COLORS.surfaceTint || '#000', 0.28),
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1, borderColor: withAlpha(COLORS.primary, 0.18),
     borderRadius: 14, padding: SPACING.md,
     alignItems: 'center', gap: 3,
@@ -998,7 +999,7 @@ const styles = StyleSheet.create({
   miniBar:   { height: 3, borderRadius: 2, marginTop: SPACING.xs, alignSelf: 'stretch' },
 
   // Progress bar
-  barTrack: { height: 4, backgroundColor: 'rgba(255,255,255,0.07)', borderRadius: 4, overflow: 'hidden' },
+  barTrack: { height: 4, backgroundColor: COLORS.glassThin, borderRadius: 4, overflow: 'hidden' },
   barFill:  { height: '100%', borderRadius: 4 },
   metricBarSp: { marginBottom: SPACING.md },
 
@@ -1011,9 +1012,9 @@ const styles = StyleSheet.create({
   rowValue:  { ...FONTS.small, color: COLORS.text, fontWeight: '700' },
 
   // Stat grid
-  statGrid:    { flexDirection: 'row', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: 10, padding: SPACING.sm, marginTop: SPACING.xs },
+  statGrid:    { flexDirection: 'row', backgroundColor: COLORS.glassThin, borderRadius: 10, padding: SPACING.sm, marginTop: SPACING.xs },
   statCell:    { flex: 1, alignItems: 'center', paddingVertical: SPACING.xs },
-  statDivider: { width: 1, backgroundColor: 'rgba(255,255,255,0.07)' },
+  statDivider: { width: 1, backgroundColor: COLORS.glassThin },
   statLabel:   { ...FONTS.tiny, color: COLORS.textMuted, letterSpacing: 1.5, textTransform: 'uppercase', fontSize: 9 },
   statValue:   { ...FONTS.small, color: COLORS.text, fontWeight: '700', marginTop: 3 },
 
@@ -1028,7 +1029,7 @@ const styles = StyleSheet.create({
   modelText: { ...FONTS.small, color: COLORS.textMuted, marginBottom: SPACING.md, lineHeight: 18 },
 
   // Disk
-  mountSep:    { marginTop: SPACING.md, paddingTop: SPACING.md, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.05)' },
+  mountSep:    { marginTop: SPACING.md, paddingTop: SPACING.md, borderTopWidth: 1, borderTopColor: COLORS.border },
   diskMountRow:{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 3 },
   diskPath:    { ...FONTS.small, color: COLORS.text, fontFamily: 'monospace', fontSize: 12 },
   diskMeta:    { ...FONTS.tiny, color: COLORS.textMuted, marginBottom: 5 },
@@ -1040,7 +1041,7 @@ const styles = StyleSheet.create({
   netStatsRow:  { flexDirection: 'row', gap: SPACING.lg, marginLeft: 19, marginBottom: SPACING.xs },
   netStat:      { flexDirection: 'row', alignItems: 'center', gap: 4 },
   netUp:        { ...FONTS.small, color: COLORS.success, fontWeight: '700' },
-  netDown:      { ...FONTS.small, color: '#60a5fa', fontWeight: '700' },
+  netDown:      { ...FONTS.small, color: COLORS.info, fontWeight: '700' },
   netVal:       { ...FONTS.small, color: COLORS.text },
 
   // Federation node header
@@ -1052,7 +1053,7 @@ const styles = StyleSheet.create({
   nodeScrollContent: { paddingBottom: 4, gap: SPACING.sm },
   nodeCard: {
     width: 148,
-    backgroundColor: 'rgba(18,18,24,0.85)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1, borderColor: COLORS.primaryDim,
     borderRadius: 12, padding: SPACING.md,
   },
@@ -1072,7 +1073,7 @@ const styles = StyleSheet.create({
   nodeNoSnap:      { ...FONTS.tiny, color: COLORS.textMuted, fontStyle: 'italic', marginTop: SPACING.sm },
 
   // Node list row (single-node or vertical list)
-  nodeListRow:  { flexDirection: 'row', alignItems: 'center', paddingVertical: SPACING.sm, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.05)' },
+  nodeListRow:  { flexDirection: 'row', alignItems: 'center', paddingVertical: SPACING.sm, borderBottomWidth: 1, borderBottomColor: COLORS.border },
   nodeListName: { ...FONTS.small, color: COLORS.text, fontWeight: '600' },
   nodeListMeta: { ...FONTS.tiny, color: COLORS.textMuted, marginTop: 2 },
   healthBadge:  { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 3 },
@@ -1091,8 +1092,8 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 99,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.08)',
-    backgroundColor: 'rgba(255,255,255,0.02)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
   },
   modeChipActive: {
     backgroundColor: COLORS.primary + '18',
@@ -1107,7 +1108,7 @@ const styles = StyleSheet.create({
   },
   modeChipTextActive: { color: COLORS.primary },
   modeCountPip: {
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 99,
     paddingHorizontal: 6,
     paddingVertical: 1,
@@ -1161,7 +1162,7 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.md,
   },
   fleetCard: {
-    backgroundColor: 'rgba(18,18,24,0.85)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.primaryDim || (COLORS.primary + '30'),
     borderRadius: 12,
@@ -1169,7 +1170,7 @@ const styles = StyleSheet.create({
   },
   fleetCardActive: {
     borderColor: COLORS.primary + '70',
-    backgroundColor: 'rgba(24,24,32,0.92)',
+    backgroundColor: COLORS.glassPanel,
   },
   fleetCardHeader: {
     flexDirection: 'row',
@@ -1232,7 +1233,7 @@ const styles = StyleSheet.create({
   },
   fleetMetric: {
     flex: 1,
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 8,
     paddingHorizontal: 6,
     paddingVertical: 5,
@@ -1261,7 +1262,7 @@ const styles = StyleSheet.create({
   },
   fleetDivider: {
     height: 1,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: COLORS.glassThin,
     marginBottom: SPACING.sm,
   },
   fleetDetailGrid: {
@@ -1304,4 +1305,4 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontSize: 11,
   },
-});
+}));

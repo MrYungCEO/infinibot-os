@@ -6,7 +6,7 @@
  * (name/requiredTier/thumbnailUrl, moduleId+courseId, lessonId+moduleId).
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, Image, StyleSheet } from 'react-native';
+import { View, Text, Image } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
   Card,
@@ -43,6 +43,7 @@ import {
   formatNumber,
 } from './vault-model';
 import { OptionChips, StatGrid, SectionError } from './vault-ui';
+import { themedStyles } from '../../theme/themed-styles';
 
 const lessonIcon = (t) => (LESSON_TYPES.find((x) => x.key === t) || LESSON_TYPES[0]).icon;
 
@@ -513,13 +514,13 @@ function LessonSheet({ ctx, lesson, onClose, reload }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, alignItems: 'center' },
   courseRow: { flexDirection: 'row', gap: SPACE.md },
   thumb: { width: 64, height: 64, borderRadius: RADIUS.md },
   thumbEmpty: { borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   cover: { width: '100%', height: 140, borderRadius: RADIUS.md },
   footer: { flexDirection: 'row', justifyContent: 'flex-end', gap: SPACE.sm, flexWrap: 'wrap' },
-});
+}));
 
 export default VaultCourses;

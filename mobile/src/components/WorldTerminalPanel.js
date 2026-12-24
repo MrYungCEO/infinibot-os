@@ -30,7 +30,6 @@ import React, {
 import {
   View,
   Text,
-  StyleSheet,
   TextInput,
   TouchableOpacity,
   ScrollView,
@@ -38,11 +37,14 @@ import {
   ActivityIndicator,
   Platform,
   Dimensions,
+  useWindowDimensions,
   Animated,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { COLORS, FONTS } from '../constants/theme';
+import { withAlpha } from '../theme/color-utils';
+import { themedStyles } from '../theme/themed-styles';
 
 // AsyncStorage keys (string-literal, mirroring the task contract).
 const SESSION_ID_KEY = 'world-terminal:sessionId';
@@ -108,10 +110,8 @@ export function WorldTerminalPanel({ gateway, visible, onClose, insets, dock }) 
   // ── Right-dock mode (mobile split view) ──────────────────────────────────
   // A full-height panel that slides in from the right edge over the map and
   // can be swiped away (or closed) to reveal the full world again.
-  const dockW = useMemo(
-    () => Math.min(380, Math.round(Dimensions.get('window').width * 0.82)),
-    [],
-  );
+  const { width: winW } = useWindowDimensions();
+  const dockW = Math.min(380, Math.round(winW * 0.82));
   const dockAnim = useRef(new Animated.Value(dockW)).current; // offscreen right
   const [dockMounted, setDockMounted] = useState(false);
 
@@ -598,13 +598,13 @@ export function WorldTerminalPanel({ gateway, visible, onClose, insets, dock }) 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   panel: {
     position: 'absolute',
-    backgroundColor: 'rgba(8,8,14,0.94)',
+    backgroundColor: COLORS.glassSheet,
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: 'rgba(212,175,55,0.4)',
+    borderColor: withAlpha(COLORS.primary, 0.4),
     overflow: 'hidden',
     zIndex: 80,
     elevation: 80,
@@ -620,8 +620,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 7,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.07)',
-    backgroundColor: 'rgba(212,175,55,0.06)',
+    borderBottomColor: COLORS.border,
+    backgroundColor: withAlpha(COLORS.primary, 0.06),
   },
   providerBtn: {
     flexDirection: 'row',
@@ -630,9 +630,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 999,
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(212,175,55,0.25)',
+    borderColor: withAlpha(COLORS.primary, 0.25),
     maxWidth: 150,
   },
   providerText: {
@@ -647,7 +647,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 8,
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: COLORS.glassThin,
   },
   providerMenu: {
     position: 'absolute',
@@ -655,10 +655,10 @@ const styles = StyleSheet.create({
     left: 28,
     zIndex: 90,
     elevation: 90,
-    backgroundColor: 'rgba(14,14,22,0.98)',
+    backgroundColor: COLORS.glassSheet,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: COLORS.border,
     paddingVertical: 4,
     minWidth: 150,
   },
@@ -670,7 +670,7 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
   },
   providerItemActive: {
-    backgroundColor: 'rgba(212,175,55,0.12)',
+    backgroundColor: withAlpha(COLORS.primary, 0.12),
   },
   providerItemText: {
     ...FONTS.small,
@@ -712,7 +712,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 7,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.07)',
+    borderTopColor: COLORS.border,
     gap: 6,
   },
   input: {
@@ -721,7 +721,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     paddingVertical: Platform.OS === 'ios' ? 6 : 2,
     paddingHorizontal: 8,
-    backgroundColor: 'rgba(255,255,255,0.04)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 8,
   },
   sendBtn: {
@@ -747,9 +747,9 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     flexDirection: 'row',
-    backgroundColor: 'rgba(8,8,14,0.96)',
+    backgroundColor: COLORS.glassSheet,
     borderLeftWidth: 1,
-    borderColor: 'rgba(212,175,55,0.4)',
+    borderColor: withAlpha(COLORS.primary, 0.4),
     zIndex: 80,
     elevation: 80,
     ...Platform.select({
@@ -761,19 +761,19 @@ const styles = StyleSheet.create({
     width: 18,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(212,175,55,0.06)',
+    backgroundColor: withAlpha(COLORS.primary, 0.06),
     borderRightWidth: 1,
-    borderRightColor: 'rgba(255,255,255,0.06)',
+    borderRightColor: COLORS.border,
   },
   dockGripBar: {
     width: 4,
     height: 46,
     borderRadius: 2,
-    backgroundColor: 'rgba(212,175,55,0.55)',
+    backgroundColor: withAlpha(COLORS.primary, 0.55),
   },
   dockBody: {
     flex: 1,
   },
-});
+}));
 
 export default WorldTerminalPanel;

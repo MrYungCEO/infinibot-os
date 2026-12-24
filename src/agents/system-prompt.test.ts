@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import { buildAgentSystemPrompt, buildRuntimeLine } from "./system-prompt.js";
 
 describe("buildAgentSystemPrompt", () => {
+  it("documents the rich chat conventions (MEDIA:, choices) in full mode", () => {
+    const prompt = buildAgentSystemPrompt({ workspaceDir: "/tmp/clawd" });
+    expect(prompt).toContain("## Rich chat replies");
+    expect(prompt).toContain("MEDIA: <path-or-url>");
+    expect(prompt).toContain("```choices");
+  });
+
   it("includes owner numbers when provided", () => {
     const prompt = buildAgentSystemPrompt({
       workspaceDir: "/tmp/clawd",
@@ -42,6 +49,7 @@ describe("buildAgentSystemPrompt", () => {
     expect(prompt).not.toContain("## Memory Recall");
     expect(prompt).not.toContain("## Documentation");
     expect(prompt).not.toContain("## Reply Tags");
+    expect(prompt).not.toContain("## Rich chat replies");
     expect(prompt).not.toContain("## Messaging");
     expect(prompt).not.toContain("## Voice (TTS)");
     expect(prompt).not.toContain("## Silent Replies");

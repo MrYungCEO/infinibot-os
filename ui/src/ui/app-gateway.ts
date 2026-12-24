@@ -1,8 +1,18 @@
+import { installShellScrollGuard, scheduleShellLayoutRecovery } from "./layout-recovery";
+import { GPU_SHORTFALL_EVENT, isVramError } from "./components/gpu-clear-card";
 import { accessPreviewToken, ensureAccessMe } from "./access/access-session";
 import { loadChatHistory } from "./controllers/chat";
 import { OCR_CHANGED_EVENT, OCR_WINDOW_EVENT } from "./file-ocr";
 import { attachSecureClient, handleSecureGatewayEvent } from "./secure-mode/store";
-import { attachLocalRuntimesClient, handleLocalRuntimesEvent } from "./local-runtimes/store";
+import { attachUserInputClient, handleUserInputGatewayEvent } from "./user-input/store";
+import { attachScheduleChatClient, handleScheduleChatGatewayEvent } from "./schedules/store";
+import { attachSetupOfferClient, handleSetupOfferGatewayEvent } from "./setup-offers/store";
+import {
+  attachLocalRuntimesClient,
+  handleLocalRuntimesEvent,
+  handleLocalSpeedEvent,
+} from "./local-runtimes/store";
+import { attachGpuModeClient, handleGpuModeEvent } from "./perf/gpu-mode-gateway";
 import { LOCAL_VOICE_PROGRESS_EVENT, LOCAL_VOICE_WINDOW_EVENT } from "./onboarding/local-voice-model";
 import {
   isKanbanTaskUpdatedPayload,
@@ -30,10 +40,13 @@ import { loadDeviceAuthToken } from "./device-auth";
 import { loadOrCreateDeviceIdentity } from "./device-identity";
 import type { EventLogEntry } from "./app-events";
 import type { AgentsListResult, PresenceEntry, HealthSnapshot, StatusSummary } from "./types";
-import { contentTabOf, type Tab } from "./navigation";
+import { ROOT_TAB, contentTabOf, type Tab } from "./navigation";
 import { saveSettings, type UiSettings } from "./storage";
-import { handleAgentEvent, resetToolStream, type AgentEventPayload } from "./app-tool-stream";
-import { flushChatQueueForEvent } from "./app-chat";
+import { formatToolOutput, handleAgentEvent, resetToolStream, type AgentEventPayload } from "./app-tool-stream";
+import { ingestAgentEvent, ingestChatEvent } from "./chat/live-turns";
+import { ingestNavEvent } from "./chat/nav-status-store";
+import { handleGroupPhotoEvent } from "./chat/group-photo-store";
+import { flushChatQueueForEvent, handleChatQueueEvent } from "./app-chat";
 import {
   applySettings,
   refreshActiveTab,
@@ -52,6 +65,7 @@ import { loadAssistantIdentity } from "./controllers/assistant-identity";
 import { addNotification, type NotificationsState } from "./controllers/notifications";
 import { writeToXterm, getXtermInstance } from "./controllers/terminals";
 import { onSetupGatewayHello } from "./controllers/nav-setup-status";
+import { notifyJetAgent, notifyJetChat } from "./jet/index";
 
 const TAB_INSTANCE_ID_KEY = "infinibot.tabInstanceId";
 
@@ -119,24 +133,45 @@ function ensureTitleTag(instanceId: string): void {
  * resolved server-side by connId, which is always unique per WebSocket
  * regardless of what instanceId the client claims.
  */
+let ownCodename: string | null = null;
+let ownConnId: string | null = null;
+
+/** Show this window's codename in its title + register its wake words. */
+function adoptCodename(codename: string): void {
+  applyTabTag(codename);
+  if (ownCodename === codename) return;
+  ownCodename = codename;
+  void import("./controllers/wake-coordinator.js").then(({ setWakeCoordSelfCodename }) => {
+    setWakeCoordSelfCodename(codename);
+  }).catch(() => { /* coordinator not yet bundled — non-fatal */ });
+  void import("./controllers/window-wake.js").then(({ setWindowWakeCodename }) => {
+    setWindowWakeCodename(codename);
+  }).catch(() => { /* window-wake not yet bundled — non-fatal */ });
+}
+
+/**
+ * `ui.tabs.changed` carries every tab's codename. If ours differs from the
+ * title (older gateways reassigned names when tabs came and went) re-adopt
+ * it, so no two windows ever show the same [Codename].
+ */
+export function syncCodenameFromTabs(payload: unknown): void {
+  if (!ownConnId) return;
+  const tabs = (payload as { tabs?: Array<{ connId?: string; codename?: string }> } | null)?.tabs;
+  if (!Array.isArray(tabs)) return;
+  const mine = tabs.find((t) => t?.connId === ownConnId);
+  if (mine?.codename && mine.codename !== ownCodename) adoptCodename(mine.codename);
+}
+
 async function refreshCodenameFromGateway(host: GatewayHost): Promise<void> {
   if (!host.client) return;
   try {
     const res = (await host.client.request("ui.my_codename", {})) as
       | { codename?: string | null; connId?: string }
       | undefined;
+    if (res?.connId) ownConnId = res.connId;
     if (res?.codename) {
-      applyTabTag(res.codename);
-      // Push codename into the wake-coordinator so it can register
-      // "hey <codename> *" routing variants for this peer.
-      void import("./controllers/wake-coordinator.js").then(({ setWakeCoordSelfCodename }) => {
-        setWakeCoordSelfCodename(res.codename!);
-      }).catch(() => { /* coordinator not yet bundled — non-fatal */ });
-      // Register "hey <codename>" as a local wake on this tab — fires the
-      // live-action + side-panel handler bound by app-render.
-      void import("./controllers/window-wake.js").then(({ setWindowWakeCodename }) => {
-        setWindowWakeCodename(res.codename!);
-      }).catch(() => { /* window-wake not yet bundled — non-fatal */ });
+      ownCodename = null;
+      adoptCodename(res.codename);
     }
     // Critical for multi-tab routing: tell the UIControlBus its own WS
     // connId so handleRequest() can filter dispatches that target a
@@ -326,6 +361,13 @@ export function connectGateway(host: GatewayHost) {
       // dismiss can clear them — the user sees a persistent column of
       // "Gateway connection established" toasts that won't go away.
       const wasReconnecting = host.reconnecting === true;
+      // A hello after an earlier one = the shell was swapped for the
+      // "Reconnecting…" screen (setup steps restart the gateway) and is about
+      // to mount again: undo anything that would leave it offset.
+      const flags = host as unknown as { _helloSeen?: boolean };
+      if (flags._helloSeen || wasReconnecting) scheduleShellLayoutRecovery();
+      flags._helloSeen = true;
+      installShellScrollGuard();
       host.connected = true;
       host.reconnecting = false;
       host.reconnectAttempt = 0;
@@ -342,8 +384,17 @@ export function connectGateway(host: GatewayHost) {
       // Secure Mode: (re)load the toggle state on every (re)connect — the
       // gateway may have restarted with the lane locked or unlocked.
       attachSecureClient(host.client);
+      // Agent → user input (questions + secret requests): reload pending ones on
+      // every (re)connect so a reload or gateway restart never loses a modal.
+      attachUserInputClient(host.client);
+      // Schedule chat cards + proposals: reload on every (re)connect (survives reloads/restarts).
+      attachScheduleChatClient(host.client);
+      // Setup offer cards ("Let InfiniBot use X"): reload on every (re)connect.
+      attachSetupOfferClient(host.client);
       // GPU runtime widget + chat swap status (local-runtimes/store.ts).
       attachLocalRuntimesClient(host.client);
+      // GPU mode `auto`: is a local LLM resident on the GPU? (perf/gpu-mode.ts)
+      attachGpuModeClient(host.client);
       // Upgrade the title from [infinibot:hex] → [Alpha] now that the
       // gateway can tell us our voice-friendly codename. Fire-and-forget;
       // worst case the fallback hex tag stays. Using .catch() rather than
@@ -362,12 +413,12 @@ export function connectGateway(host: GatewayHost) {
             basePath?: string;
           };
           // Plugin landing page ("clinic mode"): only when the UI was opened
-          // at its root and is still on the default dashboard.
+          // at its root and is still on the default page (the chat).
           const landing = pluginLanding();
           if (
             landing &&
             !pluginLandingApplied &&
-            host.tab === "dashboard" &&
+            (host.tab === ROOT_TAB || host.tab === "dashboard") &&
             openedAtRoot(h.basePath ?? "")
           ) {
             pluginLandingApplied = true;
@@ -397,7 +448,8 @@ export function connectGateway(host: GatewayHost) {
               type: "success",
               title: "Connected",
               message: "Gateway connection established",
-              duration: 1500,
+              duration: 2500,
+              noPause: true,
             });
           }
         } catch (_) {}
@@ -455,9 +507,40 @@ export function connectGateway(host: GatewayHost) {
             installGuide(host as unknown as Parameters<typeof installGuide>[0]);
             reportGuideActivityNow(host as unknown as Parameters<typeof installGuide>[0]);
           });
+          // Jet, the flying guide (ui/src/ui/jet): rides the guide controller,
+          // so it installs after it. Restores its open/closed state.
+          void import("./guide/index").then(() => import("./jet/index")).then(({ installJet }) => {
+            installJet(host as unknown as Parameters<typeof installJet>[0]);
+          });
         });
       }
       
+      // Appearance → Background (photo, blur, dim, glass clarity): per-user,
+      // server-side; follows peer changes via ui.appearance.changed.
+      void import("./controllers/appearance-background").then(({ hydrateAppearance }) => {
+        void hydrateAppearance(host.client);
+      });
+
+      // Simple / Advanced mode: the per-user server preference (first-run
+      // default decided by the gateway: new user → simple, existing → advanced).
+      void import("./controllers/ui-mode").then(({ hydrateUiMode, onUiModeChange }) => {
+        const app = host as unknown as InfiniBotApp;
+        if (!(app as unknown as { _uiModeBound?: boolean })._uiModeBound) {
+          (app as unknown as { _uiModeBound?: boolean })._uiModeBound = true;
+          onUiModeChange(() => app.requestUpdate());
+        }
+        void hydrateUiMode(host.client).then(() => app.requestUpdate());
+      });
+      // Pinned sidebar modules ("Add to sidebar" under Apps): per user, server-side.
+      void import("./controllers/nav-modules").then(({ hydrateNavModules, onNavModulesChange }) => {
+        const app = host as unknown as InfiniBotApp;
+        if (!(app as unknown as { _navModulesBound?: boolean })._navModulesBound) {
+          (app as unknown as { _navModulesBound?: boolean })._navModulesBound = true;
+          onNavModulesChange(() => app.requestUpdate());
+        }
+        void hydrateNavModules(host.client).then(() => app.requestUpdate());
+      });
+
       // Load nav sidebar state from gateway (synced across browsers)
       import("./controllers/nav-sidebar").then(({ loadNavSidebarStateAsync }) => {
         console.log('[nav-sidebar] Loading state from gateway...');
@@ -519,6 +602,13 @@ export function connectGateway(host: GatewayHost) {
     },
     onClose: ({ code, reason, sleeping }) => {
       host.connected = false;
+      // Hosted workspace: a dropped socket may be a server-side restart / upgrade —
+      // cloud/machine-ops.ts checks at once so its progress shows from the start.
+      try {
+        window.dispatchEvent(new CustomEvent("infinibot:gateway-closed", { detail: { code, sleeping } }));
+      } catch {
+        /* non-browser */
+      }
       // Code 1012 = Service Restart (expected during config saves, don't show as error)
       // A hosted workspace going to sleep is not an error either (cloud/gateway-sleep.ts).
       if (sleeping) {
@@ -547,6 +637,37 @@ export function connectGateway(host: GatewayHost) {
     },
   });
   host.client.start();
+  // Hosted workspace restart / upgrade finished (cloud/machine-ops.ts): reconnect now.
+  if (!reconnectListenerInstalled && typeof window !== "undefined") {
+    reconnectListenerInstalled = true;
+    window.addEventListener("infinibot:gateway-reconnect", () => {
+      currentGatewayHost?.client?.reconnectNow?.();
+    });
+  }
+  currentGatewayHost = host;
+}
+
+let reconnectListenerInstalled = false;
+let currentGatewayHost: GatewayHost | null = null;
+
+/**
+ * For the hosted update popup (cloud/update-popup.ts): one RPC on the open
+ * socket, and whether this tab's own chat reply is still streaming.
+ */
+export async function currentGatewayRequest<T = unknown>(
+  method: string,
+  params: Record<string, unknown> = {},
+): Promise<T | null> {
+  const client = currentGatewayHost?.client as
+    | { request?: (m: string, p: unknown) => Promise<unknown> }
+    | null
+    | undefined;
+  if (!client?.request || !currentGatewayHost?.connected) return null;
+  return (await client.request(method, params)) as T;
+}
+
+export function currentChatRunning(): boolean {
+  return Boolean(currentGatewayHost?.chatRunId);
 }
 
 export function handleGatewayEvent(host: GatewayHost, evt: GatewayEventFrame) {
@@ -557,6 +678,26 @@ export function handleGatewayEvent(host: GatewayHost, evt: GatewayEventFrame) {
     } catch {
       /* non-critical */
     }
+    // Per-session live store: every session's running turn, visible or not.
+    try {
+      if (evt.event === "chat") {
+        ingestChatEvent(evt.payload);
+        notifyJetChat(evt.payload);
+      }
+      else {
+        ingestAgentEvent(evt.payload, formatToolOutput);
+        notifyJetAgent(evt.payload);
+      }
+    } catch {
+      /* non-critical */
+    }
+  }
+  // Nav-row status (typing / working / waiting / error / unread) + group photos, every surface.
+  try {
+    ingestNavEvent(evt.event, evt.payload);
+    handleGroupPhotoEvent(evt.event, evt.payload);
+  } catch {
+    /* non-critical */
   }
   try {
     handleGatewayEventUnsafe(host, evt);
@@ -567,12 +708,30 @@ export function handleGatewayEvent(host: GatewayHost, evt: GatewayEventFrame) {
 
 function handleGatewayEventUnsafe(host: GatewayHost, evt: GatewayEventFrame) {
   // Multi-user: an admin changed people/permissions — refresh who-am-I.
+  // Content Studio image BYOK (learn-jet-results-1221): the Learn Build Companion ticks its steps on these.
+  if (evt.event === "create.byok.connected" || evt.event === "create.image.generated") {
+    window.dispatchEvent(new CustomEvent(evt.event, { detail: evt.payload ?? {} }));
+  }
+  if (evt.event === "ui.tabs.changed") {
+    syncCodenameFromTabs(evt.payload);
+  }
+
   if (evt.event === "access.changed") {
     ensureAccessMe(host.client, () => (host as { requestUpdate?: () => void }).requestUpdate?.(), true);
     return;
   }
   // Live browser frames/state go straight to the panel: they are large and
   // frequent, so they must not land in the debug event log below.
+  // Agent office / mesh-map customization changed (UI or an agent's `office`
+  // tool) — views subscribe via onOfficeEvent (views/office3d/office-client.ts).
+  if (evt.event === "office.layout.changed" || evt.event === "mesh.customization.changed") {
+    window.dispatchEvent(
+      new CustomEvent("infinibot:office-event", {
+        detail: { event: evt.event, payload: evt.payload ?? {} },
+      }),
+    );
+    return;
+  }
   if (evt.event === "browser.viewer.frame" || evt.event === "browser.viewer.state") {
     window.dispatchEvent(
       new CustomEvent("infinibot:browser-viewer", {
@@ -591,6 +750,8 @@ function handleGatewayEventUnsafe(host: GatewayHost, evt: GatewayEventFrame) {
   }
 
   if (evt.event === "agent") {
+    announceGpuShortfallNotice(evt.payload);
+    if (handleLocalSpeedEvent(evt.payload)) return;
     if (host.onboarding) return;
     if (handleChatNotice(host as unknown as InfiniBotApp, evt.payload)) {
       (host as { requestUpdate?: () => void }).requestUpdate?.();
@@ -670,11 +831,15 @@ function handleGatewayEventUnsafe(host: GatewayHost, evt: GatewayEventFrame) {
     return;
   }
   if (handleLocalRuntimesEvent(evt.event, evt.payload)) return;
+  if (handleGpuModeEvent(evt.event, evt.payload)) return;
   // One-click local voice setup progress → <ib-local-voice-setup> (onboarding / Setup › Voice).
   if (evt.event === LOCAL_VOICE_PROGRESS_EVENT) {
     window.dispatchEvent(new CustomEvent(LOCAL_VOICE_WINDOW_EVENT, { detail: evt.payload }));
     return;
   }
+  if (handleUserInputGatewayEvent(evt.event, evt.payload)) return;
+  if (handleScheduleChatGatewayEvent(evt.event, evt.payload)) return;
+  if (handleSetupOfferGatewayEvent(evt.event, evt.payload)) return;
   if (handleSecureGatewayEvent(evt.event, evt.payload)) {
     (host as { requestUpdate?: () => void }).requestUpdate?.();
     return;
@@ -739,6 +904,11 @@ function handleGatewayEventUnsafe(host: GatewayHost, evt: GatewayEventFrame) {
     return;
   }
 
+  if (evt.event === "chat.queue") {
+    handleChatQueueEvent(host as unknown as Parameters<typeof handleChatQueueEvent>[0], evt.payload);
+    return;
+  }
+
   if (evt.event === "chat") {
     const payload = evt.payload as ChatEventPayload | undefined;
     // Research-workspace runs stream on their own `agent:main:research-*`
@@ -759,6 +929,13 @@ function handleGatewayEventUnsafe(host: GatewayHost, evt: GatewayEventFrame) {
     const wasOwnRun =
       !payload?.runId || !host.chatRunId || payload.runId === host.chatRunId;
     const state = handleChatEvent(host as unknown as InfiniBotApp, payload);
+    if (state === "error" && isVramError((payload as { errorMessage?: string }).errorMessage)) {
+      window.dispatchEvent(
+        new CustomEvent(GPU_SHORTFALL_EVENT, {
+          detail: { message: (payload as { errorMessage?: string }).errorMessage },
+        }),
+      );
+    }
     if (
       wasOwnRun &&
       (state === "final" || state === "error" || state === "aborted")
@@ -1031,7 +1208,8 @@ function handleGatewayEventUnsafe(host: GatewayHost, evt: GatewayEventFrame) {
     if (payload?.terminalId && payload?.isSubagent) {
       const app = host as unknown as import("./app-view-state").AppViewState;
       const ts = app.terminalsState;
-      if (ts) {
+      // The Terminals page shows it as a live subagent tile instead.
+      if (ts && app.client?.supports?.("terminal.live.list") !== true) {
         // Don't duplicate if already exists
         if (!ts.sessions.find(s => s.id === payload.terminalId)) {
           const cli = (payload.cli as "claude" | "opencode" | "gemini" | "codex" | "grok" | "shell") || "shell";
@@ -1357,4 +1535,19 @@ function handleNotesChanged(host: GatewayHost, payload?: unknown) {
       }
     })();
   }, 250);
+}
+
+/** A run parked on a VRAM shortfall (run-gate `runtime_status` with gpuShortfall) → the Clear GPU card. */
+function announceGpuShortfallNotice(payload: unknown): void {
+  const p = payload as { stream?: string; data?: Record<string, unknown> } | undefined;
+  const d = p?.data;
+  if (p?.stream !== "notice" || d?.kind !== "runtime_status" || d.gpuShortfall !== true) return;
+  window.dispatchEvent(
+    new CustomEvent(GPU_SHORTFALL_EVENT, {
+      detail: {
+        message: `Couldn't start ${String(d.label ?? "the local model")}: not enough VRAM`,
+        runtimeId: typeof d.runtimeId === "string" ? d.runtimeId : "",
+      },
+    }),
+  );
 }

@@ -13,6 +13,10 @@
  * (--g-primary, --g-accent, --g-bg, etc.).
  */
 
+import { getLiveTurn } from "../chat/live-turns.js";
+import { renderLiveActivity } from "../chat/live-activity.js";
+import { registerPreviewFrame, stopWorkspaceRun, toggleLiveTool } from "../controllers/workspace-live.js";
+import { isVramError } from "../components/gpu-clear-card";
 import { renderRepoDirButton } from "../project-repos/index";
 import { html, nothing, type TemplateResult } from "lit";
 import "./work-glass/remaining.css";
@@ -20,11 +24,36 @@ import { ref } from "lit/directives/ref.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import "@xterm/xterm/css/xterm.css";
 import { marked } from "marked";
+import { setLibraryOpen, showLibraryChange, type LibraryChange } from "../controllers/workspace-library.js";
 import { icons } from "../icons.js";
+import "./workspace-library.js";
+import "../components/workspace-explorer.js";
+import { openWorkspaceFromExplorer } from "../controllers/workspace-explorer.js";
 import "../components/webchat-model-picker.js";
+import "../components/ws-voice-tools.js";
+import {
+  FORGE_SHELL_STYLES,
+  forgePickerHasMatches,
+  forgePickerLabel,
+  forgeRunThumb,
+  renderForgeModeToggle,
+  renderForgePickerGroups,
+  renderForgeStage,
+  renderForgeStageToggle,
+} from "./workspace-forge.js";
+import { getForgeState, leaveForgeRun, loadForgeRuns, setForgeStage } from "../controllers/workspace-forge.js";
 import type { AppViewState } from "../app-view-state.js";
 import type { GatewayBrowserClient } from "../gateway.js";
+import { isCloudBuild } from "../cloud/cloud-env.js";
+import { isSaasMode } from "../saas-clerk.js";
+import { resolveWorkspaceCapability } from "../workspace-capability.js";
+import "../components/upgrade-gate/upgrade-gate.js";
 import type { FileTreeNode } from "../controllers/files.js";
+import type { KanbanProject } from "../types.js";
+import type { ChatAttachment } from "../ui-types.js";
+import { renderProjectThumb } from "../projects/project-thumb.js";
+import "../projects/project-hero.js";
+import { trailingTools } from "../chat/chat-thread.js";
 import { renderTerminalCard, terminalsStyles } from "./terminals.js";
 import {
   type WorkspaceState,
@@ -33,7 +62,6 @@ import {
   type ProjectMode,
   type CoderMessage,
   type CoderMode,
-  type AgentChatMessage,
   type WorkspaceScaffoldTemplate,
   diffLines,
   getWorkspaceState,
@@ -59,7 +87,7 @@ import {
   setNewWorkspaceName,
   createWorkspace,
   saveAllTabs,
-  getPreviewUrl,
+  getPreviewSrc,
   isHtmlFile,
   loadRecentIds,
   browseForWorkspaceFolder,
@@ -90,6 +118,7 @@ import {
   revertWorkspaceVersionAction,
   runWorkspaceVisualVerify,
   attachSelectedElementToAgent,
+  captureWorkspacePreview,
   setWorkspaceAgentModel,
   setWorkspaceAgentThinking,
   setWorkspaceMobileSurface,
@@ -380,6 +409,7 @@ const STYLES = html`
       letter-spacing: 0.08em;
       text-transform: uppercase;
     }
+    .ws-cloud-folder-note { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-top:8px; padding:9px 11px; border-radius:10px; background:rgba(246,200,95,.06); border:1px solid rgba(246,200,95,.18); font-size:11.5px; color:rgba(228,228,231,.75); }
     .ws-recents-chips {
       display: flex;
       flex-wrap: wrap;
@@ -989,7 +1019,7 @@ const STYLES = html`
     }
     .ws-linked-empty { padding: 12px; color: rgba(228, 228, 231, 0.45); font-size: 11px; }
 
-    /* ── New workspace dialog ── */
+    /* ── New app dialog ── */
     .ws-modal-backdrop {
       position: fixed;
       inset: 0;
@@ -1000,6 +1030,23 @@ const STYLES = html`
       align-items: center;
       justify-content: center;
     }
+    .ws-modal--explorer {
+      width: min(980px, 96vw) !important;
+      max-width: none !important;
+      height: min(680px, 90vh);
+      display: flex;
+      flex-direction: column;
+      padding: 16px !important;
+    }
+    .ws-explorer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .ws-explorer-head h3 { margin: 0; }
+    .ws-explorer-body { flex: 1; min-height: 0; }
+    .ws-explorer-x { width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+    @media (max-width: 680px) {
+      .ws-modal--explorer { width: 100vw !important; height: calc(100dvh - 78px); max-height: calc(100dvh - 78px); align-self: flex-start; border-radius: 0; padding: 10px !important; }
+    }
+    .ws-pickrow-dev { display: inline-flex; align-items: center; gap: 4px; font-size: 9.5px; letter-spacing: .04em; padding: 1px 6px; border-radius: 999px; border: 1px solid rgba(216,183,91,.4); color: #e8cf86; margin-left: 6px; }
+    .ws-pickrow-dev svg { width: 10px; height: 10px; }
     .ws-modal {
       width: min(560px, 92vw);
       padding: 24px;
@@ -1965,6 +2012,51 @@ const STUDIO_STYLES = html`
       border-radius: 10px;
     }
     .ws-project-meta { display:flex; align-items:center; gap:6px; min-width:0; }
+    /* Project thumbnails in the workspace switcher (projects/project-thumb.ts) */
+    .ws-pickbtn .ws-thumb { box-shadow: 0 0 0 1px color-mix(in srgb, var(--g-primary) 28%, transparent); }
+    .ws-studio-header .ws-pickbtn .ws-thumb { width: 40px !important; }
+    .ws-studio-header .ws-pickbtn .ws-pickbtn-sub { display: none; }
+    .ws-studio-header .ws-pickbtn .ws-pickbtn-label { min-width: 0; flex: 1 1 auto; }
+    .ws-pickrow { flex-direction: row !important; align-items: center; gap: 11px !important; }
+    .ws-pickrow .ws-thumb { box-shadow: 0 0 0 1px color-mix(in srgb, var(--g-primary) 20%, transparent); }
+    .ws-pickrow-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+    .ws-pickrow-active { font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: var(--g-primary); font-weight: 700; }
+    .ws-preview-poster { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; padding: 28px 18px; max-width: 560px; margin: auto; }
+    .ws-poster-frame { width: min(100%, 520px); border-radius: 16px; overflow: hidden; box-shadow: 0 0 0 1px color-mix(in srgb, var(--g-primary) 26%, transparent), 0 26px 60px -30px rgba(0,0,0,.95); background: #0b0a09; }
+    .ws-poster-bar { display: flex; align-items: center; gap: 10px; padding: 9px 12px; font-size: 12.5px; color: color-mix(in srgb, #ece6d6 72%, transparent); background: rgba(255,255,255,.035); }
+    .ws-preview-poster > strong { margin-top: 8px; font-size: 18px; font-weight: 750; color: #fbf6ea; }
+    .ws-preview-poster > span { font-size: 13.5px; color: color-mix(in srgb, #ece6d6 72%, transparent); max-width: 420px; }
+    .ws-poster-status { display: inline-flex; align-items: center; gap: 8px; }
+    .ws-poster-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--g-primary); box-shadow: 0 0 0 4px color-mix(in srgb, var(--g-primary) 22%, transparent); animation: ws-pulse 1.4s ease-in-out infinite; }
+    @keyframes ws-pulse { 50% { opacity: .35; } }
+    .ws-poster-start { display: inline-flex !important; align-items: center; justify-content: center; gap: 8px; margin: 8px auto 0; height: 44px !important; padding: 0 22px !important; font-size: 14px !important; border-radius: 12px !important; }
+    .ws-poster-start svg { width: 15px; height: 15px; }
+    .ws-newproj { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+    .ws-newproj select { flex: 1; min-width: 0; }
+    .ws-agent--thread { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; padding: 0 !important; }
+    .ws-agent--thread ib-chat-thread { flex: 1 1 auto; min-height: 0; }
+    .ws-preview-toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 6; display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px; border-radius: 999px; font-size: 12px; color: #f3d98a; background: rgba(8,8,9,.92); border: 1px solid color-mix(in srgb, var(--g-primary,#d4af37) 45%, transparent); box-shadow: 0 8px 24px rgba(0,0,0,.45); animation: ws-toast-in .22s ease; pointer-events: none; max-width: 86%; }
+    .ws-preview-toast svg { width: 14px; height: 14px; flex: none; }
+    .ws-preview-toast span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    @keyframes ws-toast-in { from { opacity: 0; transform: translate(-50%, 6px); } to { opacity: 1; transform: translate(-50%, 0); } }
+    .ws-agent--thread [slot="above-composer"] { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 8px; }
+    .ws-agent--thread [slot="above-composer"]:empty { display: none; }
+    .ws-project-chip {
+      display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 200px; padding: 0 10px; border-radius: 999px;
+      border: 1px solid color-mix(in srgb, var(--g-primary) 34%, transparent); background: color-mix(in srgb, var(--g-primary) 9%, transparent);
+      color: var(--g-fg, #ece6d6); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .ws-project-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ws-project-chip svg { width: 13px; height: 13px; color: var(--g-primary); flex: 0 0 auto; }
+    .ws-project-chip:hover { border-color: var(--g-primary); }
+    .ws-project-build { margin: 0; border-bottom: 1px solid var(--ws-stroke, rgba(255,255,255,.06)); }
+    .ws-project-build > summary {
+      list-style: none; display: flex; align-items: center; gap: 9px; padding: 9px 13px; cursor: pointer; user-select: none;
+    }
+    .ws-project-build > summary::-webkit-details-marker { display: none; }
+    .ws-project-build-title { font-size: 10px; letter-spacing: .16em; text-transform: uppercase; font-weight: 700; color: var(--g-primary); }
+    .ws-project-build-sub { font-size: 11.5px; opacity: .62; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .ws-project-build ib-project-build { display: block; padding: 0 12px 12px; max-height: 300px; overflow: auto; }
     .ws-framework-badge,
     .ws-branch-badge {
       display:inline-flex;
@@ -2081,6 +2173,13 @@ const STUDIO_STYLES = html`
       -webkit-backdrop-filter:var(--ws-blur);
       box-shadow:var(--ws-elev-1);
     }
+    .ws-library-panel { min-width:0; min-height:0; display:block; }
+    .ws-studio-body--library { grid-template-columns:minmax(440px,520px) minmax(0,1fr); }
+    .ws-library-btn { height:36px; display:inline-flex; align-items:center; gap:7px; padding:0 13px; border-radius:10px; border:1px solid var(--ws-stroke-strong); background:color-mix(in srgb,var(--g-primary) 8%,transparent); color:var(--g-primary); font:700 11px/1 inherit; cursor:pointer; white-space:nowrap; }
+    .ws-library-btn svg { width:15px; height:15px; }
+    .ws-library-btn:hover { background:color-mix(in srgb,var(--g-primary) 15%,transparent); }
+    .ws-library-btn.on { color:#1a1305; border-color:var(--g-primary); background:linear-gradient(135deg,#f7dd8a,var(--g-primary)); }
+    .ws-library-btn:disabled { opacity:.4; cursor:default; }
     .ws-chat-panel { min-height:0; display:flex; flex-direction:column; border-radius:15px; overflow:hidden; }
     .ws-chat-head { display:flex;align-items:center;gap:9px;padding:12px 13px 10px;border-bottom:1px solid var(--ws-stroke); }
     .ws-agent-avatar { width:30px;height:30px;display:grid;place-items:center;border-radius:10px;background:linear-gradient(145deg,color-mix(in srgb,var(--g-primary) 30%,transparent),color-mix(in srgb,var(--g-primary) 8%,transparent));border:1px solid var(--ws-stroke-strong);color:var(--g-primary);box-shadow:var(--ws-glow); }
@@ -2090,6 +2189,8 @@ const STUDIO_STYLES = html`
     .ws-chat-title span { display:block;margin-top:2px;font-size:9px;color:color-mix(in srgb,var(--g-fg,#eee) 45%,transparent); }
     .ws-chat-head webchat-model-picker { margin-left:auto; min-width:0; max-width:180px; }
     .ws-agent-history { padding:14px 12px 18px; gap:13px; }
+    /* Short panels (small windows, embeds): scroll the history instead of squashing bubbles under the suggestions. */
+    .ws-agent-history > * { flex-shrink:0; }
     .ws-agent-bubble { font-family:Inter,ui-sans-serif,system-ui,sans-serif; font-size:12.5px; line-height:1.58; }
     .ws-agent-bubble--assistant { border-radius:6px 14px 14px 14px; background:rgba(255,255,255,.025); }
     .ws-agent-bubble--user { border-radius:14px 6px 14px 14px; }
@@ -2235,6 +2336,7 @@ const STUDIO_STYLES = html`
       .ws-project-meta,.ws-header-route { display:none; }
       .ws-studio-header .ws-pickbtn { min-width:180px;max-width:220px; }
       .ws-studio-body { grid-template-columns:minmax(270px,320px) minmax(0,1fr); }
+      .ws-studio-body--library { grid-template-columns:minmax(340px,400px) minmax(0,1fr); }
     }
     @media (max-width: 600px) {
       :root:has(.ws-shell--studio) .topbar {
@@ -2268,7 +2370,11 @@ const STUDIO_STYLES = html`
       .ws-studio-header { flex-wrap:wrap; }
       .ws-studio-body { display:block; }
       .ws-chat-panel,.ws-preview-hero { height:100%; }
-      .ws-mobile--preview .ws-chat-panel,.ws-mobile--chat .ws-preview-hero { display:none; }
+      .ws-mobile--preview .ws-chat-panel,.ws-mobile--chat .ws-preview-hero,.ws-mobile--library .ws-preview-hero,.ws-mobile--preview .ws-library-panel,.ws-mobile--library .ws-studio-header > :not(.ws-mobile-segment) { display:none; }
+      .ws-library-panel { height:100%; }
+      .ws-library-btn { display:none !important; }
+      .ws-mobile-segment button { height:40px;font-size:13px;color:color-mix(in srgb,var(--g-fg,#eee) 78%,transparent); }
+      .ws-mobile-segment button.on { color:var(--g-primary); }
       .ws-preview-viewport--studio { padding:6px; }
       .ws-preview-device--studio { border-radius:8px; }
       .ws-selection-actions { left:8px;right:8px;bottom:8px;transform:none;overflow-x:auto; }
@@ -2356,7 +2462,7 @@ function renderFilesMode(
 ): TemplateResult {
   return html`
     <div class="ws-editor-toolbar">
-      <span class="ws-pathmono">${selected?.path ?? "Pick a workspace"}</span>
+      <span class="ws-pathmono">${selected?.path ?? "Pick an app"}</span>
       <button class="ws-btn" @click=${() => loadTree(state, client)}>Refresh</button>
     </div>
     <div class="ws-tree" style="flex:1;padding:14px 10px;overflow-y:auto">
@@ -2364,7 +2470,7 @@ function renderFilesMode(
         ? html`<div class="ws-loading">Loading tree…</div>`
         : ws.tree
           ? renderTree(state, client, ws, ws.tree, 0)
-          : html`<div class="ws-loading">${selected ? "(empty)" : "Pick a workspace"}</div>`}
+          : html`<div class="ws-loading">${selected ? "(empty)" : "Pick an app"}</div>`}
     </div>
   `;
 }
@@ -2491,7 +2597,7 @@ function renderPreview(
   client: GatewayBrowserClient,
   ws: WorkspaceState,
 ): TemplateResult {
-  const src = getPreviewUrl(ws);
+  const src = getPreviewSrc(ws);
   if (!src) {
     const errored = ws.runtimeServer?.status === "error";
     return html`
@@ -2508,6 +2614,26 @@ function renderPreview(
                 }}>Fix with agent</button>
               </div>
             `
+          : !ws.runtimeDetection?.missingDependencies
+            ? (() => {
+                // Preview off: a designed poster (the project's cover in a browser frame) + one clear action.
+                const entry = ws.workspaces.find((w) => w.id === ws.selectedId) ?? null;
+                const proj = projectForWorkspace(state, entry);
+                return html`
+                  <div class="ws-preview-poster" data-testid="workspace-preview-poster">
+                    <div class="ws-poster-frame">
+                      <div class="ws-poster-bar"><span class="ws-browser-dots"><i></i><i></i><i></i></span><span>${entry?.name ?? "Preview"}</span></div>
+                      ${renderProjectThumb(state, client, proj ?? { id: entry?.projectId || `ws-${entry?.id ?? "x"}`, name: entry?.name ?? "Workspace" }, { radius: "0 0 14px 14px" })}
+                    </div>
+                    ${ws.runtimeLoading || (ws.runtimeServer && ws.runtimeServer.status !== "stopped")
+                      ? html`<strong>Getting the preview ready</strong>
+                          <span class="ws-poster-status"><i class="ws-poster-pulse"></i>${ws.runtimeLoading ? "Detecting how this project runs…" : "Starting the dev server…"}</span>`
+                      : html`<strong>Live preview is off</strong>
+                          <span>Start the dev server to see this project running here, or ask the agent to build something first.</span>
+                          <button class="ws-send ws-poster-start" @click=${() => void startWorkspaceServer(state, client, false)}>${icons.play} Start preview</button>`}
+                  </div>
+                `;
+              })()
           : html`
               <div class="ws-preview-loading">
                 <div class="ws-preview-shimmer"></div>
@@ -2526,11 +2652,14 @@ function renderPreview(
         <div class="ws-preview-device ws-preview-device--studio ws-preview-device--${ws.previewDevice}">
           <iframe
             src=${src}
-            title="Workspace live preview"
+            title="App Builder live preview"
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
             loading="eager"
-            @load=${(e: Event) => (e.currentTarget as HTMLIFrameElement).contentWindow?.postMessage({ type: "infinibot:inspector", enabled: ws.inspectorEnabled }, window.location.origin)}
+            @load=${(e: Event) => { registerPreviewFrame(e.currentTarget as HTMLIFrameElement); (e.currentTarget as HTMLIFrameElement).contentWindow?.postMessage({ type: "infinibot:inspector", enabled: ws.inspectorEnabled }, window.location.origin); }}
           ></iframe>
+          ${ws.previewToast
+            ? html`<div class="ws-preview-toast" data-testid="workspace-preview-toast" role="status">${icons.check}<span>${ws.previewToast.text}</span></div>`
+            : nothing}
           ${ws.selectedElement
             ? html`
                 <div class="ws-selection-actions" data-testid="workspace-selection-actions">
@@ -2584,6 +2713,7 @@ function renderCoder(
       <div class="ws-coder-input">
         <textarea
           class="ws-coder-textarea"
+          data-ib-composer="workspace-coder"
           placeholder="What should Claude Coder do? e.g. ‘refactor src/foo.ts to use the new schema’"
           .value=${ws.coderInput}
           ?disabled=${!ws.selectedId || ws.coderRunning}
@@ -2624,7 +2754,7 @@ function renderCoder(
 function renderLinked(ws: WorkspaceState): TemplateResult {
   if (ws.linkedLoading) return html`<div class="ws-linked-empty">Loading linked rows…</div>`;
   if (ws.linked.length === 0) {
-    return html`<div class="ws-linked-empty">No linked tasks/notes for this workspace.</div>`;
+    return html`<div class="ws-linked-empty">No linked tasks/notes for this app.</div>`;
   }
   return html`
     ${relationPillStyles}
@@ -2909,7 +3039,7 @@ function renderSecondaryPane(
         return html`<div class="ws-doc-preview" style="flex:1;overflow-y:auto">${unsafeHTML(tab ? renderMarkdownHtml(tab.content) : "")}</div>`;
       case "web":
       default: {
-        const src = getPreviewUrl(ws);
+        const src = getPreviewSrc(ws);
         return src
           ? html`<iframe src=${src} style="flex:1;width:100%;border:none" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals" loading="lazy"></iframe>`
           : html`<div class="ws-empty" style="font-size:11px">Set a dev URL to see the web preview.</div>`;
@@ -3050,7 +3180,7 @@ function renderRuntimeControls(
   const detection = ws.runtimeDetection;
   const label = ws.runtimeLoading ? "detecting" : status;
   return html`
-    <div class="ws-runtime ws-runtime--${label}" title=${detection?.envHints?.join("\n") ?? "Workspace runtime"}>
+    <div class="ws-runtime ws-runtime--${label}" title=${detection?.envHints?.join("\n") ?? "App Builder runtime"}>
       <span class="ws-runtime-dot"></span>
       <span class="ws-runtime-meta">
         <strong>${detection?.kind ?? "Detecting"} · ${label}</strong>
@@ -3112,9 +3242,11 @@ export function renderWorkspace(
 ): TemplateResult {
   const ws = getWorkspaceState(state);
   installWorkspaceInspectorBridge(state, client);
+  // Embedded (KinglyVault <ib-workspace>): hide tools the host does not offer. Never set inside InfiniBot.
+  const hide = (k: NonNullable<WorkspaceState["embed"]>["hide"][number]) => !!ws.embed?.hide.includes(k);
   const selected = ws.workspaces.find((w) => w.id === ws.selectedId) ?? null;
   const activeTab = ws.tabs.find((t) => t.path === ws.activeTabPath) ?? null;
-  const previewUrl = getPreviewUrl(ws);
+  const previewUrl = getPreviewSrc(ws);
   const runtimeStatus = ws.runtimeLoading ? "detecting" : ws.runtimeServer?.status ?? "stopped";
   const runtimeLabel = runtimeStatus === "ready"
     ? "Ready"
@@ -3135,11 +3267,15 @@ export function renderWorkspace(
     setInspectorEnabled(state, enabled);
     const frame = (source?.currentTarget as HTMLElement | null)
       ?.closest(".ws-shell--studio")
-      ?.querySelector<HTMLIFrameElement>('iframe[title="Workspace live preview"]')
-      ?? document.querySelector("infinibot-app")?.shadowRoot?.querySelector<HTMLIFrameElement>('iframe[title="Workspace live preview"]')
+      ?.querySelector<HTMLIFrameElement>('iframe[title="App Builder live preview"]')
+      ?? document.querySelector("infinibot-app")?.shadowRoot?.querySelector<HTMLIFrameElement>('iframe[title="App Builder live preview"]')
       ?? null;
     frame?.contentWindow?.postMessage({ type: "infinibot:inspector", enabled }, window.location.origin);
   };
+
+  // Live / Replay (UI Forge runs + imported timelines) own the canvas while open.
+  const forgeStage = renderForgeStage(state, client);
+  const forgeMode = getForgeState(state).mode === "forge";
 
   const openWorkbench = (mode: WorkspaceViewMode) => {
     setViewMode(state, mode);
@@ -3149,8 +3285,9 @@ export function renderWorkspace(
   return html`
     ${STYLES}
     ${STUDIO_STYLES}
+    ${FORGE_SHELL_STYLES}
     <div
-      class="ws-shell ws-shell--studio ws-mobile--${ws.mobileSurface}"
+      class="ws-shell ws-shell--studio ${forgeMode ? "ws-shell--forge" : ""} ws-mobile--${forgeMode ? "preview" : ws.mobileSurface}"
       tabindex="-1"
       @keydown=${(e: KeyboardEvent) => {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -3170,7 +3307,16 @@ export function renderWorkspace(
     }}>
       <header class="ws-studio-header" data-testid="workspace-header" data-learn-id="workspace-header">
         ${renderWorkspacePicker(state, client, ws)}
-        <div class="ws-project-meta">
+        ${renderForgeModeToggle(state, client)}
+        ${forgeMode ? html`<div class="ws-header-spacer"></div>${renderForgeStageToggle(state, client)}` : html`<div class="ws-project-meta">
+          ${(() => {
+            const proj = projectForWorkspace(state, selected);
+            return proj
+              ? html`<button class="ws-project-chip" data-testid="workspace-project-chip" title="Open the ${proj.name} project" @click=${(e: Event) => { e.stopPropagation(); goToProject(state, proj.id); }}>
+                  ${icons.kanban}<span>${proj.name}</span>
+                </button>`
+              : nothing;
+          })()}
           <span class="ws-framework-badge">${framework}</span>
           ${ws.runtimeDetection?.gitBranch
             ? html`<span class="ws-branch-badge">${ws.runtimeDetection.gitBranch}</span>`
@@ -3178,6 +3324,7 @@ export function renderWorkspace(
         </div>
         <button
           class="ws-status-pill ws-status-pill--${runtimeStatus}"
+          data-testid="workspace-preview-status"
           data-learn-id="workspace-server"
           title=${ws.runtimeServer?.error ?? `Development server is ${runtimeStatus}`}
           @click=${(e: Event) => {
@@ -3187,6 +3334,16 @@ export function renderWorkspace(
           }}
         ><span>${runtimeLabel}</span></button>
         <div class="ws-header-spacer"></div>
+        <button
+          class="ws-library-btn ${ws.libraryOpen ? "on" : ""}"
+          data-testid="workspace-library-button"
+          data-learn-id="workspace-library"
+          aria-pressed=${String(ws.libraryOpen)}
+          title="Styles, components, motion and photos for this app"
+          ?disabled=${!ws.selectedId}
+          @click=${(e: Event) => { e.stopPropagation(); const open = !ws.libraryOpen || Boolean(forgeStage); if (forgeStage) setForgeStage(state, "app"); setLibraryOpen(state, open); }}
+        >${icons.layers}Library</button>
+        ${renderForgeStageToggle(state, client)}
         <div class="ws-device-toggle ws-device-toggle--header" aria-label="Preview device width" data-learn-id="workspace-devices">
           <button class=${ws.previewDevice === "desktop" ? "on" : ""} title="Desktop" data-learn-id="workspace-device-desktop" @click=${() => setPreviewDevice(state, "desktop")}>${icons.monitor}</button>
           <button class=${ws.previewDevice === "tablet" ? "on" : ""} title="Tablet" @click=${() => setPreviewDevice(state, "tablet")}>${icons.layout}</button>
@@ -3219,90 +3376,127 @@ export function renderWorkspace(
           <button
             class="ws-header-icon ${ws.overflowOpen ? "on" : ""}"
             data-learn-id="workspace-more"
-            aria-label="More workspace actions"
+            aria-label="More App Builder actions"
             aria-expanded=${String(ws.overflowOpen)}
             @click=${(e: Event) => { e.stopPropagation(); toggleWorkspaceOverflow(state); }}
           ><span style="font-size:18px;line-height:1;transform:translateY(-3px)">…</span></button>
           ${ws.overflowOpen
             ? html`
                 <div class="ws-overflow-menu" data-testid="workspace-overflow" data-learn-id="workspace-more-menu" @click=${(e: Event) => e.stopPropagation()}>
-                  <button @click=${() => openNewWorkspaceDialog(state)}>Add workspace <small>NEW</small></button>
+                  <button @click=${() => openNewWorkspaceDialog(state)}>Add app <small>NEW</small></button>
                   <button ?disabled=${!ws.selectedId} @click=${() => openTemplatesGallery(state)}>Templates <small>LIBRARY</small></button>
                   <button ?disabled=${!ws.selectedId} @click=${() => { ws.versionsOpen = true; state.requestUpdate?.(); }}>Versions <small>CHECKPOINTS</small></button>
                   <button ?disabled=${!ws.selectedId} @click=${() => toggleWorkspaceWorkbench(state)}>Files, code, diff &amp; components <small>PANEL</small></button>
-                  <button ?disabled=${!ws.selectedId} @click=${() => toggleWorkspaceTerminalDrawer(state)}>Terminal &amp; logs <small>DRAWER</small></button>
+                  ${hide("terminal") ? nothing : html`<button ?disabled=${!ws.selectedId} @click=${() => toggleWorkspaceTerminalDrawer(state)}>Terminal &amp; logs <small>DRAWER</small></button>`}
                   <button ?disabled=${!ws.selectedId} @click=${() => void restartWorkspaceServer(state, client)}>Restart preview <small>SERVER</small></button>
                   <button ?disabled=${runtimeStatus !== "ready"} @click=${() => void stopWorkspaceServer(state, client)}>Stop preview <small>SERVER</small></button>
-                  <button @click=${() => setRuntimeAutoStart(state, !ws.runtimeAutoStart)}>Auto-start <small>${ws.runtimeAutoStart ? "ON" : "OFF"}</small></button>
-                  <button ?disabled=${ws.visualVerifyRunning || !previewUrl} @click=${() => void runWorkspaceVisualVerify(state, client)}>Visual verify <small>${ws.visualVerifyRunning ? "RUNNING" : "CHECK"}</small></button>
-                  <button @click=${(e: Event) => { e.stopPropagation(); void openWorkflowPicker(state, client); }}>Run workflow <small>AGENT</small></button>
-                  ${renderWorkflowPicker(state, client, ws)}
-                  <button @click=${() => addPreviewPane(state, ws.projectMode === "presentation" ? "slides" : ws.projectMode === "pdf" ? "pdf" : ws.projectMode === "document" ? "markdown" : "web", "Split preview")}>Split preview <small>PANE</small></button>
-                  ${(["web", "app", "document", "pdf", "presentation"] as ProjectMode[]).map((mode) => html`
+                  ${hide("devServerControls") ? nothing : html`<button @click=${() => setRuntimeAutoStart(state, !ws.runtimeAutoStart)}>Auto-start <small>${ws.runtimeAutoStart ? "ON" : "OFF"}</small></button>`}
+                  ${hide("visualVerify") ? nothing : html`<button ?disabled=${ws.visualVerifyRunning || !previewUrl} @click=${() => void runWorkspaceVisualVerify(state, client)}>Visual verify <small>${ws.visualVerifyRunning ? "RUNNING" : "CHECK"}</small></button>`}
+                  <button ?disabled=${!ws.selectedId} @click=${() => { toggleWorkspaceOverflow(state, false); setForgeStage(state, "replay"); }}>Build timeline <small>REPLAY</small></button>
+                  ${hide("workflows") ? nothing : html`<button @click=${(e: Event) => { e.stopPropagation(); void openWorkflowPicker(state, client); }}>Run workflow <small>AGENT</small></button>
+                  ${renderWorkflowPicker(state, client, ws)}`}
+                  ${hide("splitPreview") ? nothing : html`<button @click=${() => addPreviewPane(state, ws.projectMode === "presentation" ? "slides" : ws.projectMode === "pdf" ? "pdf" : ws.projectMode === "document" ? "markdown" : "web", "Split preview")}>Split preview <small>PANE</small></button>`}
+                  ${hide("projectModes") ? nothing : (["web", "app", "document", "pdf", "presentation"] as ProjectMode[]).map((mode) => html`
                     <button @click=${() => setProjectMode(state, mode)}>${mode.charAt(0).toUpperCase() + mode.slice(1)} mode <small>${ws.projectMode === mode ? "ACTIVE" : "MODE"}</small></button>
                   `)}
-                  <label style="display:block;padding:8px 10px 4px;font-size:9px;opacity:.48">Manual preview URL override</label>
-                  <input class="ws-header-route" style="width:100%" .value=${ws.devUrl} placeholder="http://127.0.0.1:5173" @change=${(e: Event) => setDevUrl(state, (e.target as HTMLInputElement).value)} />
+                  ${hide("devServerControls") ? nothing : html`<label style="display:block;padding:8px 10px 4px;font-size:9px;opacity:.48">Manual preview URL override</label>
+                  <input class="ws-header-route" style="width:100%" .value=${ws.devUrl} placeholder="http://127.0.0.1:5173" @change=${(e: Event) => setDevUrl(state, (e.target as HTMLInputElement).value)} />`}
                 </div>
               `
             : nothing}
         </div>
-        <div class="ws-mobile-segment" aria-label="Workspace mobile surface" data-learn-id="workspace-mobile-segment">
-          <button class=${ws.mobileSurface === "chat" ? "on" : ""} @click=${() => setWorkspaceMobileSurface(state, "chat")}>Chat</button>
+        <div class="ws-mobile-segment" aria-label="App Builder mobile surface" data-learn-id="workspace-mobile-segment">
+          <button class=${ws.mobileSurface === "chat" ? "on" : ""} @click=${() => setLibraryOpen(state, false)}>Chat</button>
+          <button class=${ws.mobileSurface === "library" ? "on" : ""} data-testid="workspace-library-mobile" ?disabled=${!ws.selectedId} @click=${() => setLibraryOpen(state, true)}>Library</button>
           <button class=${ws.mobileSurface === "preview" ? "on" : ""} @click=${() => setWorkspaceMobileSurface(state, "preview")}>Preview</button>
-        </div>
+        </div>`}
       </header>
 
-      ${ws.workspaces.length === 0 && !ws.loading
+      ${forgeStage
+        ? forgeStage
+        : ws.workspaces.length === 0 && !ws.loading
         ? html`
             <div class="ws-pane">
               <div class="ws-empty ws-empty--primary" data-learn-id="workspace-empty">
                 <span class="ws-empty-icon" aria-hidden="true">${icons.folder}</span>
-                <strong>No workspaces yet</strong>
+                <strong>No apps yet</strong>
                 <span>
-                  A workspace is a local directory bound to a project. Click
-                  <em>+ Workspace</em> above to register one — its files become editable
+                  An app is a local directory bound to a project. Click
+                  <em>+ App</em> above to register one — its files become editable
                   here, Claude Coder runs scoped to its path, and any kanban tasks
                   matching its project appear in the right rail.
                 </span>
-                <button class="ws-empty-cta" @click=${() => openNewWorkspaceDialog(state)}>Add your first workspace</button>
+                <button class="ws-empty-cta" @click=${() => openNewWorkspaceDialog(state)}>Add your first app</button>
               </div>
             </div>
           `
         : html`
-            <main class="ws-studio-body">
-              <section class="ws-chat-panel" aria-label="Workspace agent chat" data-learn-id="workspace-chat">
+            <main class="ws-studio-body ${ws.libraryOpen ? "ws-studio-body--library" : ""}">
+              ${ws.libraryOpen
+                ? html`<ib-ws-library
+                    class="ws-library-panel"
+                    .client=${client}
+                    .appId=${selected?.id ?? ""}
+                    .appName=${selected?.name ?? ""}
+                    .page=${ws.previewRoute}
+                    .ticket=${ws.previewTicket}
+                    .selection=${ws.selectedElement}
+                    .picking=${ws.inspectorEnabled}
+                    @library-changed=${(e: CustomEvent<LibraryChange>) => void showLibraryChange(state, client, e.detail)}
+                    @library-pick=${(e: CustomEvent<{ on: boolean }>) => { postInspectorMode(e.detail.on, e); if (e.detail.on && ws.mobileSurface === "library") setWorkspaceMobileSurface(state, "preview"); }}
+                    @library-picked=${() => { postInspectorMode(false); if (ws.mobileSurface === "preview") setWorkspaceMobileSurface(state, "library"); }}
+                    @library-show=${() => setWorkspaceMobileSurface(state, "preview")}
+                    @library-ask=${(e: CustomEvent<{ text: string }>) => { ws.agentInput = e.detail.text; setLibraryOpen(state, false); }}
+                    @library-close=${() => setLibraryOpen(state, false)}
+                  ></ib-ws-library>`
+                : html`<section class="ws-chat-panel" aria-label="App Builder agent chat" data-learn-id="workspace-chat">
                 <div class="ws-chat-head">
                   <div class="ws-agent-avatar">${icons.sparkles}</div>
                   <div class="ws-chat-title">
-                    <strong>Workspace agent</strong>
-                    <span>${ws.agentSending ? "Working in this project" : "Ready to build with you"}</span>
+                    <strong>App Builder agent</strong>
+                    <span data-testid="workspace-agent-status">${ws.agentStatus ? ws.agentStatus : ws.agentSending ? "Working in this project" : "Ready to build with you"}</span>
                   </div>
-                  <webchat-model-picker
+                  ${hide("modelPicker") ? nothing : html`<webchat-model-picker
                     .client=${client}
                     .connected=${state.connected}
                     .value=${ws.agentModel ?? agentDefaultModel}
                     .defaultModel=${agentDefaultModel}
                     .overridden=${Boolean(ws.agentModel)}
+                    title=${ws.agentActiveModel ? `Running on ${ws.agentActiveModel}` : ""}
                     .thinkingLevel=${ws.agentThinkingLevel}
                     @model-select=${(e: CustomEvent<{ model: string | null }>) => void setWorkspaceAgentModel(state, client, e.detail.model)}
                     @thinking-select=${(e: CustomEvent<{ level: string | null }>) => void setWorkspaceAgentThinking(state, client, e.detail.level)}
-                  ></webchat-model-picker>
+                  ></webchat-model-picker>`}
                 </div>
+                ${(() => {
+                  const proj = projectForWorkspace(state, selected);
+                  return proj && selected
+                    ? html`<details class="ws-project-build" data-testid="workspace-project-build" ?open=${ws.projectBuildOpen !== false}
+                        @toggle=${(e: Event) => { ws.projectBuildOpen = (e.target as HTMLDetailsElement).open; }}>
+                        <summary>
+                          ${renderProjectThumb(state, client, proj, { width: "34px", radius: "5px", mini: true })}
+                          <span class="ws-project-build-title">Project agents</span>
+                          <span class="ws-project-build-sub">${proj.name}</span>
+                        </summary>
+                        <ib-project-build compact .client=${client} .project=${proj} .workspace=${selected}
+                          .taskIds=${((state.kanbanTasks ?? []) as Array<{ id: string; projectId?: string }>).filter((t) => t.projectId === proj.id).map((t) => t.id)}></ib-project-build>
+                      </details>`
+                    : nothing;
+                })()}
                 ${renderAgent(state, client, ws)}
-              </section>
+              </section>`}
               <section class="ws-preview-hero" aria-label="Live preview" data-learn-id="workspace-preview">
                 <div class="ws-preview-hero-head">
                   <span class="ws-browser-dots"><i></i><i></i><i></i></span>
-                  <span>${previewUrl ?? "Live preview"}</span>
-                  <button
+                  <span>${ws.embed && previewUrl ? "Live preview · from your InfiniBot" : previewUrl ?? "Live preview"}</span>
+                  ${hide("inspector") ? nothing : html`<button
                     class="ws-select-toggle ${ws.inspectorEnabled ? "on" : ""}"
                     aria-pressed=${String(ws.inspectorEnabled)}
                     data-testid="workspace-select-mode"
                     data-learn-id="workspace-select"
                     title="Select an element in the preview (Esc to exit)"
                     @click=${(e: Event) => postInspectorMode(!ws.inspectorEnabled, e)}
-                  >${icons.target}${ws.inspectorEnabled ? "Selecting" : "Select"}</button>
+                  >${icons.target}${ws.inspectorEnabled ? "Selecting" : "Select"}</button>`}
                 </div>
                 <div class="ws-canvas">
                   ${ws.projectMode === "web" || ws.projectMode === "app"
@@ -3315,13 +3509,15 @@ export function renderWorkspace(
 
       ${ws.workbenchOpen
         ? html`
-            <section class="ws-workbench" aria-label="Workspace files and code">
+            <section class="ws-workbench" aria-label="App Builder files and code">
               <div class="ws-drawer-head">
                 <div class="ws-drawer-tabs">
                   ${(["files", "code", "diff"] as WorkspaceViewMode[]).map((mode) => html`
                     <button class=${ws.viewMode === mode ? "on" : ""} @click=${() => setViewMode(state, mode)}>${mode}</button>
                   `)}
-                  <button class=${ws.viewMode === "preview" ? "on" : ""} @click=${() => setViewMode(state, "preview")}>Components</button>
+                  ${hide("database") ? nothing : html`<button class=${ws.viewMode === "preview" ? "on" : ""} @click=${() => setViewMode(state, "preview")}>Components</button>`}
+                  <button class=${getForgeState(state).stage === "live" ? "on" : ""} title="Follow a UI Forge run live" @click=${() => { setForgeStage(state, "live"); toggleWorkspaceWorkbench(state, false); }}>live</button>
+                  <button class=${getForgeState(state).stage === "replay" ? "on" : ""} title="Replay video" @click=${() => { setForgeStage(state, "replay"); toggleWorkspaceWorkbench(state, false); }}>replay</button>
                 </div>
                 <button class="ws-header-icon" style="margin-left:auto;width:28px;height:28px" title="Close panel" @click=${() => toggleWorkspaceWorkbench(state, false)}>${icons.x}</button>
               </div>
@@ -3333,7 +3529,7 @@ export function renderWorkspace(
             </section>
           `
         : nothing}
-      ${ws.terminalDrawerOpen
+      ${ws.terminalDrawerOpen && !hide("terminal")
         ? html`
             <section class="ws-terminal-drawer" aria-label="Raw terminal and logs">
               <div class="ws-drawer-head">
@@ -3346,18 +3542,18 @@ export function renderWorkspace(
           `
         : nothing}
       ${renderVersionsDrawer(state, client, ws)}
-      ${ws.error ? html`<div class="ws-err">${ws.error}</div>` : nothing}
+      ${ws.error ? html`<div class="ws-err">${ws.error}</div>${isVramError(ws.error) ? html`<gpu-clear-card .message=${ws.error}></gpu-clear-card>` : nothing}` : nothing}
     </div>
 
     ${ws.commandPaletteOpen
       ? html`
           <div class="ws-command-backdrop" @click=${() => toggleWorkspaceCommandPalette(state, false)}>
-            <div class="ws-command" role="dialog" aria-label="Workspace commands" @click=${(e: Event) => e.stopPropagation()}>
-              <input placeholder="Search workspace actions…" autofocus />
+            <div class="ws-command" role="dialog" aria-label="App Builder commands" @click=${(e: Event) => e.stopPropagation()}>
+              <input placeholder="Search App Builder actions…" autofocus />
               <div class="ws-command-list">
                 <button @click=${() => { postInspectorMode(true); toggleWorkspaceCommandPalette(state, false); }}>Select an element <kbd>ESC TO EXIT</kbd></button>
                 <button @click=${() => { openWorkbench("files"); toggleWorkspaceCommandPalette(state, false); }}>Open files <kbd>FILES</kbd></button>
-                <button @click=${() => { toggleWorkspaceTerminalDrawer(state, true); toggleWorkspaceCommandPalette(state, false); }}>Open terminal <kbd>DRAWER</kbd></button>
+                ${hide("terminal") ? nothing : html`<button @click=${() => { toggleWorkspaceTerminalDrawer(state, true); toggleWorkspaceCommandPalette(state, false); }}>Open terminal <kbd>DRAWER</kbd></button>`}
                 <button @click=${() => { reloadPreview(state); toggleWorkspaceCommandPalette(state, false); }}>Reload preview <kbd>⌘ R</kbd></button>
                 <button @click=${() => { ws.versionsOpen = true; toggleWorkspaceCommandPalette(state, false); state.requestUpdate?.(); }}>Show versions <kbd>HISTORY</kbd></button>
               </div>
@@ -3403,7 +3599,7 @@ function renderTui(
         ? html`<div class="ws-loading" style="color:#a1a1aa;flex:1">Spawning Claude…</div>`
         : session && ts
           ? renderTerminalCard(state, ts, session)
-          : html`<div class="ws-loading" style="color:#a1a1aa;flex:1">${ws.selectedId ? "Starting…" : "Pick a workspace to spawn."}</div>`}
+          : html`<div class="ws-loading" style="color:#a1a1aa;flex:1">${ws.selectedId ? "Starting…" : "Pick an app to spawn."}</div>`}
     </div>
   `;
 }
@@ -3424,135 +3620,142 @@ function renderAgent(
   ) {
     queueMicrotask(() => void loadAgentHistory(state, client));
   }
+  const raw = (ws.agentRaw ?? []) as Array<{ role?: string; timestamp?: number }>;
+  const lastRaw = raw[raw.length - 1];
+  // Still answering: the send is in flight, our message hasn't landed yet, or
+  // the transcript ends on the user's turn (reply streaming in, < 10 min old).
+  // A failed run (e.g. the local model couldn't start) must not leave the
+  // "Thinking…" bubble spinning under the error.
+  const thinking =
+    !ws.agentError &&
+    (ws.agentSending ||
+      Boolean(ws.agentPendingText) ||
+      Boolean(ws.agentPendingImages?.length) ||
+      (lastRaw?.role === "user" && Date.now() - (lastRaw.timestamp ?? 0) < 10 * 60_000));
+  const liveTurn = getLiveTurn(ws.agentSessionKey);
+  const liveBlock = Boolean(liveTurn) || thinking;
+  // Until our message is in history, the last saved tools belong to the reply before it.
+  const carried = liveBlock && !ws.agentPendingText && !ws.agentPendingImages?.length ? trailingTools(raw) : [];
+  const liveBlockTpl = liveBlock
+    ? renderLiveActivity({
+        turn: liveTurn,
+        // The just-sent message is not in history yet: count its (empty) turn.
+        messages: ws.agentPendingText || ws.agentPendingImages?.length ? [...raw, { role: "user" }] : raw,
+        startedAt: [...ws.agentMessages].reverse().find((m) => m.role === "user")?.ts,
+        notice: ws.agentStatus ?? null,
+        working: thinking,
+        openIds: ws.agentOpenTools,
+        carried,
+        onToggle: (id, open) => toggleLiveTool(state, id, open),
+        onStop: () => void stopWorkspaceRun(state, client),
+      })
+    : null;
   return html`
-    <div class="ws-agent">
-      <div class="ws-agent-history">
-        ${ws.agentLoading
-          ? html`<div class="ws-loading">Loading session…</div>`
-          : ws.agentMessages.length === 0
+    <div class="ws-agent ws-agent--thread">
+      <ib-chat-thread
+        data-testid="workspace-chat-thread"
+        .messages=${raw}
+        .agentName=${"App Builder agent"}
+        .placeholder=${ws.selectedId ? "Describe what you want to build or change…" : "Pick an app first"}
+        .draft=${ws.agentInput}
+        .pendingText=${ws.agentPendingText ?? null}
+        .pendingImages=${ws.agentPendingImages ?? []}
+        .client=${state.client ?? client}
+        .sessionKey=${ws.agentSessionKey ?? ""}
+        .thinking=${thinking && !liveBlock}
+        .live=${liveBlock ? liveBlockTpl : null}
+        .openTools=${ws.agentOpenTools}
+        .carried=${carried}
+        .loading=${ws.agentLoading && raw.length === 0}
+        .disabled=${!ws.selectedId}
+        .empty=${html`
+          <div class="ct-empty" style="display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;padding:48px 18px 20px;">
+            <span style="display:inline-grid;place-items:center;width:44px;height:44px;border-radius:14px;color:var(--g-primary,#d4af37);border:1px solid color-mix(in srgb,var(--g-primary,#d4af37) 35%,transparent);background:color-mix(in srgb,var(--g-primary,#d4af37) 8%,transparent);">${icons.sparkles}</span>
+            <strong style="font-size:15px;">Build by describing it</strong>
+            <span style="opacity:.62;font-size:13px;max-width:300px;">The App Builder agent edits files, runs commands and uses the selected preview element as context.</span>
+            <span style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px;">
+              ${["Make the hero section more premium", "Add a pricing section"].map((suggestion) => html`
+                <button class="wc-chip" style="cursor:pointer;padding:6px 12px;border-radius:999px;border:1px solid color-mix(in srgb,var(--g-primary,#d4af37) 26%,transparent);background:transparent;color:inherit;font:inherit;font-size:12px;"
+                  @click=${() => setAgentInput(state, suggestion)}>${suggestion}</button>`)}
+            </span>
+          </div>`}
+        .tools=${html`
+          <ws-voice-tools
+            .client=${state.client ?? client}
+            .sessionKey=${ws.agentSessionKey ?? ""}
+            .directoryId=${ws.selectedId ?? ""}
+            .draft=${ws.agentInput}
+            ?disabled=${!ws.selectedId}
+            .onDictate=${(text: string) => setAgentInput(state, text)}
+            .onCallEnded=${() => void loadAgentHistory(state, client)}
+          ></ws-voice-tools>
+          <button class="wc-icon-btn" type="button" data-testid="workspace-attach-element"
+            title=${ws.selectedElement ? "Attach the selected preview element" : "Pick an element in the preview to attach"}
+            aria-label="Attach the selected preview element"
+            ?disabled=${!ws.selectedId}
+            @click=${() => {
+              if (ws.selectedElement) attachSelectedElementToAgent(state);
+              else {
+                setViewMode(state, "preview");
+                setInspectorEnabled(state, true);
+              }
+            }}>${icons.target}</button>
+          <button class="wc-icon-btn" type="button" data-testid="workspace-attach-screenshot"
+            title="Attach a screenshot of the preview" aria-label="Attach a screenshot"
+            ?disabled=${!ws.selectedId || ws.agentCapturing}
+            @click=${async (e: Event) => {
+              const thread = ((e.currentTarget as HTMLElement).getRootNode() as ShadowRoot).host as HTMLElementTagNameMap["ib-chat-thread"];
+              ws.agentCapturing = true;
+              ws.agentError = null;
+              state.requestUpdate?.();
+              try {
+                thread.addFiles([await captureWorkspacePreview(state)]);
+              } catch (err) {
+                ws.agentError = `Couldn't capture the preview: ${(err as Error).message}`;
+              } finally {
+                ws.agentCapturing = false;
+                state.requestUpdate?.();
+              }
+            }}>${ws.agentCapturing ? icons.loader : icons.camera}</button>`}
+        @draft-change=${(e: CustomEvent<{ value: string }>) => setAgentInput(state, e.detail.value)}
+        @thread-send=${(e: CustomEvent<{ text: string; attachments?: ChatAttachment[] }>) => {
+          setAgentInput(state, e.detail.text);
+          void sendAgentMessage(state, client, e.detail.attachments ?? []);
+        }}
+      >
+        <div slot="above-composer">
+          <ws-voice-panel
+            .sessionKey=${ws.agentSessionKey ?? ""}
+            .modelLabel=${ws.agentActiveModel ?? ws.agentModel ?? ws.agentDefaultModel ?? ""}
+            .onOpenFile=${(path: string) => { void openFile(state, client, path); toggleWorkspaceWorkbench(state, true); setViewMode(state, "code"); }}
+          ></ws-voice-panel>
+          ${ws.versions.slice(0, 2).map((version) => html`
+            <div class="ws-checkpoint" data-testid="workspace-checkpoint">
+              <div class="ws-checkpoint-main">
+                <strong>${version.description}</strong>
+                <small>Checkpoint · ${version.commit.slice(0, 8)}</small>
+              </div>
+              <button @click=${() => void showWorkspaceVersionDiff(state, client, version.id)}>View diff</button>
+              <button @click=${() => void revertWorkspaceVersionAction(state, client, version.id)}>Revert</button>
+            </div>
+          `)}
+          ${ws.agentError ? html`<div class="ws-checkpoint" role="alert" style="color:#f19a8c">${ws.agentError}</div>` : nothing}
+          ${ws.selectedElement
             ? html`
-                <div class="ws-chat-empty">
-                  <div class="ws-chat-empty-visual">${icons.sparkles}</div>
-                  <h3>Build by describing it</h3>
-                  <p>Your workspace agent can edit files, run commands, and use the selected preview element as context.</p>
+                <div class="ws-selection-context" data-testid="workspace-composer-context">
+                  <div class="ws-selection-context-top">
+                    ${icons.target}
+                    <strong>Selected element</strong>
+                    <code>${ws.selectedElement.selector}</code>
+                    <button title="Remove element context" @click=${() => { ws.selectedElement = null; state.requestUpdate?.(); }}>${icons.x}</button>
+                  </div>
                 </div>
               `
-            : renderAgentTimeline(ws.agentMessages)}
-        ${ws.agentSending
-          ? html`
-              <details class="ws-working-card" open>
-                <summary>Working on your request</summary>
-                <div class="ws-working-step">Reading the relevant files</div>
-                <div class="ws-working-step">Planning the smallest safe edit</div>
-                <div class="ws-working-step">Streaming changes into the workspace</div>
-              </details>
-            `
-          : nothing}
-        ${ws.versions.slice(0, 3).map((version) => html`
-          <div class="ws-checkpoint" data-testid="workspace-checkpoint">
-            <div class="ws-checkpoint-main">
-              <strong>${version.description}</strong>
-              <small>Checkpoint · ${version.commit.slice(0, 8)}</small>
-            </div>
-            <button @click=${() => void showWorkspaceVersionDiff(state, client, version.id)}>View diff</button>
-            <button @click=${() => void revertWorkspaceVersionAction(state, client, version.id)}>Revert</button>
-          </div>
-        `)}
-      </div>
-      <div class="ws-suggestions" aria-label="Prompt suggestions">
-        ${[
-          "Make the hero section more premium",
-          "Add a pricing section",
-        ].map((suggestion) => html`
-          <button class="ws-suggestion" @click=${() => setAgentInput(state, suggestion)}>${suggestion}</button>
-        `)}
-      </div>
-      ${ws.selectedElement
-        ? html`
-            <div class="ws-selection-context" data-testid="workspace-composer-context">
-              <div class="ws-selection-context-top">
-                ${icons.target}
-                <strong>Selected element</strong>
-                <code>${ws.selectedElement.selector}</code>
-                <button title="Remove element context" @click=${() => { ws.selectedElement = null; state.requestUpdate?.(); }}>${icons.x}</button>
-              </div>
-            </div>
-          `
-        : nothing}
-      <div class="ws-agent-input">
-        <div class="ws-composer">
-          <textarea
-            class="ws-agent-textarea"
-            placeholder="Describe what you want to change…"
-            .value=${ws.agentInput}
-            ?disabled=${!ws.selectedId || ws.agentSending}
-            @input=${(e: Event) =>
-              setAgentInput(state, (e.target as HTMLTextAreaElement).value)}
-            @keydown=${(e: KeyboardEvent) => {
-              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                e.preventDefault();
-                void sendAgentMessage(state, client);
-              }
-            }}
-          ></textarea>
-          <div class="ws-composer-foot">
-            <button class="ws-header-icon" title="Attach the selected element">${icons.target}</button>
-            <button class="ws-header-icon" title="Attach a screenshot">${icons.camera}</button>
-            <span style="font-size:9px;opacity:.38">⌘ Enter to send</span>
-            <button
-              class="ws-send"
-              ?disabled=${!ws.selectedId || ws.agentSending || !ws.agentInput.trim()}
-              @click=${() => sendAgentMessage(state, client)}
-            >
-              ${ws.agentSending ? "Sending" : "Send"}
-            </button>
-          </div>
+            : nothing}
         </div>
-      </div>
+      </ib-chat-thread>
     </div>
   `;
-}
-
-function renderAgentBubble(m: AgentChatMessage): TemplateResult {
-  return html`
-    <div class="ws-agent-bubble ws-agent-bubble--${m.role} ${m.pending ? "ws-agent-bubble--pending" : ""}">
-      <span class="ws-agent-meta">${m.role === "user" ? "you" : m.role}</span>
-      ${m.text}
-    </div>
-  `;
-}
-
-function summarizeAgentStep(text: string): string {
-  if (/grep -n ["']?inevitable/i.test(text)) return "Verified the edited file in the terminal";
-  if (/sed -i .*built to feel inevitable/i.test(text)) return "Applied the requested source edit";
-  if (/"error"\s*:/i.test(text)) return "Terminal action reported an issue and the agent recovered";
-  if (/"terminalId"\s*:/i.test(text)) return "Ran a scoped terminal action";
-  if (/"ok"\s*:\s*true/i.test(text)) return "Completed a workspace tool action";
-  return "Received workspace tool output";
-}
-
-function renderAgentTimeline(messages: AgentChatMessage[]): TemplateResult[] {
-  const rendered: TemplateResult[] = [];
-  for (let index = 0; index < messages.length;) {
-    const message = messages[index]!;
-    if (message.role !== "system") {
-      rendered.push(renderAgentBubble(message));
-      index += 1;
-      continue;
-    }
-    const steps: AgentChatMessage[] = [];
-    while (index < messages.length && messages[index].role === "system") {
-      steps.push(messages[index]!);
-      index += 1;
-    }
-    rendered.push(html`
-      <details class="ws-working-card" data-testid="workspace-tool-activity">
-        <summary>Working steps · ${steps.length} tool ${steps.length === 1 ? "event" : "events"}</summary>
-        ${steps.map((step) => html`<div class="ws-working-step">${summarizeAgentStep(step.text)}</div>`)}
-      </details>
-    `);
-  }
-  return rendered;
 }
 
 // ── Components panel ────────────────────────────────────────────────
@@ -3601,7 +3804,7 @@ function renderTemplatesGallery(
   return html`
     <div class="ws-modal-backdrop" @click=${() => closeTemplatesGallery(state)}>
       <div class="ws-gallery" @click=${(e: Event) => e.stopPropagation()}>
-        <h3>Workspace templates</h3>
+        <h3>App Builder templates</h3>
         <p>
           Pick a template to scaffold ready-to-edit files into this workspace.
           Templates with a CRM tag will let you bind their forms straight into
@@ -3755,22 +3958,32 @@ function renderWorkspacePicker(
   const recentIdSet = new Set(recents.map((w) => w.id));
   const rest = ws.workspaces.filter((w) => !recentIdSet.has(w.id) && matches(w));
 
-  const labelText = selected
-    ? `${selected.icon ? `${selected.icon} ` : ""}${selected.name}`
+  const forgeLabel = forgePickerLabel(state);
+  const labelText = forgeLabel
+    ? forgeLabel.title
+    : selected
+    ? selected.name
     : ws.workspaces.length === 0
-      ? "No workspaces — add one"
-      : "Pick a workspace";
+      ? "No apps — add one"
+      : "Pick an app";
 
   return html`
     <div class="ws-pickwrap">
       <button
         class="ws-pickbtn ${ws.pickerOpen ? "ws-pickbtn--open" : ""}"
         data-learn-id="workspace-picker"
-        @click=${(e: Event) => { e.stopPropagation(); togglePicker(state); }}
-        title=${selected?.path ?? ""}
+        @click=${(e: Event) => {
+          e.stopPropagation();
+          if (!ws.pickerOpen) void loadForgeRuns(state, client, { force: true });
+          togglePicker(state);
+        }}
+        title=${forgeLabel ? forgeLabel.sub : selected?.path ?? ""}
       >
+        ${forgeLabel ? forgeRunThumb(state) : selected ? renderWorkspaceThumb(state, client, selected, "46px") : nothing}
         <span class="ws-pickbtn-label">${labelText}</span>
-        ${selected ? html`<span class="ws-pickbtn-sub">${selected.path}</span>` : nothing}
+        ${forgeLabel
+          ? html`<span class="ws-pickbtn-sub">${forgeLabel.sub}</span>`
+          : selected ? html`<span class="ws-pickbtn-sub">${selected.peerId ? `${selected.peerLabel || selected.peerId} · ` : ""}${selected.path}</span>` : nothing}
         <span class="ws-pickbtn-caret">▾</span>
       </button>
       ${ws.pickerOpen
@@ -3780,7 +3993,7 @@ function renderWorkspacePicker(
                 class="ws-pickpop-search"
                 data-learn-id="workspace-picker-search"
                 type="text"
-                placeholder="Search workspaces…"
+                placeholder=${getForgeState(state).available ? "Search apps and sites…" : "Search apps…"}
                 .value=${ws.pickerFilter}
                 @input=${(e: Event) => setPickerFilter(state, (e.target as HTMLInputElement).value)}
                 ${ref((el?: Element) => {
@@ -3788,21 +4001,22 @@ function renderWorkspacePicker(
                 })}
               />
               <div class="ws-pickpop-list">
-                ${recents.length === 0 && rest.length === 0
+                ${renderForgePickerGroups(state, client, ws.pickerFilter)}
+                ${recents.length === 0 && rest.length === 0 && !forgePickerHasMatches(state, ws.pickerFilter)
                   ? html`<div class="ws-pickpop-empty">
-                      ${ws.workspaces.length === 0 ? "No workspaces yet." : "No matches."}
+                      ${ws.workspaces.length === 0 ? "No apps yet." : "No matches."}
                     </div>`
                   : nothing}
                 ${recents.length > 0
                   ? html`
-                      <div class="ws-pickpop-group">Recent</div>
+                      <div class="ws-pickpop-group">Recent apps</div>
                       ${recents.map((w) => renderPickRow(state, client, w, ws.selectedId))}
                     `
                   : nothing}
                 ${rest.length > 0
                   ? html`
-                      ${recents.length > 0
-                        ? html`<div class="ws-pickpop-group">All</div>`
+                      ${recents.length > 0 || getForgeState(state).available
+                        ? html`<div class="ws-pickpop-group">${recents.length > 0 ? "All" : "Apps"}</div>`
                         : nothing}
                       ${rest.map((w) => renderPickRow(state, client, w, ws.selectedId))}
                     `
@@ -3814,7 +4028,7 @@ function renderWorkspacePicker(
                   data-learn-id="workspace-picker-add"
                   @click=${() => { setPickerOpen(state, false); openNewWorkspaceDialog(state); }}
                 >
-                  + Add workspace
+                  + Add app
                 </button>
               </div>
             </div>
@@ -3824,30 +4038,58 @@ function renderWorkspacePicker(
   `;
 }
 
+/** The kanban project a workspace is bound to (thumbnail, name, build panel). */
+function projectForWorkspace(state: AppViewState, w: { projectId?: string; name: string } | null): KanbanProject | null {
+  if (!w?.projectId) return null;
+  const list = (state.kanbanProjects ?? []) as KanbanProject[];
+  return list.find((p) => p.id === w.projectId || p.notionId === w.projectId) ?? null;
+}
+
+/** Thumbnail for a workspace row: its project's thumbnail, else a generated cover from the workspace name. */
+function renderWorkspaceThumb(state: AppViewState, client: GatewayBrowserClient, w: { id: string; name: string; projectId?: string }, width: string): TemplateResult {
+  const p = projectForWorkspace(state, w);
+  return renderProjectThumb(state, client, p ?? { id: w.projectId || `ws-${w.id}`, name: w.name }, { width, radius: "6px", className: "ws-thumb", mini: true });
+}
+
+function goToProject(state: AppViewState, projectId: string) {
+  const host = state as AppViewState & { kanbanSelectedProjectId?: string | null; kanbanGalleryView?: boolean; kanbanOpenTaskId?: string | null };
+  host.kanbanSelectedProjectId = projectId;
+  host.kanbanGalleryView = false;
+  host.kanbanOpenTaskId = null;
+  (state as unknown as { setTab?: (t: string) => void }).setTab?.("projects");
+  state.requestUpdate?.();
+}
+
 function renderPickRow(
   state: AppViewState,
   client: GatewayBrowserClient,
-  w: { id: string; name: string; path: string; icon?: string },
+  w: { id: string; name: string; path: string; icon?: string; projectId?: string; peerId?: string; peerLabel?: string },
   selectedId: string | null,
 ): TemplateResult {
   const isActive = w.id === selectedId;
+  const showActive = isActive && !getForgeState(state).runId;
   return html`
     <div
-      class="ws-pickrow ${isActive ? "ws-pickrow--active" : ""}"
+      class="ws-pickrow ${showActive ? "ws-pickrow--active" : ""}"
       @click=${() => {
         setPickerOpen(state, false);
+        // Picking an app leaves a UI Forge run (Live / Replay stay available for the app).
+        leaveForgeRun(state);
         if (!isActive) void selectWorkspace(state, client, w.id, { explicit: true });
         // Clicking the restored (already active) project is an explicit open
         // too: it becomes eligible for auto-start.
         else void openActiveWorkspaceExplicitly(state, client);
       }}
     >
-      <div class="ws-pickrow-title">
-        ${w.icon ? html`<span>${w.icon}</span>` : nothing}
-        <span>${w.name}</span>
-        ${isActive ? html`<span style="font-size:9px;opacity:0.7">● ACTIVE</span>` : nothing}
+      ${renderWorkspaceThumb(state, client, w, "64px")}
+      <div class="ws-pickrow-text">
+        <div class="ws-pickrow-title">
+          <span>${w.name}</span>
+          ${showActive ? html`<span class="ws-pickrow-active">Active</span>` : nothing}
+          <span class="ws-pickrow-dev" data-testid="ws-device-badge">${icons.monitor}${w.peerLabel || w.peerId || "This computer"}</span>
+        </div>
+        <div class="ws-pickrow-path" title=${w.path}>${w.path}</div>
       </div>
-      <div class="ws-pickrow-path">${w.path}</div>
     </div>
   `;
 }
@@ -3868,6 +4110,37 @@ function renderNewWorkspaceModal(
   const hasPicker = Boolean(
     (window as unknown as { api?: { pickFolder?: unknown } }).api?.pickFolder,
   );
+  const cap = resolveWorkspaceCapability({
+    cloudBuild: isCloudBuild(),
+    saasMode: isSaasMode(),
+    hasNativePicker: hasPicker,
+    gatewayBase: "",
+  });
+
+  if (cap.folders !== "cloud-machine") {
+    return html`
+      <div class="ws-modal-backdrop" @click=${() => closeNewWorkspaceDialog(state)}>
+        <div class="ws-modal ws-modal--explorer" data-testid="workspace-explorer-modal" role="dialog" aria-label="Open or create an app" @click=${(e: Event) => e.stopPropagation()}>
+          <div class="ws-explorer-head">
+            <h3>Open or create an app</h3>
+            <button class="ws-btn ws-explorer-x" type="button" aria-label="Close" @click=${() => closeNewWorkspaceDialog(state)}>${icons.x}</button>
+          </div>
+          ${(ws as unknown as { explorerError?: string }).explorerError ? html`<div class="ws-modal-err">${(ws as unknown as { explorerError?: string }).explorerError}</div>` : nothing}
+          <div class="ws-explorer-body">
+            <ib-workspace-explorer
+              .client=${client}
+              .initialDeviceId=${(() => {
+                const sel = ws.workspaces.find((w) => w.id === ws.selectedId);
+                return sel?.peerId ?? null;
+              })()}
+              @explorer-open=${(e: CustomEvent) => void openWorkspaceFromExplorer(state, client, e.detail)}
+              @explorer-cancel=${() => closeNewWorkspaceDialog(state)}
+            ></ib-workspace-explorer>
+          </div>
+        </div>
+      </div>
+    `;
+  }
 
   return html`
     <div class="ws-modal-backdrop" @click=${() => closeNewWorkspaceDialog(state)}>
@@ -3876,7 +4149,7 @@ function renderNewWorkspaceModal(
         style="max-width:560px"
         @click=${(e: Event) => e.stopPropagation()}
       >
-        <h3>Add Workspace</h3>
+        <h3>Add app</h3>
         <p style="margin:0 0 10px;font-size:11px;color:rgba(228,228,231,0.6)">
           Bind a local directory so files, Claude Coder, and linked business rows
           live in one place.
@@ -3902,7 +4175,7 @@ function renderNewWorkspaceModal(
           )}
         </div>
 
-        <label>Local folder</label>
+        <label>${cap.folders === "cloud-machine" ? "Folder on your cloud machine" : "Local folder"}</label>
         <div style="display:flex;gap:6px;align-items:stretch">
           <input
             style="flex:1"
@@ -3912,7 +4185,7 @@ function renderNewWorkspaceModal(
             @input=${(e: Event) => setNewWorkspacePath(state, (e.target as HTMLInputElement).value)}
           />
           ${renderRepoDirButton((path) => setNewWorkspacePath(state, path), {
-            title: "Workspace folder",
+            title: "App folder",
             initialPath: ws.newWorkspacePath || undefined,
           })}
           ${hasPicker
@@ -3928,6 +4201,12 @@ function renderNewWorkspaceModal(
               `
             : nothing}
         </div>
+        ${cap.folders === "cloud-machine"
+          ? html`<div class="ws-cloud-folder-note" data-testid="ws-cloud-folder-note">
+              <span>Apps built on Cloud live on your private cloud machine. Want a folder from your own computer?</span>
+              <ib-upgrade-gate feature="workspace-local-folder" variant="chip" heading="Open a folder on my computer"></ib-upgrade-gate>
+            </div>`
+          : nothing}
 
         ${recentFolders.length > 0
           ? html`
@@ -3974,6 +4253,27 @@ function renderNewWorkspaceModal(
           @input=${(e: Event) => setNewWorkspaceName(state, (e.target as HTMLInputElement).value)}
         />
 
+        <label>Project</label>
+        ${(() => {
+          const projects = ((state.kanbanProjects ?? []) as KanbanProject[]).filter((p) => !(p as { archived?: boolean }).archived);
+          const pick = ws.newWorkspaceProjectId ?? "__new__";
+          const chosen = projects.find((p) => p.id === pick) ?? null;
+          const previewName = ws.newWorkspaceName.trim() || ws.newWorkspacePath.trim().split(/[\\/]/).filter(Boolean).pop() || "New project";
+          return html`<div class="ws-newproj" data-testid="workspace-new-project">
+            ${pick === "__none__"
+              ? nothing
+              : renderProjectThumb(state, client, chosen ?? { id: `new-${previewName}`, name: previewName }, { width: "88px", radius: "7px" })}
+            <select
+              .value=${pick}
+              @change=${(e: Event) => { ws.newWorkspaceProjectId = (e.target as HTMLSelectElement).value; state.requestUpdate?.(); }}
+            >
+              <option value="__new__" ?selected=${pick === "__new__"}>Create a project for this app</option>
+              <option value="__none__" ?selected=${pick === "__none__"}>Don't link a project</option>
+              ${projects.map((p) => html`<option value=${p.id} ?selected=${pick === p.id}>Link to ${p.name}</option>`)}
+            </select>
+          </div>`;
+        })()}
+
         <div class="ws-modal-actions">
           <button class="ws-btn" type="button" @click=${() => closeNewWorkspaceDialog(state)}>Cancel</button>
           <button
@@ -3982,7 +4282,7 @@ function renderNewWorkspaceModal(
             ?disabled=${!ws.newWorkspacePath.trim()}
             @click=${() => createWorkspace(state, client)}
           >
-            Add workspace
+            Add app
           </button>
         </div>
       </div>

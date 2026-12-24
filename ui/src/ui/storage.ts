@@ -1,7 +1,7 @@
 const KEY = "infinibot.control.settings.v1";
 
 import { isThemeMode, type ThemeMode } from "./theme";
-import { detectLocale, isAppLocale, type AppLocale } from "./i18n";
+import { detectLocale, isAppLocale, type AppLocaleSetting } from "./i18n";
 import type { PerfModeSetting } from "./lib/perf-mode";
 import { isCloudBuild } from "./cloud/cloud-env";
 
@@ -12,7 +12,10 @@ export type UiSettings = {
   sessionKey: string;
   lastActiveSessionKey: string;
   theme: ThemeMode;
-  locale: AppLocale; // UI language (en/th/zh/ja)
+  /** UI language: a locale, or "auto" = follow the browser / OS language (default). */
+  locale: AppLocaleSetting;
+  /** True once the user picked a language themselves (not the old auto-detected value). */
+  localeChosen?: boolean;
   chatFocusMode: boolean;
   chatShowThinking: boolean;
   splitRatio: number; // Sidebar split ratio (0.4 to 0.7, default 0.6)
@@ -49,7 +52,7 @@ export function loadSettings(): UiSettings {
     sessionKey: "main",
     lastActiveSessionKey: "main",
     theme: "hud",
-    locale: detectLocale(),
+    locale: "auto",
     chatFocusMode: false,
     chatShowThinking: true,
     splitRatio: 0.6,
@@ -85,7 +88,14 @@ export function loadSettings(): UiSettings {
               parsed.sessionKey.trim()) ||
             defaults.lastActiveSessionKey,
       theme: isThemeMode(parsed.theme) ? parsed.theme : defaults.theme,
-      locale: isAppLocale(parsed.locale) ? parsed.locale : defaults.locale,
+      // Older builds stored the auto-detected language as if chosen; unless the
+      // user picked it themselves, treat that as "auto" (same result, and it
+      // now follows the device when the device language changes).
+      locale:
+        isAppLocale(parsed.locale) && (parsed.localeChosen === true || parsed.locale === "auto" || parsed.locale !== detectLocale())
+          ? parsed.locale
+          : defaults.locale,
+      localeChosen: parsed.localeChosen === true,
       chatFocusMode:
         typeof parsed.chatFocusMode === "boolean"
           ? parsed.chatFocusMode

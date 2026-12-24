@@ -1,9 +1,20 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { UpdateRunResult } from "../infra/update-runner.js";
+
+// The verified pre-update backup is covered by src/infra/update-backup.test.ts;
+// here it always succeeds so these tests exercise the update logic itself.
+vi.mock("../infra/update-backup.js", async (orig) => ({
+  ...(await orig<typeof import("../infra/update-backup.js")>()),
+  ensureBackupBeforeUpdate: vi.fn(async () => ({
+    id: "test-backup",
+    fileCount: 0,
+    archive: { bytes: 0 },
+  })),
+}));
 
 const confirm = vi.fn();
 const select = vi.fn();
@@ -674,5 +685,83 @@ describe("update-cli", () => {
       process.env.INFINIBOT_GIT_DIR = previousGitDir;
       await fs.rm(tempDir, { recursive: true, force: true });
     }
+  });
+
+  describe("the backup failed", () => {
+    async function setup(answer?: boolean) {
+      setTty(true);
+      // Set when a coder agent runs this suite; the CLI refuses agents.
+      vi.stubEnv("INFINIBOT_SUBAGENT_RUN_ID", undefined);
+      const { ensureBackupBeforeUpdate } = await import("../infra/update-backup.js");
+      const { runGatewayUpdate } = await import("../infra/update-runner.js");
+      const { defaultRuntime } = await import("../runtime.js");
+      const { updateCommand } = await import("./update-cli.js");
+      for (const f of [
+        ensureBackupBeforeUpdate,
+        runGatewayUpdate,
+        defaultRuntime.exit,
+        defaultRuntime.error,
+        defaultRuntime.log,
+      ])
+        vi.mocked(f as ReturnType<typeof vi.fn>).mockClear();
+      confirm.mockReset();
+      if (answer !== undefined) confirm.mockResolvedValue(answer);
+      vi.mocked(ensureBackupBeforeUpdate).mockRejectedValueOnce(new Error("disk full"));
+      vi.mocked(runGatewayUpdate).mockResolvedValue({
+        status: "ok",
+        mode: "git",
+        steps: [],
+        durationMs: 1,
+      });
+      return { ensureBackupBeforeUpdate, runGatewayUpdate, defaultRuntime, updateCommand };
+    }
+    afterEach(async () => {
+      const { ensureBackupBeforeUpdate } = await import("../infra/update-backup.js");
+      vi.mocked(ensureBackupBeforeUpdate)
+        .mockReset()
+        .mockResolvedValue({ id: "b", fileCount: 1, archive: { bytes: 1 } } as never);
+      vi.unstubAllEnvs();
+    });
+
+    it("a person at a terminal can say they made a copy; No is the default and stops", async () => {
+      const yes = await setup(true);
+      await yes.updateCommand({ restart: false });
+      expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ initialValue: false }));
+      expect(yes.runGatewayUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ manualBackupConfirmed: true }),
+      );
+      const no = await setup(false);
+      await no.updateCommand({ restart: false });
+      expect(no.runGatewayUpdate).not.toHaveBeenCalled();
+      expect(no.defaultRuntime.exit).toHaveBeenCalledWith(1);
+    });
+
+    it("--yes, --json, a pipe and a coder agent are refused without being asked", async () => {
+      const cases = [{ yes: true }, { json: true }, {}, {}];
+      for (const [i, opts] of cases.entries()) {
+        for (const withoutBackup of [false, true]) {
+          // --yes with the flag still asks the person: covered below.
+          if (opts.yes && withoutBackup) continue;
+          const t = await setup();
+          if (i === 2) setTty(false);
+          if (i === 3) vi.stubEnv("INFINIBOT_SUBAGENT_RUN_ID", "run");
+          await t.updateCommand({ restart: false, ...opts, withoutBackup });
+          expect(confirm).not.toHaveBeenCalled();
+          expect(t.runGatewayUpdate).not.toHaveBeenCalled();
+          expect(t.defaultRuntime.exit).toHaveBeenCalledWith(1);
+        }
+      }
+    });
+
+    it("--without-backup skips the backup, but asks even with --yes", async () => {
+      const no = await setup(false);
+      await no.updateCommand({ restart: false, yes: true, withoutBackup: true });
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(no.runGatewayUpdate).not.toHaveBeenCalled();
+      const yes = await setup(true);
+      await yes.updateCommand({ restart: false, withoutBackup: true });
+      expect(yes.ensureBackupBeforeUpdate).not.toHaveBeenCalled();
+      expect(yes.runGatewayUpdate).toHaveBeenCalledTimes(1);
+    });
   });
 });

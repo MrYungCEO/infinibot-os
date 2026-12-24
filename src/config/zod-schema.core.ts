@@ -101,6 +101,13 @@ export const IdentitySchema = z
     theme: z.string().optional(),
     emoji: z.string().optional(),
     avatar: z.string().optional(),
+    description: z.string().max(500).optional(),
+    // Agents page card: accent colour (#rrggbb) + built-in SVG icon id.
+    color: z
+      .string()
+      .regex(/^#[0-9a-fA-F]{6}$/, "color must be #rrggbb")
+      .optional(),
+    icon: z.string().max(40).optional(),
   })
   .strict()
   .optional();
@@ -157,7 +164,7 @@ export const MarkdownConfigSchema = z
   .optional();
 
 // Must match `TtsProvider` in types.tts.ts and TTS_PROVIDERS in src/tts/tts.ts.
-export const TtsProviderSchema = z.enum(["elevenlabs", "openai", "edge", "kokoro"]);
+export const TtsProviderSchema = z.enum(["elevenlabs", "openai", "edge", "kokoro", "chatterbox"]);
 export const TtsModeSchema = z.enum(["final", "all"]);
 export const TtsAutoSchema = z.enum(["off", "always", "inbound", "tagged"]);
 export const TtsConfigSchema = z
@@ -234,6 +241,19 @@ export const TtsConfigSchema = z
         baseUrl: z.string().optional(),
         voice: z.string().optional(),
         speed: z.number().positive().optional(),
+        model: z.string().optional(),
+      })
+      .strict()
+      .optional(),
+    /** Chatterbox local server (src/tts/chatterbox.ts); Kokoro is its fallback. */
+    chatterbox: z
+      .object({
+        baseUrl: z.string().optional(),
+        voice: z.string().optional(),
+        exaggeration: z.number().min(0).max(2).optional(),
+        cfgWeight: z.number().min(0).max(1).optional(),
+        temperature: z.number().min(0.05).max(2).optional(),
+        timeoutMs: z.number().int().min(1000).max(120000).optional(),
         model: z.string().optional(),
       })
       .strict()
@@ -353,6 +373,10 @@ export const DebounceMsBySurfaceSchema = z
 export const QueueSchema = z
   .object({
     mode: QueueModeSchema.optional(),
+    /** Chat surfaces (web, mobile, voice): what a message sent mid-turn does. Default "queue". */
+    chatMode: z.enum(["queue", "steer", "interrupt"]).optional(),
+    /** Voice: speech during an agent turn stops it (barge-in). Default false = queue. */
+    voiceBargeIn: z.boolean().optional(),
     byChannel: QueueModeBySurfaceSchema,
     debounceMs: z.number().int().nonnegative().optional(),
     debounceMsByChannel: DebounceMsBySurfaceSchema,

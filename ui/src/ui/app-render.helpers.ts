@@ -1,4 +1,5 @@
 import { html, nothing } from "lit";
+import { isCloudBuild } from "./cloud/cloud-env";
 import { repeat } from "lit/directives/repeat.js";
 
 import type { AppViewState } from "./app-view-state";
@@ -9,7 +10,7 @@ import { syncUrlWithSessionKey } from "./app-settings";
 import type { SessionsListResult } from "./types";
 import type { ThemeMode } from "./theme";
 import type { ThemeTransitionContext } from "./theme-transition";
-import { APP_LOCALES, LOCALE_LABELS, t, type AppLocale } from "./i18n";
+import { APP_LOCALES, LOCALE_LABELS, detectLocale, t, type AppLocaleSetting } from "./i18n";
 
 import {
   createModelFilterState,
@@ -567,24 +568,37 @@ export function renderThemeToggle(state: AppViewState) {
  * reach anything else in the header.
  */
 export function renderLanguageToggle(state: AppViewState) {
-  const current = state.settings.locale ?? "en";
+  return renderLanguageSelect(state, "lang-select");
+}
+
+/**
+ * The one language picker (topbar, Settings, onboarding first step, the mobile
+ * More sheet). "Auto" follows the browser / OS language and is the default.
+ * Switching is instant (the DOM runtime re-translates in place) and persists
+ * in UiSettings (localStorage; per cloud tenant via the tenant's own origin).
+ */
+export function renderLanguageSelect(state: AppViewState, className = "lang-select", showLabel = false) {
+  const current = state.settings.locale ?? "auto";
+  const auto = detectLocale();
   return html`
-    <label class="lang-select" title="Language">
-      <span class="sr-only">Language</span>
+    <label class=${className} title="Language">
+      ${showLabel ? html`<span class="lang-select__label">Language</span>` : html`<span class="sr-only">Language</span>`}
       <select
         class="lang-select__control"
         aria-label="Language"
+        data-testid="language-select"
         .value=${current}
         @change=${(event: Event) => {
-          const next = (event.target as HTMLSelectElement).value as AppLocale;
+          const next = (event.target as HTMLSelectElement).value as AppLocaleSetting;
           if (state.settings.locale === next) return;
-          state.applySettings({ ...state.settings, locale: next });
+          state.applySettings({ ...state.settings, locale: next, localeChosen: next !== "auto" });
         }}
       >
+        <option value="auto" ?selected=${current === "auto"}>Auto (device language)</option>
         ${APP_LOCALES.map(
           (loc) => html`
-            <option value=${loc} ?selected=${current === loc}>
-              ${LOCALE_LABELS[loc].short} · ${LOCALE_LABELS[loc].native}
+            <option value=${loc} translate="no" ?selected=${current === loc}>
+              ${LOCALE_LABELS[loc].short} · ${LOCALE_LABELS[loc].native}${loc === auto && current === "auto" ? " ✓" : ""}
             </option>
           `,
         )}
@@ -668,7 +682,9 @@ export function renderRestartButton(state: AppViewState) {
       class="pill"
       style="cursor:pointer; border:none;"
       @click=${() => handleGatewayRestart(state)}
-      title=${t("topbar.restartGateway", undefined, "Restart Gateway")}
+      title=${isCloudBuild()
+        ? "Fully restart your cloud machine"
+        : t("topbar.restartGateway", undefined, "Restart Gateway")}
       ?disabled=${_restartBusy}
     >
       <svg

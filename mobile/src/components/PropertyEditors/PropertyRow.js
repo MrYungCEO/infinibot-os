@@ -1,7 +1,8 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import { View, Text, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 const TYPE_ICONS = {
   title: 'text-outline',
@@ -165,7 +166,7 @@ function formatDate(dateStr) {
   });
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   touchable: {},
   row: {
     flexDirection: 'row',
@@ -231,7 +232,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   tag: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 4,
@@ -246,7 +247,7 @@ const styles = StyleSheet.create({
     marginLeft: 4,
   },
   selectTag: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
     paddingHorizontal: 10,
     paddingVertical: 3,
     borderRadius: 4,
@@ -255,4 +256,4 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: COLORS.text,
   },
-});
+}));

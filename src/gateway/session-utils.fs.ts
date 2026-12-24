@@ -507,3 +507,245 @@ export function readSessionPreviewItemsFromTranscript(
 
   return [];
 }
+
+// ── Indexed transcript pages (chat.history) ─────────────────────────────────
+//
+// chat.history used to read and JSON-parse the WHOLE transcript on every call,
+// then keep only the newest page. Transcripts are append-only JSONL, so we keep
+// a per-file index of where each message line starts/ends, extend it with only
+// the bytes appended since the last call, and parse just the page asked for.
+
+type TranscriptIndex = {
+  ino: number;
+  /** Bytes scanned; always just past a newline (complete lines only). */
+  scannedTo: number;
+  /** Up to 64 bytes ending at scannedTo, to detect an in-place rewrite. */
+  tail: Buffer;
+  starts: number[];
+  ends: number[];
+};
+
+const TRANSCRIPT_INDEX_LIMIT = 64;
+const transcriptIndexCache = new Map<string, TranscriptIndex>();
+const MESSAGE_PREFIX = Buffer.from('{"type":"message"');
+const SCAN_CHUNK = 4 * 1024 * 1024;
+
+/** Test hook: forget every cached transcript index. */
+export function __resetTranscriptIndexCacheForTest(): void {
+  transcriptIndexCache.clear();
+}
+
+function isMessageLine(buf: Buffer, start: number, end: number): boolean {
+  // Every writer serialises records as {"type":"message",…,"message":{…}}; an
+  // exact prefix check keeps the scan free of JSON.parse. Anything else gets
+  // the precise (slow) check so odd records keep the old semantics.
+  if (
+    end - start >= MESSAGE_PREFIX.length &&
+    buf.compare(MESSAGE_PREFIX, 0, MESSAGE_PREFIX.length, start, start + MESSAGE_PREFIX.length) ===
+      0
+  ) {
+    return true;
+  }
+  if (end - start < 12) return false;
+  const line = buf.toString("utf8", start, end);
+  if (!line.includes('"message"')) return false;
+  try {
+    return Boolean(JSON.parse(line)?.message);
+  } catch {
+    return false;
+  }
+}
+
+function readTail(fd: number, at: number): Buffer {
+  const len = Math.min(64, at);
+  const buf = Buffer.alloc(len);
+  if (len > 0) fs.readSync(fd, buf, 0, len, at - len);
+  return buf;
+}
+
+/** Scan [from, size) for complete lines and append message offsets to idx. */
+function extendIndex(fd: number, idx: TranscriptIndex, size: number): void {
+  let pos = idx.scannedTo;
+  let carry = Buffer.alloc(0);
+  let carryStart = pos;
+  while (pos < size) {
+    const len = Math.min(SCAN_CHUNK, size - pos);
+    const chunk = Buffer.alloc(len);
+    const read = fs.readSync(fd, chunk, 0, len, pos);
+    if (read <= 0) break;
+    const buf = carry.length
+      ? Buffer.concat([carry, chunk.subarray(0, read)])
+      : chunk.subarray(0, read);
+    const base = carryStart;
+    let lineStart = 0;
+    let nl = buf.indexOf(0x0a, lineStart);
+    while (nl !== -1) {
+      let lineEnd = nl;
+      if (lineEnd > lineStart && buf[lineEnd - 1] === 0x0d) lineEnd -= 1;
+      if (lineEnd > lineStart && isMessageLine(buf, lineStart, lineEnd)) {
+        idx.starts.push(base + lineStart);
+        idx.ends.push(base + lineEnd);
+      }
+      lineStart = nl + 1;
+      idx.scannedTo = base + lineStart;
+      nl = buf.indexOf(0x0a, lineStart);
+    }
+    carry = buf.subarray(lineStart);
+    carryStart = base + lineStart;
+    pos += read;
+  }
+  idx.tail = readTail(fd, idx.scannedTo);
+}
+
+function loadTranscriptIndex(
+  filePath: string,
+): { idx: TranscriptIndex; size: number; fd: number } | null {
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, "r");
+  } catch {
+    return null;
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    let idx = transcriptIndexCache.get(filePath);
+    if (idx) {
+      const reusable =
+        idx.ino === st.ino &&
+        st.size >= idx.scannedTo &&
+        readTail(fd, idx.scannedTo).equals(idx.tail);
+      if (!reusable) idx = undefined;
+    }
+    if (!idx) idx = { ino: st.ino, scannedTo: 0, tail: Buffer.alloc(0), starts: [], ends: [] };
+    if (st.size > idx.scannedTo) extendIndex(fd, idx, st.size);
+    transcriptIndexCache.delete(filePath);
+    transcriptIndexCache.set(filePath, idx);
+    while (transcriptIndexCache.size > TRANSCRIPT_INDEX_LIMIT) {
+      const oldest = transcriptIndexCache.keys().next().value;
+      if (oldest === undefined) break;
+      transcriptIndexCache.delete(oldest);
+    }
+    return { idx, size: st.size, fd };
+  } catch (err) {
+    fs.closeSync(fd);
+    throw err;
+  }
+}
+
+/**
+ * One page of a transcript's messages without parsing the rest of the file:
+ * the `limit` newest messages, or with `beforeIndex` the `limit` messages that
+ * end just before that absolute index. Same messages/order/indices as
+ * `readSessionMessages(...).slice(start, end)`.
+ */
+export function readSessionMessagesPage(
+  sessionId: string,
+  storePath: string | undefined,
+  sessionFile: string | undefined,
+  opts: { limit: number; beforeIndex?: number },
+): { messages: unknown[]; total: number; start: number; end: number } {
+  const candidates = resolveSessionTranscriptCandidates(sessionId, storePath, sessionFile);
+  const filePath = candidates.find((p) => fs.existsSync(p));
+  if (!filePath) return { messages: [], total: 0, start: 0, end: 0 };
+  const loaded = loadTranscriptIndex(filePath);
+  if (!loaded) return { messages: [], total: 0, start: 0, end: 0 };
+  const { idx, size, fd } = loaded;
+  try {
+    // A final line still being written (no trailing newline yet) counts if it
+    // already parses — the old full read included it too.
+    let partial: unknown;
+    if (size > idx.scannedTo) {
+      const buf = Buffer.alloc(size - idx.scannedTo);
+      fs.readSync(fd, buf, 0, buf.length, idx.scannedTo);
+      const line = buf.toString("utf8").trim();
+      if (line) {
+        try {
+          const parsed = JSON.parse(line);
+          if (parsed?.message) partial = parsed.message;
+        } catch {
+          /* incomplete line */
+        }
+      }
+    }
+    const total = idx.starts.length + (partial !== undefined ? 1 : 0);
+    const end =
+      typeof opts.beforeIndex === "number"
+        ? Math.max(0, Math.min(total, Math.floor(opts.beforeIndex)))
+        : total;
+    const start = Math.max(0, end - Math.max(1, opts.limit));
+    const messages: unknown[] = [];
+    const indexedEnd = Math.min(end, idx.starts.length);
+    if (start < indexedEnd) {
+      const from = idx.starts[start];
+      const to = idx.ends[indexedEnd - 1];
+      const buf = Buffer.alloc(to - from);
+      fs.readSync(fd, buf, 0, buf.length, from);
+      for (let i = start; i < indexedEnd; i++) {
+        const line = buf.toString("utf8", idx.starts[i] - from, idx.ends[i] - from);
+        try {
+          messages.push(JSON.parse(line)?.message ?? null);
+        } catch {
+          messages.push(null);
+        }
+      }
+    }
+    if (partial !== undefined && end > idx.starts.length) messages.push(partial);
+    return { messages, total, start, end };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Default cap for one tool result's text in a compact chat.history page. */
+export const HISTORY_TOOL_RESULT_PREVIEW_CHARS = 8000;
+const MEDIA_LINE_RE = /^[ \t]*MEDIA:[ \t]*\S.*$/gim;
+
+export type TruncatedMarker = { chars: number; index: number };
+
+/**
+ * Compact a history page for display: tool results keep the first
+ * `maxChars` of their text (plus any `MEDIA:` lines from the cut part, so media
+ * cards still render) and drop `details` (never rendered). Truncated messages
+ * get `__truncated: { chars, index }`; the full message is one
+ * `chat.history { beforeIndex: index + 1, limit: 1 }` away.
+ */
+export function compactHistoryMessages(
+  messages: unknown[],
+  startIndex: number,
+  maxChars = HISTORY_TOOL_RESULT_PREVIEW_CHARS,
+): unknown[] {
+  return messages.map((raw, i) => {
+    const m = raw as Record<string, unknown> | null;
+    if (!m || typeof m !== "object") return raw;
+    const role = String(m.role ?? "").toLowerCase();
+    if (role !== "toolresult" && role !== "tool") return raw;
+    let chars = 0;
+    let cut = false;
+    const capText = (text: string): string => {
+      chars += text.length;
+      if (text.length <= maxChars) return text;
+      cut = true;
+      const rest = text.slice(maxChars);
+      const media = rest.match(MEDIA_LINE_RE) ?? [];
+      return `${text.slice(0, maxChars)}\n… (truncated)${media.length ? `\n${media.join("\n")}` : ""}`;
+    };
+    let content = m.content;
+    if (typeof content === "string") content = capText(content);
+    else if (Array.isArray(content)) {
+      content = content.map((part) => {
+        const p = part as Record<string, unknown> | null;
+        if (p && typeof p === "object" && typeof p.text === "string") {
+          const text = capText(p.text);
+          return text === p.text ? p : { ...p, text };
+        }
+        return part;
+      });
+    }
+    const hasDetails = m.details !== undefined;
+    if (!cut && !hasDetails) return raw;
+    const { details: _details, ...rest } = m;
+    const out: Record<string, unknown> = { ...rest, content };
+    if (cut) out.__truncated = { chars, index: startIndex + i } satisfies TruncatedMarker;
+    return out;
+  });
+}

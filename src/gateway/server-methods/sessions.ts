@@ -204,6 +204,10 @@ function appendExternalSessionsToList(
   const sessions = result.sessions as Array<Record<string, unknown>>;
   sessions.push(...externalRows);
   sessions.sort((a, b) => {
+    // Keep the store's opt-in pinned-first order (sessions.list { pinnedFirst }).
+    if (p.pinnedFirst === true && (a.pinned === true) !== (b.pinned === true)) {
+      return a.pinned === true ? -1 : 1;
+    }
     const aUpdated = typeof a.updatedAt === "number" ? a.updatedAt : 0;
     const bUpdated = typeof b.updatedAt === "number" ? b.updatedAt : 0;
     return bUpdated - aUpdated;

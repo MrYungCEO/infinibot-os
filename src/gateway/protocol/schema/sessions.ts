@@ -31,6 +31,12 @@ export const SessionsListParamsSchema = Type.Object(
     sessionPrefixes: Type.Optional(Type.Array(NonEmptyString, { maxItems: 16 })),
     /** Include sessions from federated nodes */
     includeFederated: Type.Optional(Type.Boolean()),
+    /**
+     * Opt-in: order pinned sessions ahead of the rest (each part still newest
+     * first) BEFORE `offset`/`limit` slice, so pinned chats always land on the
+     * first page. Omitted/false keeps the plain newest-first order.
+     */
+    pinnedFirst: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );

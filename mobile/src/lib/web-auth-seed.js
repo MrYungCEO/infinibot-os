@@ -19,15 +19,22 @@ export function wsToHttp(url) {
 //
 // `authMode` (self-hosted profiles) says which field the secret belongs in.
 // Seeding a password as `token` too makes the web client try a bad token
-// first, which the gateway counts against its auth rate limit.
+// first, which the gateway counts against its auth rate limit. A workspace-user
+// session is a token.
+//
+// A WebView runs this on EVERY page it opens, so it checks the origin first:
+// the credential must never land in another site's storage.
 export function buildBeforeContentJS(wsUrl, token, authMode) {
   const settings = {
-    password: authMode === 'token' ? '' : token || '',
+    password: authMode === 'token' || authMode === 'user' ? '' : token || '',
     gatewayUrl: wsUrl || '',
     token: authMode === 'password' ? '' : token || '',
   };
   const json = JSON.stringify(settings);
+  const origin = (/^https?:\/\/[^/?#]+/i.exec(wsToHttp(wsUrl || ''))?.[0] || '')
+    .toLowerCase().replace(/^(https:.*):443$/, '$1').replace(/^(http:.*):80$/, '$1');
   return `(function(){try{
+    if(typeof location!=='undefined'&&String(location.origin).toLowerCase()!==${JSON.stringify(origin)})return;
     localStorage.setItem('infinibot.control.settings.v1', ${JSON.stringify(json)});
     localStorage.setItem('infinibot.profiles.gateEnabled.v1','0');
   }catch(e){}})();

@@ -76,6 +76,55 @@ export function folderName(p) {
   return parts[parts.length - 1] || p;
 }
 
+/**
+ * chat.cli.send params. An image goes as a chat.send-style attachment: the
+ * gateway saves it under the Files root and lists the path in the prompt so
+ * the CLI reads it with its own tools (src/gateway/cli-chat-attachments.ts).
+ * An image with no text gets the same default question as Agent mode.
+ */
+export function cliSendParams({ sessionKey, message, runId, cliMeta, image = null }) {
+  const text = String(message || '').trim();
+  const att = image?.base64
+    ? [{ type: 'image', mimeType: image.mimeType || 'image/jpeg', ...(image.fileName ? { fileName: image.fileName } : {}), content: image.base64 }]
+    : [];
+  return {
+    sessionKey,
+    message: text || (att.length ? 'What is in this image?' : ''),
+    idempotencyKey: runId,
+    ...(cliMeta || {}),
+    ...(att.length ? { attachments: att } : {}),
+  };
+}
+
+/**
+ * Subscription CLI brains for the model picker (agent mode): cliRouting.status
+ * backends → rows like models.list ones (`claude-cli/default` …), so every
+ * API and CLI backend is pickable in one list. Rows the catalog already has
+ * are skipped.
+ */
+export function cliBrainRows(status, existingIds = [], query = '') {
+  const have = new Set(existingIds);
+  const q = String(query || '').trim().toLowerCase();
+  const rows = [];
+  for (const b of Array.isArray(status?.backends) ? status.backends : []) {
+    if (!b || typeof b.id !== 'string' || !/^(claude|codex|gemini|grok|opencode)-cli$/.test(b.id)) continue;
+    const id = `${b.id}/${typeof b.model === 'string' && b.model ? b.model : 'default'}`;
+    if (have.has(id)) continue;
+    const backend = normalizeBackend(b.id);
+    const name = `${(backend && CLI_LABELS[backend]) || b.label || b.id} (subscription)`;
+    if (q && !id.toLowerCase().includes(q) && !name.toLowerCase().includes(q)) continue;
+    rows.push({
+      id,
+      name,
+      provider: b.id,
+      cli: true,
+      usable: b.installed === true && b.auth !== 'signed-out',
+      state: !b.installed ? 'Not installed' : b.auth === 'signed-out' ? 'Signed out' : 'Ready',
+    });
+  }
+  return rows;
+}
+
 /** The CLI that wrote a gateway message (its `cli` meta), or null for the agent. */
 export function messageCli(m) {
   return normalizeBackend(m?.cli?.backend);

@@ -1,5 +1,5 @@
 import type { Api, AssistantMessage, Context, Model } from "@mariozechner/pi-ai";
-import { complete } from "@mariozechner/pi-ai";
+import { completeLocalAware } from "../../local-runtimes/local-complete.js";
 import { discoverAuthStorage, discoverModels } from "@mariozechner/pi-coding-agent";
 
 import { getApiKeyForModel, requireApiKey } from "../../agents/model-auth.js";
@@ -54,7 +54,7 @@ export async function describeImageWithModel(
       },
     ],
   };
-  const message = (await complete(model, context, {
+  const message = (await completeLocalAware(model, context, {
     apiKey,
     maxTokens: params.maxTokens ?? 512,
   })) as AssistantMessage;

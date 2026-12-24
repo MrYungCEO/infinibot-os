@@ -6,7 +6,7 @@
  * parent ScrollView. Refetches on `secure.lane.changed {kind:"kanban"}`.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useTheme } from '../theme/ThemeProvider';
@@ -14,6 +14,7 @@ import { withAlpha } from '../theme/color-utils';
 import { SECURE_STATUSES, groupSecureTasks, secureErrorText } from './secure-logic';
 import { useSecureLane } from './useSecureMode';
 import { LockIcon, secureAccent } from './SecureControls';
+import { themedStyles } from '../theme/themed-styles';
 
 function statusTone(colors, key) {
   switch (key) {
@@ -236,7 +237,7 @@ export function SecureBoard({ sendReq, subscribeEvent, connected = true, style }
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { gap: 10 },
   flex: { flex: 1 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -263,4 +264,4 @@ const styles = StyleSheet.create({
   taskTitle: { fontSize: 14, fontWeight: '600' },
   doneText: { textDecorationLine: 'line-through', opacity: 0.7 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-});
+}));

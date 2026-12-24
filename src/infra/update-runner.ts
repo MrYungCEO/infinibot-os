@@ -2,11 +2,19 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { type CommandOptions, runCommandWithTimeout } from "../process/exec.js";
 import { compareSemverStrings } from "./update-check.js";
 import { DEV_BRANCH, isBetaTag, isStableTag, type UpdateChannel } from "./update-channels.js";
 import { detectGlobalInstallManagerForRoot, globalInstallArgs } from "./update-global.js";
 import { trimLogTail } from "./restart-sentinel.js";
+import {
+  describeBackupAbort,
+  ensureBackupBeforeUpdate,
+  type UpdateBackupSummary,
+} from "./update-backup.js";
+
+const log = createSubsystemLogger("updater");
 
 export type UpdateStepResult = {
   name: string;
@@ -60,6 +68,18 @@ type UpdateRunnerOptions = {
   timeoutMs?: number;
   runCommand?: CommandRunner;
   progress?: UpdateStepProgress;
+  /**
+   * The verified pre-update backup (src/infra/update-backup.ts). Pass the one a
+   * caller already made; otherwise runGatewayUpdate makes it first and refuses
+   * to update when it can't (never update without a verified backup).
+   */
+  backupDone?: UpdateBackupSummary;
+  /** The user copied the data folder by hand and confirmed it (manual-backup.ts). */
+  manualBackupConfirmed?: boolean;
+  /** Which update path asked (recorded in the backup manifest). */
+  backupReason?: string;
+  /** Tests: replace the backup gate. Must throw to refuse the update. */
+  backup?: (info: { reason: string }) => Promise<UpdateBackupSummary | unknown>;
 };
 
 const DEFAULT_TIMEOUT_MS = 20 * 60_000;
@@ -300,6 +320,36 @@ function normalizeTag(tag?: string) {
 
 export async function runGatewayUpdate(opts: UpdateRunnerOptions = {}): Promise<UpdateRunResult> {
   const startedAt = Date.now();
+  // ── Verified backup first. No backup → no update. ──
+  if (opts.manualBackupConfirmed) {
+    log.warn("updating without a verified backup: the user confirmed their own copy");
+  } else if (!opts.backupDone) {
+    const reason = opts.backupReason ?? "gateway-update";
+    const backupStart = Date.now();
+    try {
+      await (opts.backup ?? ((info) => ensureBackupBeforeUpdate({ reason: info.reason })))({
+        reason,
+      });
+    } catch (err) {
+      const message = describeBackupAbort(err);
+      return {
+        status: "error",
+        mode: "unknown",
+        reason: "backup-failed",
+        steps: [
+          {
+            name: "backup",
+            command: "verified backup of ~/.infinibot",
+            cwd: process.cwd(),
+            durationMs: Date.now() - backupStart,
+            exitCode: 1,
+            stderrTail: message,
+          },
+        ],
+        durationMs: Date.now() - startedAt,
+      };
+    }
+  }
   const runCommand =
     opts.runCommand ??
     (async (argv, options) => {

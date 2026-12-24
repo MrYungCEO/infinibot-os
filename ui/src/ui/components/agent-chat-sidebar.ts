@@ -361,6 +361,7 @@ export class AgentChatSidebar extends LitElement {
             : nothing}
           <div class="input-row">
             <textarea
+              data-ib-composer="agent-sidebar"
               .value=${a.draft}
               placeholder=${a.autopilotOn && !secure
                 ? "What should the agent do on this page?"

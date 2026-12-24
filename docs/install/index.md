@@ -11,13 +11,13 @@ There are three ways to run InfiniBot. The fastest is **InfiniBot Cloud**: nothi
 
 | Way | Best for | What you need |
 | --- | --- | --- |
-| **InfiniBot Cloud** | Most people: nothing to install, works on Mac, Windows, Linux and phones, always on from Pro | A browser. The Free plan (30 active min/day) needs no card; paid plans from $19/mo |
+| **InfiniBot Cloud** | Most people: nothing to install, works on Mac, Windows, Linux and phones, always on from Pro | A browser and a paid plan, from $19/mo |
 | **Desktop app** (run it yourself, free) | Your own Windows or Linux computer, local models | Windows 10/11 or a modern Linux, 64-bit, 8 GB RAM recommended |
 | **npm package** (run it yourself, free) | People comfortable with a terminal, Mac users | Node.js 22.12 or newer |
 
 ## InfiniBot Cloud
 
-[Start on InfiniBot Cloud](https://cloud.infinibotos.com/app/) and your private InfiniBot opens in the browser. The Free plan gives you 30 active minutes a day and needs no card. Paid cloud plans run from $19 to $199 a month; see [Cloud pricing](https://cloud.infinibotos.com/pricing).
+[Start on InfiniBot Cloud](https://cloud.infinibotos.com/pricing), pick a plan, and your private InfiniBot opens in the browser. Cloud plans run from $19 to $199 a month; see [Cloud pricing](https://cloud.infinibotos.com/pricing).
 
 ## Run it yourself, free
 

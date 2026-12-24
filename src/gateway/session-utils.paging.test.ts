@@ -52,6 +52,53 @@ describe("listSessionsFromStore paging", () => {
     expect(p3.hasMore).toBe(false);
   });
 
+  test("pinnedFirst anchors pinned chats to page one; omitted keeps newest-first", () => {
+    const store = chatStore(7);
+    store["agent:main:webchat-0"] = {
+      ...store["agent:main:webchat-0"],
+      pinned: true,
+    } as SessionEntry;
+    store["agent:main:webchat-2"] = {
+      ...store["agent:main:webchat-2"],
+      pinned: true,
+    } as SessionEntry;
+    const base = { sessionPrefixes: ["webchat-"], limit: 3 };
+    const pinnedPage = listSessionsFromStore({
+      cfg,
+      storePath: "/tmp/s.json",
+      store,
+      opts: { ...base, offset: 0, pinnedFirst: true },
+    });
+    expect(pinnedPage.sessions.map((s) => s.key)).toEqual([
+      "agent:main:webchat-2",
+      "agent:main:webchat-0",
+      "agent:main:webchat-6",
+    ]);
+    expect(pinnedPage.total).toBe(7);
+    const next = listSessionsFromStore({
+      cfg,
+      storePath: "/tmp/s.json",
+      store,
+      opts: { ...base, offset: 3, pinnedFirst: true },
+    });
+    expect(next.sessions.map((s) => s.key)).toEqual([
+      "agent:main:webchat-5",
+      "agent:main:webchat-4",
+      "agent:main:webchat-3",
+    ]);
+    const plain = listSessionsFromStore({
+      cfg,
+      storePath: "/tmp/s.json",
+      store,
+      opts: { ...base, offset: 0 },
+    });
+    expect(plain.sessions.map((s) => s.key)).toEqual([
+      "agent:main:webchat-6",
+      "agent:main:webchat-5",
+      "agent:main:webchat-4",
+    ]);
+  });
+
   test("sessionPrefixes keeps only chat threads (not channel sessions)", () => {
     const res = listSessionsFromStore({
       cfg,

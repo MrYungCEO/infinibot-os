@@ -18,8 +18,10 @@ import React, { useEffect, useState } from 'react';
 import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { Easing, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
+import { COLORS } from '../constants/theme';
 import { GLASS, GlassButton } from './Glass';
 import { CAPTURE_ICONS, PlusIcon } from './icons';
+import { themedStyles } from '../theme/themed-styles';
 
 function MenuItem({ t, index, count, kind, label, rect, onPick, reduced, textStyle }) {
   // Items nearest the orb (the bottom of the stack) arrive first.
@@ -112,9 +114,9 @@ export function CaptureOrb({ layout, kinds, open, onToggle, onClose, onPick, red
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   scrim: { position: 'absolute', left: 0, top: 0, backgroundColor: 'rgba(0,0,0,0.38)' },
-  itemBacking: { backgroundColor: 'rgba(10, 8, 5, 0.9)' },
+  itemBacking: { backgroundColor: COLORS.glassSheet },
   itemInner: { justifyContent: 'flex-start', gap: 10, paddingHorizontal: 16 },
   itemLabel: { color: GLASS.text, letterSpacing: 0.3 },
-});
+}));

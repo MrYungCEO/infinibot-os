@@ -10,6 +10,8 @@
  * breathing glow when its sector is active.
  */
 
+import { paintSectorOverride, sectorOverride } from '../mesh-custom-layers';
+import { trUi } from '../../../i18n/runtime.js';
 import * as PIXI from 'pixi.js';
 import gsap from 'gsap';
 
@@ -277,6 +279,10 @@ export function buildStationComplex(
   const zoneGraphics = new PIXI.Graphics();
   container.addChild(zoneGraphics);
 
+  // Mesh map customization: per-room colour wash + floor image (rug-mapped).
+  const overrideLayer = new PIXI.Container();
+  container.addChild(overrideLayer);
+
   // Floor highlights live under the decor
   const highlightLayer = new PIXI.Container();
   container.addChild(highlightLayer);
@@ -293,6 +299,8 @@ export function buildStationComplex(
     const pLeft = cell(def.c, def.r + def.h);
     const center = cell(def.c + def.w / 2, def.r + def.h / 2);
     const poly = [pTop.x, pTop.y, pRight.x, pRight.y, pBottom.x, pBottom.y, pLeft.x, pLeft.y];
+
+    paintSectorOverride(overrideLayer, def.id, { top: pTop, right: pRight, bottom: pBottom, left: pLeft }, def.w / def.h);
 
     // Zone border (hairline)
     zoneGraphics.lineStyle(1, GALACTIC.goldDp, 0.45);
@@ -319,7 +327,8 @@ export function buildStationComplex(
     }
 
     // Crisp HUD label anchored to the zone's top vertex
-    const label = new ZoneLabel(def.name, def.system);
+    // Canvas text: translate here (the DOM translator cannot see WebGL labels).
+    const label = new ZoneLabel((sectorOverride(def.id)?.name ?? trUi(def.name)).toLocaleUpperCase(), trUi(def.system));
     label.container.position.set(pTop.x, pTop.y - 2);
     labelLayer.addChild(label.container);
 

@@ -26,8 +26,7 @@
  *   sideWidth                width of the side sheet (default 420, ≤ 55% of the screen)
  *
  * Both overlays allow every orientation (RN's Modal defaults to portrait on
- * iOS, which would force-rotate a landscape screen); the app-level portrait
- * lock still keeps portrait-only screens portrait.
+ * iOS, which would force-rotate a landscape screen).
  */
 
 export const ALL_ORIENTATIONS = ['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right'];
@@ -36,21 +35,21 @@ import React, { useCallback, useEffect, useRef } from 'react';
 import {
   View,
   Text,
-  Modal as RNModal,
+
   Animated,
   Pressable,
   ScrollView,
   PanResponder,
   StyleSheet,
   useWindowDimensions,
-  Platform,
 } from 'react-native';
-import { BlurView } from 'expo-blur';
+import { Modal as RNModal, useWindowInsets } from '../lib/layout/use-layout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useUIKit, SPACE, RADIUS, MOTION, blurFor } from './tokens';
+import { useUIKit, SPACE, RADIUS, MOTION } from './tokens';
 import { useReducedMotion } from './a11y';
 import { Card } from './Card';
+import { InModal, InsideGlass } from './Glass';
 import { IconButton } from './Button';
 import { withAlpha } from '../theme/color-utils';
 
@@ -72,6 +71,15 @@ function useOverlayAnim(visible, reduceMotion) {
   return progress;
 }
 
+/** A modal is its own window: start the glass fresh, whatever it was opened from. */
+function OwnWindow({ children }) {
+  return (
+    <InModal.Provider value>
+      <InsideGlass.Provider value={false}>{children}</InsideGlass.Provider>
+    </InModal.Provider>
+  );
+}
+
 export function BottomSheet({
   visible,
   onClose,
@@ -89,8 +97,10 @@ export function BottomSheet({
 }) {
   const { colors, type } = useUIKit();
   const insets = useSafeAreaInsets();
+  const raw = useWindowInsets(); // a sheet covers the window, notch included
   const { height: screenH, width: screenW } = useWindowDimensions();
   const sideW = Math.min(sideWidth, screenW * 0.55);
+  const ratio = screenH < 500 ? Math.max(maxHeightRatio, 0.96) : maxHeightRatio;
   const sideRef = useRef(side);
   sideRef.current = side;
   const reduceMotion = useReducedMotion();
@@ -147,6 +157,7 @@ export function BottomSheet({
       supportedOrientations={ALL_ORIENTATIONS}
       testID={testID}
     >
+      <OwnWindow>
       <View style={styles.fill} accessibilityViewIsModal>
         <Animated.View style={[StyleSheet.absoluteFill, { opacity: progress }]}>
           <Pressable
@@ -156,9 +167,6 @@ export function BottomSheet({
             accessibilityLabel="Close"
             disabled={!dismissible}
           >
-            {Platform.OS === 'ios' ? (
-              <BlurView intensity={blurFor(24)} tint="dark" style={StyleSheet.absoluteFill} />
-            ) : null}
             <View style={[StyleSheet.absoluteFill, styles.scrim]} />
           </Pressable>
         </Animated.View>
@@ -169,17 +177,17 @@ export function BottomSheet({
               ? [
                   styles.sideWrap,
                   {
-                    width: sideW + insets.right,
+                    width: sideW + raw.right,
                     paddingTop: Math.max(insets.top, SPACE.sm),
                     paddingBottom: Math.max(insets.bottom, SPACE.sm),
-                    paddingRight: insets.right,
+                    paddingRight: raw.right,
                     opacity: progress,
                     transform: [{ translateX }],
                   },
                 ]
               : {
                   ...styles.sheetWrap,
-                  maxHeight: screenH * maxHeightRatio,
+                  maxHeight: screenH * ratio,
                   paddingBottom: insets.bottom,
                   opacity: progress,
                   transform: [{ translateY }],
@@ -191,10 +199,7 @@ export function BottomSheet({
             radius={RADIUS.xl}
             intensity={70}
             style={[
-              side ? [styles.sheet, styles.sideSheet] : [styles.sheet, { maxHeight: screenH * maxHeightRatio }],
-              // Only iOS gets a real backdrop blur; elsewhere (web, Android) the
-              // glass fill alone let the screen behind show through the options.
-              Platform.OS !== 'ios' && colors.background ? { backgroundColor: withAlpha(colors.background, 0.94) } : null,
+              side ? [styles.sheet, styles.sideSheet] : [styles.sheet, { maxHeight: screenH * ratio }],
             ]}
           >
             <View {...pan.panHandlers} style={styles.grabZone}>
@@ -239,6 +244,7 @@ export function BottomSheet({
           </Card>
         </Animated.View>
       </View>
+      </OwnWindow>
     </RNModal>
   );
 }
@@ -274,6 +280,7 @@ export function Modal({
       supportedOrientations={ALL_ORIENTATIONS}
       testID={testID}
     >
+      <OwnWindow>
       <View style={[styles.fill, styles.center]} accessibilityViewIsModal>
         <Animated.View style={[StyleSheet.absoluteFill, { opacity: progress }]}>
           <Pressable
@@ -285,8 +292,9 @@ export function Modal({
           />
         </Animated.View>
 
-        <Animated.View style={{ opacity: progress, transform: [{ scale }], width, maxWidth: '92%' }}>
-          <Card depth={3} radius={RADIUS.lg} padded={SPACE.lg}>
+        <Animated.View style={{ opacity: progress, transform: [{ scale }], width, maxWidth: '92%', maxHeight: '94%' }}>
+          <Card depth={3} radius={RADIUS.lg} padded={false} style={styles.modalCard}>
+            <View style={styles.modalInner}>
             {title ? (
               <View style={styles.modalHead}>
                 <View style={styles.headerText}>
@@ -302,11 +310,13 @@ export function Modal({
                 ) : null}
               </View>
             ) : null}
-            {children}
+            <ScrollView style={styles.modalBody} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>{children}</ScrollView>
             {footer ? <View style={styles.modalFooter}>{footer}</View> : null}
+            </View>
           </Card>
         </Animated.View>
       </View>
+      </OwnWindow>
     </RNModal>
   );
 }
@@ -314,8 +324,8 @@ export function Modal({
 const styles = StyleSheet.create({
   fill: { flex: 1, justifyContent: 'flex-end' },
   center: { justifyContent: 'center', alignItems: 'center' },
-  scrim: { backgroundColor: 'rgba(0,0,0,0.6)' },
-  sheetWrap: { width: '100%' },
+  scrim: { backgroundColor: 'rgba(0,0,0,0.45)' },
+  sheetWrap: { width: '100%', maxWidth: 680, alignSelf: 'center' },
   sheet: { marginHorizontal: SPACE.sm, overflow: 'hidden' },
   sideWrap: { position: 'absolute', top: 0, bottom: 0, right: 0 },
   sideSheet: { flex: 1 },
@@ -330,7 +340,7 @@ const styles = StyleSheet.create({
     paddingBottom: SPACE.md,
   },
   headerText: { flex: 1, gap: 2 },
-  body: { flexGrow: 0 },
+  body: { flexGrow: 0, flexShrink: 1 },
   bodyContent: { paddingHorizontal: SPACE.lg, paddingBottom: SPACE.lg, gap: SPACE.md },
   footer: {
     flexDirection: 'row',
@@ -339,6 +349,9 @@ const styles = StyleSheet.create({
     paddingTop: SPACE.md,
     paddingBottom: SPACE.lg,
   },
+  modalCard: { maxHeight: '100%', flexShrink: 1 },
+  modalInner: { padding: SPACE.lg, flexShrink: 1 },
+  modalBody: { flexGrow: 0, flexShrink: 1 },
   modalHead: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md, marginBottom: SPACE.md },
   modalFooter: { flexDirection: 'row', gap: SPACE.sm, marginTop: SPACE.lg, justifyContent: 'flex-end' },
 });

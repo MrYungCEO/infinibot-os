@@ -1,0 +1,202 @@
+{
+  "manifestVersion": 2,
+  "id": "solidcraft",
+  "rpcNamespace": "solidcraft",
+  "name": "SolidCraft CAD",
+  "version": "2026.12.6",
+  "minHostVersion": "2026.6.30",
+  "publisher": "infinibot",
+  "license": "FSL-1.1-ALv2",
+  "description": "Agentic parametric 3D CAD: agents build parts with SolidCraft over MCP, you watch them build live in a holographic 3D viewer, and versions land on your projects.",
+  "engines": {
+    "infinibot-plugin-api": "^2.0.0"
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "binaryPath": {
+        "type": "string",
+        "default": ""
+      },
+      "designsDir": {
+        "type": "string",
+        "default": ""
+      },
+      "releaseTag": {
+        "type": "string",
+        "default": "latest"
+      },
+      "liveFrames": {
+        "type": "boolean",
+        "default": true
+      },
+      "liveQuality": {
+        "type": "string",
+        "enum": [
+          "standard",
+          "fine"
+        ],
+        "default": "standard"
+      },
+      "idleSeconds": {
+        "type": "integer",
+        "minimum": 30,
+        "maximum": 86400,
+        "default": 600
+      }
+    }
+  },
+  "uiHints": {
+    "binaryPath": {
+      "label": "solidcraft-cli path (empty = auto-detect)",
+      "advanced": true
+    },
+    "designsDir": {
+      "label": "Designs folder (the only folder SolidCraft may write)",
+      "advanced": true
+    },
+    "releaseTag": {
+      "label": "Release to install",
+      "advanced": true
+    },
+    "liveFrames": {
+      "label": "Stream the model live while it is built"
+    },
+    "liveQuality": {
+      "label": "Live mesh quality"
+    },
+    "idleSeconds": {
+      "label": "Close idle CAD sessions after (s)",
+      "advanced": true
+    }
+  },
+  "contributes": {
+    "nav": [
+      {
+        "tab": "solidcraft",
+        "label": "3D CAD",
+        "icon": "layers",
+        "group": "Tools"
+      }
+    ],
+    "pages": [
+      {
+        "tab": "solidcraft",
+        "route": "/solidcraft",
+        "builtin": "solidcraft",
+        "title": "3D CAD"
+      }
+    ],
+    "rpc": [
+      {
+        "method": "solidcraft.status",
+        "scope": "read"
+      },
+      {
+        "method": "solidcraft.doctor",
+        "scope": "read"
+      },
+      {
+        "method": "solidcraft.install",
+        "scope": "admin"
+      },
+      {
+        "method": "solidcraft.list",
+        "scope": "read"
+      },
+      {
+        "method": "solidcraft.get",
+        "scope": "read"
+      },
+      {
+        "method": "solidcraft.create",
+        "scope": "write"
+      },
+      {
+        "method": "solidcraft.build",
+        "scope": "write"
+      },
+      {
+        "method": "solidcraft.inspect",
+        "scope": "read"
+      },
+      {
+        "method": "solidcraft.version",
+        "scope": "write"
+      },
+      {
+        "method": "solidcraft.attach",
+        "scope": "write"
+      },
+      {
+        "method": "solidcraft.delete",
+        "scope": "write"
+      },
+      {
+        "method": "solidcraft.openViewer",
+        "scope": "read"
+      }
+    ],
+    "http": [
+      "/plugins/solidcraft/file"
+    ],
+    "services": [
+      "solidcraft-sessions"
+    ],
+    "tools": [
+      {
+        "name": "solidcraft",
+        "trust": "write"
+      }
+    ],
+    "mapRoom": {
+      "title": "CAD Lab",
+      "theme": "generic",
+      "size": "S",
+      "placement": "auto"
+    }
+  },
+  "permissions": {
+    "network": [
+      "api.github.com",
+      "github.com",
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com"
+    ],
+    "fs": [
+      "<stateDir>/plugin-data/solidcraft",
+      "~/.local/share/solidcraft"
+    ],
+    "exec": true,
+    "secrets": [],
+    "channels": [],
+    "credits": false
+  },
+  "appearance": {
+    "accent": "token:accent",
+    "tint": "none",
+    "tintStrength": 0.06,
+    "density": "comfortable",
+    "fontScale": 1,
+    "icon": "layers",
+    "monogram": "SC"
+  },
+  "listing": {
+    "tagline": "Agents design 3D parts in SolidCraft while you watch them build as a hologram.",
+    "description": "**SolidCraft CAD** connects InfiniBot agents to [SolidCraft](https://github.com/tangency-labs/solidcraft), an open-source (Apache-2.0) parametric CAD app in Rust, through its built-in MCP server.\n\n- **Agent tools**: create, build, edit, inspect, version and export parts (STEP, STL, 3MF, OBJ, GLB).\n- **Live build**: every step streams a mesh to a three.js viewer, on the 3D CAD page and in a transparent holographic overlay you can drag, resize and drive with hand gestures (orbit, zoom, pan, explode, select).\n- **Projects**: link a design to a kanban project; each version attaches its files and a preview.\n- **Safe by default**: the MCP server can only read and write the designs folder (--allow-path, --require-allow-path).\n\n**Requirements:** the SolidCraft CLI. The plugin installs it from the official GitHub release into your home folder (checksum-verified, no admin rights), or uses one already on PATH.",
+    "category": "apps",
+    "tags": [
+      "3d",
+      "cad",
+      "mcp",
+      "parametric",
+      "hologram"
+    ],
+    "cover": "assets/cover.svg",
+    "icon": "assets/icon.svg",
+    "publisher": {
+      "name": "InfiniBot"
+    }
+  }
+}

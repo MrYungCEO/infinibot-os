@@ -14,7 +14,7 @@
  * are destructive operations Notion can't undo for the operator. The diff
  * surface flags type-mismatches as advisories so the caller can decide.
  */
-import { completeSimple } from "@mariozechner/pi-ai";
+import { completeSimpleLocalAware } from "../../local-runtimes/local-complete.js";
 import { loadConfig } from "../../config/config.js";
 import { getApiKeyForModel, requireApiKey } from "../../agents/model-auth.js";
 import { resolveModel } from "../../agents/pi-embedded-runner/model.js";
@@ -189,8 +189,8 @@ export const notionSchemaHandlers: GatewayRequestHandlers = {
     }
 
     const cfg = loadConfig();
-    const primary = (cfg as { agents?: { defaults?: { model?: { primary?: string } } } })
-      ?.agents?.defaults?.model?.primary;
+    const primary = (cfg as { agents?: { defaults?: { model?: { primary?: string } } } })?.agents
+      ?.defaults?.model?.primary;
     if (!primary || !primary.includes("/")) {
       respond(false, undefined, {
         code: "NO_MODEL",
@@ -211,10 +211,7 @@ export const notionSchemaHandlers: GatewayRequestHandlers = {
 
     let apiKey: string;
     try {
-      apiKey = requireApiKey(
-        await getApiKeyForModel({ model: resolved.model, cfg }),
-        provider,
-      );
+      apiKey = requireApiKey(await getApiKeyForModel({ model: resolved.model, cfg }), provider);
     } catch (e) {
       respond(false, undefined, { code: "NO_API_KEY", message: String(e) });
       return;
@@ -241,11 +238,15 @@ export const notionSchemaHandlers: GatewayRequestHandlers = {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 30_000);
       try {
-        const res = await completeSimple(
+        const res = await completeSimpleLocalAware(
           resolved.model,
           {
             messages: [
-              { role: "user", content: `${prompt.system}\n\n${prompt.user}`, timestamp: Date.now() },
+              {
+                role: "user",
+                content: `${prompt.system}\n\n${prompt.user}`,
+                timestamp: Date.now(),
+              },
             ],
           },
           {
@@ -265,7 +266,11 @@ export const notionSchemaHandlers: GatewayRequestHandlers = {
           existingProps,
           // Echo the role's canonical property list so the UI can render the
           // mapping side-by-side without a second round-trip.
-          canonical: role.properties.map((p) => ({ canonical: p.canonical, type: p.type, required: p.required })),
+          canonical: role.properties.map((p) => ({
+            canonical: p.canonical,
+            type: p.type,
+            required: p.required,
+          })),
         });
       } finally {
         clearTimeout(timeout);

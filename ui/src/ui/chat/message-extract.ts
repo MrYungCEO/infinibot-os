@@ -46,8 +46,32 @@ export function stripAttachmentContext(text: string): string {
   return text.replace(ATTACHMENT_CONTEXT_RE, "\n").trim();
 }
 
+/** The agent-only `<screen_context>[Screen: …]</screen_context>` line chat.send appends. */
+const SCREEN_CONTEXT_RE = /\s*<screen_context>[\s\S]*?<\/screen_context>\s*/g;
+
+export function stripScreenContext(text: string): string {
+  if (!text.includes("<screen_context>")) return text;
+  return text.replace(SCREEN_CONTEXT_RE, "\n").trim();
+}
+
+/**
+ * KinglyVault AI Chat sends `[KinglyVault context]\n…\n\n[Message]\n<typed>`:
+ * the context is for the agent; the row shows what the member typed (the user
+ * row stays — same rule as extensions/kinglyvault-relay/simple-chat.mjs).
+ */
+// Stored transcripts can arrive with the newlines collapsed to spaces, so any whitespace separates the parts.
+// `[Workspace context]` is the same envelope from an embedded workspace chat (chat/workspace-chat.ts,
+// e.g. a Clothing OS client workspace): brand facts for the agent, the bubble shows what was typed.
+const KV_CONTEXT_RE = /^\[(?:KinglyVault|Workspace) context\][\s\S]*?\s\[Message\]\s+([\s\S]*)$/;
+
+export function stripKinglyVaultContext(text: string): string {
+  if (!text.startsWith("[KinglyVault context]") && !text.startsWith("[Workspace context]")) return text;
+  const m = KV_CONTEXT_RE.exec(text);
+  return m ? (m[1] ?? "").trim() : text;
+}
+
 function stripUserText(text: string): string {
-  return stripAttachmentContext(stripEnvelope(text));
+  return stripScreenContext(stripAttachmentContext(stripKinglyVaultContext(stripEnvelope(text))));
 }
 
 export function extractText(message: unknown): string | null {

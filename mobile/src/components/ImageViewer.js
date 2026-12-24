@@ -1,26 +1,26 @@
 import React, { useState, useRef } from 'react';
 import {
   View,
-  Modal,
+
   Image,
   StyleSheet,
   TouchableOpacity,
   TouchableWithoutFeedback,
   Animated,
-  Dimensions,
   ActivityIndicator,
   Text,
   Alert,
   Platform,
   Share,
 } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
 import * as MediaLibrary from 'expo-media-library/legacy';
 import { File, Paths } from 'expo-file-system';
 import { COLORS, FONTS, SPACING } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
 
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 /**
  * Full-screen image viewer with zoom, pan, and actions
@@ -386,7 +386,7 @@ export function ImageGrid({ images, maxDisplay = 4 }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.95)',
@@ -406,7 +406,7 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: COLORS.glassThin,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -430,8 +430,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   image: {
-    width: SCREEN_WIDTH,
-    height: SCREEN_HEIGHT * 0.7,
+    width: '100%',
+    height: '100%',
   },
   navBtn: {
     position: 'absolute',
@@ -560,7 +560,7 @@ const styles = StyleSheet.create({
   },
   remainingText: {
     ...FONTS.bold,
-    color: '#fff',
+    color: COLORS.text,
     fontSize: 24,
   },
-});
+}));

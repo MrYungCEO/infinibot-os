@@ -9,6 +9,7 @@
 
 import { loadVoiceConfig, normalizeVoiceConfig, saveVoiceConfig } from "../config.js";
 import { readSetupState } from "./runner.js";
+import { DEFAULT_SPEACHES_STT_MODEL, speachesSttModel } from "../../../media/speaches-stt-model.js";
 
 export async function wireLocalVoiceConfig(s: {
   kokoroUrl: string;
@@ -48,6 +49,21 @@ export async function wireLocalVoiceConfig(s: {
   const { sanitizeMergedConfig } = await import("../../../config/sanitize.js");
   sanitizeMergedConfig(current);
   await writeConfigFile(current as never);
+}
+
+/** Speaches' default Whisper model when nothing else is chosen (CPU-friendly; SPEACHES_STT_MODEL overrides). */
+export const DEFAULT_LOCAL_STT_MODEL = DEFAULT_SPEACHES_STT_MODEL;
+
+/**
+ * The Whisper model local speech-to-text uses:
+ * SPEACHES_MODEL env > voice.json stt.localModel (e.g. the smaller model the
+ * GPU-busy fix picks) > the model the one-click setup installed >
+ * SPEACHES_STT_MODEL env > the CPU default (speaches-stt-model.ts).
+ */
+export function localSttModel(): string {
+  if (process.env.SPEACHES_MODEL) return process.env.SPEACHES_MODEL;
+  const chosen = loadVoiceConfig()?.stt.localModel;
+  return chosen || setupSttModel() || speachesSttModel();
 }
 
 /** The Whisper model the setup installed (CPU installs use a smaller one), if any. */

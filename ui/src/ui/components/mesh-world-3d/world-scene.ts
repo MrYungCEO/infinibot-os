@@ -34,8 +34,33 @@ import { CameraTween, createGlowScene, type GlowScene, type GlowSurface } from "
 import type { AgentActivity, AgentVisualState, MeshWorldLayout, PlacedAgent, WorldEffect, WorldZone } from "../../views/agent-ops/mesh-world-model";
 import { BED_SLOTS, agentActivity } from "../../views/agent-ops/mesh-world-model";
 import { LabelAtlas, roundRect } from "./label-atlas";
+import type { CommsSignal } from "../../views/office3d/comms-model";
+import { worldCommsVisuals, type WorldCommsVisual } from "./world-comms";
 import { AutoTier, FpsMeter, initialTier, settingsFor, type QualityMode, type QualityTier, type TierSettings } from "./quality";
-import { AVATAR_HEIGHT, AvatarRig, HALO_MODE, HaloSet, poseFor, restPose, type AvatarColors } from "./world-agents";
+import { AVATAR_HEIGHT, AvatarRig, HALO_MODE, HaloSet, accessoryFlags, applyCharacterLook, poseFor, restPose, type AvatarColors } from "./world-agents";
+import { characterResolver } from "../../views/agent-ops/mesh-customization-client";
+import { NO_CHARACTER, hexInt, type ResolvedCharacter } from "../../views/agent-ops/cli-characters";
+
+/** Portrait images for configured CLI characters, shared by every label redraw (loaded once per URL). */
+const portraitCache = new Map<string, HTMLImageElement | "loading" | "failed">();
+function portraitFor(url: string | undefined, onReady: () => void): HTMLImageElement | null {
+  if (!url) return null;
+  const hit = portraitCache.get(url);
+  if (hit && hit !== "loading" && hit !== "failed") return hit;
+  if (!hit) {
+    portraitCache.set(url, "loading");
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.decoding = "async";
+    img.onload = () => {
+      portraitCache.set(url, img);
+      onReady();
+    };
+    img.onerror = () => portraitCache.set(url, "failed");
+    img.src = url;
+  }
+  return null;
+}
 import { buildStaticWorld } from "./world-architecture";
 import {
   BlobSet,
@@ -66,6 +91,7 @@ import {
 } from "./world-geometry";
 import { BeamPool, DroneSet, GlyphPool, HoloPanels, RingPool, ScanPool, SparkPool, buildLinks, type LinkSpec } from "./world-fx";
 import { hexCss, worldThemeFrom, type ThemeTokens, type WorldTheme } from "./world-theme";
+import { CONTACT_STATUS_COLOR, PINNED_PLAZA_ID, initials, placePinnedLabels, type PinnedVisual } from "./pinned-world";
 
 /** Default (black + gold) status colours; live scenes use `scene.palette.state`. */
 export const STATE_COLOR: Record<AgentVisualState, number> = { ...worldThemeFrom().state };
@@ -175,6 +201,11 @@ interface AgentRt {
   key: string;
   placed: PlacedAgent;
   bot: boolean;
+  /** Configured CLI character (re-resolved when characterResolver.version moves). */
+  char: ResolvedCharacter;
+  charVer: number;
+  /** Accessory / outfit piece flags (world-agents ACC). */
+  acc: number;
   x: number;
   z: number;
   tx: number;
@@ -224,6 +255,11 @@ interface LabelPick {
   /** Panel box (unscaled px). */
   pw?: number;
   ph?: number;
+  /** Pinned agent (sidebar contact): never culled — full tag, or a compact chip when crowded. */
+  contact?: PinnedVisual;
+  chip?: boolean;
+  /** Placed screen rect (canvas px) — label taps select the agent. */
+  rect?: [number, number, number, number];
 }
 
 interface AnimRt {
@@ -242,6 +278,8 @@ const BASE_LABEL_FAR = 85;
 /** Agent panels beyond this distance collapse to name tags. */
 const BASE_PANEL_FAR = 80;
 const AGENT_TAG = { w: 216, h: 40 };
+/** Compact pinned chip (initials + status ring + unread dot). */
+const PIN_CHIP = { w: 46, h: 34 };
 const ZONE_SIGN = { w: 264, h: 50 };
 
 export class MeshWorldScene {
@@ -311,6 +349,8 @@ export class MeshWorldScene {
   private picked: LabelPick[] = [];
   /** Screen rects (canvas px) the host's HUD covers — labels keep out of them. */
   private labelAvoid: Array<[number, number, number, number]> = [];
+  /** Pinned agents (sidebar contacts) by avatar key: status ring, unread, call pulse. */
+  private pinned = new Map<string, PinnedVisual>();
   /** Agent whose overlay panel the pointer is on (host-reported) — expanded + pinned. */
   private panelHover: string | null = null;
   private panelBox = { w: 232, h: 92, ew: 300, eh: 250 };
@@ -382,7 +422,8 @@ export class MeshWorldScene {
       surface: opts.surface,
       bloom: { strength: T.bloom, radius: 0.6, threshold: T.bloomThreshold },
       maxPixelRatio: this.settings.maxPixelRatio,
-      samples: this.mobile ? 2 : 4,
+      // expo-gl (the only surface host) has no multisample renderbuffers: it throws.
+      samples: opts.surface ? 0 : this.mobile ? 2 : 4,
       composeAlways: this.settings.compose,
       fog: { near: 60, far: 220, color: hexCss(T.fog) },
       backdrop: { top: hexCss(T.skyTop), bottom: hexCss(T.skyBottom), glow: hexCss(T.accent) },
@@ -585,6 +626,9 @@ export class MeshWorldScene {
           key: p.key,
           placed: p,
           bot: !!(p.agent.isBuild || p.agent.coderBackend),
+          char: NO_CHARACTER,
+          charVer: -1,
+          acc: 0,
           x: tx,
           z: tz,
           tx,
@@ -610,7 +654,9 @@ export class MeshWorldScene {
         this.rts.set(p.key, rt);
       } else {
         rt.leaving = 0;
-        rt.bot = !!(p.agent.isBuild || p.agent.coderBackend);
+        // Keep a configured 3D head model until the character is re-resolved next frame.
+        rt.bot = rt.char.model3d ? rt.char.model3d === "bot" : !!(p.agent.isBuild || p.agent.coderBackend);
+        rt.charVer = -1; // identity (label / backend / run) may have changed
         if (Math.hypot(rt.tx - tx, rt.tz - tz) > 0.05) this.routeTo(rt, p.zoneId, tx, tz);
         rt.desk = desk;
       }
@@ -636,6 +682,57 @@ export class MeshWorldScene {
   }
 
   /** Play model effects (spawn / finish / tool / message / federation / task / leave). */
+  /**
+   * Office comms parity (views/office3d): real gateway signals — runs going to
+   * audit, verdicts, report-back to the spawner, operator / agent mail — drawn
+   * with the world's beam + ring pools. Returns what was drawn (harness/tests).
+   */
+  playSignals(signals: readonly CommsSignal[]): WorldCommsVisual[] {
+    const drawn: WorldCommsVisual[] = [];
+    const now = this.now();
+    const place = (key: string | undefined): string | undefined => {
+      if (!key) return undefined;
+      if (/^(operator|ui|user|owner)$/i.test(key)) return "__core";
+      if (this.rts.has(key)) return key;
+      const id = /^agent:([^:]+):/.exec(key)?.[1];
+      if (!id) return undefined;
+      // The spawner's own session isn't on the map: use its agent (main sessions first).
+      let best: string | undefined;
+      for (const [k, rt] of this.rts) {
+        if (rt.placed.agent.agentId !== id) continue;
+        if (!k.includes(":subagent:")) return k;
+        best ??= k;
+      }
+      return best ?? "__core";
+    };
+    const pos = (k: string) => (k === "__core" ? this.corePos.clone() : this.agentPos(k));
+    for (const sig of signals) {
+      for (const v of worldCommsVisuals(sig, place)) {
+        if (v.kind === "ring") {
+          const p = pos(v.at);
+          if (!p) continue;
+          this.rings.spawn(p.x, FLOOR_Y + 0.02, p.z, this.color(v.color), v.scale, now);
+          const rt = this.rts.get(v.at);
+          if (rt && v.color !== 0xb48bff) {
+            if (/VERIFIED|ACCEPTED|DONE/.test(v.label)) rt.celebrateAt = now;
+            else rt.errorAt = now;
+          }
+        } else {
+          const a = pos(v.from);
+          const b = pos(v.to);
+          if (!a || !b || a.distanceTo(b) < 0.3) continue;
+          for (const k of [v.from, v.to]) {
+            const rt = this.rts.get(k);
+            if (rt) rt.talkUntil = now + 2.4;
+          }
+          this.beams.spawn(a.setY(a.y > 1 ? a.y : 1.7), b.setY(b.y > 1 ? b.y : 1.7), this.color(v.color), now, v.lift);
+        }
+        drawn.push(v);
+      }
+    }
+    return drawn;
+  }
+
   playEffects(effects: readonly WorldEffect[]): void {
     if (!effects.length) return;
     const now = this.now();
@@ -925,10 +1022,22 @@ export class MeshWorldScene {
    * Fly to an agent. `lift` (0..1) frames it that fraction of the view
    * height above centre — phones keep it clear of the bottom sheet.
    */
-  flyToAgent(key: string, distance = 10, lift = 0): void {
+  /**
+   * Fly to an agent. `lift` raises it on screen (phone sheet below), `side`
+   * shifts it left by that fraction of the view width (desktop dock on the right).
+   */
+  flyToAgent(key: string, distance = 10, lift = 0, side = 0): void {
     const p = this.agentPos(key);
     if (!p) return;
     p.setY(1.0);
+    if (side) {
+      const fwd = this.tmpV2.copy(this.glow.controls.target).sub(this.camera.position).setY(0);
+      if (fwd.lengthSq() > 1e-6) {
+        const right = fwd.normalize().cross(UP);
+        const halfW = distance * Math.tan((this.camera.fov * Math.PI) / 360) * this.camera.aspect;
+        p.add(right.multiplyScalar(halfW * 2 * side));
+      }
+    }
     if (lift) {
       // Move the look-at point toward the camera along the ground: the agent rises on screen.
       const back = this.tmpV2.copy(this.camera.position).sub(this.glow.controls.target).setY(0);
@@ -959,7 +1068,18 @@ export class MeshWorldScene {
     const radius = Math.hypot(maxX - minX, maxZ - minZ) / 2;
     const aspect = this.glow.size.w / Math.max(1, this.glow.size.h);
     if (aspect < 0.8) {
-      // Portrait phones: frame the core station across the width (plugins are a pan away).
+      // Portrait phones: frame the core station across the width (plugins are a pan away)
+      // — plus the pinned agents' plaza when there is one, so every pinned agent is in view.
+      const plaza = this.zoneById.get(PINNED_PLAZA_ID);
+      if (plaza) {
+        const px = toX(plaza.c + plaza.w / 2);
+        const pz = toZ(plaza.r + plaza.h / 2);
+        const c = new THREE.Vector3(px * 0.5, 0, (3 + pz) / 2);
+        const rad = Math.max(15.5, Math.hypot(px, pz - 3) / 2 + plaza.w * 0.55);
+        this.tween.fitSphere(c, rad, this.reducedMotion ? 0 : ms, 1, new THREE.Vector3(0.5, 0.95, 0.75));
+        this.invalidate();
+        return;
+      }
       this.tween.fitSphere(new THREE.Vector3(0, 0, 3), 15.5, this.reducedMotion ? 0 : ms, 1, new THREE.Vector3(0.5, 0.95, 0.75));
       this.invalidate();
       return;
@@ -1107,6 +1227,40 @@ export class MeshWorldScene {
   /** On-map agent keys (parity checks). Agents walking off are excluded. */
   agentKeys(): string[] {
     return [...this.rts.values()].filter((r) => !r.leaving).map((r) => r.key);
+  }
+
+  /** Pinned agents (sidebar contacts): drawn with a status ring, never label-culled. */
+  setPinned(pinned: ReadonlyMap<string, PinnedVisual>): void {
+    for (const rt of this.rts.values()) rt.charVer = -1; // pinned profiles depend on it
+    this.pinned = new Map(pinned);
+    this.invalidate();
+  }
+
+  /** Every pinned avatar and how its label shows right now (tests / evidence). */
+  pinnedLabels(): Array<{ key: string; onMap: boolean; label: "tag" | "chip" | "panel" | "none"; alpha: number }> {
+    const out: Array<{ key: string; onMap: boolean; label: "tag" | "chip" | "panel" | "none"; alpha: number }> = [];
+    for (const key of this.pinned.keys()) {
+      const rt = this.rts.get(key);
+      const pick = this.picked.find((c) => c.kind === "agent" && c.key === key);
+      out.push({
+        key,
+        onMap: !!rt && !rt.leaving,
+        label: pick ? (pick.panel ? "panel" : pick.chip ? "chip" : "tag") : "none",
+        alpha: pick ? Math.round(pick.alpha * 100) / 100 : 0,
+      });
+    }
+    return out;
+  }
+
+  /** The agent whose name tag / chip / panel is drawn under a canvas point, if any. */
+  labelAt(x: number, y: number): string | null {
+    for (let i = this.picked.length - 1; i >= 0; i--) {
+      const c = this.picked[i];
+      if (c.kind !== "agent" || !c.rect || c.alpha < 0.3) continue;
+      const [x0, y0, x1, y1] = c.rect;
+      if (x >= x0 && x <= x1 && y >= y0 && y <= y1) return c.key;
+    }
+    return null;
   }
 
   zoneIds(kind?: WorldZone["kind"]): string[] {
@@ -1716,6 +1870,7 @@ export class MeshWorldScene {
         if (t >= 1 || !motion) {
           this.rts.delete(rt.key);
           this.labels?.release(rt.key);
+          this.labels?.release(`${rt.key}#chip`);
           this.labelAlpha.delete(`a:${rt.key}`);
           continue;
         }
@@ -1771,7 +1926,11 @@ export class MeshWorldScene {
 
       const placed = rt.placed;
       const state = placed.state;
+      if (rt.charVer !== characterResolver.version) this.refreshChar(rt);
+      const ch = rt.char;
       rt.activity = now < rt.talkUntil && state === "working" ? "talk" : agentActivity(placed, this.wallNow);
+      // Configured work style: a "think" character ponders instead of typing.
+      if (rt.activity === "type" && ch.workAnim === "think") rt.activity = "think";
       const desk = rt.desk >= 0 ? this.build?.desks[rt.desk] : undefined;
       const atDesk = !!desk && !rt.walking && Math.hypot(desk.sx - rt.x, desk.sz - rt.z) < 0.05;
       // Face the workstation; standing workers face their district's centerpiece.
@@ -1802,7 +1961,18 @@ export class MeshWorldScene {
 
       const t = now + rt.phase;
       const seated = atDesk && !!desk?.seated && rt.lie < 0.5;
-      poseFor({ activity: rt.activity, walking: rt.walking, seated, lying: rt.lie > 0.5, t, celebrate, motion, seatHip: ((desk?.seatY ?? 0.52) + 0.04) / rt.scale }, this.pose);
+      const idleish = rt.activity === "idle" || rt.activity === "rest";
+      const stillIdle = idleish && ch.idleAnim === "still";
+      poseFor({ activity: rt.activity, walking: rt.walking, seated, lying: rt.lie > 0.5, t, celebrate, motion: motion && !stillIdle, seatHip: ((desk?.seatY ?? 0.52) + 0.04) / rt.scale }, this.pose);
+      if (motion && !rt.walking && rt.lie < 0.5) {
+        const bounce = idleish ? ch.idleAnim === "bounce" : state === "working" && ch.workAnim === "bounce";
+        if (bounce && !seated) {
+          this.pose.bob += Math.abs(Math.sin(t * 6)) * 0.12;
+          animating = true;
+        } else if (idleish && ch.idleAnim === "breathe") {
+          this.pose.headYaw *= 0.2;
+        }
+      }
 
       // Root: feet position, heading, lie roll, scale.
       // Lying avatars shrink a touch so they fit the rest pods.
@@ -1823,9 +1993,16 @@ export class MeshWorldScene {
       cols.body.setHex(T.avatarBody).lerp(this.tmpC2.setHex(T.accentDeep), 0.12 + rt.shade * 0.1);
       cols.limb.setHex(T.avatarLimb);
       cols.shell.setHex(T.avatarShell).lerp(this.tmpC2.setHex(rt.bot ? T.metalHi : T.bodyHi), rt.bot ? 0.35 + rt.shade * 0.25 : rt.shade * 0.2);
-      const visorK = state === "idle" ? 0.45 : state === "done" ? 0.6 : 0.95 + (now - rt.toolAt < 0.6 ? 0.45 : 0);
-      cols.visor.setHex(state === "working" ? T.accentHi : stCol).multiplyScalar(visorK);
-      cols.badge.setHex(stCol).multiplyScalar(state === "working" ? 1.4 : 1);
+      let visorK = state === "idle" ? 0.45 : state === "done" ? 0.6 : 0.95 + (now - rt.toolAt < 0.6 ? 0.45 : 0);
+      if (state === "working" && ch.workAnim === "pulse" && motion) {
+        visorK *= 0.7 + 0.6 * (0.5 + 0.5 * Math.sin(now * 5 + rt.phase));
+        animating = true;
+      }
+      const glow = hexInt(ch.glowColor);
+      cols.visor.setHex(glow !== null && state !== "error" ? glow : state === "working" ? T.accentHi : stCol).multiplyScalar(visorK);
+      cols.badge.setHex(glow !== null && state === "working" ? glow : stCol).multiplyScalar(state === "working" ? 1.4 : 1);
+      // Configured character colours (bodyColor → suit, hair → shell, outfit → limbs / cloth).
+      if (ch.sig) applyCharacterLook(cols, ch, T.avatarBody, glow, this.tmpC2);
       const errorOn = state === "error" && motion ? 0.5 + 0.5 * Math.sin(now * 7 + rt.phase) : state === "error" ? 1 : 0;
       const red = Math.max(errFlash, errorOn * 0.6);
       if (red > 0) {
@@ -1839,12 +2016,26 @@ export class MeshWorldScene {
       const sel = rt.key === this.selected;
       const hov = rt.key === this.hoveredAgent;
       const outline = sel ? this.tmpC2.setHex(T.accent).multiplyScalar(0.75) : hov ? this.tmpC2.setHex(T.accentHi).multiplyScalar(0.6) : null;
-      this.rig.push(rt.key, this.mRoot, this.pose, rt.bot, cols, outline, rt.scale * lod * (rt.lie > 0.5 ? 0.75 : 1), this.tmpV2.set(rt.x + lieX * 0.5, FLOOR_Y, rt.z));
+      this.rig.push(rt.key, this.mRoot, this.pose, rt.bot, cols, outline, rt.scale * lod * (rt.lie > 0.5 ? 0.75 : 1), this.tmpV2.set(rt.x + lieX * 0.5, FLOOR_Y, rt.z), rt.acc);
 
       // Floor status halo + contact shadow.
       if (!rt.leaving || k > 0.3) {
         const mode = rt.walking ? 0 : HALO_MODE[rt.activity];
         this.halos.push(rt.x + lieX * 0.5, FLOOR_Y + (rt.lie > 0.5 ? 0.36 : 0.012), rt.z, 1.3 * rt.scale * lod * Math.max(0.3, k), this.color(stCol), mode, sel ? 1 : hov ? 0.7 : rt.activity === "idle" || rt.activity === "rest" ? -0.5 : 0);
+      }
+      // Pinned contact: an outer status ring (online / working / idle / offline / on call),
+      // pulsing with the agent's voice while it talks on a call.
+      const pin = this.pinned.get(rt.key);
+      if (pin && (!rt.leaving || k > 0.3)) {
+        const speak = pin.status === "in-call" ? pin.speaking : 0;
+        if (pin.status === "in-call") {
+          animating = true;
+          if (speak > 0.12) rt.talkUntil = now + 0.35;
+        }
+        const ringMode = pin.status === "in-call" ? 2 : pin.status === "working" ? 1 : 0;
+        const size = (1.95 + speak * 0.7) * rt.scale * lod * Math.max(0.3, k);
+        const boost = pin.status === "offline" ? -0.6 : pin.status === "idle" ? -0.25 : 0.25 + speak * 0.9 + (sel ? 0.5 : 0);
+        this.halos.push(rt.x + lieX * 0.5, FLOOR_Y + 0.016, rt.z, size, this.color(CONTACT_STATUS_COLOR[pin.status]), ringMode, boost);
       }
       this.agentBlobs.push(rt.x + lieX * 0.5, rt.z, (rt.lie > 0.5 ? 1.5 : 0.95) * rt.scale, 0.95 * rt.scale, rt.heading, 0.5 * k, rt.lie > 0.5 ? 0.36 : 0);
 
@@ -1887,7 +2078,25 @@ export class MeshWorldScene {
   }
 
   private labelSig(p: PlacedAgent, act: string, sel: boolean): string {
-    return `${p.agent.label}|${p.state}|${act}|${p.agent.coderBackend ?? ""}|${sel ? 1 : 0}`;
+    const ch = this.rts.get(p.key)?.char;
+    const img = ch?.imageUrl ? (portraitCache.get(ch.imageUrl) instanceof HTMLImageElement ? 1 : 0) : 0;
+    return `${p.agent.label}|${p.state}|${act}|${p.agent.coderBackend ?? ""}|${sel ? 1 : 0}|${ch?.sig ?? ""}|${img}`;
+  }
+
+  /** Re-resolve an agent's configured character (cheap: memoised by the resolver). */
+  private refreshChar(rt: AgentRt): void {
+    const a = rt.placed.agent;
+    rt.char = characterResolver.resolve({ runId: a.runId, sessionKey: a.sessionKey, label: a.label, agentId: a.agentId, coderBackend: a.coderBackend, isBuild: a.isBuild, pinned: this.pinned.has(rt.key) });
+    rt.charVer = characterResolver.version;
+    const base = !!(a.isBuild || a.coderBackend);
+    rt.bot = rt.char.model3d ? rt.char.model3d === "bot" : base;
+    rt.acc = accessoryFlags(rt.char.accessory, rt.char.outfit);
+  }
+
+  /** Characters changed (mesh.customization.changed): re-resolve on the next frame. */
+  refreshCharacters(): void {
+    for (const rt of this.rts.values()) rt.charVer = -1;
+    this.invalidate();
   }
 
   /** Small vector glyph for an activity, centred at (x, y). */
@@ -1970,8 +2179,11 @@ export class MeshWorldScene {
 
   private drawAgentLabel(p: PlacedAgent, act: AgentActivity | "walk", sel: boolean) {
     return (ctx: CanvasRenderingContext2D, w: number, h: number): number => {
-      const full = p.agent.label || p.agent.agentId || p.key;
-      const mono = p.agent.coderBackend ? BACKEND_MONO[p.agent.coderBackend] ?? "" : "";
+      const ch = this.rts.get(p.key)?.char ?? NO_CHARACTER;
+      const full = ch.displayName || p.agent.label || p.agent.agentId || p.key;
+      const mono = p.agent.coderBackend && ch.badge !== false ? BACKEND_MONO[p.agent.coderBackend] ?? "" : "";
+      const portrait = portraitFor(ch.imageUrl, () => this.invalidate());
+      const tagHex = ch.tagColor || null;
       ctx.font = "600 13.5px Inter, 'Space Grotesk', system-ui, sans-serif";
       const maxText = w - 64 - (mono ? 26 : 0);
       let name = full;
@@ -1993,17 +2205,25 @@ export class MeshWorldScene {
       ctx.fillStyle = T.labelBg;
       ctx.fill();
       ctx.shadowColor = "transparent";
-      ctx.lineWidth = sel ? 2 : 1.25;
-      ctx.strokeStyle = sel ? hexCss(T.accentHi) : hexCss(T.accent) + "8c";
+      ctx.lineWidth = sel ? 2 : tagHex ? 1.8 : 1.25;
+      ctx.strokeStyle = sel ? hexCss(T.accentHi) : tagHex ? tagHex : hexCss(T.accent) + "8c";
       ctx.stroke();
-      // Status-icon chip.
+      // Status-icon chip (a configured portrait replaces the glyph, ringed in the status colour).
       const cx = x + 16;
       const cy = y + pillH / 2;
       ctx.beginPath();
       ctx.arc(cx, cy, 10.5, 0, Math.PI * 2);
       ctx.fillStyle = stateHex;
       ctx.fill();
-      this.drawGlyph(ctx, act, cx, cy, "#121216");
+      if (portrait) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, 9, 0, Math.PI * 2);
+        ctx.clip();
+        const s0 = Math.min(portrait.naturalWidth, portrait.naturalHeight) || 1;
+        ctx.drawImage(portrait, (portrait.naturalWidth - s0) / 2, (portrait.naturalHeight - s0) / 2, s0, s0, cx - 9, cy - 9, 18, 18);
+        ctx.restore();
+      } else this.drawGlyph(ctx, act, cx, cy, "#121216");
       ctx.fillStyle = T.labelInk;
       ctx.textBaseline = "middle";
       ctx.textAlign = "left";
@@ -2018,10 +2238,78 @@ export class MeshWorldScene {
       ctx.moveTo(w / 2 - 4, y + pillH);
       ctx.lineTo(w / 2, y + pillH + 4);
       ctx.lineTo(w / 2 + 4, y + pillH);
-      ctx.fillStyle = sel ? hexCss(T.accentHi) : hexCss(T.accent) + "b3";
+      ctx.fillStyle = sel ? hexCss(T.accentHi) : tagHex ? tagHex : hexCss(T.accent) + "b3";
       ctx.fill();
       return pillW;
     };
+  }
+
+  /** Pinned contact tag: the agent tag + status ring colour, node badge and unread count. */
+  private drawPinnedTag(p: PlacedAgent, act: AgentActivity | "walk", sel: boolean, pv: PinnedVisual) {
+    const base = this.drawAgentLabel({ ...p, agent: { ...p.agent, label: pv.name + (pv.nodeLabel ? ` · ${pv.nodeLabel}` : "") } }, act, sel);
+    return (ctx: CanvasRenderingContext2D, w: number, h: number): number => {
+      const pillW = base(ctx, w, h);
+      const pillH = 28;
+      const x = Math.round((w - pillW) / 2);
+      const y = h - pillH - 4;
+      // Status ring around the activity chip.
+      ctx.beginPath();
+      ctx.arc(x + 16, y + pillH / 2, 12.2, 0, Math.PI * 2);
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = hexCss(CONTACT_STATUS_COLOR[pv.status]);
+      ctx.stroke();
+      if (pv.unread > 0) this.drawUnread(ctx, x + pillW - 6, y + 4, pv.unread);
+      return pillW;
+    };
+  }
+
+  /** Compact chip for a crowded plaza: initials in a status ring (+ unread dot). */
+  private drawPinnedChip(pv: PinnedVisual, sel: boolean) {
+    return (ctx: CanvasRenderingContext2D, w: number, h: number): number => {
+      const T = this.theme;
+      const r = 13;
+      const cx = w / 2;
+      const cy = h - r - 6;
+      ctx.shadowColor = "rgba(0,0,0,0.55)";
+      ctx.shadowBlur = 6;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = T.labelBg;
+      ctx.fill();
+      ctx.shadowColor = "transparent";
+      ctx.lineWidth = sel ? 3 : 2.4;
+      ctx.strokeStyle = hexCss(CONTACT_STATUS_COLOR[pv.status]);
+      ctx.stroke();
+      ctx.font = "700 10.5px Inter, 'Space Grotesk', system-ui, sans-serif";
+      ctx.fillStyle = T.labelInk;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(initials(pv.name), cx, cy + 0.5);
+      ctx.beginPath();
+      ctx.moveTo(cx - 3.5, cy + r);
+      ctx.lineTo(cx, cy + r + 4);
+      ctx.lineTo(cx + 3.5, cy + r);
+      ctx.fillStyle = hexCss(T.accent) + "b3";
+      ctx.fill();
+      if (pv.unread > 0) this.drawUnread(ctx, cx + r - 2, cy - r + 3, pv.unread);
+      return PIN_CHIP.w;
+    };
+  }
+
+  private drawUnread(ctx: CanvasRenderingContext2D, x: number, y: number, n: number): void {
+    const txt = n > 99 ? "99+" : String(n);
+    ctx.font = "700 9.5px Inter, system-ui, sans-serif";
+    const bw = Math.max(15, ctx.measureText(txt).width + 8);
+    roundRect(ctx, x - bw / 2, y - 7.5, bw, 15, 7.5);
+    ctx.fillStyle = "#ef4444";
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "#0b0b0d";
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(txt, x, y + 0.5);
   }
 
   private drawZoneLabel(z: WorldZone, hovered: boolean) {
@@ -2096,6 +2384,7 @@ export class MeshWorldScene {
     // Phones: smaller signs + tags so the world stays visible between them.
     const narrow = vw < 600 ? 0.9 : 1;
     const pinnedAgents: LabelPick[] = [];
+    const contacts: LabelPick[] = [];
     const agents: LabelPick[] = [];
     const zones: LabelPick[] = [];
     const proj = (x: number, y: number, z: number) => {
@@ -2106,14 +2395,17 @@ export class MeshWorldScene {
     for (const rt of this.rts.values()) {
       if (rt.leaving) continue;
       const pin = rt.key === this.selected || rt.key === this.hoveredAgent || rt.key === this.follow || rt.key === this.panelHover;
+      const contact = this.pinned.get(rt.key);
       const y = FLOOR_Y + (rt.lie > 0.5 ? 0.95 : AVATAR_HEIGHT * rt.scale * rt.lod + 0.12);
       const x = rt.x + rt.lie * 0.31 * rt.scale;
       const d = camPos.distanceTo(this.tmpV.set(x, y, rt.z));
-      if (!pin && d > LABEL_FAR) continue;
+      // Pinned contacts are never distance-culled (only off-screen ones skip).
+      if (!pin && !contact && d > LABEL_FAR) continue;
       const p = proj(x, y, rt.z);
       if (!p) continue;
       const scale = (pin ? 1 : THREE.MathUtils.clamp((30 * farK) / d, 0.78, 1)) * narrow;
-      (pin ? pinnedAgents : agents).push({ kind: "agent", key: rt.key, x, y, z: rt.z, sx: p.sx, sy: p.sy, dx: 0, dy: 0, d, pin, scale, alpha: 0, rt });
+      const pick: LabelPick = { kind: "agent", key: rt.key, x, y, z: rt.z, sx: p.sx, sy: p.sy, dx: 0, dy: 0, d, pin, scale, alpha: 0, rt, contact };
+      (pin ? pinnedAgents : contact ? contacts : agents).push(pick);
     }
     for (const z of this.zones) {
       const a = this.zoneAnchor(z, this.tmpV);
@@ -2148,7 +2440,11 @@ export class MeshWorldScene {
       c.dy = top - (c.sy - hh);
       return [cx - ww / 2 - 2, top - 2, cx + ww / 2 + 2, top + hh + 2];
     };
-    const tagW = (c: LabelPick) => (this.labels && this.labels.keys().includes(c.key) ? this.labels.contentWidth(c.key) : Math.min(AGENT_TAG.w, 70 + (c.rt?.placed.agent.label?.length ?? 8) * 7.2));
+    // Pinned tags estimate from the name (the atlas may hold the compact chip's width).
+    const tagW = (c: LabelPick) =>
+      c.contact
+        ? Math.min(AGENT_TAG.w, 70 + (c.contact.name.length + (c.contact.nodeLabel ? c.contact.nodeLabel.length + 3 : 0)) * 7.2)
+        : this.labels && this.labels.keys().includes(c.key) ? this.labels.contentWidth(c.key) : Math.min(AGENT_TAG.w, 70 + (c.rt?.placed.agent.label?.length ?? 8) * 7.2);
     const signW = (c: LabelPick) => (this.zoneLabels && this.zoneLabels.keys().includes(c.key) ? this.zoneLabels.contentWidth(c.key) : Math.min(ZONE_SIGN.w, 60 + (c.zone?.name.length ?? 10) * 8.5));
     const chosen: LabelPick[] = [];
     const place = (c: LabelPick, w: number, h: number, lifts: number[], force: boolean, shifts: number[] = [0]): boolean => {
@@ -2158,6 +2454,7 @@ export class MeshWorldScene {
           const r = rectOf(probe, w, h, shift);
           if (force || fits(r)) {
             rects.push(r);
+            c.rect = r;
             c.dx = probe.dx;
             c.dy = probe.dy - lift;
             placed.add(idOf(c));
@@ -2182,6 +2479,21 @@ export class MeshWorldScene {
         panels++;
       } else place(c, tagW(c), 34, [0], true);
     }
+    // Pinned contacts next: a full name tag when it fits, else a compact chip,
+    // and if even that collides it is forced in — a pinned agent never hides.
+    const asChip = (c: LabelPick) => {
+      c.chip = true;
+      c.scale = Math.max(c.scale, 0.92) * narrow;
+    };
+    placePinnedLabels(
+      contacts.map((c) => Object.assign(c, { order: c.contact?.order ?? 0 })),
+      {
+        tryTag: (c) => place(c, tagW(c), 34, [0, 22], false),
+        tryChip: (c) => (asChip(c), place(c, PIN_CHIP.w, PIN_CHIP.h, [0, 18, -18, 36], false, [0, -0.6, 0.6])),
+        forceChip: (c) => void place(c, PIN_CHIP.w, PIN_CHIP.h, [0], true),
+      },
+      this.mobile ? 10 : 22,
+    );
     for (const c of zones) if (c.pin) place(c, signW(c), 46, [0], true);
     // Agents before signs: the people are the point; a crowded sign steps aside.
     let n = 0;
@@ -2207,7 +2519,7 @@ export class MeshWorldScene {
     // Fade toward chosen / not chosen.
     const k = this.reducedMotion ? 1 : Math.min(1, dt * 9);
     let settling = false;
-    const all = [...pinnedAgents, ...zones, ...agents];
+    const all = [...pinnedAgents, ...contacts, ...zones, ...agents];
     const out: LabelPick[] = [];
     const live = new Set<string>();
     for (const c of all) {
@@ -2217,7 +2529,7 @@ export class MeshWorldScene {
         live.add(id);
         const mine = id === idOf(c);
         const on = mine && placed.has(id);
-        const farFade = c.kind === "zone" ? 1 - THREE.MathUtils.smoothstep(c.d, 110, 160) : c.pin || c.panel ? 1 : 1 - THREE.MathUtils.smoothstep(c.d, LABEL_FAR * 0.75, LABEL_FAR);
+        const farFade = c.kind === "zone" ? 1 - THREE.MathUtils.smoothstep(c.d, 110, 160) : c.pin || c.panel || c.contact ? 1 : 1 - THREE.MathUtils.smoothstep(c.d, LABEL_FAR * 0.75, LABEL_FAR);
         const goal = on ? farFade : 0;
         const cur = this.labelAlpha.get(id) ?? 0;
         const next = cur + (goal - cur) * k;
@@ -2249,8 +2561,16 @@ export class MeshWorldScene {
       } else if (c.rt && !c.panel) {
         const p = c.rt.placed;
         const act = c.rt.walking ? "walk" : c.rt.activity;
-        const slot = this.labels.ensure(p.key, this.labelSig(p, act, c.pin), this.drawAgentLabel(p, act, c.pin));
-        if (slot !== null) this.labels.push(p.key, c.x, c.y, c.z, c.scale, c.alpha, c.dx, -c.dy);
+        const pv = c.contact ?? this.pinned.get(p.key);
+        // Chips use their own atlas slot: a pinned label flipping tag ⇄ chip as
+        // the camera moves reuses both cached drawings (no atlas re-upload).
+        const lk = pv && c.chip ? `${p.key}#chip` : p.key;
+        const slot = pv
+          ? c.chip
+            ? this.labels.ensure(lk, `${pv.status}|${pv.unread}|${pv.name}|${c.pin ? 1 : 0}`, this.drawPinnedChip(pv, c.pin))
+            : this.labels.ensure(lk, `${this.labelSig(p, act, c.pin)}|${pv.status}|${pv.unread}|${pv.nodeLabel ?? ""}|${pv.name}`, this.drawPinnedTag(p, act, c.pin, pv))
+          : this.labels.ensure(lk, this.labelSig(p, act, c.pin), this.drawAgentLabel(p, act, c.pin));
+        if (slot !== null) this.labels.push(lk, c.x, c.y, c.z, c.scale, c.alpha, c.dx, -c.dy);
       }
     }
     this.labels.end();
@@ -2399,7 +2719,8 @@ export class MeshWorldScene {
     const hit = this.raycast();
     // Fingers are coarse: a touch that misses every hit box still selects an
     // agent drawn within reach before falling through to the building under it.
-    const agent = hit.agent ?? (e.pointerType === "mouse" ? this.nearestAgentOnScreen(this.pointerScreen, 10) : this.nearestAgentOnScreen(this.pointerScreen, 28));
+    // Name tags / pinned chips are tap targets too (≥44 px on touch).
+    const agent = hit.agent ?? this.labelAt(this.pointerScreen.x, this.pointerScreen.y) ?? (e.pointerType === "mouse" ? this.nearestAgentOnScreen(this.pointerScreen, 10) : this.nearestAgentOnScreen(this.pointerScreen, 44));
     if (agent) this.cb.onAgentClick?.(agent);
     else if (hit.zone) this.cb.onZoneClick?.(hit.zone);
   };

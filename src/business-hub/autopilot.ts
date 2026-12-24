@@ -1410,7 +1410,7 @@ function stageNamed(db: HubDb, deal: Deal, name: string): string | null {
   return row?.id ?? null;
 }
 
-function ensureBookedStage(db: HubDb, deal: Deal): string {
+export function ensureBookedStage(db: HubDb, deal: Deal): string {
   const found = stageNamed(db, deal, "Booked");
   if (found) return found;
   const pipeline = ensureDefaultPipeline(db);

@@ -1,6 +1,6 @@
 /**
  * Timing of a live voice call's tool and delegated work: the settings the
- * owner can tune (Robovoice plugin settings → each turn's `voiceTiming`).
+ * owner can tune (voice provider settings → each turn's `voiceTiming`).
  *
  *   fast tools      answered inside the turn: `fastToolTimeoutMs` (≈6 s).
  *   slow tools      known to take longer (web reads, mail, sending to a
@@ -47,7 +47,9 @@ export const DEFAULT_VOICE_TIMING: Readonly<VoiceTimingConfig> = Object.freeze({
   fastToolTimeoutMs: 6_000,
   slowToolTimeoutMs: 25_000,
   slowTools: [...DEFAULT_SLOW_VOICE_TOOLS],
-  progressIntervalMs: 18_000,
+  // One interim update per 45 s at most (the composer also stays silent when
+  // nothing new happened). INFINIBOT_VOICE_PROGRESS_INTERVAL_MS overrides it.
+  progressIntervalMs: 45_000,
   delegate: true,
   callIdleMs: 120_000,
 });
@@ -73,7 +75,17 @@ export function resolveVoiceTiming(over?: Partial<VoiceTimingConfig> | null): Vo
       Array.isArray(o.slowTools) && o.slowTools.length
         ? o.slowTools.filter((t): t is string => typeof t === "string" && !!t.trim())
         : [...d.slowTools],
-    progressIntervalMs: clampMs(o.progressIntervalMs, 8_000, 300_000, d.progressIntervalMs),
+    progressIntervalMs: clampMs(
+      o.progressIntervalMs,
+      8_000,
+      300_000,
+      clampMs(
+        Number(process.env.INFINIBOT_VOICE_PROGRESS_INTERVAL_MS),
+        8_000,
+        300_000,
+        d.progressIntervalMs,
+      ),
+    ),
     delegate: typeof o.delegate === "boolean" ? o.delegate : d.delegate,
     callIdleMs: clampMs(o.callIdleMs, 15_000, 3_600_000, d.callIdleMs),
   };

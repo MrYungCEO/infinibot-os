@@ -12,7 +12,7 @@
  *   framework + branch       chips in the project bar; status pill starts the server
  *   device toggle / route / reload / open   Preview toolbar
  *   overflow menu            MoreSheet (every web item + project modes + URL override)
- *   workspace agent chat     WorkspaceChat (same session, checkpoints, suggestions)
+ *   App Builder agent chat     WorkspaceChat (same session, checkpoints, suggestions)
  *   live preview / Select    WorkspacePreview (+ element inspector on dev previews)
  *   workbench files/code/diff/components   Files, Code, Diff tabs + ComponentsSheet
  *   terminal drawer          LogsSheet (dev logs + Claude terminal → Terminals)
@@ -21,7 +21,8 @@
  *   (native extra) Git tab — git.status + working-tree / staged patch
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { BackHandler, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -43,6 +44,7 @@ import {
   useUIKit,
 } from '../../ui-kit';
 import { useWorkspace } from './useWorkspace';
+import { useOpenRequest, withForgeMode } from './withForgeMode';
 import {
   collapseContext,
   diffLines,
@@ -54,6 +56,7 @@ import {
   gitStatusMeta,
   isBinaryLike,
   isHtmlFile,
+  nextDevice,
   parseUnifiedDiff,
   relativeToRoot,
   runtimeLabel,
@@ -80,6 +83,7 @@ import {
   VersionsSheet,
   WorkflowSheet,
 } from './WorkspaceSheets';
+import { themedStyles } from '../../theme/themed-styles';
 
 const ALL_TABS = [
   { key: 'chat', label: 'Chat', icon: 'sparkles-outline' },
@@ -90,52 +94,42 @@ const ALL_TABS = [
   { key: 'git', label: 'Git', icon: 'git-branch-outline' },
 ];
 
-// ── Project bar ─────────────────────────────────────────────────────
+// ── Header title: the app picker ────────────────────────────────────
+// One line of chrome for what used to be a separate project bar: name, server
+// state, framework and branch. Starting the server lives in the Preview tab.
 
-function ProjectBar({ ws, onPick, compact = false }) {
-  const { colors, type, alpha } = useUIKit();
+function ProjectTitle({ ws, onPick }) {
+  const { colors, type } = useUIKit();
   const status = runtimeStatusOf(ws.server, ws.runtimeLoading);
-  const tone = toneColor(runtimeTone(status), colors);
   const sel = ws.selected;
+  const meta = [status === 'stopped' ? 'Stopped' : runtimeLabel(status), frameworkLabel(ws.detection, ws.projectMode), ws.detection?.gitBranch].filter(Boolean).join(' · ');
   return (
-    <View style={[styles.projectBar, compact && styles.projectBarCompact, { borderBottomColor: colors.borderSubtle }]}>
-      <Pressable
-        onPress={onPick}
-        accessibilityRole="button"
-        accessibilityLabel="Switch workspace"
-        testID="workspace-picker"
-        style={({ pressed }) => [styles.pickBtn, compact && { flex: 1, minHeight: 44 }, { borderColor: colors.border, backgroundColor: pressed ? alpha(colors.primary, 0.1) : alpha(colors.text, 0.04) }]}
-      >
-        <Ionicons name="folder-open-outline" size={18} color={colors.primary} />
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={[type.smallStrong, { color: colors.text }]} numberOfLines={1}>{sel ? sel.name : ws.workspaces.length ? 'Pick a workspace' : 'No workspaces — add one'}</Text>
-          {sel ? <Text style={{ fontFamily: MONO_FAMILY, fontSize: 12, color: colors.textMuted }} numberOfLines={1}>{shortPath(sel.path, 60)}</Text> : null}
-        </View>
-        <Ionicons name="chevron-down" size={16} color={colors.textMuted} />
-      </Pressable>
+    <Pressable
+      onPress={onPick}
+      accessibilityRole="button"
+      accessibilityLabel={sel ? `${sel.name}, server ${status}. Switch app` : 'Pick an app'}
+      testID="workspace-picker"
+      style={({ pressed }) => [styles.titleBtn, pressed && { opacity: 0.65 }]}
+    >
+      <View style={styles.titleLine}>
+        <Text style={[type.h3, { color: colors.text, flexShrink: 1 }]} numberOfLines={1}>{sel ? sel.name : 'App Builder'}</Text>
+        <Ionicons name="chevron-down" size={13} color={colors.textMuted} />
+      </View>
       {sel ? (
-        <View style={[styles.metaRow, compact && { flexShrink: 1, maxWidth: '55%' }]}>
-          <Pressable
-            onPress={() => { if (status !== 'ready' && status !== 'detecting') ws.startServer(Boolean(ws.detection?.missingDependencies)); }}
-            accessibilityRole="button"
-            accessibilityLabel={`Development server ${status}`}
-            testID="workspace-server-pill"
-            style={[styles.statusPill, { borderColor: alpha(tone, 0.55), backgroundColor: alpha(colors.text, 0.06) }]}
-          >
-            <View style={[styles.dot, { backgroundColor: tone }]} />
-            <Text style={[type.caption, { color: tone }]}>{runtimeLabel(status)}</Text>
-          </Pressable>
-          <Chip label={frameworkLabel(ws.detection, ws.projectMode)} tone="primary" size="sm" />
-          {ws.detection?.gitBranch ? <View style={{ flexShrink: 1, minWidth: 0 }}><Chip label={ws.detection.gitBranch} icon="git-branch-outline" size="sm" style={{ maxWidth: '100%' }} textStyle={{ flexShrink: 1 }} /></View> : null}
+        <View style={styles.titleLine}>
+          <View style={[styles.statusDot, { backgroundColor: toneColor(runtimeTone(status), colors) }]} />
+          <Text style={[type.caption, { color: colors.textMuted, flexShrink: 1 }]} numberOfLines={1}>{meta}</Text>
         </View>
       ) : null}
-    </View>
+    </Pressable>
   );
 }
 
 // ── Preview tab ─────────────────────────────────────────────────────
 
-function PreviewPane({ ws, onFix, onEditWithAI, onOpenCode }) {
+const DEVICE_ICON = { mobile: 'phone-portrait-outline', tablet: 'tablet-portrait-outline', desktop: 'desktop-outline' };
+
+function PreviewPane({ ws, onFix, onEditWithAI, onOpenCode, full, onFull }) {
   const { colors, type, alpha } = useUIKit();
   const [route, setRoute] = useState(ws.previewRoute);
   const [inspector, setInspector] = useState(false);
@@ -145,14 +139,9 @@ function PreviewPane({ ws, onFix, onEditWithAI, onOpenCode }) {
   const live = ws.projectMode === 'web' || ws.projectMode === 'app';
   return (
     <View style={styles.flex} testID="workspace-preview">
-      {live ? (
+      {live && !full ? (
         <View style={[styles.toolbar, { borderBottomColor: colors.borderSubtle }]}>
-          <SegmentedControl
-            options={[{ key: 'desktop', label: '', icon: 'desktop-outline' }, { key: 'tablet', label: '', icon: 'tablet-portrait-outline' }, { key: 'mobile', label: '', icon: 'phone-portrait-outline' }]}
-            value={ws.previewDevice}
-            onChange={ws.setPreviewDevice}
-            style={{ width: 132 }}
-          />
+          <IconButton icon={DEVICE_ICON[ws.previewDevice] || DEVICE_ICON.mobile} onPress={() => ws.setPreviewDevice(nextDevice(ws.previewDevice))} accessibilityLabel={`Preview size: ${ws.previewDevice}. Change`} />
           <TextInput
             value={route}
             onChangeText={setRoute}
@@ -161,15 +150,16 @@ function PreviewPane({ ws, onFix, onEditWithAI, onOpenCode }) {
             placeholderTextColor={colors.textMuted}
             autoCapitalize="none"
             autoCorrect={false}
+            returnKeyType="go"
             accessibilityLabel="Preview route"
-            style={[styles.routeInput, { color: colors.text, borderColor: colors.border, backgroundColor: alpha(colors.text, 0.04) }]}
+            style={[styles.routeInput, { color: colors.text, backgroundColor: alpha(colors.text, 0.06) }]}
           />
           <IconButton icon="refresh" onPress={ws.reloadPreview} accessibilityLabel="Reload preview" />
           <IconButton icon="locate-outline" tone={inspector ? colors.primary : undefined} variant={inspector ? 'outline' : 'ghost'} onPress={() => setInspector((v) => !v)} accessibilityLabel={inspector ? 'Stop selecting' : 'Select an element'} />
-          <IconButton icon="open-outline" disabled={!url} onPress={() => openExternal(url)} accessibilityLabel="Open preview in browser" />
+          <IconButton icon="expand-outline" disabled={!url} onPress={() => onFull(true)} accessibilityLabel="Full screen preview" testID="workspace-preview-full" />
         </View>
       ) : null}
-      {ws.selectedElement ? (
+      {ws.selectedElement && !full ? (
         <View style={[styles.selBar, { borderColor: colors.border, backgroundColor: alpha(colors.primary, 0.06) }]} testID="workspace-selection-actions">
           <Text style={{ fontFamily: MONO_FAMILY, fontSize: 12, color: colors.text, flex: 1 }} numberOfLines={1}>{ws.selectedElement.tag} · {ws.selectedElement.selector}</Text>
           <Button title="Edit with AI" size="sm" onPress={onEditWithAI} />
@@ -191,6 +181,18 @@ function PreviewPane({ ws, onFix, onEditWithAI, onOpenCode }) {
             onEditSource={onOpenCode}
           />
         ) : null}
+        {full ? (
+          <Pressable
+            onPress={() => onFull(false)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Exit full screen"
+            testID="workspace-preview-exit-full"
+            style={({ pressed }) => [styles.exitFull, { borderColor: alpha('#ffffff', 0.22), opacity: pressed ? 0.6 : 1 }]}
+          >
+            <Ionicons name="contract-outline" size={18} color="#fff" />
+          </Pressable>
+        ) : null}
       </View>
     </View>
   );
@@ -207,7 +209,7 @@ function FilesPane({ ws, onOpenFile }) {
     <View style={styles.flex} testID="workspace-files">
       <View style={[styles.toolbar, { borderBottomColor: colors.borderSubtle }]}>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={{ fontFamily: MONO_FAMILY, fontSize: 12, color: colors.textSecondary }} numberOfLines={1}>{ws.selected ? shortPath(ws.selected.path, 48) : 'Pick a workspace'}</Text>
+          <Text style={{ fontFamily: MONO_FAMILY, fontSize: 12, color: colors.textSecondary }} numberOfLines={1}>{ws.selected ? shortPath(ws.selected.path, 48) : 'Pick an app'}</Text>
           {ws.tree ? <Text style={[type.caption, { color: colors.textMuted }]}>{stats.files} files · {stats.folders} folders</Text> : null}
         </View>
         <IconButton icon="contract-outline" onPress={ws.collapseAll} accessibilityLabel="Collapse all folders" />
@@ -218,7 +220,7 @@ function FilesPane({ ws, onOpenFile }) {
       ) : ws.treeError && !ws.tree ? (
         <EmptyState tone="danger" icon="alert-circle-outline" title="Couldn't read this folder" message={ws.treeError} actionLabel="Retry" onAction={() => ws.loadTree()} />
       ) : rows.length === 0 ? (
-        <EmptyState icon="folder-open-outline" title={ws.selected ? 'Empty folder' : 'Pick a workspace'} message={ws.selected ? 'Scaffold a template from the actions menu to get started.' : undefined} />
+        <EmptyState icon="folder-open-outline" title={ws.selected ? 'Empty folder' : 'Pick an app'} message={ws.selected ? 'Scaffold a template from the actions menu to get started.' : undefined} />
       ) : (
         <FlatList
           data={rows}
@@ -446,20 +448,30 @@ function GitPane({ ws }) {
 
 // ── Screen ──────────────────────────────────────────────────────────
 
-export function WorkspaceScreen({ navigation, gateway }) {
+function BuilderScreen({ navigation, gateway, modeToggle, openRequest }) {
   const { colors, type, alpha } = useUIKit();
   const insets = useSafeAreaInsets();
-  const { width, height } = useWindowDimensions();
+  const { width, height } = useSceneDimensions();
   const landscape = width > height && width >= 700;
   const ws = useWorkspace(gateway);
   const [tab, setTab] = useState('chat');
   const [sheet, setSheet] = useState(null);
+  const [fullWanted, setFull] = useState(false);
   const [bindRequest, setBindRequest] = useState(null);
   const [draft, setDraft] = useState({ text: '', key: 0 });
   const { url: previewUrl, path: previewPath, origin } = usePreviewUrl(ws);
 
   const tabs = landscape ? ALL_TABS.filter((t) => t.key !== 'chat') : ALL_TABS;
   const activeTabKey = landscape && tab === 'chat' ? 'preview' : tab;
+  // Full screen hides the chrome around the preview but never moves it in the
+  // tree, so the page keeps its state (no WebView reload).
+  const full = fullWanted && activeTabKey === 'preview' && Boolean(previewUrl);
+  useEffect(() => { if (fullWanted && !full) setFull(false); }, [fullWanted, full]);
+  useEffect(() => {
+    if (!full) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { setFull(false); return true; });
+    return () => sub.remove();
+  }, [full]);
   const dirtyCount = ws.tabs.filter((t) => t.dirty).length;
   const gitCount = ws.git.status?.files?.length || 0;
   const tabItems = tabs.map((t) => ({ ...t, count: t.key === 'diff' ? dirtyCount || undefined : t.key === 'git' ? gitCount || undefined : t.key === 'code' ? ws.tabs.length || undefined : undefined }));
@@ -473,6 +485,8 @@ export function WorkspaceScreen({ navigation, gateway }) {
     ws.openFile(path);
     setTab('code');
   }, [ws]);
+
+  useOpenRequest(ws, openRequest, () => setTab('preview'));
 
   // Notices auto-clear.
   useEffect(() => {
@@ -516,6 +530,8 @@ export function WorkspaceScreen({ navigation, gateway }) {
             onFix={() => toChat(fixServerPrompt(ws.server, ws.runtimeLogs))}
             onEditWithAI={() => { toChat(`Update this selected element.\n\n${selectionContext(ws.selectedElement).trim()}`); }}
             onOpenCode={() => setTab('code')}
+            full={full}
+            onFull={setFull}
           />
         );
       case 'files':
@@ -540,24 +556,23 @@ export function WorkspaceScreen({ navigation, gateway }) {
     body = (
       <EmptyState
         icon="folder-outline"
-        title="No workspaces yet"
-        message="A workspace is a local directory bound to a project. Its files become editable here, the coder agent runs scoped to its path, and matching kanban tasks show as linked context."
-        actionLabel="Add your first workspace"
+        title="No apps yet"
+        message="An app is a local directory bound to a project. Its files become editable here, the coder agent runs scoped to its path, and matching kanban tasks show as linked context."
+        actionLabel="Add your first app"
         onAction={() => setSheet('new')}
       />
     );
   } else {
-    const tabsBar = (
+    const tabsBar = full ? null : (
       <View style={[styles.tabsBar, { borderBottomColor: colors.borderSubtle }]}>
-        <Tabs tabs={tabItems} active={activeTabKey} onSelect={setTab} testID="workspace-tabs" />
+        <Tabs contentStyle={{ paddingVertical: 0, gap: 2 }} tabs={tabItems} active={activeTabKey} onSelect={setTab} testID="workspace-tabs" />
       </View>
     );
     body = (
       <>
-        <ProjectBar ws={ws} onPick={() => setSheet('picker')} compact={landscape} />
         {landscape ? (
           <View style={[styles.flex, styles.row]}>
-            <View style={[styles.leftPane, { width: Math.min(420, Math.round(width * 0.4)), borderRightColor: colors.borderSubtle }]}>{renderTab('chat')}</View>
+            <View style={[styles.leftPane, { width: Math.min(420, Math.round(width * 0.4)), borderRightColor: colors.borderSubtle }, full && { display: 'none' }]}>{renderTab('chat')}</View>
             <View style={styles.flex}>
               {tabsBar}
               <View style={styles.flex}>{renderTab(activeTabKey)}</View>
@@ -574,20 +589,21 @@ export function WorkspaceScreen({ navigation, gateway }) {
   }
 
   return (
-    <View style={[styles.root, { paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }]} testID="workspace-screen">
-      <AppHeader
+    <View style={[styles.root, { backgroundColor: full ? colors.background : undefined, paddingTop: full ? insets.top : 0, paddingBottom: activeTabKey === 'preview' && !landscape ? 0 : insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }]} testID="workspace-screen">
+      {full ? null : <AppHeader
         variant="nav"
-        title="Workspace"
+        titleComponent={<ProjectTitle ws={ws} onPick={() => setSheet('picker')} />}
         leftIcon="chevron-back"
         leftLabel="Back"
         onLeftPress={() => navigation?.goBack?.()}
         rightComponent={
           <View style={styles.headerRight}>
-            <IconButton icon="refresh" onPress={ws.refreshAll} accessibilityLabel="Refresh workspace" />
-            <IconButton icon="ellipsis-horizontal" onPress={() => setSheet('more')} accessibilityLabel="More workspace actions" testID="workspace-more" />
+            {modeToggle}
+            <IconButton icon="refresh" onPress={ws.refreshAll} accessibilityLabel="Refresh app" />
+            <IconButton icon="ellipsis-horizontal" onPress={() => setSheet('more')} accessibilityLabel="More App Builder actions" testID="workspace-more" />
           </View>
         }
-      />
+      />}
       {body}
       {ws.notice ? (
         <View pointerEvents="none" style={[styles.toast, { bottom: insets.bottom + SPACE.xl, borderColor: alpha(toneColor(ws.notice.tone, colors), 0.6), backgroundColor: colors.surfaceDeep || colors.surface }]}>
@@ -610,26 +626,25 @@ export function WorkspaceScreen({ navigation, gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   flex: { flex: 1, minHeight: 0, minWidth: 0 },
   row: { flexDirection: 'row' },
   rowCenter: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   leftPane: { borderRightWidth: StyleSheet.hairlineWidth },
-  projectBar: { paddingHorizontal: SPACE.md, paddingTop: SPACE.sm, paddingBottom: SPACE.sm, gap: SPACE.sm, borderBottomWidth: StyleSheet.hairlineWidth },
-  projectBarCompact: { flexDirection: 'row', alignItems: 'center', paddingTop: SPACE.xs, paddingBottom: SPACE.xs },
-  pickBtn: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, borderWidth: 1, borderRadius: RADIUS.md, paddingHorizontal: SPACE.md, minHeight: 48 },
-  metaRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
-  statusPill: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderRadius: RADIUS.pill, paddingHorizontal: SPACE.md, minHeight: 32 },
+  titleBtn: { minHeight: 44, justifyContent: 'center', paddingHorizontal: SPACE.xs },
+  titleLine: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  exitFull: { position: 'absolute', right: SPACE.md, bottom: SPACE.xl, width: 44, height: 44, borderRadius: 22, borderWidth: 1, backgroundColor: 'rgba(0,0,0,0.62)', alignItems: 'center', justifyContent: 'center' },
   dot: { width: 8, height: 8, borderRadius: 4 },
-  toolbar: { flexDirection: 'row', alignItems: 'center', gap: SPACE.xs, paddingHorizontal: SPACE.sm, paddingVertical: SPACE.xs, borderBottomWidth: StyleSheet.hairlineWidth },
-  routeInput: { flex: 1, minWidth: 60, height: 40, borderWidth: 1, borderRadius: RADIUS.sm, paddingHorizontal: SPACE.sm, fontFamily: MONO_FAMILY, fontSize: 13 },
+  toolbar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: SPACE.xs, borderBottomWidth: StyleSheet.hairlineWidth },
+  routeInput: { flex: 1, minWidth: 60, height: 34, borderRadius: 17, paddingHorizontal: SPACE.md, paddingVertical: 0, fontFamily: MONO_FAMILY, fontSize: 13 },
   selBar: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, margin: SPACE.sm, borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.sm },
   treeRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 44, paddingRight: SPACE.md },
   tabStrip: { gap: SPACE.sm, paddingHorizontal: SPACE.sm, paddingVertical: SPACE.sm },
   fileTab: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: RADIUS.pill, paddingLeft: SPACE.md },
-  fileTabMain: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36 },
-  fileTabClose: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  fileTabMain: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44 },
+  fileTabClose: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   saveBar: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingHorizontal: SPACE.md, paddingVertical: SPACE.xs, borderBottomWidth: StyleSheet.hairlineWidth },
   gitCard: { borderWidth: 1, borderRadius: RADIUS.lg, padding: SPACE.md, gap: SPACE.xs },
   allDiff: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, borderWidth: 1, borderRadius: RADIUS.md, paddingHorizontal: SPACE.md, minHeight: 48 },
@@ -637,8 +652,11 @@ const styles = StyleSheet.create({
   gitRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 44, paddingHorizontal: SPACE.md, borderBottomWidth: StyleSheet.hairlineWidth },
   gitBadge: { width: 24, height: 24, borderRadius: 6, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   headerRight: { flexDirection: 'row', alignItems: 'center' },
-  tabsBar: { flexGrow: 0, flexShrink: 0, paddingVertical: SPACE.xs, borderBottomWidth: StyleSheet.hairlineWidth },
+  tabsBar: { flexGrow: 0, flexShrink: 0, borderBottomWidth: StyleSheet.hairlineWidth },
   toast: { position: 'absolute', left: SPACE.lg, right: SPACE.lg, borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.md },
-});
+}));
+
+/** App Builder + its UI Forge mode (ForgeMode.js). */
+export const WorkspaceScreen = withForgeMode(BuilderScreen);
 
 export default WorkspaceScreen;

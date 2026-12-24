@@ -12,6 +12,7 @@ import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { LAYER_BANDS_VERSION, zForNewClip } from "./layers.js";
 
 import type {
   Clip,
@@ -229,7 +230,8 @@ export class CompositionsStore {
         input.fps ?? 30,
         input.durationSec ?? 10,
         input.bgColor ?? "#050514",
-        JSON.stringify(input.meta ?? {}),
+        // New compositions stack by layer band (see layers.ts); legacy ones keep raw z until migrated.
+        JSON.stringify({ layerBands: LAYER_BANDS_VERSION, ...(input.meta ?? {}) }),
         now,
         now,
       );
@@ -382,6 +384,19 @@ export class CompositionsStore {
   }): Clip {
     const id = input.id || `clip_${randomUUID()}`;
     const now = Date.now();
+    // z omitted → derived from the layer band (track kind + position); explicit z is clamped into its
+    // band on banded compositions. Before this, an omitted z silently became 0 for every clip kind.
+    let z = input.z;
+    const parent = this.getWithChildren(input.compositionId);
+    if (parent) {
+      const banded = parent.meta?.layerBands === LAYER_BANDS_VERSION;
+      if (z === undefined || z === null || !Number.isFinite(z) || banded) {
+        z = zForNewClip(
+          { kind: input.kind, trackId: input.trackId, props: input.props ?? {}, z: z ?? undefined },
+          parent,
+        );
+      }
+    }
     this.db
       .prepare(
         `INSERT INTO comp_clips (id, composition_id, track_id, kind, label, start_sec, duration_sec, z, props_json, created_at, updated_at)
@@ -395,7 +410,7 @@ export class CompositionsStore {
         input.label ?? null,
         input.startSec,
         input.durationSec,
-        input.z ?? 0,
+        z ?? 0,
         JSON.stringify(input.props ?? {}),
         now,
         now,

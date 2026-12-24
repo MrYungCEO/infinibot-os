@@ -1,6 +1,36 @@
 import type { loadConfig } from "../config/config.js";
 import { loadInfiniBotPlugins } from "../plugins/loader.js";
-import type { GatewayRequestHandler } from "./server-methods/types.js";
+import type { PluginRegistry } from "../plugins/registry.js";
+import { setGatewayPluginRegistry } from "../plugins/runtime.js";
+import type { GatewayRequestHandler, GatewayRequestHandlers } from "./server-methods/types.js";
+
+/**
+ * The WS dispatch table: fixed handlers first, then the plugin registry's
+ * handlers looked up LIVE, so a plugin hot-reloaded in place (update,
+ * rollback) answers with its new code without a gateway restart.
+ */
+export function livePluginGatewayHandlers(
+  registry: PluginRegistry,
+  fixed: GatewayRequestHandlers = {},
+): GatewayRequestHandlers {
+  const lookup = (key: string) =>
+    Object.prototype.hasOwnProperty.call(fixed, key)
+      ? fixed[key]
+      : Object.prototype.hasOwnProperty.call(registry.gatewayHandlers, key)
+        ? registry.gatewayHandlers[key]
+        : undefined;
+  return new Proxy({} as GatewayRequestHandlers, {
+    get: (_t, key) => (typeof key === "string" ? lookup(key) : undefined),
+    has: (_t, key) => typeof key === "string" && lookup(key) !== undefined,
+    ownKeys: () => [...new Set([...Object.keys(registry.gatewayHandlers), ...Object.keys(fixed)])],
+    getOwnPropertyDescriptor: (_t, key) => {
+      const value = typeof key === "string" ? lookup(key) : undefined;
+      return value === undefined
+        ? undefined
+        : { value, enumerable: true, configurable: true, writable: false };
+    },
+  });
+}
 
 export function loadGatewayPlugins(params: {
   cfg: ReturnType<typeof loadConfig>;
@@ -25,6 +55,7 @@ export function loadGatewayPlugins(params: {
     },
     coreGatewayHandlers: params.coreGatewayHandlers,
   });
+  setGatewayPluginRegistry(pluginRegistry);
   const pluginMethods = Object.keys(pluginRegistry.gatewayHandlers);
   const gatewayMethods = Array.from(new Set([...params.baseMethods, ...pluginMethods]));
   if (pluginRegistry.diagnostics.length > 0) {

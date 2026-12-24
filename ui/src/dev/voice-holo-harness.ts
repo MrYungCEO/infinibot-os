@@ -1,7 +1,7 @@
 /**
  * Dev harness: mounts the real <voice-robovoice-console> (Session tab) against a
  * fake gateway client so the Voice Terminal can be screenshotted without a
- * gateway or a Robovoice account. `?state=live` drives a mid-call state with a
+ * gateway. `?state=live` drives a mid-call state with a
  * transcript; `?state=idle` (default) shows the page before a call.
  */
 import "../ui/views/voice-robovoice/voice-console";
@@ -13,26 +13,15 @@ for (const [k, v] of Object.entries(themeVars as Record<string, string>)) docume
 
 const params = new URLSearchParams(location.search);
 const stateName = params.get("state") ?? "idle";
-const stages = {
-  stt: { provider: "assemblyai", model: "universal-streaming-english" },
-  llm: { provider: "infinibot", model: "infinibot:main" },
-  tts: { provider: "kokoro", model: "af_heart" },
-};
-const credits = { available: true, availableCredits: 128_400, availableUsd: 42.8, creditUsd: 0.000333 };
 const responses: Record<string, unknown> = {
-  "robovoice.link.status": {
-    linked: true, signedIn: true, apiBase: "https://robovoice.io", org: { id: "o1", name: "Gengu" },
-    agents: [], credits, remote: { fetchedAt: new Date().toISOString(), stale: false },
+  "agents.list": { defaultId: "main", agents: [{ id: "main", name: "INFINI" }] },
+  "voice.runtime.status": {
+    mode: "docker",
+    configured: true,
+    ok: true,
+    stt: { component: "stt", kind: "docker", provider: "speaches", endpoint: null, hasKey: false, reachable: true, detail: "fixture" },
+    tts: { component: "tts", kind: "cloud", provider: "elevenlabs", endpoint: null, hasKey: true, reachable: true, detail: "fixture" },
   },
-  "robovoice.credits.get": credits,
-  "robovoice.voiceAgents.list": {
-    linked: true, location: "loc1", publicUrl: null,
-    agents: [{ id: "main", name: "INFINI", voiceAgent: true, characterId: "c1", syncedAt: null, error: null, llm: "infinibot", llmBackend: "gateway", ttsProvider: null, voice: null, llmModel: null }],
-  },
-  "robovoice.voiceLlm.status": { enabled: true, turns: [] },
-  "robovoice.characters.list": { characters: [] },
-  "robovoice.settings.get": {},
-  "robovoice.pipeline.config.get": { effective: { location: stages, characters: { c1: stages } } },
 };
 const client = {
   connected: true,
@@ -48,9 +37,6 @@ const client = {
 const el = document.createElement("voice-robovoice-console") as any;
 el.client = client;
 document.body.appendChild(el);
-// The plugin host gates the tab on a loaded plugin; the harness has none.
-el.pluginAvailable = true;
-void el.load();
 
 if (stateName === "live") {
   const t0 = new Date();
@@ -59,8 +45,8 @@ if (stateName === "live") {
   setTimeout(() => {
     el.call = {
       ...el.call,
-      phase: "active", agentId: "main", room: "robopark-c1", mode: "cloud", startedAt: new Date(Date.now() - 18_000).toISOString(),
-      media: "connected", live: true, participants: 2, agentState: "speaking", playback: "playing", audioIn: true,
+      phase: "active", agentId: "main", room: "voice-call-1", mode: "device", startedAt: new Date(Date.now() - 18_000).toISOString(),
+      media: "connected", live: true, participants: 1, agentState: "speaking", playback: "playing", audioIn: true,
       transcript: [
         { id: "1", who: "you", text: "Hey Infini, what can you do?", final: true, at: at(0) },
         { id: "2", who: "agent", text: "I can chat, answer questions, run your agents and speak the answers out loud.", final: true, at: at(1) },

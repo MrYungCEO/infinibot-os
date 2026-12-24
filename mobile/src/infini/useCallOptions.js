@@ -9,7 +9,8 @@
  *   agent         agents.list (default agent first)
  *   session       sessions.list filtered to `agent:<id>:…`; none = the agent's main session
  *   CLI backend   Claude Code / Codex / OpenCode (voice.cliRoute.sessions: open + installed)
- *   voice engine  voice.providers.list / .select — 'auto' (local, default) | 'robovoice' (cloud)
+ *   speech        voice.runtime.status — where listening / speaking run (local engines or
+ *                 the user's own provider keys, chosen in Setup › Voice on the web app)
  *   brain         voice.brain.catalog (subscription CLIs, configured API providers with
  *                 live models + Free badges, local models) → voice.cliRoute.set
  *                 { mode: 'api', model } (null = the agent's model). Add key: the
@@ -25,7 +26,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const CALL_OPTIONS_KEY = '@infini/call-options';
-export const CLOUD_VOICE_PROVIDER_ID = 'robovoice';
 
 export const CLI_BACKENDS = [
   { id: 'claude', label: 'Claude Code' },
@@ -58,9 +58,13 @@ export function sessionShortLabel(session) {
   return parts[0] === 'agent' && parts.length >= 3 ? parts.slice(2).join(':') : key;
 }
 
-/** The engine the gateway's voice switch is on. */
-export function engineFromProviders(payload) {
-  return payload?.active?.realtime === CLOUD_VOICE_PROVIDER_ID ? 'cloud' : 'local';
+/** Where the gateway's speech runs (voice.runtime.status): 'local', 'cloud' (a provider key) or 'mixed'. */
+export function speechFromRuntime(payload) {
+  const kinds = [payload?.stt?.kind, payload?.tts?.kind].filter(Boolean);
+  const cloud = kinds.filter((k) => k === 'cloud').length;
+  const where = cloud === 0 ? 'local' : cloud === kinds.length ? 'cloud' : 'mixed';
+  const label = where === 'local' ? 'Local voice' : where === 'cloud' ? 'Cloud voice (your key)' : 'Local + cloud voice';
+  return { where, label, ready: payload?.ok === true };
 }
 
 /** One-line description of the current target, for the chip above the face. */
@@ -84,7 +88,7 @@ export function useCallOptions(gateway) {
   const [route, setRoute] = useState({ mode: 'api' });
   const [routeAlive, setRouteAlive] = useState(null);
   const [catalogue, setCatalogue] = useState({ open: [], installed: [], missing: [] });
-  const [engine, setEngineState] = useState('local');
+  const [speech, setSpeech] = useState({ where: 'local', label: 'Local voice', ready: null });
   const [brain, setBrain] = useState(null);
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
@@ -119,7 +123,7 @@ export function useCallOptions(gateway) {
       rpc('agents.list'),
       rpc('voice.cliRoute.get'),
       rpc('voice.cliRoute.sessions'),
-      rpc('voice.providers.list'),
+      rpc('voice.runtime.status'),
       rpc('sessions.list', { includeGlobal: false, includeUnknown: false, includeDerivedTitles: true, limit: 80 }),
       rpc('voice.brain.catalog'),
     ]);
@@ -133,7 +137,7 @@ export function useCallOptions(gateway) {
       setRouteAlive(r.value?.alive ?? null);
     }
     if (c.status === 'fulfilled') setCatalogue({ open: c.value?.open || [], installed: c.value?.installed || [], missing: c.value?.missing || [] });
-    if (v.status === 'fulfilled') setEngineState(engineFromProviders(v.value));
+    if (v.status === 'fulfilled') setSpeech(speechFromRuntime(v.value));
     if (s.status === 'fulfilled') setSessions(Array.isArray(s.value?.sessions) ? s.value.sessions : []);
     if (b.status === 'fulfilled' && Array.isArray(b.value?.api)) setBrain(b.value);
   }, [connected, rpc]);
@@ -260,15 +264,6 @@ export function useCallOptions(gateway) {
     [act, rpc, reloadBrain, brain],
   );
 
-  const setEngine = useCallback(
-    (next) =>
-      act('engine', async () => {
-        await rpc('voice.providers.select', { id: next === 'cloud' ? CLOUD_VOICE_PROVIDER_ID : 'auto' });
-        setEngineState(next);
-      }),
-    [act, rpc],
-  );
-
   const agentSessions = useMemo(
     () => sessions.filter((s) => typeof s.key === 'string' && prefs.agentId && s.key.startsWith(`agent:${prefs.agentId}:`) && !s.key.endsWith(':main')),
     [sessions, prefs.agentId],
@@ -288,7 +283,7 @@ export function useCallOptions(gateway) {
     route,
     routeAlive,
     catalogue,
-    engine,
+    speech,
     brain,
     busy,
     error,
@@ -298,7 +293,6 @@ export function useCallOptions(gateway) {
     routeToAgent,
     routeToSession,
     startCli,
-    setEngine,
     pickModel,
     reloadBrain,
     checkKey,

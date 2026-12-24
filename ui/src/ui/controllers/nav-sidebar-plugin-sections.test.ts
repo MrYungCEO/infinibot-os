@@ -64,11 +64,11 @@ describe("nav sidebar: plugin sections vs saved layouts", () => {
 
   it("a layoutVersion migration keeps plugin-section prefs and user customisations", () => {
     const merged = mergeNavSidebarState(
-      savedLayout({ layoutVersion: "2025.01-old", pluginSections: { robovoice: { hidden: true } } }),
+      savedLayout({ layoutVersion: "2025.01-old", pluginSections: { flypic: { hidden: true } } }),
     );
     expect(merged.layoutVersion).toBe(NAV_LAYOUT_VERSION);
     expect(merged.categories.some((c) => c.id === "custom-1")).toBe(true);
-    expect(merged.pluginSections).toEqual({ robovoice: { hidden: true } });
+    expect(merged.pluginSections).toEqual({ flypic: { hidden: true } });
     expect(merged.tabCustomNames.inficode).toBe("Code Mesh");
   });
 
@@ -88,16 +88,16 @@ describe("nav sidebar: plugin sections vs saved layouts", () => {
     expect(isPluginSectionCollapsed(s, "omniclinic", true)).toBe(false);
     s = togglePluginSectionCollapsed(s, "infinicode");
     expect(isPluginSectionCollapsed(s, "infinicode")).toBe(true);
-    s = setPluginSectionHidden(s, "robovoice", true);
-    expect(isPluginSectionHidden(s, "robovoice")).toBe(true);
+    s = setPluginSectionHidden(s, "flypic", true);
+    expect(isPluginSectionHidden(s, "flypic")).toBe(true);
     const stored = JSON.parse(storage.getItem("infinibot-nav-sidebar")!);
     expect(stored.pluginSections).toEqual({
       omniclinic: { collapsed: false },
       infinicode: { collapsed: true },
-      robovoice: { hidden: true },
+      flypic: { hidden: true },
     });
-    s = setPluginSectionHidden(s, "robovoice", false);
-    expect(isPluginSectionHidden(s, "robovoice")).toBe(false);
+    s = setPluginSectionHidden(s, "flypic", false);
+    expect(isPluginSectionHidden(s, "flypic")).toBe(false);
     // Custom categories untouched by any of it.
     expect(s.categories.find((c) => c.id === "custom-1")?.tabs).toEqual(["notes"]);
   });

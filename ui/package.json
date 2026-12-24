@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "flow-embed:build": "vite build --config vite.flow-embed.config.ts",
     "build:embed:mobile": "vite build --config vite.embed.config.ts && node ../scripts/wrap-embed-html.mjs",
     "preview": "vite preview",
     "test": "vitest run --config vitest.config.ts",
@@ -20,7 +21,8 @@
     "electron:build:mac": "npm run build && npx electron-builder --mac",
     "electron:build:linux": "npm run build && npx electron-builder --linux",
     "electron:preview": "npm run build && npx electron .",
-    "electron:start": "npx electron ."
+    "electron:start": "npx electron .",
+    "workspace-embed:build": "vite build --config vite.workspace-embed.config.ts"
   },
   "dependencies": {
     "@appletosolutions/reactbits": "^1.0.3",
@@ -35,6 +37,7 @@
     "@react-three/fiber": "^9.6.0",
     "@react-three/postprocessing": "^3.0.4",
     "@react-three/rapier": "^2.2.0",
+    "@huggingface/transformers": "3.8.1",
     "@ricky0123/vad-web": "^0.0.30",
     "@types/d3": "^7.4.3",
     "@xterm/addon-fit": "^0.11.0",

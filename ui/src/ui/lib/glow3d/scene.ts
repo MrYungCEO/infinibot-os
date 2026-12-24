@@ -326,7 +326,7 @@ export function createGlowScene(opts: GlowSceneOptions): GlowScene {
   });
 
   const dispose = (): void => {
-    controls.dispose();
+    if (container) controls.dispose(); // nothing was attached on a native host, and dispose() would throw
     composer?.dispose();
     bloomPass?.dispose();
     target?.dispose();

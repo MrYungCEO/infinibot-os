@@ -168,7 +168,7 @@ describe('floating tap card (the web hover-card placement)', () => {
   });
 });
 
-describe('controller: renderer + legend prefs, 2D stage hooks', () => {
+describe('controller: renderer + filters, 2D stage hooks', () => {
   test('renderer pref round-trips, defaults to 3D, and no-GL builds force the flat map', async () => {
     expect(cleanPrefs({}).renderer).toBe('3d');
     expect(cleanPrefs({ renderer: '2d' }).renderer).toBe('2d');
@@ -182,9 +182,31 @@ describe('controller: renderer + legend prefs, 2D stage hooks', () => {
     c.can3d = false;
     c.setRenderer('3d');
     expect(c.renderer).toBe('2d');
-    c.setLegendOpen(false);
-    expect(c.prefs.legend).toBe('closed');
-    expect(cleanPrefs({ legend: 'nope' }).legend).toBe('open');
+  });
+
+  test('the Filters sheet counts changes, resets them, and shares its place with Display and Signals', () => {
+    const c = new KgController({ request: async () => ({}) });
+    expect(c.filterChanges()).toBe(0);
+    c.toggleHealth('done');
+    c.toggleKind('note');
+    c.toggleConsolidated();
+    expect(c.filterChanges()).toBe(3);
+    c.resetFilters();
+    expect(c.filterChanges()).toBe(0);
+    c.toggleFilters();
+    c.toggleSettings();
+    expect([c.filtersOpen, c.settingsOpen]).toEqual([false, true]);
+    c.toggleFilters();
+    expect([c.filtersOpen, c.settingsOpen]).toEqual([true, false]);
+    expect(c.closeTopmost()).toBe(true);
+    expect(c.filtersOpen).toBe(false);
+    // In a project the extra layers are the starting point, not a change.
+    c.setProjectScope({ id: 'p1' });
+    expect(c.filterChanges()).toBe(0);
+    c.toggleKind('task');
+    expect(c.filterChanges()).toBe(1);
+    c.resetFilters();
+    expect(c.enabledKinds.has('task')).toBe(true);
   });
 
   test('the 2D stage reads focus state through mapState and gets the grouping on sync', () => {

@@ -20,6 +20,8 @@ import type {
   WorkflowSearchParams,
   WorkflowUpdateParams,
 } from "./types.js";
+import type { AnyTriggerDef } from "./triggers/types.js";
+import type { FlowGraph } from "../shared/flows/types.js";
 
 // ── Frontmatter helpers ──────────────────────────────────────
 //
@@ -62,6 +64,11 @@ function buildMetaObject(meta: WorkflowMeta): Record<string, unknown> {
   if (typeof meta.timeoutSeconds === "number") out.timeoutSeconds = meta.timeoutSeconds;
   if (meta.inputs?.length) out.inputs = meta.inputs;
   if (meta.requires?.length) out.requires = meta.requires;
+  if (meta.triggers?.length) out.triggers = meta.triggers;
+  if (meta.graph) out.graph = meta.graph;
+  if (typeof meta.flowVersion === "number") out.flowVersion = meta.flowVersion;
+  if (meta.kvFlowId) out.kvFlowId = meta.kvFlowId;
+  if (meta.kvHooks && Object.keys(meta.kvHooks).length) out.kvHooks = meta.kvHooks;
   if (meta.notionPageId) out.notionPageId = meta.notionPageId;
   if (meta.notionSyncedAt) out.notionSyncedAt = meta.notionSyncedAt;
   return out;
@@ -75,7 +82,7 @@ function serializeFrontmatter(meta: WorkflowMeta, body: string): string {
 function metaFromParsed(parsed: Record<string, unknown>, fallbackId: string): WorkflowMeta {
   const kindRaw = parsed.kind;
   const kind: WorkflowMeta["kind"] =
-    kindRaw === "continuous" || kindRaw === "static" ? kindRaw : undefined;
+    kindRaw === "continuous" || kindRaw === "static" || kindRaw === "flow" ? kindRaw : undefined;
   const continuousRaw = parsed.continuous;
   const continuous: WorkflowMeta["continuous"] =
     continuousRaw && typeof continuousRaw === "object" && !Array.isArray(continuousRaw)
@@ -102,6 +109,22 @@ function metaFromParsed(parsed: Record<string, unknown>, fallbackId: string): Wo
     requires: Array.isArray(parsed.requires)
       ? (parsed.requires as WorkflowRequirement[])
       : undefined,
+    triggers: Array.isArray(parsed.triggers)
+      ? (parsed.triggers as AnyTriggerDef[]).filter(
+          (t) =>
+            t && typeof t === "object" && typeof t.id === "string" && typeof t.type === "string",
+        )
+      : undefined,
+    graph:
+      parsed.graph && typeof parsed.graph === "object" && !Array.isArray(parsed.graph)
+        ? (parsed.graph as FlowGraph)
+        : undefined,
+    flowVersion: typeof parsed.flowVersion === "number" ? parsed.flowVersion : undefined,
+    kvFlowId: typeof parsed.kvFlowId === "string" ? parsed.kvFlowId : undefined,
+    kvHooks:
+      parsed.kvHooks && typeof parsed.kvHooks === "object" && !Array.isArray(parsed.kvHooks)
+        ? (parsed.kvHooks as Record<string, string>)
+        : undefined,
   };
 }
 
@@ -220,6 +243,11 @@ export class WorkflowStore {
       agent: params.agent,
       model: params.model,
       timeoutSeconds: params.timeoutSeconds,
+      triggers: params.triggers,
+      graph: params.graph,
+      flowVersion: params.flowVersion,
+      kvFlowId: params.kvFlowId,
+      kvHooks: params.kvHooks,
     };
 
     const content = serializeFrontmatter(meta, params.body);
@@ -251,6 +279,11 @@ export class WorkflowStore {
       agent: params.agent ?? existing.agent,
       model: params.model ?? existing.model,
       timeoutSeconds: params.timeoutSeconds ?? existing.timeoutSeconds,
+      triggers: params.triggers ?? existing.triggers,
+      graph: params.graph ?? existing.graph,
+      flowVersion: params.flowVersion ?? existing.flowVersion,
+      kvFlowId: params.kvFlowId ?? existing.kvFlowId,
+      kvHooks: params.kvHooks ?? existing.kvHooks,
     };
     const body = params.body ?? existing.body;
 

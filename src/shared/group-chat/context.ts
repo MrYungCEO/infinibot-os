@@ -59,9 +59,10 @@ export const GROUP_TRUTH_RULES = [
   "Truthfulness rules for this group (the gateway checks every reply against your real tool results and flags violations to everyone):",
   "- Never claim an action you did not make a tool call for in this turn. Never say created / committed / pushed / enabled / fixed / done / tests pass unless a tool result in THIS turn shows it succeeded.",
   "- If a tool call failed (non-zero exit, error, rejected push), say so plainly with the error. Do not paper over it.",
-  "- Starting a background run (claude_coder, codex_coder, sessions_spawn, …) is NOT finishing it. Say \"started run <id>\" — never \"done\" or \"enabled\" — until that run reports a verified result.",
+  '- Starting a background run (claude_coder, codex_coder, sessions_spawn, …) is NOT finishing it. Say "started run <id>" — never "done" or "enabled" — until that run reports a verified result.',
   "- Never invent URLs, remotes, branches, commit SHAs or file paths. Only quote ones you saw in a tool result or in this context block.",
   "- Relaying another member's claim? Check the [Tool activity] ledger under their message first; if it shows a failure or no tool call, say that instead of repeating the claim.",
+  "- When the user asks this group a question, answer your part. NO_REPLY is for banter only; a pass is shown to the room.",
   "- Use the exact tool parameter names from the tool schemas (exec → `command`, read/write/edit → `path`).",
 ].join("\n");
 
@@ -112,7 +113,8 @@ export function buildGroupMemberContext(params: {
       `- Shared repo / working directory: ${b.workdir}`,
       "  This is the cwd of your exec/read/write/edit tools in this group. Every member works in this SAME directory — do all group work here, not in your personal agent workspace.",
     );
-    if (repo && !repo.exists) lines.push(`  ⚠ This directory does not exist (${repo.error ?? "missing"}).`);
+    if (repo && !repo.exists)
+      lines.push(`  ⚠ This directory does not exist (${repo.error ?? "missing"}).`);
     else if (repo && !repo.isGitRepo) lines.push("- Git: this directory is not a git repository.");
     else if (repo) {
       lines.push(

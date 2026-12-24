@@ -45,6 +45,7 @@ import {
 import { compareSemver, hostSatisfiesMin, isValidSemver } from "./semver.js";
 import { isInsideDir, resolvePackagePaths, type PackagePaths } from "./store.js";
 import { normalizeSha256, openPluginZip, PackageError, type OpenedPluginZip } from "./zip-read.js";
+import { describeBackupAbort, ensureBackupBeforeUpdate } from "../../infra/update-backup.js";
 
 export type PackageSource =
   | { kind: "zip"; fileName?: string; path?: string }
@@ -389,6 +390,12 @@ export type CommitOptions = {
   allowReinstall?: boolean;
   paths?: PackagePaths;
   now?: () => Date;
+  /**
+   * Gate for replacing an installed plugin: a verified ~/.infinibot backup
+   * (src/infra/update-backup.ts; one reused for 30 min across a batch). Tests may
+   * swap it; it must throw to refuse the update.
+   */
+  backup?: () => Promise<unknown>;
 };
 
 export type CommitResult = {
@@ -407,18 +414,51 @@ function token(): string {
   return randomBytes(6).toString("hex");
 }
 
-/** Keep only `keep` inside versions/<id>/ (one-step rollback, not a history). */
-function pruneVersions(versionsRoot: string, keep?: string): void {
+type Pruned = { from: string; to: string }[];
+
+/**
+ * Keep only `keep` inside versions/<id>/ (one-step rollback, not a history).
+ * The dropped copies are MOVED to `trashDir` (staging, swept after a few
+ * hours) rather than deleted, so an undo — e.g. the auto-rollback of an
+ * update that didn't start — can put the rollback copy back too.
+ */
+function pruneVersions(versionsRoot: string, keep?: string, trashDir?: string): Pruned {
+  const moved: Pruned = [];
   let names: string[] = [];
   try {
     names = fs.readdirSync(versionsRoot);
   } catch {
-    return;
+    return moved;
   }
   for (const name of names) {
     const abs = path.join(versionsRoot, name);
     if (keep && path.resolve(abs) === path.resolve(keep)) continue;
+    if (trashDir) {
+      try {
+        fs.mkdirSync(trashDir, { recursive: true, mode: 0o700 });
+        const to = path.join(trashDir, `pruned-${path.basename(versionsRoot)}-${name}-${token()}`);
+        fs.renameSync(abs, to);
+        moved.push({ from: abs, to });
+        continue;
+      } catch {
+        /* fall back to deleting */
+      }
+    }
     fs.rmSync(abs, { recursive: true, force: true });
+  }
+  return moved;
+}
+
+function restorePruned(pruned: Pruned): void {
+  for (const p of pruned) {
+    try {
+      if (fs.existsSync(p.to) && !fs.existsSync(p.from)) {
+        fs.mkdirSync(path.dirname(p.from), { recursive: true, mode: 0o700 });
+        fs.renameSync(p.to, p.from);
+      }
+    } catch {
+      /* best effort */
+    }
   }
 }
 
@@ -461,6 +501,23 @@ export async function commitPluginPackage(
       `${manifest.name} ${manifest.version} is already installed`,
       "collision",
     );
+  }
+
+  // Replacing an installed plugin is an update: verified backup first, or nothing changes.
+  if (action === "update" || action === "downgrade" || action === "reinstall") {
+    try {
+      await (
+        opts.backup ??
+        (() =>
+          ensureBackupBeforeUpdate({
+            reason: "plugin-update",
+            targetVersion: `${id}@${manifest.version}`,
+            reuseWithinMs: 30 * 60_000,
+          }))
+      )();
+    } catch (err) {
+      throw new PackageError(describeBackupAbort(err), "backup");
+    }
   }
 
   const targetDir = path.join(paths.extensionsDir, id);
@@ -572,8 +629,9 @@ export async function commitPluginPackage(
   }
   const config = { ...opts.config, plugins } as InfinibotConfig;
 
-  // Only now is the older rollback copy dropped (one step, not a history).
-  pruneVersions(versionsRoot, retired);
+  // Only now is the older rollback copy dropped (one step, not a history);
+  // undo() brings it back.
+  const pruned = pruneVersions(versionsRoot, retired, paths.stagingDir);
 
   return {
     config,
@@ -586,6 +644,7 @@ export async function commitPluginPackage(
     undo: () => {
       fs.rmSync(targetDir, { recursive: true, force: true });
       if (retired && fs.existsSync(retired)) fs.renameSync(retired, targetDir);
+      restorePruned(pruned);
     },
   };
 }
@@ -635,7 +694,7 @@ export function rollbackPluginPackage(opts: {
     fs.renameSync(targetDir, retired);
     delete installs[opts.id];
     plugins.installs = installs;
-    pruneVersions(versionsRoot, retired);
+    const prunedB = pruneVersions(versionsRoot, retired, paths.stagingDir);
     return {
       config: { ...opts.config, plugins } as InfinibotConfig,
       id: opts.id,
@@ -644,6 +703,7 @@ export function rollbackPluginPackage(opts: {
       restored: "bundled",
       undo: () => {
         if (!fs.existsSync(targetDir) && fs.existsSync(retired)) fs.renameSync(retired, targetDir);
+        restorePruned(prunedB);
       },
     };
   }
@@ -683,7 +743,7 @@ export function rollbackPluginPackage(opts: {
   };
   if (!prev.sha256) delete installs[opts.id]!.sha256;
   plugins.installs = installs;
-  pruneVersions(versionsRoot, retired);
+  const pruned = pruneVersions(versionsRoot, retired, paths.stagingDir);
   return {
     config: { ...opts.config, plugins } as InfinibotConfig,
     id: opts.id,
@@ -695,6 +755,7 @@ export function rollbackPluginPackage(opts: {
         fs.renameSync(targetDir, prevPath);
         fs.renameSync(retired, targetDir);
       }
+      restorePruned(pruned);
     },
   };
 }

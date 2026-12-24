@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING } from '../../constants/theme';
 
@@ -13,6 +13,7 @@ import { CheckboxEditor } from './CheckboxEditor';
 import { UrlEditor } from './UrlEditor';
 import { PeopleEditor } from './PeopleEditor';
 import { RelationEditor } from './RelationEditor';
+import { themedStyles } from '../../theme/themed-styles';
 
 /**
  * Dynamic property editor that renders the appropriate editor
@@ -244,7 +245,7 @@ export function PropertyEditor({
   }
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   errorState: {
     alignItems: 'center',
     padding: SPACING.lg,
@@ -258,7 +259,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     padding: SPACING.md,
-    backgroundColor: COLORS.surface + '88',
+    backgroundColor: COLORS.glassPanel,
     borderRadius: 8,
     gap: SPACING.sm,
   },
@@ -270,7 +271,7 @@ const styles = StyleSheet.create({
   unsupportedState: {
     alignItems: 'center',
     padding: SPACING.lg,
-    backgroundColor: COLORS.surface + '44',
+    backgroundColor: COLORS.glassPanel,
     borderRadius: 8,
   },
   unsupportedText: {
@@ -279,4 +280,4 @@ const styles = StyleSheet.create({
     marginTop: SPACING.sm,
     textAlign: 'center',
   },
-});
+}));

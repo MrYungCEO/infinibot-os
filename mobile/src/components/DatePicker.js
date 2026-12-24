@@ -15,7 +15,7 @@
  * the web export. Dates are the phone's local calendar days (lib/date-pick.js).
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { BottomSheet, useUIKit, SPACE, RADIUS } from '../ui-kit';
@@ -33,6 +33,7 @@ import {
   shiftMonth,
   stepTime,
 } from '../lib/date-pick';
+import { themedStyles } from '../theme/themed-styles';
 
 // Text on the gold primary (selected day, Done) — the palettes' primary is light.
 const ON_PRIMARY = '#0B0B0C';
@@ -60,7 +61,7 @@ function Chip({ label, on, onPress, icon, testID, colors, type }) {
   );
 }
 
-export function DatePickerPanel({ date, time, allowTime = true, onDone, onCancel, now: nowProp, title, testID = 'date-picker' }) {
+export function DatePickerPanel({ date, time, allowTime = true, onDone, onCancel, onPick, now: nowProp, title, testID = 'date-picker' }) {
   const { colors, type } = useUIKit();
   const now = nowProp || new Date();
   const [d, setD] = useState(date || null);
@@ -80,6 +81,7 @@ export function DatePickerPanel({ date, time, allowTime = true, onDone, onCancel
   const weeks = useMemo(() => monthGrid(month.y, month.m, { now }), [month, now.toDateString()]); // eslint-disable-line react-hooks/exhaustive-deps
   const pick = (next) => {
     setD(next);
+    onPick?.(next); // for forms whose own button saves: the day counts without pressing Done
     const at = parseYmd(next);
     if (at) setMonth({ y: at.getFullYear(), m: at.getMonth() });
   };
@@ -100,7 +102,7 @@ export function DatePickerPanel({ date, time, allowTime = true, onDone, onCancel
         {chips.map((c) => (
           <Chip key={c.key} label={c.label} on={d === c.date} onPress={() => pick(c.date)} testID={`${testID}-chip-${c.key}`} colors={colors} type={type} />
         ))}
-        <Chip label="No date" icon="close" on={!d} onPress={() => { setD(null); setT(null); setShowTime(false); }} testID={`${testID}-chip-none`} colors={colors} type={type} />
+        <Chip label="No date" icon="close" on={!d} onPress={() => { setD(null); setT(null); setShowTime(false); onPick?.(null); }} testID={`${testID}-chip-none`} colors={colors} type={type} />
       </View>
 
       <View style={[styles.calendar, { borderColor: line, backgroundColor: withAlpha('#000000', 0.28) }]}>
@@ -339,7 +341,7 @@ export function DateField({ label = 'Date', empty = 'No date', date, time, sugge
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36, paddingHorizontal: SPACE.md, borderRadius: RADIUS.pill, borderWidth: 1 },
   summary: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 44, paddingHorizontal: SPACE.md, borderRadius: RADIUS.md, borderWidth: 1 },
@@ -359,4 +361,4 @@ const styles = StyleSheet.create({
   field: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: SPACE.md, minHeight: 52, paddingHorizontal: SPACE.md, borderRadius: RADIUS.md, borderWidth: 1 },
   clear: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   autoChip: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', maxWidth: '100%', minHeight: 32, paddingHorizontal: SPACE.md, paddingVertical: 6, borderRadius: RADIUS.pill, borderWidth: 1 },
-});
+}));

@@ -91,7 +91,6 @@ export function renderNotificationBell(state: NotificationsState) {
   // Badge = live ephemeral toasts + unacked persisted proactive alerts (backlog).
   const count = getActiveCount(state) + getUnackedCount();
   const isOpen = state.notificationHistoryOpen;
-  const client = (state as unknown as { client?: unknown }).client ?? null;
 
   return html`
     <button
@@ -123,12 +122,27 @@ export function renderNotificationBell(state: NotificationsState) {
         ? html`<span class="notif-bell__badge${count > 0 ? " notif-bell__badge--pulse" : ""}">${count > 9 ? "9+" : count}</span>`
         : nothing}
     </button>
-    <notifications-panel
-      .notifState=${state}
-      .client=${client}
-      .open=${isOpen}
-    ></notifications-panel>
   `;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Notifications panel — ONE app-root instance for every bell          */
+/*  (topbar, Simple sidebar, phone More sheet). Fixed under the top     */
+/*  control bar and clear of the open chat dock: styles/shell-layers.css */
+/* ------------------------------------------------------------------ */
+export function renderNotificationPanel(state: NotificationsState) {
+  ensureCommunicationGlassStyles();
+  const client = (state as unknown as { client?: unknown }).client ?? null;
+  return html`<notifications-panel
+    .notifState=${state}
+    .client=${client}
+    .open=${state.notificationHistoryOpen}
+  ></notifications-panel>`;
+}
+
+/** Badge count shared by every bell. */
+export function notificationBadgeCount(state: NotificationsState): number {
+  return getActiveCount(state) + getUnackedCount();
 }
 
 /* ------------------------------------------------------------------ */
@@ -510,9 +524,8 @@ export function injectNotificationStyles(): void {
 @media(max-width:520px) {
   .notif-overlay { top:10px; right:10px; left:10px; width:auto; max-width:none; }
   .notif-history-panel { position:fixed; top:64px; right:10px; left:10px; width:auto; max-height:calc(100dvh - 84px); }
-  .gn-stack { top:64px; right:10px; left:10px; width:auto; max-width:none; }
+  /* .gn-stack / .np-panel phone placement: styles/shell-layers.css (top-inset aware). */
   .gn-card { padding:12px; }
-  .np-panel { position:fixed; top:64px; right:10px; left:10px; width:auto; max-width:none; max-height:calc(100dvh - 84px); }
   .np-header { align-items:flex-start; gap:10px; }
   .np-header-actions { flex-wrap:wrap; justify-content:flex-end; }
   .np-filters { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }

@@ -118,8 +118,16 @@ export async function preflightDiscordMessage(
             id: author.id,
             meta: {
               tag: formatDiscordUserTag(author),
-              name: author.username ?? undefined,
+              name:
+                (author as { globalName?: string | null }).globalName ??
+                author.username ??
+                undefined,
+              username: author.username ?? undefined,
+              avatarUrl: author.avatar
+                ? `https://cdn.discordapp.com/avatars/${author.id}/${author.avatar}.png?size=128`
+                : undefined,
             },
+            accountId: params.accountId,
           });
           if (created) {
             logVerbose(

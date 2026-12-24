@@ -181,3 +181,66 @@ export const hostAlertOwner: HostAlert = async ({ title, body, severity = "criti
     /* Telegram is best-effort (channels may be skipped) */
   }
 };
+
+/** The owner's Telegram chat (the one approvals and alerts go to), for a whole video file. */
+export type HostOwnerTelegram = {
+  /**
+   * problem: why nothing can be sent right now, in plain words (null = ready).
+   * maxBytes: 50 MB on Telegram's servers, 2000 MB on a self-hosted Bot API server.
+   */
+  status(): Promise<{ problem: string | null; maxBytes: number }>;
+  sendVideo(v: {
+    path: string;
+    html: string;
+    width: number | null;
+    height: number | null;
+    durationMs: number | null;
+  }): Promise<{ messageId: string }>;
+};
+
+async function ownerChat() {
+  const [{ loadConfig }, tg] = await Promise.all([
+    import("../../config/config.js"),
+    import("../../approvals/telegram-approvals.js"),
+  ]);
+  const cfg = loadConfig();
+  return { cfg, conf: tg.resolveTelegramApprovalsConfig(cfg) };
+}
+
+export const hostOwnerTelegram: HostOwnerTelegram = {
+  async status() {
+    const [{ cfg, conf }, { resolveTelegramAccount }, root] = await Promise.all([
+      ownerChat(),
+      import("../../telegram/accounts.js"),
+      import("../../telegram/api-root.js"),
+    ]);
+    const ready =
+      cfg.channels?.telegram?.enabled !== false &&
+      !!conf.chatId &&
+      !!resolveTelegramAccount({ cfg, accountId: conf.accountId }).token;
+    return {
+      problem: ready ? null : "Telegram is not set up. Connect it under Channels first.",
+      maxBytes:
+        root.resolveTelegramApiRoot() === root.DEFAULT_TELEGRAM_API_ROOT
+          ? 49_500_000
+          : 1_990_000_000,
+    };
+  },
+  async sendVideo(v) {
+    const { conf } = await ownerChat();
+    if (!conf.chatId) throw new Error("Telegram is not set up.");
+    const { sendMessageTelegram } = await import("../../telegram/send.js");
+    return sendMessageTelegram(conf.chatId, v.html, {
+      accountId: conf.accountId,
+      textMode: "html",
+      // An upload that timed out may have arrived: the owner decides, not a retry.
+      retry: { attempts: 1 },
+      videoFile: {
+        path: v.path,
+        width: v.width,
+        height: v.height,
+        durationSec: v.durationMs ? Math.round(v.durationMs / 1000) : null,
+      },
+    });
+  },
+};

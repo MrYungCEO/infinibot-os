@@ -21,6 +21,7 @@
  * tenant's browser.
  */
 
+import type { UiScreenContext } from "../ui-actions/types.js";
 import { loadConfig } from "../config/config.js";
 import { getScopedUserId } from "../config/paths.js";
 import {
@@ -48,7 +49,42 @@ type Activity = {
   lastSeenAt: number;
   route?: string;
   title?: string;
+  /** Compact screen snapshot (route + tabs + key state) for the agent's turn context. */
+  context?: UiScreenContext;
+  contextAt?: number;
+  /** Monitor the window is on (compositor name like "DP-1", else "<w>x<h>@<x>,<y>"). */
+  monitor?: string;
+  monitorSource?: "compositor" | "browser";
+  /** Window position + size on the desktop, when known. */
+  window?: { x: number; y: number; w: number; h: number };
 };
+
+/** Browser-reported geometry → a monitor label (used when the compositor can't say). */
+export function monitorFromScreen(s: {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  label?: string;
+}): string | undefined {
+  if (s.label) return s.label;
+  if (!s.sw || !s.sh) return undefined;
+  return `${s.sw}x${s.sh}${s.sx || s.sy ? `@${s.sx},${s.sy}` : ""}`;
+}
+
+/** Compositor (Hyprland) placement of a tab's window — wins over browser geometry. */
+export function setUiClientMonitor(
+  connId: string,
+  monitor: string,
+  window: { x: number; y: number; w: number; h: number },
+  source: "compositor" | "browser",
+): void {
+  const a = activity.get(connId);
+  if (!a) return;
+  a.monitor = monitor;
+  a.monitorSource = source;
+  a.window = window;
+}
 
 const activity = new Map<string, Activity>();
 /** A chat.send binds its tab to the session for this long (then focus decides). */
@@ -67,7 +103,26 @@ function canonicalSession(key: string): string {
 /** Browser → gateway presence ping (`ui.client.activity`). */
 export function noteUiClientActivity(
   connId: string,
-  p: { focused?: boolean; visible?: boolean; interacted?: boolean; route?: string; title?: string },
+  p: {
+    focused?: boolean;
+    visible?: boolean;
+    interacted?: boolean;
+    route?: string;
+    title?: string;
+    context?: UiScreenContext;
+    screen?: {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      sx: number;
+      sy: number;
+      sw: number;
+      sh: number;
+      dpr: number;
+      label?: string;
+    };
+  },
 ): void {
   const now = Date.now();
   const prev = activity.get(connId) ?? {
@@ -84,7 +139,20 @@ export function noteUiClientActivity(
     lastActiveAt: p.interacted || p.focused ? now : prev.lastActiveAt,
     route: typeof p.route === "string" ? p.route.slice(0, 300) : prev.route,
     title: typeof p.title === "string" ? p.title.slice(0, 200) : prev.title,
+    context: p.context ?? prev.context,
+    contextAt: p.context ? now : prev.contextAt,
+    monitor: prev.monitor,
+    monitorSource: prev.monitorSource,
+    window: prev.window,
   };
+  if (p.screen && next.monitorSource !== "compositor") {
+    const m = monitorFromScreen(p.screen);
+    if (m) {
+      next.monitor = m;
+      next.monitorSource = "browser";
+    }
+    next.window = { x: p.screen.x, y: p.screen.y, w: p.screen.w, h: p.screen.h };
+  }
   // Only one tab can hold focus: a newly focused tab un-focuses the others.
   if (next.focused) for (const [id, a] of activity) if (id !== connId) a.focused = false;
   activity.set(connId, next);
@@ -94,6 +162,16 @@ export function noteUiClientActivity(
 export function getUiClientActivity(connId: string): Readonly<Activity> | undefined {
   return activity.get(connId);
 }
+
+/** Fresh (≤ SESSION_BIND_TTL_MS) tab bound to a chat session, for tools that must act in the tab the owner chats in. */
+export function getBoundUiConn(sessionKey: string | undefined): string | undefined {
+  if (!sessionKey) return undefined;
+  const bound = boundConnFor(sessionKey);
+  return bound && Date.now() - bound.at < SESSION_BIND_TTL_MS ? bound.connId : undefined;
+}
+// Seam for modules that may be a second copy (plugin-sdk): see content-studio/ui-drive.ts.
+(globalThis as Record<symbol, unknown>)[Symbol.for("infinibot.ui.boundConnForSession")] =
+  getBoundUiConn;
 
 /** A UI client made a request naming a chat session → that tab is where this conversation lives. */
 export function bindUiSession(sessionKey: string, connId: string): void {
@@ -113,6 +191,38 @@ export function forgetUiClient(connId: string): void {
 
 export function uiClientActivity(connId: string): Activity | undefined {
   return activity.get(connId);
+}
+
+/**
+ * The screen of the window this conversation lives in (bound tab, else the
+ * focused / most recently active one) — for the per-turn context line and
+ * ui_state. `connIds` = the caller's connected UI tabs (tenant-scoped).
+ */
+export function screenForSession(
+  sessionKey: string | undefined,
+  connIds: string[],
+): {
+  connId: string;
+  how: string;
+  route?: string;
+  title?: string;
+  context?: UiScreenContext;
+  ageMs?: number;
+} | null {
+  if (connIds.length === 0) return null;
+  const pickd = pickActive(
+    connIds.map((connId) => ({ connId })),
+    sessionKey,
+  );
+  const a = activity.get(pickd.connId);
+  return {
+    connId: pickd.connId,
+    how: pickd.how,
+    route: a?.route,
+    title: a?.title,
+    context: a?.context,
+    ageMs: a?.contextAt ? Date.now() - a.contextAt : undefined,
+  };
 }
 
 export function resetUiGuideStateForTests(): void {
@@ -240,9 +350,22 @@ export const GUIDE_ACTIONS = [
   "find_targets",
   "list_targets",
 ] as const;
-export type GuideAction = (typeof GUIDE_ACTIONS)[number] | "clear_highlight";
+/**
+ * Internal (not in the agent-visible enum): the guide engine (src/guides)
+ * shows / clears one walkthrough step with Back / Skip / Exit / Next.
+ */
+export const GUIDE_SESSION_ACTIONS = ["session_step", "session_clear"] as const;
 
-const GUIDE_ACTION_SET = new Set<string>([...GUIDE_ACTIONS, "clear_highlight"]);
+export type GuideAction =
+  | (typeof GUIDE_ACTIONS)[number]
+  | (typeof GUIDE_SESSION_ACTIONS)[number]
+  | "clear_highlight";
+
+const GUIDE_ACTION_SET = new Set<string>([
+  ...GUIDE_ACTIONS,
+  ...GUIDE_SESSION_ACTIONS,
+  "clear_highlight",
+]);
 export function isGuideAction(a: unknown): a is GuideAction {
   return typeof a === "string" && GUIDE_ACTION_SET.has(a);
 }
@@ -492,11 +615,18 @@ export async function handleGuideAction(
     };
   }
 
+  // Guide sessions remember the last tab; if it's gone, pick the active one.
+  const sessionOp = params.action === "session_step" || params.action === "session_clear";
+  const connPref =
+    sessionOp && params.connId && !deps.uiClients().some((c) => c.connId === params.connId)
+      ? undefined
+      : params.connId;
+
   // Pick the tab(s) first so "no browser" is reported before resolution noise.
   const picked = pickGuideTabs(
     deps.uiClients(),
     {
-      connId: params.connId,
+      connId: connPref,
       instanceId: params.instanceId,
       tab: params.tab,
       scope: str(pick("scope")) === "all" ? "all" : "active",
@@ -574,6 +704,59 @@ export async function handleGuideAction(
         waitMs: num(a.waitMs),
       });
       return { ...out, resolved: p.resolved };
+    }
+    case "session_step": {
+      const view = (a.view ?? {}) as Record<string, unknown>;
+      // A target carries its own route; a bare route (+ selector) is a place.
+      const want = {
+        target: str(view.target),
+        route: str(view.target) ? undefined : str(view.route),
+        selector: str(view.selector),
+      };
+      let p = await planFor(want);
+      if (!p.ok && p.result.code === "TARGET_UNAVAILABLE" && typeof p.result.fixTarget === "string")
+        p = await planFor({ target: p.result.fixTarget, force: true });
+      if (!p.ok) p = await planFor({ ...want, force: true });
+      // The step's place doesn't exist yet (plugin locked/off): point at the fix.
+      const rbTargets = (
+        ((view.roadblock as { actions?: Array<{ target?: unknown }> } | undefined)?.actions ?? [])
+          .map((x) => str(x.target))
+          .filter(Boolean) as string[]
+      ).concat("page:plugins");
+      for (const t of rbTargets) {
+        if (p.ok) break;
+        p = await planFor({ target: t, force: true });
+      }
+      if (!p.ok) return p.result;
+      const out = await send("session-step", { plan: p.plan, view, agent });
+      if (!out.ok && /unknown action/i.test(String((out as { error?: string }).error ?? ""))) {
+        // Older UI bundle: a plain highlight carrying the step text.
+        const idx = typeof view.index === "number" ? view.index + 1 : 1;
+        const rb = view.roadblock as { title?: string; fix?: string } | undefined;
+        const text = [
+          `**Step ${idx}/${String(view.total ?? "?")} · ${String(view.title ?? "")}**`,
+          String(view.text ?? ""),
+          view.enter ? `Enter: ${String(view.enter)}` : "",
+          rb ? `⚠ ${rb.title ?? ""} — ${rb.fix ?? ""}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        const fb = await send("highlight", {
+          plan: p.plan,
+          agent,
+          text,
+          style: "spotlight",
+          durationMs: 0,
+        });
+        return { ...fb, fallback: true, connIds: picked.connIds, resolved: p.resolved };
+      }
+      return { ...out, connIds: picked.connIds, resolved: p.resolved };
+    }
+    case "session_clear": {
+      const out = await send("session-clear", { sessionId: str(a.sessionId) });
+      if (!out.ok && /unknown action/i.test(String((out as { error?: string }).error ?? "")))
+        return send("clear", {});
+      return { ...out, connIds: picked.connIds };
     }
     case "guide": {
       const raw = Array.isArray(pick("steps")) ? (pick("steps") as unknown[]) : [];

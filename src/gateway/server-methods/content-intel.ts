@@ -30,20 +30,23 @@ import { importMetaCsv } from "../../content/intelligence/importer.js";
 import { resolveContentSttRoute } from "../../content/intelligence/transcription-service.js";
 import type { ReelRow, ReelMetricsRow } from "../../content/intelligence/types.js";
 import { randomUUID } from "node:crypto";
-import { getThumbnail } from "../../content/intelligence/thumbnail-store.js";
+import { reelThumbnailUrl } from "../../content/intelligence/reel-thumbs-live.js";
 import { relativeScoreForReel } from "../../content/intelligence/scoring-service.js";
 
 /**
- * Resolve a cover-thumbnail URL for a reel from the `reel_thumbnails` backfill.
- * Prefers the locally-mirrored static asset (`/content-intel-thumbs/<shortcode>.jpg`,
- * published into `ui/public` by the backfill) so the UI never hotlinks the IG CDN
- * (those og:image URLs expire). Falls back to the remote og:image URL, else null.
+ * Cover URL for a reel. Always the gateway route
+ * (`/plugins/content-studio/thumb?shortcode=…`) backed by the local cache —
+ * never the Instagram CDN (signed `oe=` URLs expire) and never the old
+ * `/content-intel-thumbs/*.jpg` path, which nothing served (the SPA fallback
+ * answered it with index.html, so every cover broke). Null only when every
+ * source failed recently; the UI then draws its poster.
  */
 function resolveThumbnailUrl(shortcode: string): string | null {
-  const t = getThumbnail(shortcode);
-  if (!t || t.ok !== 1) return null;
-  if (t.local_path) return `/content-intel-thumbs/${shortcode}.jpg`;
-  return t.thumbnail_url ?? null;
+  try {
+    return reelThumbnailUrl(shortcode);
+  } catch {
+    return null;
+  }
 }
 
 /** Flat reel shape mirroring `content-intel-snapshot.json`. */
@@ -54,7 +57,7 @@ interface ReelIntel {
   description: string;
   publish_time: string;
   duration_sec: number | null;
-  /** Cover thumbnail (local static path or remote og:image), or null if none. */
+  /** Cover via the gateway thumb route (local cache), or null → UI poster. */
   thumbnail_url: string | null;
   /**
    * Inline-playable video URL. Streamed on demand from the locally-downloaded
@@ -810,9 +813,12 @@ export const contentIntelHandlers: GatewayRequestHandlers = {
   //
   // Trigger a Meta CSV import from the frontend by passing the local file path.
   // Accepts { filePath: string, account?: string }.
-  "content.intel.import": ({ params, respond }) => {
+  "content.intel.import": async ({ params, respond }) => {
     try {
-      const p = (params ?? {}) as { filePath?: string; account?: string };
+      const p = (params ?? {}) as {
+        filePath?: string;
+        account?: string;
+      };
       if (!p.filePath) {
         respond(false, undefined, { code: "INVALID_PARAMS", message: "filePath is required" });
         return;

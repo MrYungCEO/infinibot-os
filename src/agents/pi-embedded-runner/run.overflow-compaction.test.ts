@@ -320,3 +320,107 @@ describe("overflow compaction in run loop", () => {
     expect(result.meta.error?.kind).toBe("compaction_failure");
   });
 });
+
+describe("overflow retry: chat client sees a status, not an error", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockedRunEmbeddedAttempt.mockReset();
+    mockedCompactDirect.mockReset();
+  });
+
+  async function collect(runId: string, fn: () => Promise<unknown>) {
+    const { onAgentEvent } = await import("../../infra/agent-events.js");
+    const events: Array<{ stream: string; phase?: unknown; willRetry?: unknown }> = [];
+    const stop = onAgentEvent((evt) => {
+      if (evt.runId === runId)
+        events.push({ stream: evt.stream, phase: evt.data?.phase, willRetry: evt.data?.willRetry });
+    });
+    try {
+      await fn();
+    } finally {
+      stop();
+    }
+    return events;
+  }
+
+  it("emits compaction start/end around the runner's retry and one lifecycle end at most", async () => {
+    const overflowAssistant = {
+      role: "assistant",
+      content: [],
+      stopReason: "error",
+      errorMessage: "500 no user query found in messages",
+      provider: "ollama",
+      model: "huihui_ai/Qwen3.8-abliterated:latest",
+      timestamp: Date.now(),
+    } as unknown as EmbeddedRunAttemptResult["lastAssistant"];
+    mockedRunEmbeddedAttempt
+      .mockResolvedValueOnce(
+        makeAttemptResult({
+          lastAssistant: overflowAssistant,
+          assistantTexts: [],
+          deferredLifecycleEnd: true,
+        }),
+      )
+      // The retry's own agent_end emitted the end (not deferred).
+      .mockResolvedValueOnce(makeAttemptResult({ deferredLifecycleEnd: false }));
+    mockedCompactDirect.mockResolvedValueOnce({
+      ok: true,
+      compacted: true,
+      result: { summary: "s", firstKeptEntryId: "e", tokensBefore: 40000 },
+    });
+
+    const events = await collect("run-retry-ok", () =>
+      runEmbeddedPiAgent({ ...baseParams, runId: "run-retry-ok" }),
+    );
+    expect(events.filter((e) => e.stream === "compaction")).toEqual([
+      { stream: "compaction", phase: "start", willRetry: undefined },
+      { stream: "compaction", phase: "end", willRetry: true },
+    ]);
+    // The mocked retry stands in for the subscriber that emits its end; the
+    // runner must not add one of its own.
+    expect(events.filter((e) => e.stream === "lifecycle")).toEqual([]);
+  });
+
+  it("emits the held-back lifecycle end once when the run returns without a retry", async () => {
+    const overflowAssistant = {
+      role: "assistant",
+      content: [],
+      stopReason: "error",
+      errorMessage: "prompt is too long: 70000 tokens > 65536 maximum",
+      provider: "ollama",
+      model: "huihui_ai/Qwen3.8-abliterated:latest",
+      timestamp: Date.now(),
+    } as unknown as EmbeddedRunAttemptResult["lastAssistant"];
+    mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+      makeAttemptResult({
+        lastAssistant: overflowAssistant,
+        assistantTexts: [],
+        deferredLifecycleEnd: true,
+      }),
+    );
+    mockedCompactDirect.mockResolvedValueOnce({
+      ok: true,
+      compacted: false,
+      reason: "nothing to compact",
+    });
+
+    const events = await collect("run-retry-fail", () =>
+      runEmbeddedPiAgent({ ...baseParams, runId: "run-retry-fail" }),
+    );
+    expect(events.filter((e) => e.stream === "lifecycle")).toEqual([
+      { stream: "lifecycle", phase: "end", willRetry: undefined },
+    ]);
+  });
+
+  it("leaves the terminal event to the caller when the run throws", async () => {
+    mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+      makeAttemptResult({ promptError: new Error("boom"), deferredLifecycleEnd: true }),
+    );
+    const events = await collect("run-throw", async () => {
+      await expect(runEmbeddedPiAgent({ ...baseParams, runId: "run-throw" })).rejects.toThrow(
+        "boom",
+      );
+    });
+    expect(events.filter((e) => e.stream === "lifecycle")).toEqual([]);
+  });
+});

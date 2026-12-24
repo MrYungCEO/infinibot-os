@@ -55,6 +55,8 @@ export function buildEmbeddedSystemPrompt(params: {
    * federation nodes for cross-node agent spawning and messaging.
    */
   federationContext?: string;
+  /** Owner full access (tools.profile "owner", the owner's own session). */
+  ownerAccess?: boolean;
 }): string {
   return buildAgentSystemPrompt({
     workspaceDir: params.workspaceDir,
@@ -82,6 +84,7 @@ export function buildEmbeddedSystemPrompt(params: {
     contextFiles: params.contextFiles,
     customSystemPrompt: params.customSystemPrompt,
     federationContext: params.federationContext,
+    ownerAccess: params.ownerAccess,
   });
 }
 

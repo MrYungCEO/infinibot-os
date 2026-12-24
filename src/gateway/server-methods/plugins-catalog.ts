@@ -86,6 +86,17 @@ import { readUpdateState } from "../../plugins/packages/store.js";
 import { appendPluginLog } from "../../plugins/plugin-logs.js";
 import { bad, scheduleRestart } from "./plugins.js";
 import type { GatewayRequestHandlers } from "./types.js";
+import {
+  currentAccountEntitlements,
+  linkAccount,
+  readAccountCache,
+  refreshAccountEntitlements,
+  startAccountEntitlementSync,
+  unlinkAccount,
+} from "../../license/account-entitlements.js";
+import { resolveEffectivePlan } from "../../plugins/entitlements/effective-plan.js";
+import { plansView } from "../../saas/cloud/plans-api.js";
+import { isFleetTenantMachine } from "../../saas/fleet-plugins.js";
 
 // ── recommendations ─────────────────────────────────────────────────────────
 
@@ -104,7 +115,6 @@ const USE_CASE_RULES: ReadonlyArray<{ match: RegExp; ids: string[]; label: strin
     ids: ["business-agency", "products"],
     label: "running a business",
   },
-  { match: /voice|call|phone|reception|support/i, ids: ["robovoice"], label: "voice and calls" },
   {
     match: /code|coding|develop|engineer|software|devops|repo/i,
     ids: ["infinicode", "whiteboard"],
@@ -137,7 +147,7 @@ const USE_CASE_RULES: ReadonlyArray<{ match: RegExp; ids: string[]; label: strin
   },
 ];
 
-const DEFAULT_RECOMMENDED = ["business-agency", "content-studio", "flypic", "robovoice"];
+const DEFAULT_RECOMMENDED = ["business-agency", "content-studio", "flypic"];
 
 export type OnboardingProfile = {
   source: "onboarding" | "default";
@@ -515,11 +525,7 @@ async function syncFromRelay(why: string, force = false) {
     relayLastTry = Date.now();
     const res = await linkEntitlementsFromRelay({ force });
     if (res.ok) {
-      appendPluginLog(
-        "kinglyvault",
-        "info",
-        `plugin licence linked from KinglyVault Connect (${why})`,
-      );
+      appendPluginLog("kinglyvault", "info", `plugin licence linked from the Learn relay (${why})`);
       return { ...res, restart: restartIfNeeded(res.changed, `relay-link ${why}`) };
     }
     return { ...res, restart: null };
@@ -562,7 +568,19 @@ export function startEntitlementRefreshLoop(): () => void {
   setTimeout(relayTick, 5_000).unref?.();
   relayTimer = setInterval(relayTick, 15_000);
   relayTimer.unref?.();
+  // The signed-in InfiniBot account (one ladder): a Whop purchase / cancellation
+  // reaches this instance within a minute (60 s ETag poll). Fleet tenants are
+  // governed by their cloud plan instead.
+  const stopAccount = isFleetTenantMachine()
+    ? () => {}
+    : startAccountEntitlementSync({
+        onChange: () => {
+          appendPluginLog("entitlements", "info", "account entitlements changed");
+          restartIfNeeded(["*"], "account-plan-change");
+        },
+      });
   return () => {
+    stopAccount();
     if (refreshTimer) clearInterval(refreshTimer);
     if (relayTimer) clearInterval(relayTimer);
     refreshTimer = null;
@@ -619,6 +637,89 @@ export const pluginCatalogHandlers: GatewayRequestHandlers = {
       restart: unknown;
     };
     respond(true, res);
+  },
+
+  /** THE ladder entitlement of the signed-in InfiniBot account on this instance (offline-cached). */
+  "plugins.account.status": ({ respond }) => {
+    const cur = currentAccountEntitlements();
+    const file = readAccountCache();
+    respond(true, {
+      ...cur,
+      signedIn: Boolean(file.session),
+      lastRefreshAt: file.lastRefreshAt ?? null,
+      lastError: file.lastError ?? null,
+    });
+  },
+
+  /**
+   * THE plan on this instance — the single answer every gate reads (Plugins
+   * card, plugin locks, Learn locks, onboarding, nudges). Top level is the
+   * ladder Entitlements object (what onboarding's parseEntitlements expects);
+   * `effective` carries the tier, its source and whether to upsell.
+   */
+  "account.entitlements": ({ respond }) => {
+    const eff = resolveEffectivePlan();
+    respond(true, { ...eff.entitlements, plan: eff.tier, effective: eff });
+  },
+
+  "account.plan.status": ({ respond }) => {
+    respond(true, resolveEffectivePlan());
+  },
+
+  /**
+   * "Refresh plan": re-check every linked source now (Cloud account, KinglyVault
+   * link), then tell every connected app so plan-gated UI updates in place.
+   * Also called by the desktop shell after it swaps the signed-in account.
+   */
+  "account.plan.refresh": async ({ respond, context }) => {
+    const before = resolveEffectivePlan();
+    const errors: string[] = [];
+    if (readAccountCache().session) {
+      const r = await refreshAccountEntitlements().catch((err: unknown) => ({
+        ok: false as const,
+        error: String(err),
+      }));
+      if (!r.ok && "error" in r && r.error) errors.push(r.error);
+    }
+    if (readEntitlementFile().refreshToken) {
+      await refreshNow("manual").catch((err: unknown) => errors.push(String(err)));
+    }
+    const after = resolveEffectivePlan();
+    const changed = before.tier !== after.tier || before.source !== after.source;
+    const restart = changed ? restartIfNeeded(["*"], "plan-refresh") : null;
+    context.broadcast("account.plan.changed", { tier: after.tier, source: after.source, changed });
+    respond(true, { ...after, changed, restart, errors });
+  },
+
+  /** Plans ladder + live promo (same object as the Cloud's public GET /api/plans). */
+  "plugins.plans": ({ params, respond }) => {
+    const intent = (params as { intent?: unknown } | undefined)?.intent;
+    respond(true, plansView({ intent: typeof intent === "string" ? intent : null }));
+  },
+
+  /** Sign this instance in with an InfiniBot account session, then fetch the signed entitlements. */
+  "plugins.account.link": async ({ params, respond }) => {
+    const p = (params ?? {}) as { session?: unknown; cloudUrl?: unknown };
+    if (typeof p.session !== "string" || !p.session.trim()) {
+      bad(respond, "session required");
+      return;
+    }
+    const res = await linkAccount(p.session, {
+      cloudUrl: typeof p.cloudUrl === "string" ? p.cloudUrl : undefined,
+    });
+    const restart = res.ok ? restartIfNeeded(["*"], "account-link") : null;
+    respond(true, { ...res, restart, status: currentAccountEntitlements() });
+  },
+
+  "plugins.account.refresh": async ({ respond }) => {
+    const res = await refreshAccountEntitlements();
+    respond(true, { ...res, status: currentAccountEntitlements() });
+  },
+
+  "plugins.account.unlink": ({ respond }) => {
+    unlinkAccount();
+    const restart = restartIfNeeded(["*"], "account-unlink");
+    respond(true, { ok: true, restart, status: currentAccountEntitlements() });
   },
 
   "plugins.entitlements.unlink": async ({ respond }) => {

@@ -1,3 +1,7 @@
+import {
+  emitWorkflowAppEvent,
+  hasWorkflowAppEventListeners,
+} from "../../workflows/triggers/app-events.js";
 import type { InfinibotConfig } from "../../config/config.js";
 import { isSecureSessionKey } from "../../secure-mode/session-key.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
@@ -137,6 +141,27 @@ export async function dispatchReplyFromConfig(params: {
   const inboundAudio = isInboundAudioContext(ctx);
   const sessionTtsAuto = resolveSessionTtsAuto(ctx, cfg);
   const hookRunner = getGlobalHookRunner();
+  if (hasWorkflowAppEventListeners() && !isSecureSessionKey(ctx.SessionKey)) {
+    emitWorkflowAppEvent("channel.message.received", {
+      channel: (ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider ?? "").toLowerCase(),
+      from: ctx.From ?? "",
+      senderId: ctx.SenderId,
+      senderName: ctx.SenderName,
+      senderUsername: ctx.SenderUsername,
+      content:
+        typeof ctx.BodyForCommands === "string"
+          ? ctx.BodyForCommands
+          : typeof ctx.RawBody === "string"
+            ? ctx.RawBody
+            : typeof ctx.Body === "string"
+              ? ctx.Body
+              : "",
+      conversationId: ctx.OriginatingTo ?? ctx.To ?? ctx.From ?? undefined,
+      messageId: ctx.MessageSidFull ?? ctx.MessageSid ?? undefined,
+      threadId: ctx.MessageThreadId,
+      sessionKey: ctx.SessionKey,
+    });
+  }
   if (hookRunner?.hasHooks("message_received") && !isSecureSessionKey(ctx.SessionKey)) {
     const timestamp =
       typeof ctx.Timestamp === "number" && Number.isFinite(ctx.Timestamp)

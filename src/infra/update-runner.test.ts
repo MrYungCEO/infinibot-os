@@ -5,6 +5,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { runGatewayUpdate } from "./update-runner.js";
 
+// The verified pre-update backup is covered by src/infra/update-backup.test.ts;
+// here it always succeeds so these tests exercise the update logic itself.
+vi.mock("./update-backup.js", async (orig) => ({
+  ...(await orig<typeof import("./update-backup.js")>()),
+  ensureBackupBeforeUpdate: vi.fn(async () => ({
+    id: "test-backup",
+    fileCount: 0,
+    archive: { bytes: 0 },
+  })),
+}));
+
 type CommandResult = { stdout?: string; stderr?: string; code?: number };
 
 function createRunner(responses: Record<string, CommandResult>) {

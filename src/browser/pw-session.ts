@@ -281,7 +281,8 @@ function observeBrowser(browser: Browser) {
 
 async function connectBrowser(cdpUrl: string): Promise<ConnectedBrowser> {
   const normalized = normalizeCdpUrl(cdpUrl);
-  if (cached?.cdpUrl === normalized) return cached;
+  if (cached?.cdpUrl === normalized && isBrowserConnected(cached.browser)) return cached;
+  if (cached && !isBrowserConnected(cached.browser)) cached = null;
   if (connecting) return await connecting;
 
   const connectWithRetry = async (): Promise<ConnectedBrowser> => {
@@ -326,7 +327,30 @@ async function getAllPages(browser: Browser): Promise<Page[]> {
   return pages;
 }
 
-async function pageTargetId(page: Page): Promise<string | null> {
+function isBrowserConnected(browser: Browser): boolean {
+  return typeof browser.isConnected !== "function" || browser.isConnected();
+}
+
+function isPageOpen(page: Page): boolean {
+  return typeof page.isClosed !== "function" || !page.isClosed();
+}
+
+/** A page's CDP target id never changes for the life of the Page object. */
+const pageTargetIds = new WeakMap<Page, string>();
+const PAGE_TARGET_ID_TIMEOUT_MS = 3_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      timer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function pageTargetIdUncached(page: Page): Promise<string | null> {
   const session = await page.context().newCDPSession(page);
   try {
     const info = (await session.send("Target.getTargetInfo")) as TargetInfoResponse;
@@ -337,17 +361,43 @@ async function pageTargetId(page: Page): Promise<string | null> {
   }
 }
 
+/**
+ * Exact target id of a Playwright page (works through the extension relay,
+ * which serves Target.attachToBrowserTarget / attachToTarget aliases). Cached
+ * per Page and bounded, so one wedged tab can't stall every lookup.
+ */
+export async function pageTargetId(page: Page): Promise<string | null> {
+  const known = pageTargetIds.get(page);
+  if (known) return known;
+  if (!isPageOpen(page)) return null;
+  const tid = await withTimeout(
+    pageTargetIdUncached(page),
+    PAGE_TARGET_ID_TIMEOUT_MS,
+    "Target.getTargetInfo",
+  ).catch(() => null);
+  if (tid) pageTargetIds.set(page, tid);
+  return tid;
+}
+
 async function findPageByTargetId(
   browser: Browser,
   targetId: string,
   cdpUrl?: string,
 ): Promise<Page | null> {
-  const pages = await getAllPages(browser);
-  // First, try the standard CDP session approach
-  for (const page of pages) {
-    const tid = await pageTargetId(page).catch(() => null);
-    if (tid && tid === targetId) return page;
+  const pages = (await getAllPages(browser)).filter(isPageOpen);
+  // Cached ids first (no CDP round trip), then resolve the rest in parallel.
+  // Newest first: right after a re-attach the old Page for the same tab may
+  // not have received its close event yet.
+  const newestFirst = [...pages].reverse();
+  for (const page of newestFirst) {
+    if (pageTargetIds.get(page) === targetId) return page;
   }
+  const ids = await Promise.all(newestFirst.map((page) => pageTargetId(page)));
+  const exact = newestFirst.find((_, i) => ids[i] === targetId);
+  if (exact) return exact;
+  // Every page resolved to a different id: the target simply isn't in this
+  // connection (yet). Don't guess by URL, that picks the wrong tab.
+  if (pages.length > 0 && ids.every(Boolean)) return null;
   // If CDP sessions fail (e.g., extension relay blocks Target.attachToBrowserTarget),
   // fall back to URL-based matching using the /json/list endpoint
   if (cdpUrl) {
@@ -390,24 +440,58 @@ async function findPageByTargetId(
   return null;
 }
 
+/** Drop the cached Playwright connection (next call reconnects fresh). */
+async function dropCachedConnection(cdpUrl: string): Promise<void> {
+  const normalized = normalizeCdpUrl(cdpUrl);
+  const cur = cached;
+  if (!cur || cur.cdpUrl !== normalized) return;
+  cached = null;
+  // Detach only; never Browser.close on someone's real Chrome.
+  await withTimeout(cur.browser.close(), 2_000, "disconnect").catch(() => {});
+}
+
+const TAB_APPEAR_WAIT_MS = 2_500;
+
+/**
+ * Resolve a tab by CDP target id, never trusting a stale page list:
+ *   1. exact id match in the cached connection (ids cached per Page);
+ *   2. wait briefly for a just-opened / just-attached tab to show up;
+ *   3. reconnect from scratch and match again (fixes a connection that missed
+ *      attach events, e.g. across an extension service-worker restart).
+ */
 export async function getPageForTargetId(opts: {
   cdpUrl: string;
   targetId?: string;
 }): Promise<Page> {
-  const { browser } = await connectBrowser(opts.cdpUrl);
-  const pages = await getAllPages(browser);
-  if (!pages.length) throw new Error("No pages available in the connected browser.");
-  const first = pages[0];
-  if (!opts.targetId) return first;
-  const found = await findPageByTargetId(browser, opts.targetId, opts.cdpUrl);
-  if (!found) {
-    // Extension relays can block CDP attachment APIs (e.g. Target.attachToBrowserTarget),
-    // which prevents us from resolving a page's targetId via newCDPSession(). If Playwright
-    // only exposes a single Page, use it as a best-effort fallback.
-    if (pages.length === 1) return first;
-    throw new Error("tab not found");
+  let { browser } = await connectBrowser(opts.cdpUrl);
+  let pages = (await getAllPages(browser)).filter(isPageOpen);
+  const targetId = opts.targetId?.trim();
+  if (!targetId) {
+    if (!pages.length) throw new Error("No pages available in the connected browser.");
+    return pages[0];
   }
-  return found;
+  let found = await findPageByTargetId(browser, targetId, opts.cdpUrl);
+  if (found) return found;
+  // Legacy relays that can't resolve ids at all: with exactly one tab there is
+  // nothing to confuse it with.
+  if (pages.length === 1 && !pageTargetIds.get(pages[0])) return pages[0];
+
+  const deadline = Date.now() + TAB_APPEAR_WAIT_MS;
+  while (!found && Date.now() < deadline && isBrowserConnected(browser)) {
+    await new Promise((r) => setTimeout(r, 150));
+    found = await findPageByTargetId(browser, targetId, opts.cdpUrl);
+  }
+  if (found) return found;
+
+  await dropCachedConnection(opts.cdpUrl);
+  ({ browser } = await connectBrowser(opts.cdpUrl));
+  found = await findPageByTargetId(browser, targetId, opts.cdpUrl);
+  if (found) return found;
+  pages = (await getAllPages(browser)).filter(isPageOpen);
+  throw new Error(
+    `tab not found: ${targetId} is not attached in the connected browser (${pages.length} tab(s) attached). ` +
+      "List tabs again; for the Chrome extension, make sure the tab is not a chrome:// page.",
+  );
 }
 
 export function refLocator(page: Page, ref: string) {

@@ -8,24 +8,25 @@
  */
 import React, { useState, useMemo, useCallback } from 'react';
 import {
-  View, Text, StyleSheet, TextInput, TouchableOpacity,
+  View, Text, TextInput, TouchableOpacity,
   FlatList, ActivityIndicator, RefreshControl, Linking, Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { useResearch } from '../hooks/useResearch';
+import { themedStyles } from '../theme/themed-styles';
 
 const IMPORTANCE_COLORS = {
-  breaking: { bg: 'rgba(239,68,68,0.15)', text: '#f87171' },
+  breaking: { bg: 'rgba(239,68,68,0.15)', get text() { return COLORS.error; } },
   high: { bg: COLORS.primaryLight, text: COLORS.primary },
   medium: { bg: 'rgba(147,51,234,0.15)', text: '#c084fc' },
   low: { bg: 'rgba(107,114,128,0.15)', text: '#9ca3af' },
 };
 
 const SENTIMENT_ICONS = {
-  bullish: { name: 'trending-up', color: '#4ade80' },
-  bearish: { name: 'trending-down', color: '#f87171' },
+  bullish: { name: 'trending-up', get color() { return COLORS.success; } },
+  bearish: { name: 'trending-down', get color() { return COLORS.error; } },
   neutral: { name: 'remove', color: '#9ca3af' },
 };
 
@@ -161,7 +162,7 @@ export function ResearchScreen({ gateway, navigation }) {
           </View>
           <TouchableOpacity
             style={styles.graphLink}
-            onPress={() => navigation?.navigate?.('KnowledgeGraph', { layer: 'research', _ts: Date.now() })}
+            onPress={() => navigation?.navigate?.('KnowledgeGraphModal', { layer: 'research', _ts: Date.now() })}
             accessibilityRole="button"
             accessibilityLabel="View research in the knowledge graph"
             testID="research-view-graph"
@@ -194,13 +195,13 @@ export function ResearchScreen({ gateway, navigation }) {
 
         {research.error ? (
           <View style={styles.errorBar}>
-            <Ionicons name="warning-outline" size={14} color="#f87171" />
+            <Ionicons name="warning-outline" size={14} color={COLORS.error} />
             <Text style={[styles.errorText, { flex: 1, marginLeft: 6 }]}>{research.error}</Text>
             <TouchableOpacity onPress={research.load} style={{ paddingHorizontal: 8 }}>
               <Text style={[styles.errorText, { flex: 0, fontWeight: '700' }]}>RETRY</Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={research.clearError}>
-              <Ionicons name="close" size={16} color="#f87171" />
+              <Ionicons name="close" size={16} color={COLORS.error} />
             </TouchableOpacity>
           </View>
         ) : null}
@@ -224,7 +225,7 @@ export function ResearchScreen({ gateway, navigation }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   graphLink: {
     flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingHorizontal: 12, marginBottom: 8,
     borderWidth: 1, borderColor: COLORS.primary + '66', borderRadius: 12, backgroundColor: COLORS.primary + '14',
@@ -232,11 +233,10 @@ const styles = StyleSheet.create({
   graphLinkText: { flex: 1, color: COLORS.primary, fontSize: 12, fontWeight: '700', letterSpacing: 1 },
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
   },
   modalContainer: {
     flex: 1,
-    backgroundColor: COLORS.background,
+    backgroundColor: COLORS.glassSheet,
   },
   tabletLayout: {
     flex: 1,
@@ -246,7 +246,7 @@ const styles = StyleSheet.create({
   // Sidebar
   sidebar: {
     flex: 1,
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassPanel,
     borderRightWidth: 1,
     borderRightColor: COLORS.cardBorder,
   },
@@ -282,12 +282,12 @@ const styles = StyleSheet.create({
   },
   newBtnText: {
     fontSize: 10,
-    color: COLORS.goldDim,
+    color: COLORS.primary,
     fontWeight: '600',
     letterSpacing: 0.5,
   },
   searchInput: {
-    backgroundColor: 'rgba(15,15,15,1)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.cardBorder,
     borderRadius: 2,
@@ -307,7 +307,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 8,
     borderRadius: 2,
-    backgroundColor: 'rgba(15,15,15,1)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.cardBorder,
   },
@@ -365,7 +365,7 @@ const styles = StyleSheet.create({
   },
   listItemTopic: {
     fontSize: 10,
-    color: COLORS.goldDim,
+    color: COLORS.primary,
     marginBottom: 2,
   },
   listItemDesc: {
@@ -389,11 +389,11 @@ const styles = StyleSheet.create({
   },
   categoryBadgeText: {
     fontSize: 9,
-    color: COLORS.goldDim,
+    color: COLORS.primary,
     fontWeight: '600',
   },
   tagBadge: {
-    backgroundColor: 'rgba(15,15,15,1)',
+    backgroundColor: COLORS.glassPanel,
     paddingVertical: 2,
     paddingHorizontal: 6,
     borderRadius: 2,
@@ -419,7 +419,6 @@ const styles = StyleSheet.create({
   // Editor
   editor: {
     flex: 1,
-    backgroundColor: COLORS.background,
   },
   editorTablet: {
     borderLeftWidth: 1,
@@ -447,7 +446,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     padding: 10,
     paddingHorizontal: 16,
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.cardBorder,
   },
@@ -513,12 +512,12 @@ const styles = StyleSheet.create({
   },
   errorText: {
     fontSize: 11,
-    color: '#fca5a5',
+    color: COLORS.error,
     flex: 1,
   },
   errorDismiss: {
     fontSize: 12,
-    color: '#fca5a5',
+    color: COLORS.error,
     padding: 4,
   },
 
@@ -532,7 +531,7 @@ const styles = StyleSheet.create({
   metaFields: {
     padding: 12,
     paddingHorizontal: 16,
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassPanel,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.cardBorder,
   },
@@ -547,13 +546,13 @@ const styles = StyleSheet.create({
   metaLabel: {
     fontSize: 9,
     fontWeight: '700',
-    color: COLORS.goldDim,
+    color: COLORS.primary,
     marginBottom: 4,
     letterSpacing: 1,
     textTransform: 'uppercase',
   },
   metaInput: {
-    backgroundColor: 'rgba(15,15,15,1)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.cardBorder,
     borderRadius: 2,
@@ -569,7 +568,7 @@ const styles = StyleSheet.create({
   statusOption: {
     paddingVertical: 6,
     paddingHorizontal: 8,
-    backgroundColor: 'rgba(15,15,15,1)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.cardBorder,
     borderRadius: 2,
@@ -594,7 +593,6 @@ const styles = StyleSheet.create({
     borderBottomColor: COLORS.cardBorder,
   },
   bodyInput: {
-    backgroundColor: COLORS.background,
     borderWidth: 1,
     borderColor: COLORS.cardBorder,
     borderRadius: 2,
@@ -609,10 +607,10 @@ const styles = StyleSheet.create({
   // Sources
   sourcesSection: {
     padding: 16,
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassPanel,
   },
   sourcesInput: {
-    backgroundColor: 'rgba(15,15,15,1)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: COLORS.cardBorder,
     borderRadius: 2,
@@ -629,7 +627,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     padding: 6,
     paddingHorizontal: 16,
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassPanel,
     borderTopWidth: 1,
     borderTopColor: COLORS.cardBorder,
   },
@@ -640,9 +638,9 @@ const styles = StyleSheet.create({
   },
   statusBarHint: {
     fontSize: 10,
-    color: COLORS.goldDim,
+    color: COLORS.primary,
     letterSpacing: 0.5,
   },
-});
+}));
 
 export default ResearchScreen;

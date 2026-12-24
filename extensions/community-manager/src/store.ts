@@ -17,18 +17,25 @@ import type {
   ActivityKind,
   Campaign,
   CampaignStatus,
+  GuideSession,
+  GuideState,
+  GuideTrigger,
   Lead,
   LeadStage,
   ModAction,
   ModActionStatus,
   Settings,
   TeamMember,
+  UndoableAction,
+  UndoKind,
   Ticket,
   TicketState,
 } from "./contract.js";
-import { LIVE_MODULES, PLUGIN_ID, ROUTED_OFFERS, type RoutedOffer } from "./contract.js";
+import { LIVE_MODULES, NO_OFFER, PLUGIN_ID, type RoutedOffer, type Settings as SettingsT } from "./contract.js";
 import { defaultSettings } from "./defaults.js";
-import { buildCta, DEFAULT_ROUTE } from "./routing.js";
+import { derivedMode, migrateStoredSettings, normalizeFeatures } from "./features.js";
+import { normalizeGuideSettings } from "./guide.js";
+import { buildCta, defaultRoute } from "./routing.js";
 
 export function communityDataDir(stateDir: string): string {
   return path.join(stateDir, "plugin-data", PLUGIN_ID);
@@ -74,8 +81,27 @@ CREATE TABLE IF NOT EXISTS cm_metrics_daily (
 CREATE TABLE IF NOT EXISTS cm_daily_active (date TEXT NOT NULL, guild_id TEXT NOT NULL, member_id TEXT NOT NULL,
   PRIMARY KEY (date, guild_id, member_id));
 CREATE TABLE IF NOT EXISTS cm_channel_counters (channel_id TEXT PRIMARY KEY, since_disclaimer INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS cm_guide_sessions (
+  id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, member_id TEXT NOT NULL, username TEXT NOT NULL, thread_id TEXT,
+  trigger TEXT NOT NULL, trigger_detail TEXT NOT NULL DEFAULT '', state TEXT NOT NULL,
+  primary_offer TEXT, secondary_offer TEXT, route_reason TEXT, roles_granted TEXT NOT NULL DEFAULT '[]',
+  ai_turns INTEGER NOT NULL DEFAULT 0, member_messages INTEGER NOT NULL DEFAULT 0, stuck_signals INTEGER NOT NULL DEFAULT 0,
+  ai_failures INTEGER NOT NULL DEFAULT 0, human_joined INTEGER NOT NULL DEFAULT 0, handoff_reason TEXT, summary TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_member_at INTEGER, closed_at INTEGER);
+CREATE INDEX IF NOT EXISTS cm_guide_member ON cm_guide_sessions (guild_id, member_id, state);
+CREATE INDEX IF NOT EXISTS cm_guide_thread ON cm_guide_sessions (thread_id);
+CREATE TABLE IF NOT EXISTS cm_guide_messages (
+  session_id TEXT NOT NULL, ts INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS cm_guide_messages_session ON cm_guide_messages (session_id, ts);
+CREATE TABLE IF NOT EXISTS cm_guide_prefs (
+  guild_id TEXT NOT NULL, member_id TEXT NOT NULL, opted_out_at INTEGER, last_opened_at INTEGER,
+  threads_total INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (guild_id, member_id));
 CREATE TABLE IF NOT EXISTS cm_audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL, before TEXT, after TEXT);
+CREATE TABLE IF NOT EXISTS cm_undo (
+  id TEXT PRIMARY KEY, ts INTEGER NOT NULL, feature TEXT NOT NULL, label TEXT NOT NULL, kind TEXT NOT NULL,
+  ref TEXT NOT NULL, source TEXT NOT NULL, undone_at INTEGER);
+CREATE INDEX IF NOT EXISTS cm_undo_ts ON cm_undo (ts);
 `;
 
 export type MemberRow = {
@@ -109,6 +135,37 @@ function parse<T>(raw: unknown, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+/**
+ * Apply a settings patch and keep `features` ⇄ `mode` / `liveModules` consistent:
+ *   - a patch with `features` wins; mode / liveModules are derived from it
+ *   - an older-style patch (`mode` and/or `liveModules`, no features) maps onto features:
+ *     live → every feature that is on goes live; shadow → only the listed modules are live
+ *     (none when no list is given); a listed module that was off is switched on
+ */
+export function syncFeatures(before: Settings, patch: Partial<Settings>): Settings {
+  const next: Settings = { ...before, ...patch, version: before.version + 1 };
+  let features = normalizeFeatures(patch.features ?? before.features);
+  const guideOn = (next.guide?.mode ?? "off") !== "off";
+  if (!patch.features && (patch.mode !== undefined || patch.liveModules !== undefined)) {
+    // Older API = older behaviour: every module runs (the guide follows its own switch).
+    const list = patch.liveModules ?? (patch.mode === "shadow" ? [] : before.liveModules ?? []);
+    for (const f of LIVE_MODULES) {
+      const cur = features[f];
+      const on = f === "guide" ? guideOn || list.includes(f) : true;
+      if (next.mode === "live") features[f] = { ...cur, on, live: on };
+      else if (next.mode === "shadow") features[f] = { ...cur, on, live: on && list.includes(f) };
+    }
+  } else if (!patch.features && patch.guide) {
+    // guide.saveConfig: the guide feature follows guide.mode.
+    features.guide = { ...features.guide, on: guideOn, live: guideOn && features.guide.live };
+  }
+  next.features = features;
+  const d = derivedMode(next);
+  next.mode = d.mode;
+  next.liveModules = d.liveModules;
+  return next;
 }
 
 /** Keys a settings write may never smuggle in (defence in depth: tokens live in core config). */
@@ -145,15 +202,29 @@ export class CommunityStore {
     const row = this.db.prepare("SELECT v FROM cm_settings WHERE k = 'settings'").get() as { v: string } | undefined;
     const base = defaultSettings();
     if (!row) return base;
-    const stored = parse<Partial<Settings>>(row.v, {});
+    // Rows saved before the plugin went standalone are upgraded in memory (features from
+    // mode + liveModules, wizard step remap); the next save persists the upgrade.
+    const stored = migrateStoredSettings(parse<Partial<Settings>>(row.v, {}));
     return {
       ...base,
       ...stored,
+      features: normalizeFeatures(stored.features, base.features),
       moderation: { ...base.moderation, ...stored.moderation },
       compliance: { ...base.compliance, ...stored.compliance },
       liveModules: (Array.isArray(stored.liveModules) ? stored.liveModules : []).filter((m) => LIVE_MODULES.includes(m)),
       channelMap: { ...stored.channelMap },
       roleMap: { ...stored.roleMap },
+      guide: normalizeGuideSettings(stored.guide ?? null),
+      permissions: {
+        ...base.permissions!,
+        ...stored.permissions,
+        agent: { ...base.permissions!.agent, ...stored.permissions?.agent },
+      },
+      persona: { ...base.persona!, ...stored.persona },
+      rules: { ...base.rules!, ...stored.rules },
+      structure: { channels: { ...stored.structure?.channels }, roles: { ...stored.structure?.roles } },
+      autoResponses: Array.isArray(stored.autoResponses) ? stored.autoResponses : base.autoResponses,
+      knowledge: Array.isArray(stored.knowledge) ? stored.knowledge : [],
     };
   }
 
@@ -162,7 +233,7 @@ export class CommunityStore {
       if (FORBIDDEN_SETTING_KEYS.test(key)) throw new Error(`settings key "${key}" is not allowed`);
     }
     const before = this.getSettings();
-    const next: Settings = { ...before, ...patch, version: before.version + 1 };
+    const next: Settings = syncFeatures(before, patch);
     this.db
       .prepare("INSERT INTO cm_settings (k, v, updated_at) VALUES ('settings', ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at")
       .run(json(next), Date.now());
@@ -174,6 +245,141 @@ export class CommunityStore {
     this.db
       .prepare("INSERT INTO cm_audit (ts, actor, kind, before, after) VALUES (?, ?, ?, ?, ?)")
       .run(Date.now(), actor, kind, json(before), json(after));
+  }
+
+  // ── 1:1 guide threads ──
+  createGuideSession(input: { guildId: string; memberId: string; username: string; threadId: string | null; trigger: GuideTrigger; triggerDetail: string; state?: GuideState }): GuideSession {
+    const now = Date.now();
+    const id = uid("guide");
+    this.db
+      .prepare(
+        `INSERT INTO cm_guide_sessions (id, guild_id, member_id, username, thread_id, trigger, trigger_detail, state, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, input.guildId, input.memberId, input.username, input.threadId, input.trigger, input.triggerDetail.slice(0, 200), input.state ?? "qualifying", now, now);
+    return this.getGuideSession(id)!;
+  }
+
+  getGuideSession(id: string): GuideSession | null {
+    const r = this.db.prepare("SELECT * FROM cm_guide_sessions WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+    return r ? rowToGuide(r) : null;
+  }
+
+  guideSessionByThread(threadId: string): GuideSession | null {
+    const r = this.db.prepare("SELECT * FROM cm_guide_sessions WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1").get(threadId) as Record<string, unknown> | undefined;
+    return r ? rowToGuide(r) : null;
+  }
+
+  openGuideSessionFor(guildId: string, memberId: string): GuideSession | null {
+    const r = this.db
+      .prepare("SELECT * FROM cm_guide_sessions WHERE guild_id = ? AND member_id = ? AND state != 'closed' ORDER BY created_at DESC LIMIT 1")
+      .get(guildId, memberId) as Record<string, unknown> | undefined;
+    return r ? rowToGuide(r) : null;
+  }
+
+  listGuideSessions(opts: { open?: boolean; limit?: number } = {}): GuideSession[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM cm_guide_sessions ${opts.open ? "WHERE state != 'closed'" : ""} ORDER BY updated_at DESC LIMIT ?`)
+      .all(Math.max(1, Math.min(500, opts.limit ?? 100))) as Array<Record<string, unknown>>;
+    return rows.map(rowToGuide);
+  }
+
+  /** Open sessions with no activity since `before` (ms). */
+  idleGuideSessions(before: number): GuideSession[] {
+    const rows = this.db
+      .prepare("SELECT * FROM cm_guide_sessions WHERE state != 'closed' AND updated_at < ? ORDER BY updated_at ASC LIMIT 50")
+      .all(before) as Array<Record<string, unknown>>;
+    return rows.map(rowToGuide);
+  }
+
+  updateGuideSession(
+    id: string,
+    patch: Partial<Pick<GuideSession, "threadId" | "state" | "primaryOffer" | "secondaryOffer" | "routeReason" | "rolesGranted" | "aiTurns" | "memberMessages" | "humanJoined" | "handoffReason" | "summary" | "lastMemberAt" | "closedAt">> & { stuckSignals?: number; aiFailures?: number },
+  ): GuideSession | null {
+    const cols: Record<string, string> = {
+      threadId: "thread_id",
+      state: "state",
+      primaryOffer: "primary_offer",
+      secondaryOffer: "secondary_offer",
+      routeReason: "route_reason",
+      rolesGranted: "roles_granted",
+      aiTurns: "ai_turns",
+      memberMessages: "member_messages",
+      humanJoined: "human_joined",
+      handoffReason: "handoff_reason",
+      summary: "summary",
+      lastMemberAt: "last_member_at",
+      closedAt: "closed_at",
+      stuckSignals: "stuck_signals",
+      aiFailures: "ai_failures",
+    };
+    const sets: string[] = [];
+    const args: unknown[] = [];
+    for (const [k, v] of Object.entries(patch)) {
+      const col = cols[k];
+      if (!col || v === undefined) continue;
+      sets.push(`${col} = ?`);
+      args.push(k === "rolesGranted" ? json(v) : k === "humanJoined" ? (v ? 1 : 0) : v);
+    }
+    sets.push("updated_at = ?");
+    args.push(Date.now());
+    this.db.prepare(`UPDATE cm_guide_sessions SET ${sets.join(", ")} WHERE id = ?`).run(...args, id);
+    return this.getGuideSession(id);
+  }
+
+  guideCounters(id: string): { stuckSignals: number; aiFailures: number } {
+    const r = this.db.prepare("SELECT stuck_signals, ai_failures FROM cm_guide_sessions WHERE id = ?").get(id) as { stuck_signals?: number; ai_failures?: number } | undefined;
+    return { stuckSignals: Number(r?.stuck_signals ?? 0), aiFailures: Number(r?.ai_failures ?? 0) };
+  }
+
+  addGuideMessage(sessionId: string, role: "member" | "bot" | "staff", text: string, at = Date.now()): void {
+    this.db.prepare("INSERT INTO cm_guide_messages (session_id, ts, role, text) VALUES (?, ?, ?, ?)").run(sessionId, at, role, text.slice(0, 2000));
+  }
+
+  guideMessages(sessionId: string, limit = 40): Array<{ ts: number; role: string; text: string }> {
+    const rows = this.db
+      .prepare("SELECT ts, role, text FROM cm_guide_messages WHERE session_id = ? ORDER BY ts DESC, rowid DESC LIMIT ?")
+      .all(sessionId, limit) as Array<{ ts: number; role: string; text: string }>;
+    return rows.reverse();
+  }
+
+  guidePrefs(guildId: string, memberId: string): { optedOutAt: number | null; lastOpenedAt: number | null; threadsTotal: number } {
+    const r = this.db.prepare("SELECT * FROM cm_guide_prefs WHERE guild_id = ? AND member_id = ?").get(guildId, memberId) as Record<string, unknown> | undefined;
+    return {
+      optedOutAt: (r?.opted_out_at as number | null) ?? null,
+      lastOpenedAt: (r?.last_opened_at as number | null) ?? null,
+      threadsTotal: Number(r?.threads_total ?? 0),
+    };
+  }
+
+  setGuideOptOut(guildId: string, memberId: string, optedOut: boolean, at = Date.now()): void {
+    this.db
+      .prepare(
+        `INSERT INTO cm_guide_prefs (guild_id, member_id, opted_out_at) VALUES (?, ?, ?)
+         ON CONFLICT(guild_id, member_id) DO UPDATE SET opted_out_at = excluded.opted_out_at`,
+      )
+      .run(guildId, memberId, optedOut ? at : null);
+  }
+
+  markGuideOpened(guildId: string, memberId: string, at = Date.now()): void {
+    this.db
+      .prepare(
+        `INSERT INTO cm_guide_prefs (guild_id, member_id, last_opened_at, threads_total) VALUES (?, ?, ?, 1)
+         ON CONFLICT(guild_id, member_id) DO UPDATE SET last_opened_at = excluded.last_opened_at, threads_total = threads_total + 1`,
+      )
+      .run(guildId, memberId, at);
+  }
+
+  guideThreadsSince(guildId: string, since: number): number {
+    return this.count("SELECT COUNT(*) AS n FROM cm_guide_sessions WHERE guild_id = ? AND created_at >= ? AND thread_id IS NOT NULL", guildId, since);
+  }
+
+  /** Latest lead of a member (any stage). */
+  latestLeadFor(guildId: string, memberId: string): Lead | null {
+    const r = this.db
+      .prepare("SELECT * FROM cm_leads WHERE guild_id = ? AND member_id = ? ORDER BY created_at DESC LIMIT 1")
+      .get(guildId, memberId) as Record<string, unknown> | undefined;
+    return r ? rowToLead(r, this.getSettings()) : null;
   }
 
   // ── members + intake ──
@@ -233,6 +439,10 @@ export class CommunityStore {
     const leads = this.db.prepare("SELECT id FROM cm_leads WHERE guild_id = ? AND member_id = ?").all(guildId, memberId) as Array<{ id: string }>;
     for (const l of leads) this.db.prepare("DELETE FROM cm_lead_events WHERE lead_id = ?").run(l.id);
     this.db.prepare("DELETE FROM cm_leads WHERE guild_id = ? AND member_id = ?").run(guildId, memberId);
+    // Guide transcripts go too; the opt-out row stays so a deleted member is never re-guided.
+    const sessions = this.db.prepare("SELECT id FROM cm_guide_sessions WHERE guild_id = ? AND member_id = ?").all(guildId, memberId) as Array<{ id: string }>;
+    for (const g of sessions) this.db.prepare("DELETE FROM cm_guide_messages WHERE session_id = ?").run(g.id);
+    this.db.prepare("DELETE FROM cm_guide_sessions WHERE guild_id = ? AND member_id = ?").run(guildId, memberId);
   }
 
   // ── leads ──
@@ -261,10 +471,11 @@ export class CommunityStore {
 
   getLead(id: string): Lead | null {
     const r = this.db.prepare("SELECT * FROM cm_leads WHERE id = ?").get(id) as Record<string, unknown> | undefined;
-    return r ? rowToLead(r) : null;
+    return r ? rowToLead(r, this.getSettings()) : null;
   }
 
   listLeads(opts: { guildId?: string | null; open?: boolean; limit?: number } = {}): Lead[] {
+    const settings = this.getSettings();
     const where: string[] = [];
     const args: unknown[] = [];
     if (opts.guildId) {
@@ -274,7 +485,7 @@ export class CommunityStore {
     if (opts.open) where.push("stage NOT IN ('converted','lost')");
     const sql = `SELECT * FROM cm_leads ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
       ORDER BY CASE tier WHEN 'hot' THEN 0 WHEN 'warm' THEN 1 ELSE 2 END, score DESC, created_at DESC LIMIT ?`;
-    return (this.db.prepare(sql).all(...args, opts.limit ?? 200) as Array<Record<string, unknown>>).map(rowToLead);
+    return (this.db.prepare(sql).all(...args, opts.limit ?? 200) as Array<Record<string, unknown>>).map((r) => rowToLead(r, settings));
   }
 
   updateLead(id: string, patch: Partial<Pick<Lead, "stage" | "assigneeId" | "assigneeName" | "threadId" | "slaDueAt">>, actor = "owner"): Lead | null {
@@ -444,6 +655,29 @@ export class CommunityStore {
   }
 
   // ── activity + metrics ──
+  // ── undo log (test sends + reversible engine actions) ──
+  addUndo(input: { feature: UndoableAction["feature"]; label: string; kind: UndoKind; ref: Record<string, string>; source: UndoableAction["source"] }): UndoableAction {
+    const row: UndoableAction = { id: uid("undo"), ts: Date.now(), undoneAt: null, ...input };
+    this.db
+      .prepare("INSERT INTO cm_undo (id, ts, feature, label, kind, ref, source, undone_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)")
+      .run(row.id, row.ts, row.feature, row.label.slice(0, 200), row.kind, json(row.ref), row.source);
+    return row;
+  }
+
+  listUndo(limit = 50): UndoableAction[] {
+    const rows = this.db.prepare("SELECT * FROM cm_undo ORDER BY ts DESC LIMIT ?").all(Math.max(1, Math.min(500, limit))) as any[];
+    return rows.map(rowToUndo);
+  }
+
+  getUndo(id: string): UndoableAction | null {
+    const row = this.db.prepare("SELECT * FROM cm_undo WHERE id = ?").get(id) as any;
+    return row ? rowToUndo(row) : null;
+  }
+
+  markUndone(id: string): void {
+    this.db.prepare("UPDATE cm_undo SET undone_at = ? WHERE id = ? AND undone_at IS NULL").run(Date.now(), id);
+  }
+
   addActivity(kind: ActivityKind, text: string, dry = false): Activity {
     const ts = Date.now();
     const info = this.db.prepare("INSERT INTO cm_activity (ts, kind, text, dry) VALUES (?, ?, ?, ?)").run(ts, kind, text.slice(0, 500), dry ? 1 : 0);
@@ -526,15 +760,44 @@ function rowToMember(r: Record<string, unknown>): MemberRow {
   };
 }
 
-function rowToLead(r: Record<string, unknown>): Lead {
+function rowToGuide(r: Record<string, unknown>): GuideSession {
+  const offer = (v: unknown): RoutedOffer | null => (typeof v === "string" && v && v !== NO_OFFER ? v : null);
+  return {
+    id: String(r.id),
+    guildId: String(r.guild_id),
+    memberId: String(r.member_id),
+    username: String(r.username),
+    threadId: (r.thread_id as string | null) ?? null,
+    trigger: r.trigger as GuideTrigger,
+    triggerDetail: String(r.trigger_detail ?? ""),
+    state: r.state as GuideState,
+    primaryOffer: offer(r.primary_offer),
+    secondaryOffer: offer(r.secondary_offer),
+    routeReason: (r.route_reason as string | null) ?? null,
+    rolesGranted: parse<string[]>(r.roles_granted, []),
+    aiTurns: Number(r.ai_turns ?? 0),
+    memberMessages: Number(r.member_messages ?? 0),
+    humanJoined: Number(r.human_joined ?? 0) === 1,
+    handoffReason: (r.handoff_reason as string | null) ?? null,
+    summary: (r.summary as string | null) ?? null,
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+    lastMemberAt: (r.last_member_at as number | null) ?? null,
+    closedAt: (r.closed_at as number | null) ?? null,
+  };
+}
+
+function rowToLead(r: Record<string, unknown>, s?: SettingsT): Lead {
   // Rows written before offer routing may say "none" and have no secondary/CTA: give them the
-  // default route (InfiniBot free + KinglyVault free) so no lead ever reads as a dead end.
-  const primary = (ROUTED_OFFERS as string[]).includes(String(r.offer)) ? (r.offer as RoutedOffer) : DEFAULT_ROUTE.primaryOffer;
+  // community's default route so no lead ever reads as a dead end.
+  const def = defaultRoute(s);
+  const raw = String(r.offer ?? "");
+  const primary = raw && raw !== NO_OFFER ? raw : def.primaryOffer;
   const secondaryRaw = String(r.secondary_offer ?? "");
-  const secondary = (ROUTED_OFFERS as string[]).includes(secondaryRaw) && secondaryRaw !== primary
-    ? (secondaryRaw as RoutedOffer)
-    : primary === "infinibot" ? "kinglyvault" : "infinibot";
-  const cta = typeof r.cta === "string" && r.cta.trim() ? r.cta : buildCta(primary, secondary);
+  const secondary = secondaryRaw && secondaryRaw !== NO_OFFER && secondaryRaw !== primary
+    ? secondaryRaw
+    : primary === def.primaryOffer ? def.secondaryOffer : def.primaryOffer;
+  const cta = typeof r.cta === "string" && r.cta.trim() ? r.cta : buildCta(primary, secondary, s);
   return {
     id: String(r.id),
     guildId: String(r.guild_id),
@@ -600,5 +863,18 @@ function rowToCampaign(r: Record<string, unknown>): Campaign {
     approvalId: (r.approval_id as string) ?? null,
     pingsEveryone: r.pings_everyone === 1,
     createdAt: Number(r.created_at),
+  };
+}
+
+function rowToUndo(r: any): UndoableAction {
+  return {
+    id: String(r.id),
+    ts: Number(r.ts),
+    feature: r.feature,
+    label: String(r.label),
+    kind: r.kind as UndoKind,
+    ref: parse<Record<string, string>>(r.ref, {}),
+    undoneAt: r.undone_at === null || r.undone_at === undefined ? null : Number(r.undone_at),
+    source: r.source === "engine" ? "engine" : "test",
   };
 }

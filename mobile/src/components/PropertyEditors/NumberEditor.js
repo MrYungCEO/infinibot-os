@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, TextInput, StyleSheet, TouchableOpacity } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 const FORMAT_CONFIG = {
   number: { prefix: '', suffix: '', placeholder: '0' },
@@ -148,12 +149,12 @@ export function NumberEditor({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {},
   inputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: COLORS.border,
@@ -162,7 +163,7 @@ const styles = StyleSheet.create({
   },
   inputWrapFocused: {
     borderColor: COLORS.primary,
-    backgroundColor: COLORS.background,
+    backgroundColor: COLORS.inputBg,
   },
   inputWrapDisabled: {
     opacity: 0.6,
@@ -205,7 +206,7 @@ const styles = StyleSheet.create({
     gap: SPACING.xs,
   },
   presetBtn: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.xs,
     borderRadius: 6,
@@ -216,4 +217,4 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: COLORS.textSecondary,
   },
-});
+}));

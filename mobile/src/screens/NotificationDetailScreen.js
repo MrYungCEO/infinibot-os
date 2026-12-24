@@ -1,11 +1,15 @@
-// NotificationDetailScreen — full detail view for a single notification entry.
-// Shown as a modal stack slide-over; receives notification, gateway, pushToken
-// via route.params.
+// NotificationDetailScreen — one tapped alert, in its own full-screen sheet.
+// It has its own opaque background (never a see-through overlay on Chat), and
+// Close returns to Chat when the alert came from a push / banner tap
+// (route.params.returnTo === 'chat') or when there is nothing to go back to.
+// Receives notification (+ gateway, pushToken) via route.params, with the
+// screen props as a fallback.
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { openDeepLink } from '../navigation/deep-link-dispatcher';
 import { resolveDeepLink } from '../navigation/deep-links';
 import { getPluginList } from '../plugins/plugin-store';
+import { ALERT_DETAIL_ROUTE, closeAlertRoute } from '../navigation/launch-routing';
 import {
   View,
   Text,
@@ -29,10 +33,10 @@ import {
   preferredNotificationTitle,
   preferredNotificationBody,
 } from '../constants/severity-tokens';
+import { themedStyles } from '../theme/themed-styles';
 
 // ─── Helpers ──────────────────────────────────────────────────
 
-const GOLD = COLORS.primary;
 
 function relativeTime(ts) {
   if (!ts) return '';
@@ -77,27 +81,8 @@ function humanCategory(cat) {
     .join(' ');
 }
 
-function parseDeepLink(deepLink) {
-  // e.g. "mobile://chat?sessionKey=foo"
-  try {
-    const schemeEnd = deepLink.indexOf('://');
-    if (schemeEnd === -1) return null;
-    const rest = deepLink.slice(schemeEnd + 3);
-    const qIdx = rest.indexOf('?');
-    const path = qIdx === -1 ? rest : rest.slice(0, qIdx);
-    const queryStr = qIdx === -1 ? '' : rest.slice(qIdx + 1);
-    const params = {};
-    if (queryStr) {
-      queryStr.split('&').forEach(pair => {
-        const [k, v] = pair.split('=');
-        if (k) params[decodeURIComponent(k)] = v ? decodeURIComponent(v) : '';
-      });
-    }
-    return { path: path.toLowerCase(), params };
-  } catch {
-    return null;
-  }
-}
+// (The old local parseDeepLink() duplicate was removed: every deep link goes
+// through src/navigation/deep-links.js.)
 
 const SNOOZE_OPTIONS = [
   { label: '15 min', ms: 15 * 60 * 1000 },
@@ -163,13 +148,13 @@ function ActionButton({ label, icon, color, onPress, disabled }) {
     <TouchableOpacity
       style={[
         styles.actionBtn,
-        { borderColor: (color || GOLD) + '55', opacity: disabled ? 0.4 : 1 },
+        { borderColor: (color || COLORS.primary) + '55', opacity: disabled ? 0.4 : 1 },
       ]}
       onPress={disabled ? undefined : onPress}
       activeOpacity={0.7}
     >
-      <Ionicons name={icon} size={14} color={disabled ? COLORS.textMuted : (color || GOLD)} />
-      <Text style={[styles.actionBtnText, { color: disabled ? COLORS.textMuted : (color || GOLD) }]}>
+      <Ionicons name={icon} size={14} color={disabled ? COLORS.textMuted : (color || COLORS.primary)} />
+      <Text style={[styles.actionBtnText, { color: disabled ? COLORS.textMuted : (color || COLORS.primary) }]}>
         {label}
       </Text>
     </TouchableOpacity>
@@ -189,8 +174,18 @@ function RelatedRow({ item, onPress }) {
 
 // ─── Main Screen ──────────────────────────────────────────────
 
-export function NotificationDetailScreen({ navigation, route }) {
-  const { notification: notif, gateway, pushToken } = route.params || {};
+export function NotificationDetailScreen({ navigation, route, gateway: gatewayProp, pushToken: pushTokenProp }) {
+  const params = route?.params || {};
+  const notif = params.notification;
+  const gateway = params.gateway || gatewayProp;
+  const pushToken = params.pushToken || pushTokenProp;
+  const returnToChat = params.returnTo === 'chat';
+
+  const handleClose = useCallback(() => {
+    const r = closeAlertRoute(!returnToChat && navigation?.canGoBack?.());
+    if (r.back) navigation.goBack();
+    else navigation?.navigate?.(r.name, r.params, { pop: true });
+  }, [navigation, returnToChat]);
 
   const { colors: themeColors } = useTheme();
   const severityTokens = useRef(getSeverityTokens(themeColors)).current;
@@ -287,6 +282,8 @@ export function NotificationDetailScreen({ navigation, route }) {
       Alert.alert('Deep link not recognized', dl);
       return;
     }
+    // Leave the sheet first so the target is not stacked under it.
+    if (navigation?.canGoBack?.()) navigation.goBack();
     openDeepLink(dl);
   }, [navigation, notification.deepLink]);
 
@@ -302,21 +299,40 @@ export function NotificationDetailScreen({ navigation, route }) {
   }, [sendAction, pushToken]);
 
   const handleRelatedPress = useCallback((item) => {
-    navigation.push('NotificationDetail', {
+    navigation.push(ALERT_DETAIL_ROUTE, {
       notification: item,
       gateway,
       pushToken,
+      returnTo: params.returnTo,
     });
   }, [navigation, gateway, pushToken]);
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} testID="alert-detail-sheet">
+      {/* The sheet's own backdrop: opaque base + a severity-tinted glow, so a
+          tapped alert never reads as an overlay on top of Chat. */}
+      <LinearGradient
+        pointerEvents="none"
+        colors={[withAlpha(sevCfg.color || COLORS.primary, 0.16), 'transparent']}
+        style={StyleSheet.absoluteFill}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 0.55 }}
+      />
       <Animated.View style={[styles.container, { opacity: fadeAnim }]}>
-        {/* Back button */}
-        <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
-          <Ionicons name="chevron-back" size={18} color={GOLD} />
-          <Text style={styles.backText}>Back</Text>
-        </TouchableOpacity>
+        {/* Close: back to Chat (push / banner taps) or to the Alerts list. */}
+        <View style={styles.sheetTopBar}>
+          <Text style={styles.sheetTitle} accessibilityRole="header">Alert</Text>
+          <TouchableOpacity
+            style={styles.backBtn}
+            onPress={handleClose}
+            accessibilityRole="button"
+            accessibilityLabel={returnToChat ? 'Close alert and return to chat' : 'Close alert'}
+            testID="alert-detail-close"
+          >
+            <Ionicons name="close" size={18} color={themeColors?.primary || COLORS.primary} />
+            <Text style={[styles.backText, { color: themeColors?.primary || COLORS.primary }]}>Close</Text>
+          </TouchableOpacity>
+        </View>
 
         <ScrollView
           style={styles.scroll}
@@ -381,7 +397,7 @@ export function NotificationDetailScreen({ navigation, route }) {
           {/* Open in App */}
           {notification.deepLink ? (
             <TouchableOpacity style={styles.deepLinkBtn} onPress={handleDeepLink} activeOpacity={0.8}>
-              <Ionicons name="open-outline" size={16} color="#0F0F0F" />
+              <Ionicons name="open-outline" size={16} color={COLORS.onPrimary} />
               <Text style={styles.deepLinkText}>Open in App</Text>
             </TouchableOpacity>
           ) : null}
@@ -394,7 +410,7 @@ export function NotificationDetailScreen({ navigation, route }) {
                 onPress={() => setPayloadExpanded(v => !v)}
                 activeOpacity={0.7}
               >
-                <Ionicons name="code-outline" size={14} color={GOLD} />
+                <Ionicons name="code-outline" size={14} color={COLORS.primary} />
                 <Text style={styles.payloadTitle}>Payload Data</Text>
                 <View style={{ flex: 1 }} />
                 <Ionicons
@@ -449,7 +465,7 @@ export function NotificationDetailScreen({ navigation, route }) {
               ) : null}
             </View>
             {actionLoading ? (
-              <ActivityIndicator size="small" color={GOLD} style={{ marginTop: 8 }} />
+              <ActivityIndicator size="small" color={COLORS.primary} style={{ marginTop: 8 }} />
             ) : null}
           </GlassCard>
 
@@ -460,7 +476,7 @@ export function NotificationDetailScreen({ navigation, route }) {
               onPress={() => setSnoozeOpen(v => !v)}
               activeOpacity={0.7}
             >
-              <Ionicons name="alarm-outline" size={16} color={GOLD} />
+              <Ionicons name="alarm-outline" size={16} color={COLORS.primary} />
               <Text style={styles.snoozeLabel}>Snooze</Text>
               {notification.snoozeUntil && Date.now() < notification.snoozeUntil ? (
                 <Text style={styles.snoozeActive}>
@@ -483,7 +499,7 @@ export function NotificationDetailScreen({ navigation, route }) {
                     onPress={() => handleSnooze(i)}
                     activeOpacity={0.7}
                   >
-                    <Ionicons name="time-outline" size={13} color={GOLD} />
+                    <Ionicons name="time-outline" size={13} color={COLORS.primary} />
                     <Text style={styles.snoozeOptionText}>{opt.label}</Text>
                   </TouchableOpacity>
                 ))}
@@ -496,7 +512,7 @@ export function NotificationDetailScreen({ navigation, route }) {
             <GlassCard style={styles.relatedCard} animated delay={140} tint="neutral">
               <Text style={styles.sectionLabel}>Related Alerts</Text>
               {relatedLoading ? (
-                <ActivityIndicator size="small" color={GOLD} style={{ marginTop: 8 }} />
+                <ActivityIndicator size="small" color={COLORS.primary} style={{ marginTop: 8 }} />
               ) : related.length === 0 ? (
                 <Text style={styles.relatedEmpty}>No related alerts found.</Text>
               ) : (
@@ -517,10 +533,22 @@ export function NotificationDetailScreen({ navigation, route }) {
 
 // ─── Styles ───────────────────────────────────────────────────
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   safeArea: {
     flex: 1,
-    backgroundColor: 'rgba(10,10,10,0.97)',
+    backgroundColor: COLORS.glassPanel,
+  },
+  sheetTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingLeft: SPACING.lg,
+  },
+  sheetTitle: {
+    fontFamily: FONTS?.heading?.fontFamily,
+    fontSize: 17,
+    color: COLORS.text,
+    letterSpacing: 0.3,
   },
   container: {
     flex: 1,
@@ -535,7 +563,7 @@ const styles = StyleSheet.create({
   },
   backText: {
     ...FONTS.small,
-    color: GOLD,
+    color: COLORS.primary,
     fontWeight: '600',
   },
   scroll: {
@@ -603,13 +631,13 @@ const styles = StyleSheet.create({
   },
   categoryText: {
     ...FONTS.tiny,
-    color: GOLD,
+    color: COLORS.primary,
     fontWeight: '600',
     fontSize: 10,
   },
   notifTitle: {
     ...FONTS.heading,
-    color: GOLD,
+    color: COLORS.primary,
     fontSize: 20,
     marginBottom: SPACING.xs,
     lineHeight: 26,
@@ -634,7 +662,7 @@ const styles = StyleSheet.create({
   bodyCard: {
     padding: SPACING.lg,
     marginBottom: SPACING.sm,
-    backgroundColor: 'rgba(15,15,15,0.6)',
+    backgroundColor: COLORS.glassPanel,
     borderColor: COLORS.cardBorder,
   },
   sectionLabel: {
@@ -657,21 +685,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: GOLD,
+    backgroundColor: COLORS.primary,
     borderRadius: 12,
     paddingVertical: 12,
     marginBottom: SPACING.sm,
   },
   deepLinkText: {
     ...FONTS.small,
-    color: '#0F0F0F',
+    color: COLORS.onPrimary,
     fontWeight: '700',
   },
 
   // Payload
   payloadCard: {
     marginBottom: SPACING.sm,
-    backgroundColor: 'rgba(15,15,15,0.6)',
+    backgroundColor: COLORS.glassPanel,
     borderColor: COLORS.cardBorder,
   },
   payloadHeader: {
@@ -701,7 +729,7 @@ const styles = StyleSheet.create({
   actionsCard: {
     padding: SPACING.md,
     marginBottom: SPACING.sm,
-    backgroundColor: 'rgba(15,15,15,0.6)',
+    backgroundColor: COLORS.glassPanel,
     borderColor: COLORS.cardBorder,
   },
   actionsRow: {
@@ -717,7 +745,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 7,
-    backgroundColor: 'rgba(255,255,255,0.04)',
+    backgroundColor: COLORS.glassThin,
   },
   actionBtnText: {
     ...FONTS.tiny,
@@ -728,7 +756,7 @@ const styles = StyleSheet.create({
   // Snooze
   snoozeCard: {
     marginBottom: SPACING.sm,
-    backgroundColor: 'rgba(15,15,15,0.6)',
+    backgroundColor: COLORS.glassPanel,
     borderColor: COLORS.cardBorder,
   },
   snoozeToggle: {
@@ -744,7 +772,7 @@ const styles = StyleSheet.create({
   },
   snoozeActive: {
     ...FONTS.tiny,
-    color: GOLD,
+    color: COLORS.primary,
     marginLeft: 4,
   },
   snoozeOptions: {
@@ -765,7 +793,7 @@ const styles = StyleSheet.create({
   },
   snoozeOptionText: {
     ...FONTS.small,
-    color: GOLD,
+    color: COLORS.primary,
     fontWeight: '600',
   },
 
@@ -773,7 +801,7 @@ const styles = StyleSheet.create({
   relatedCard: {
     padding: SPACING.md,
     marginBottom: SPACING.sm,
-    backgroundColor: 'rgba(15,15,15,0.6)',
+    backgroundColor: COLORS.glassPanel,
     borderColor: COLORS.cardBorder,
   },
   relatedRow: {
@@ -782,13 +810,13 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: 8,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.05)',
+    borderTopColor: COLORS.border,
   },
   relatedDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
-    backgroundColor: GOLD,
+    backgroundColor: COLORS.primary,
     opacity: 0.5,
     flexShrink: 0,
   },
@@ -807,4 +835,4 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     marginTop: SPACING.sm,
   },
-});
+}));

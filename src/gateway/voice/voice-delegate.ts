@@ -20,11 +20,13 @@
  * the sub-agents it starts (registry + progress + verified completion) and
  * the main agent's reply when they finish, and reports to the call's
  * VoiceProgressHub: milestones ("the main agent started a coder"), activity
- * ("Still working: the coder is running tests"), a heartbeat on long quiet
- * stretches, and the final result (spoken summary + full text in the chat).
+ * (the step the coder is on: "editing voice-progress.ts"), long-wait
+ * milestones on quiet stretches, and the final result (spoken summary + full
+ * text in the chat). The hub's composer turns these facts into the words.
  */
 
 import { randomUUID } from "node:crypto";
+import { describeStep, NO_STOCK_FILLER_RULE, spokenDuration } from "./voice-update-composer.js";
 
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { GatewayTurnDeps } from "./voice-llm-turn.js";
@@ -32,6 +34,7 @@ import {
   ensureVoiceProgressSweeper,
   voiceProgress,
   type VoiceProgressHub,
+  type VoiceUpdateEvent,
 } from "./voice-progress.js";
 import { cleanInline, splitSentences } from "./voice-speech.js";
 
@@ -196,6 +199,8 @@ export function delegateSystemPrompt(): string {
     "Never wait on background work: do not call subagents_wait and do not pass waitSec to subagents_events. Start it and reply. The voice system follows every run you start, speaks progress to the owner, and you are told when each run finishes.",
     "The spoken request is the owner's go-ahead: do not use request_approval or wait_approval. If a step is irreversible or spends money and the request was not explicit about it, do not do that step: say in your reply what needs a yes.",
     "Reply in plain text. Lead with one or two short sentences the owner can hear (what you did or started, or the answer), no markdown in them. Details for the chat may follow.",
+    "Do not restate the owner's request in that lead; say what you actually did or found. " +
+      NO_STOCK_FILLER_RULE,
   ].join("\n");
 }
 
@@ -210,39 +215,31 @@ function isNoReply(text: string): boolean {
   return !t || /^(?:NO_REPLY|HEARTBEAT_OK)\.?$/i.test(t);
 }
 
-function spawnMilestone(tool: string): string {
-  if (/coder/.test(tool)) return "I started a coder on it.";
-  if (tool === "sessions_spawn") return "I started a sub-agent on it.";
-  if (tool === "goal_run") return "I started a goal run for it.";
-  if (tool === "queue_run") return "I queued the work.";
-  return "";
+function spawnEvent(tool: string): VoiceUpdateEvent | null {
+  if (/coder/.test(tool)) return { situation: "started", worker: "coder" };
+  if (tool === "sessions_spawn") return { situation: "started", worker: "sub-agent" };
+  if (tool === "goal_run") return { situation: "started", worker: "goal" };
+  if (tool === "queue_run") return { situation: "started", worker: "queue" };
+  return null;
 }
 
-/** "Still working: the coder is running tests." from a run's last activity. */
-export function activityPhrase(a: ChildActivity | undefined, who: string): string {
-  if (!a) return "";
-  const l = `${a.label} ${a.kind}`.toLowerCase();
-  const k = a.kind.toLowerCase();
-  if (/\b(?:test|tests|vitest|jest|pytest|playwright|spec)\b/.test(l))
-    return `Still working: ${who} is running tests.`;
-  if (/\b(?:build|tsc|compile|bundle)\b/.test(l)) return `Still working: ${who} is building.`;
-  if (/\bgit (?:commit|push)\b|\bgh pr\b|pull request/.test(l))
-    return `Still working: ${who} is committing the changes.`;
-  if (/^(?:edit|write|multiedit|notebookedit|apply_patch|patch)$/.test(k))
-    return `Still working: ${who} is editing the code.`;
-  if (/^(?:read|grep|glob|ls|search)$/.test(k))
-    return `Still working: ${who} is reading through the code.`;
-  if (/web|fetch|browse/.test(k)) return `Still working: ${who} is researching.`;
+/**
+ * A run's last activity as structured facts for the call's update composer.
+ * Null = nothing worth saying (bookkeeping, or no concrete step).
+ */
+export function activityEvent(a: ChildActivity | undefined, who: string): VoiceUpdateEvent | null {
+  if (!a) return null;
   if (a.message && a.kind === "progress") {
     // The registry's own bookkeeping ("Starting: <label>", "Task completed") says nothing.
-    if (a.status === "starting") return "";
+    if (a.status === "starting") return null;
     if (/^(?:starting\b|task completed|completed|done|finished)\b/i.test(a.message.trim()))
-      return "";
-    if (a.status === "blocked")
-      return `${who[0].toUpperCase()}${who.slice(1)} is blocked: ${firstSentence(a.message, 100)}`;
-    return `Still working: ${firstSentence(a.message, 100)}`;
+      return null;
+    if (a.status === "blocked") return { situation: "blocked", who, blocker: a.message };
+    return { situation: "progress", note: firstSentence(a.message, 160), who };
   }
-  return "";
+  const step = describeStep(a.kind, a.label);
+  if (!step) return null;
+  return { situation: "progress", who, activity: step.activity, target: step.target };
 }
 
 function composeFinal(children: Map<string, TrackedChild>): { text: string; failed: boolean } {
@@ -389,8 +386,8 @@ class TaskTracker {
       const name = evt.data?.name;
       if (evt.data?.phase === "start" && typeof name === "string" && SPAWN_TOOLS.has(name)) {
         this.spawnStarts++;
-        const m = spawnMilestone(name);
-        if (m) this.d.hub.progress(this.o.taskId, m);
+        const m = spawnEvent(name);
+        if (m) this.d.hub.progressEvent(this.o.taskId, m);
       }
       return;
     }
@@ -449,8 +446,14 @@ class TaskTracker {
         c.failed = run.failed;
         continue;
       }
-      const phrase = activityPhrase(this.d.activity(c.runId), who(c));
-      if (phrase) this.d.hub.progress(this.o.taskId, phrase);
+      const act = this.d.activity(c.runId);
+      // Only a NEW activity is news (the same step polled again is not).
+      const sig = act ? `${act.kind}|${act.label}|${act.message ?? ""}|${act.at}` : "";
+      if (sig && this.lastActivitySig.get(c.runId) !== sig) {
+        this.lastActivitySig.set(c.runId, sig);
+        const evt = activityEvent(act, who(c));
+        if (evt) this.d.hub.progressEvent(this.o.taskId, evt);
+      }
     }
 
     if (!this.mainDone) return this.heartbeat(now);
@@ -469,7 +472,13 @@ class TaskTracker {
     }
     // Background work started: the main agent's reply is a milestone.
     if (this.mainText && !isNoReply(this.mainText)) {
-      this.d.hub.progress(this.o.taskId, firstSentence(this.mainText));
+      // Phrased like every update: a reply that just restates the request
+      // ("I've started a coder to <request>") becomes a fresh status line.
+      this.d.hub.progressEvent(this.o.taskId, {
+        situation: "progress",
+        note: firstSentence(this.mainText, 160),
+        who: this.children.size === 1 ? who([...this.children.values()][0]) : "the main agent",
+      });
       this.mainText = "";
     }
     const pending = [...this.children.values()].filter((c) => !c.done);
@@ -497,6 +506,7 @@ class TaskTracker {
   }
 
   private lastRuns = new Map<string, ChildRun>();
+  private readonly lastActivitySig = new Map<string, string>();
 
   private discoverChildren() {
     let runs: ChildRun[] = [];
@@ -539,29 +549,27 @@ class TaskTracker {
   private heartbeat(now: number) {
     if (now - this.startedAt > this.d.maxTaskMs) {
       this.finish({
-        text: `${this.o.label} is still running after a long time. I'll put the result in the chat when it's done.`,
+        text: `Stopped following it on the call after ${spokenDuration(now - this.startedAt) ?? "a long time"}; the result lands in the chat when it finishes.`,
         failed: false,
       });
       return;
     }
-    // A quiet stretch: a short "still going" (at most every two intervals, and only when nothing newer was said).
+    // A quiet stretch: a long-wait update (the composer only speaks it at growing milestones, with more detail each time).
     const task = this.d.hub.getTask(this.o.taskId);
     const last = Math.max(task?.lastProgressAt ?? 0, this.startedAt);
     const every = Math.max(30_000, this.o.progressIntervalMs * 2);
     if (now - last < every) return;
     const running = [...this.children.values()].filter((c) => !c.done);
-    const who =
-      running.length > 1
-        ? `${running.length} runs are`
-        : running.length === 1
-          ? `${running[0].coder ? "the coder" : `the ${running[0].label} run`} is`
-          : "";
-    const mins = Math.floor((now - this.startedAt) / 60_000);
-    const when = mins >= 1 ? `, about ${mins} minute${mins === 1 ? "" : "s"} in` : "";
-    this.d.hub.progress(
-      this.o.taskId,
-      who ? `Still working: ${who} still going${when}.` : `Still working on it${when}.`,
-    );
+    this.d.hub.progressEvent(this.o.taskId, {
+      situation: "long-wait",
+      running: running.length,
+      who:
+        running.length === 1
+          ? running[0].coder
+            ? "the coder"
+            : `the ${running[0].label} run`
+          : undefined,
+    });
   }
 
   finish(result: { text: string; failed: boolean }) {
@@ -618,6 +626,14 @@ export async function startVoiceDelegation(
     label?: string;
     progressIntervalMs: number;
     callIdleMs?: number;
+    /**
+     * "desktop-windows": a lean desktop job (voice-desktop-delegate.ts) — the
+     * voice brain with two desktop tools and a ~250-token prompt instead of a
+     * full agent run (session store, skills, 30k-token prompt).
+     */
+    profile?: "desktop-windows";
+    /** The voice brain for the lean profile. */
+    leanModel?: () => Promise<import("./voice-desktop-delegate.js").LeanModel>;
   },
   deps?: DelegateDeps,
 ): Promise<VoiceTaskHandle> {
@@ -633,6 +649,7 @@ export async function startVoiceDelegation(
   const vt = d.hub.startTask(p.callSessionKey, label, {
     abort: () => abort.abort(),
     chatSessionKey: p.chatSessionKey,
+    request: p.task,
   });
   const sessionKey = `${p.callSessionKey}:dlg-${randomUUID().slice(0, 8)}`;
   const runId = `voicedlg_${randomUUID()}`;
@@ -660,18 +677,44 @@ export async function startVoiceDelegation(
   ]
     .filter(Boolean)
     .join("\n");
-  log.info(`voice delegation ${vt.id} → ${sessionKey}: ${label}`);
+  log.info(
+    `voice delegation ${vt.id} → ${sessionKey}${p.profile ? ` [${p.profile}]` : ""}: ${label}`,
+  );
+  const leanModel = p.profile === "desktop-windows" ? p.leanModel : undefined;
   void Promise.resolve()
-    .then(() =>
-      d.runAgent({
+    .then(async () => {
+      if (leanModel) {
+        const { runLeanDesktopDelegate } = await import("./voice-desktop-delegate.js");
+        const r = await runLeanDesktopDelegate(
+          {
+            task: p.task.trim(),
+            context: p.context,
+            sessionKey: p.callSessionKey,
+            signal: abort.signal,
+          },
+          { model: leanModel },
+        );
+        log.info(
+          `voice delegation ${vt.id} (desktop-windows) done: setup ${r.meta.setupMs}ms, ${r.meta.rounds} round(s), tools ${r.meta.tools.join(",") || "none"}`,
+        );
+        return r;
+      }
+      // Same screen numbering as the voice fast path and the tools.
+      const screenLine = await import("./voice-desktop-fastpath.js")
+        .then((m) => {
+          const map = m.cachedScreenMap();
+          return map ? m.describeScreenMapLine(map) : "";
+        })
+        .catch(() => "");
+      return d.runAgent({
         message,
         agentId: p.agentId,
         sessionKey,
         runId,
-        extraSystemPrompt: delegateSystemPrompt(),
+        extraSystemPrompt: [delegateSystemPrompt(), screenLine].filter(Boolean).join("\n"),
         abortSignal: abort.signal,
-      }),
-    )
+      });
+    })
     .then(
       (r) => tracker.mainRunSettled({ text: payloadText(r) }),
       (err) => {

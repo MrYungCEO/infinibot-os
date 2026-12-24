@@ -560,7 +560,7 @@ Cause, two parts:
 Fix:
 
 - Do not load only in `connectedCallback`. In Lit, also load when the client property arrives (`updated(changed)` with `changed.has("client")`).
-- Treat `gateway not connected` as "not yet": retry with a bound (the Robovoice page uses bounded retries) instead of rendering an error or an empty state.
+- Treat `gateway not connected` as "not yet": retry with a bound (the Voice page uses bounded retries) instead of rendering an error or an empty state.
 - Never render "empty" until a request has actually succeeded with zero rows. Loading, failed and empty are three different states.
 
 Entry modules are a little safer, because `<plugin-entry-page>` only calls your mount function once it has a client object. That client may still be mid-handshake, so the retry in the example is still needed.

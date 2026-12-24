@@ -1,4 +1,7 @@
-import { startLocalRuntimeManager } from "../local-runtimes/runtime.js";
+import { getLocalRuntimeManager, startLocalRuntimeManager } from "../local-runtimes/runtime.js";
+import { setAgentMailBroadcaster } from "./agent-mail-broadcast.js";
+import { startGpuActivityWatcher } from "../local-runtimes/gpu-activity.js";
+import { localProvidersEnabled as gpuWatchLocalEnabled } from "../saas/config.js";
 import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../agents/agent-scope.js";
 import { initSubagentRegistry } from "../agents/subagent-registry.js";
 import { registerSkillsChangeListener } from "../agents/skills/refresh.js";
@@ -69,7 +72,7 @@ import { loadGatewayModelCatalog } from "./server-model-catalog.js";
 import { NodeRegistry } from "./node-registry.js";
 import { createNodeSubscriptionManager } from "./server-node-subscriptions.js";
 import { safeParseJson } from "./server-methods/nodes.helpers.js";
-import { loadGatewayPlugins } from "./server-plugins.js";
+import { livePluginGatewayHandlers, loadGatewayPlugins } from "./server-plugins.js";
 import { createGatewayReloadHandlers } from "./server-reload-handlers.js";
 import { resolveGatewayRuntimeConfig } from "./server-runtime-config.js";
 import { createGatewayRuntimeState } from "./server-runtime-state.js";
@@ -311,6 +314,19 @@ export async function startGatewayServer(
   } catch (err) {
     log.warn(`gateway: plugin migrations failed: ${String(err)}`);
   }
+  // Robovoice was removed: drop its plugin entry / voice.backend / URL from the
+  // config file (backup *.bak). See config/legacy.migrations.part-4.ts.
+  try {
+    const { persistRobovoiceRemoval } = await import("../config/legacy.migrations.part-4.js");
+    const rvChanges = await persistRobovoiceRemoval();
+    if (rvChanges.length > 0) {
+      log.info(
+        `gateway: Robovoice removal migration:\n${rvChanges.map((c) => `- ${c}`).join("\n")}`,
+      );
+    }
+  } catch (err) {
+    log.warn(`gateway: Robovoice removal migration failed: ${String(err)}`);
+  }
   // Models retired upstream (e.g. ollama-cloud/kimi-k2.5 → HTTP 410): rewrite
   // the configured refs to their replacement so every turn doesn't have to
   // self-heal. writeConfigFile keeps *.bak backups. See
@@ -398,6 +414,10 @@ export async function startGatewayServer(
         seeded,
         resolveAgentWorkspaceDir(seeded, resolveDefaultAgentId(seeded)),
       );
+      // Every agent may spawn agents + CLI coders by default; record it once
+      // per agent so the agents page shows it (src/agents/orchestration-access.ts).
+      const { migrateOrchestrationDefaults } = await import("../agents/orchestration-access.js");
+      seeded = migrateOrchestrationDefaults(seeded);
       const afterList =
         ((seeded as Record<string, unknown>)?.agents as { list?: unknown[] })?.list ?? [];
       const afterIds = new Set(
@@ -470,6 +490,40 @@ export async function startGatewayServer(
   }
   setGatewaySigusr1RestartPolicy({ allowExternal: cfgAtStart.commands?.restart === true });
   initSubagentRegistry();
+  // Reap finished coder runs' idle tmux sessions (CLI + MCP servers) so their
+  // memory comes back. Never kills running/attached/waiting sessions, and a
+  // restart itself kills nothing. INFINIBOT_SKIP_AGENT_REAPER=1 disables.
+  void import("../agents/coder-backend/durable-reaper.js")
+    .then((m) => m.startDurableReaper())
+    .catch(() => {});
+  // Federation multi-device work: flush jobs interrupted by a crash and resume
+  // the master queue. Only acts when its state files exist (2026-12-06).
+  setTimeout(() => {
+    void import("./server-methods/federation-work.js")
+      .then((m) => m.resumeFederationWorkIfPending())
+      .catch(() => {});
+  }, 5000).unref?.();
+  // One cheap heap sample a minute → <stateDir>/diagnostics/heap.jsonl, plus a
+  // log warning at 75% / 90% of the V8 limit. INFINIBOT_SKIP_HEAP_MONITOR=1 disables.
+  void import("../infra/heap-monitor.js").then((m) => m.startHeapMonitor()).catch(() => {});
+  // Free-disk check every 10 min: Telegram the owner below 50 GB, run the disk
+  // janitor at once below 15 GB (coder spawns wait meanwhile). INFINIBOT_SKIP_DISK_GUARD=1 disables.
+  void import("../infra/disk/disk-guard.js").then((m) => m.startDiskMonitor()).catch(() => {});
+  // Event-loop stall visibility (slow RPCs / WS handshakes "under load").
+  void import("../infra/event-loop-lag.js")
+    .then((m) => m.startEventLoopLagMonitor())
+    .catch(() => {});
+  // Hosted tenants: tiered storage + quota + "never full" guard (no-op off the fleet).
+  void import("../saas/storage/guard.js").then((m) => m.startStorageGuard()).catch(() => {});
+  // Hosted tenants: failed runs, provider / key errors, tool + MCP failures and crashes
+  // → the orchestrator's reliability monitor (no content). No-op off the fleet.
+  void import("../saas/ops-reporter.js").then((m) => m.startOpsReporter()).catch(() => {});
+  // Small cloud machines: keep agent children (CLIs, MCP servers) ahead of the
+  // gateway for the OOM killer. Only when the entrypoint set INFINIBOT_OOM_CHILD_ADJ.
+  void import("../agents/oom-priority.js").then((m) => m.startOomPrioritySweeper()).catch(() => {});
+  // Hosted tenants: agent children go into the entrypoint's memory-capped
+  // cgroup, and a runaway run is stopped before the Machine thrashes.
+  void import("../agents/memory-guard.js").then((m) => m.startMemoryGuard()).catch(() => {});
   // Resume watching operator-inbox messages that were in flight across the
   // restart (durable children keep draining their inbox while we are down).
   void import("../agents/subagent-inbox/service.js")
@@ -610,6 +664,16 @@ export async function startGatewayServer(
   // each Read/Edit/Bash without waiting for the 5s sessions.preview poll.
   setSubagentBroadcaster(broadcast);
   setVerificationBroadcaster(broadcast);
+  // Agent Office: arcs for agent-to-agent mail (agent bus + sessions_send).
+  setAgentMailBroadcaster(broadcast);
+  // Desktop orb data cards → the desktop app's cards window (Windows/macOS).
+  void import("../desktop/orb/overlay-cards.js")
+    .then((m) => m.setOrbCardsBroadcaster(broadcast))
+    .catch(() => undefined);
+  // Desktop orb "acting" feed: tool label + screen target → the orb glides there and rings it.
+  void import("../desktop/orb/orb-actions.js")
+    .then((m) => m.startOrbActionFeed(broadcast))
+    .catch(() => undefined);
   setReviewBroadcaster(broadcast);
   setScreenshotBroadcaster(broadcast);
   // Index existing UI-verification screenshots off the boot path.
@@ -739,8 +803,28 @@ export async function startGatewayServer(
   // GPU runtime manager (vLLM unit / Ollama): swaps on demand, idle-stops vLLM.
   try {
     startLocalRuntimeManager((event, payload) => broadcast(event, payload, { dropIfSlow: true }));
+    void import("../local-runtimes/local-jobs.js")
+      .then((m) => m.resumeLocalJobsAtBoot())
+      .catch(() => undefined);
   } catch (err) {
     log.warn(`local runtime manager failed to start: ${String(err)}`);
+  }
+
+  // Local LLM GPU-residency watcher → `localRuntimes.gpuActivity` events so the
+  // control UI's `auto` GPU mode drops to low-VRAM while a model is loaded.
+  try {
+    if (gpuWatchLocalEnabled()) {
+      startGpuActivityWatcher((event, payload) => broadcast(event, payload, { dropIfSlow: true }), {
+        managerSwap: () => {
+          const swap = getLocalRuntimeManager().currentSwap();
+          return swap && swap.phase !== "ready" && swap.phase !== "failed"
+            ? { target: swap.runtimeId, label: swap.label }
+            : null;
+        },
+      });
+    }
+  } catch (err) {
+    log.warn(`gpu activity watcher failed to start: ${String(err)}`);
   }
 
   // Local auto-OCR worker: durable queue, resumes jobs left by a restart.
@@ -1045,8 +1129,59 @@ export async function startGatewayServer(
       broadcast(`approval.${e.type}`, { record: e.record }, { dropIfSlow: true });
     });
     loadApprovalRegistry();
+    // Channel DM pairing (Discord, Slack, Telegram…): every new request becomes
+    // an approval card (inbox + Telegram buttons); approving lets them in.
+    const { installChannelPairingApprovals } = await import("../pairing/pairing-approvals.js");
+    installChannelPairingApprovals({
+      log: { info: (m) => log.info(m), warn: (m) => log.warn(m) },
+      broadcast: (event, payload) => broadcast(event, payload, { dropIfSlow: true }),
+    });
   } catch (err) {
     log.warn(`approvals: failed to initialise unified registry: ${String(err)}`);
+  }
+
+  // Agent → user input requests (questions + secrets): restore pending ones and
+  // fan request/resolution out to the control UI. Records never carry a secret
+  // value (src/user-input/secret-sink.ts writes it straight to its store).
+  try {
+    const { loadUserInputRegistry, onUserInputEvent } = await import("../user-input/registry.js");
+    const { exportStoredSecretEnv } = await import("../user-input/secret-sink.js");
+    onUserInputEvent((e) => {
+      broadcast(`user_input.${e.type}`, { record: e.record }, { dropIfSlow: true });
+    });
+    loadUserInputRegistry();
+    exportStoredSecretEnv();
+  } catch (err) {
+    log.warn(`user-input: failed to initialise registry: ${String(err)}`);
+  }
+
+  // Schedule chat cards + proposals (src/schedules/chat-registry.ts): restore
+  // pending proposals and fan them out to the control UI chat.
+  try {
+    const { loadScheduleChatRegistry, onScheduleChatEvent } =
+      await import("../schedules/chat-registry.js");
+    onScheduleChatEvent((e) => {
+      broadcast(`schedule_chat.${e.type}`, { record: e.record }, { dropIfSlow: true });
+    });
+    loadScheduleChatRegistry();
+  } catch (err) {
+    log.warn(`schedules: failed to initialise chat registry: ${String(err)}`);
+  }
+
+  // Setup offer cards (src/setup-offers/registry.ts): restore pending cards,
+  // fan them out to the control UI chat, and complete key connections when
+  // their request_secret modal stores the key.
+  try {
+    const { loadSetupOfferRegistry, onSetupOfferEvent } =
+      await import("../setup-offers/registry.js");
+    const { initSetupOfferLinks } = await import("./server-methods/setup-offers.js");
+    onSetupOfferEvent((e) => {
+      broadcast(`setup_offer.${e.type}`, { record: e.record }, { dropIfSlow: true });
+    });
+    loadSetupOfferRegistry();
+    initSetupOfferLinks();
+  } catch (err) {
+    log.warn(`setup-offers: failed to initialise registry: ${String(err)}`);
   }
 
   const execApprovalManager = new ExecApprovalManager();
@@ -1070,10 +1205,8 @@ export async function startGatewayServer(
     logGateway: log,
     logHealth,
     logWsControl,
-    extraHandlers: {
-      ...pluginRegistry.gatewayHandlers,
-      ...execApprovalHandlers,
-    },
+    // Live view: a plugin updated in place answers with its new handlers.
+    extraHandlers: livePluginGatewayHandlers(pluginRegistry, execApprovalHandlers),
     broadcast,
     context: {
       deps,
@@ -1152,6 +1285,65 @@ export async function startGatewayServer(
     logChannels,
     logBrowser,
   }));
+  // Desktop orb (hotkey orb + lasso, Hyprland): re-bind its hotkeys when the
+  // user switched it on. Off by default; never blocks or fails startup.
+  void import("../desktop/orb/controller.js")
+    .then((m) =>
+      m.startDesktopOrb({ log: { info: (m2) => log.info?.(m2), warn: (m2) => log.warn(m2) } }),
+    )
+    .catch(() => undefined);
+
+  // Backup & Transfer: an applied import restarts the gateway so every store
+  // reloads from the imported files; scheduled automatic backups tick here.
+  // Chief Development Officer: monitors, completion-ledger watchdog, daily
+  // brief (src/cdo/service.ts). Idle (no network, no LLM) until the CDO has
+  // monitors or open requests.
+  let cdoService: { stop: () => void } | null = null;
+  if (process.env.VITEST !== "true") {
+    try {
+      const { startCdoService } = await import("../cdo/service.js");
+      cdoService = startCdoService({
+        log: { info: (m) => log.info(m), warn: (m) => log.warn(m) },
+      });
+    } catch (err) {
+      log.warn(`cdo: service failed to start: ${String(err)}`);
+    }
+  }
+  {
+    const { setTransferRestartHook } = await import("./server-methods/transfer.js");
+    const { scheduleGatewaySigusr1Restart } = await import("../infra/restart.js");
+    setTransferRestartHook((reason) => {
+      log.info(`transfer: restarting gateway (${reason})`);
+      scheduleGatewaySigusr1Restart({ delayMs: 3000, reason });
+    });
+    if (process.env.VITEST !== "true" && process.env.INFINIBOT_TRANSFER_SCHEDULER !== "0") {
+      const { startBackupScheduler } = await import("../transfer/schedule.js");
+      const { resolveSharedDir } = await import("../config/paths.js");
+      startBackupScheduler(resolveSharedDir(), (m) => log.info(`transfer: ${m}`));
+    }
+    // A receive code printed before this restart must keep working: re-open
+    // the dedicated inbox listener when a pairing is still active.
+    if (process.env.VITEST !== "true") {
+      const { getInboxListenerManager, isCloudTenant } = await import("./transfer-reach.js");
+      if (!isCloudTenant()) {
+        void getInboxListenerManager()
+          .resumeIfActive()
+          .catch((err) => log.warn(`transfer: inbox listener resume failed: ${String(err)}`));
+        // …and its encrypted relay mailbox (the sender may be on the relay).
+        void import("./transfer-connect.js")
+          .then(async (m) => {
+            const { resolveSharedDir, resolveGatewayPort } = await import("../config/paths.js");
+            const port = resolveGatewayPort();
+            m.resumeRelayReceivers(
+              resolveSharedDir(),
+              () => getInboxListenerManager().loopbackBase() ?? `http://127.0.0.1:${port}`,
+              (msg) => log.info(`transfer: ${msg}`),
+            );
+          })
+          .catch((err) => log.warn(`transfer: relay resume failed: ${String(err)}`));
+      }
+    }
+  }
 
   const { applyHotReload, requestGatewayRestart } = createGatewayReloadHandlers({
     deps,
@@ -1245,6 +1437,8 @@ export async function startGatewayServer(
       fleetIdleStop = null;
       fh12BuildConductor?.stop();
       fh12BuildConductor = null;
+      cdoService?.stop();
+      cdoService = null;
       // Clean up federation event bus broadcast
       globalThis.__infinibotUIBroadcast = undefined;
       await close(opts);

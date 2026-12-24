@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { InfinibotConfig } from "../config/config.js";
 import {
+  __setModelCatalogDeadlineForTest,
   __setModelCatalogImportForTest,
   loadModelCatalog,
   resetModelCatalogCacheForTest,
@@ -49,6 +50,34 @@ describe("loadModelCatalog", () => {
 
     const second = await loadModelCatalog({ config: cfg });
     expect(second).toEqual([{ id: "gpt-4.1", name: "GPT-4.1", provider: "openai" }]);
+    expect(call).toBe(2);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers past the deadline when a build step never settles, then retries", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    __setModelCatalogDeadlineForTest(50);
+    let call = 0;
+    __setModelCatalogImportForTest(async () => {
+      call += 1;
+      if (call === 1) return await new Promise<never>(() => {}); // wedged forever
+      return {
+        discoverAuthStorage: () => ({}),
+        discoverModels: () => [{ id: "gpt-4.1", name: "GPT-4.1", provider: "openai" }],
+      } as unknown as PiSdkModule;
+    });
+
+    const cfg = {} as InfinibotConfig;
+    // Concurrent callers share the wedged build and are all released by the deadline.
+    const [a, b] = await Promise.all([
+      loadModelCatalog({ config: cfg }),
+      loadModelCatalog({ config: cfg }),
+    ]);
+    expect(a).toEqual([]);
+    expect(b).toEqual([]);
+    // The wedged promise is not cached: the next call starts a fresh build.
+    const next = await loadModelCatalog({ config: cfg });
+    expect(next).toEqual([{ id: "gpt-4.1", name: "GPT-4.1", provider: "openai" }]);
     expect(call).toBe(2);
     expect(warnSpy).toHaveBeenCalledTimes(1);
   });

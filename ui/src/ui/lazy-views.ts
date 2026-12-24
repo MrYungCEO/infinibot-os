@@ -1,6 +1,7 @@
 import { html, type TemplateResult, nothing } from "lit";
 import type { AppViewState } from "./app-view-state";
 import type { GatewayBrowserClient } from "./gateway";
+import { recoverFromChunkFailure } from "./chunk-recovery";
 
 const PLACEHOLDER = (label: string) =>
   html`<div
@@ -9,6 +10,27 @@ const PLACEHOLDER = (label: string) =>
   >
     Loading ${label}…
   </div>`;
+
+/**
+ * Shown instead of an endless "Loading …" when a page's chunk could not be
+ * fetched and the automatic recovery (chunk-recovery.ts) is not running.
+ */
+const LOAD_FAILED = (label: string, retry: () => void) =>
+  html`<div
+    class="lazy-loading lazy-loading--failed"
+    role="alert"
+    data-testid="lazy-load-failed"
+    style="min-height:60vh;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;padding:2rem;text-align:center;"
+  >
+    <div style="opacity:0.8;">The ${label} page didn't finish loading. The connection to InfiniBot dropped for a moment.</div>
+    <div style="display:flex;gap:8px;">
+      <button type="button" class="btn" @click=${retry}>Try again</button>
+      <button type="button" class="btn primary" @click=${() => location.reload()}>Reload page</button>
+    </div>
+  </div>`;
+
+/** After a failed chunk, re-import at most this often while it keeps rendering. */
+export const LAZY_RETRY_MS = 5000;
 
 /*
  * Generic route-chunk factory.
@@ -20,22 +42,46 @@ const PLACEHOLDER = (label: string) =>
  *
  * The placeholder reserves 60vh so the swap from "Loading…" to the real view
  * does not shift the surrounding layout (CLS).
+ *
+ * A failed load must never be cached: it used to keep the rejected promise
+ * forever, so the page said "Loading …" until a browser refresh. Now a failure
+ * starts chunk recovery (reload in place once the network is back), shows a
+ * Try again / Reload card, and is retried on a later render.
  */
 type LazyRender<M> = (render: (mod: M) => unknown, requestUpdate?: () => void) => unknown;
 
-function createLazyView<M>(loader: () => Promise<M>, label: string): LazyRender<M> {
+export function createLazyView<M>(loader: () => Promise<M>, label: string): LazyRender<M> {
   let mod: M | null = null;
-  let promise: Promise<M> | null = null;
+  let promise: Promise<M | null> | null = null;
+  let failedAt = 0;
+  let lastUpdate: (() => void) | undefined;
+  const retry = () => {
+    failedAt = 0;
+    lastUpdate?.();
+  };
   return (render, requestUpdate) => {
     if (mod) return render(mod);
-    if (!promise) {
-      promise = loader().then((m) => {
-        mod = m;
-        requestUpdate?.();
-        return m;
-      });
+    if (requestUpdate) lastUpdate = requestUpdate;
+    if (!promise && (!failedAt || Date.now() - failedAt >= LAZY_RETRY_MS)) {
+      promise = loader().then(
+        (m) => {
+          mod = m;
+          failedAt = 0;
+          promise = null;
+          lastUpdate?.();
+          return m;
+        },
+        (err: unknown) => {
+          promise = null;
+          failedAt = Date.now();
+          console.error(`[lazy-views] failed to load ${label}`, err);
+          void recoverFromChunkFailure(err);
+          lastUpdate?.();
+          return null;
+        },
+      );
     }
-    return PLACEHOLDER(label);
+    return failedAt && !promise ? LOAD_FAILED(label, retry) : PLACEHOLDER(label);
   };
 }
 
@@ -43,15 +89,19 @@ function createLazyView<M>(loader: () => Promise<M>, label: string): LazyRender<
  * Side-effect-only modules (custom-element registrations). The tag is already
  * in the template; an undefined custom element renders as an empty inline box
  * and upgrades itself the moment the definition lands, so no placeholder or
- * re-render is needed — we only have to kick the import off once.
+ * re-render is needed — we only have to kick the import off once. A failure
+ * starts chunk recovery and allows a retry after LAZY_RETRY_MS (not on every
+ * render: a poisoned module map rejects instantly).
  */
-const sideEffectsLoaded = new Set<string>();
-function loadOnce(key: string, loader: () => Promise<unknown>): void {
-  if (sideEffectsLoaded.has(key)) return;
-  sideEffectsLoaded.add(key);
+const sideEffectsLoaded = new Map<string, number>(); // key → 0 loaded/in flight, else failedAt
+export function loadOnce(key: string, loader: () => Promise<unknown>): void {
+  const failedAt = sideEffectsLoaded.get(key);
+  if (failedAt === 0 || (failedAt && Date.now() - failedAt < LAZY_RETRY_MS)) return;
+  sideEffectsLoaded.set(key, 0);
   void loader().catch((err) => {
-    sideEffectsLoaded.delete(key);
+    sideEffectsLoaded.set(key, Date.now());
     console.error(`[lazy-views] failed to load ${key}`, err);
+    void recoverFromChunkFailure(err);
   });
 }
 
@@ -146,6 +196,7 @@ export const lazyCanvasLibrary = createLazyView(
 export const lazyMemory = createLazyView(() => import("./views/memory"), "memory");
 export const lazyNotes = createLazyView(() => import("./views/notes"), "notes");
 export const lazyIssues = createLazyView(() => import("./views/issues"), "issues");
+export const lazyCdo = createLazyView(() => import("./views/cdo"), "CDO");
 // KIS Phase 1 — 10 Core Business Objects
 export const lazyOpportunities = createLazyView(() => import("./views/opportunity"), "opportunities");
 export const lazyDecisions = createLazyView(() => import("./views/decision"), "decisions");
@@ -169,6 +220,7 @@ export const lazyDailyReview = createLazyView(() => import("./views/daily-review
 export const lazyApps = createLazyView(() => import("./views/apps"), "apps");
 export const lazyUsers = createLazyView(() => import("./views/users"), "users");
 export const lazyAccessAdmin = createLazyView(() => import("./views/access-admin"), "team & access");
+export const lazyBackupTransfer = createLazyView(() => import("./views/backup-transfer"), "backup & transfer");
 export const lazyProfilesManager = createLazyView(
   () => import("./views/profiles-manager"),
   "profiles",
@@ -186,16 +238,17 @@ export const loadHardwareAnalysis = () =>
 /** Content Studio shell (pipeline board, Ideas) — it pulls in the content-pages hub. */
 export const loadContentPages = () =>
   loadOnce("content-pages", () => import("./views/content-studio/shell"));
-/** Community Manager dashboard + setup wizard (community-manager plugin). */
-export const loadCommunity = () => loadOnce("community", () => import("./views/community/shell"));
+/** Community Manager dashboard + setup wizard: lives in the plugin (extensions/community-manager/ui). */
+export const loadCommunity = () => loadOnce("community", () => import("../../../extensions/community-manager/ui/shell"));
 export const loadWebchat = () => loadOnce("webchat", () => import("./views/webchat"));
 export const loadContentIntel = () =>
   loadOnce("content-intel", () => import("./views/content-intel"));
+export const loadContentJournal = () =>
+  loadOnce("content-journal", () => import("./views/content-journal"));
 export const loadMemoryAgents = () =>
   loadOnce("memory-agents", () => import("./views/memory-agents"));
 export const loadInficode = () => loadOnce("inficode", () => import("./views/inficode"));
-export const loadRobovoice = () => loadOnce("robovoice", () => import("./views/robovoice"));
-// The Voice page: Robovoice console (connect state / linked console).
+// The Voice page (voice session + settings).
 export const loadVoiceConsole = () =>
   loadOnce("voice-console", () => import("./views/voice-robovoice/voice-console"));
 // OmniClinic pages live in the plugin (extensions/omniclinic/ui) and are
@@ -217,99 +270,63 @@ export const loadSolatrix = () =>
   loadOnce("solatrix", () => import("../../../extensions/solatrix/ui/index"));
 export const loadPartScan = () =>
   loadOnce("part-scan", () => import("../../../extensions/part-scan/ui/index"));
+export const loadSolidcraft = () =>
+  loadOnce("solidcraft", () => import("../../../extensions/solidcraft/ui/index"));
 export const loadPluginsView = () => loadOnce("plugins", () => import("./views/plugins"));
 export const loadAgentMesh = () => loadOnce("mesh", () => import("./views/agent-mesh-page"));
 export const loadOllamaMonitor = () =>
   loadOnce("ollama-monitor", () => import("./views/ollama-monitor"));
+export const loadLocalModelsHub = () =>
+  loadOnce("local-models-hub", () => import("./views/local-models-hub"));
 
 
 // ── Agent Activity (/activity) ────────────────────────────────────────────────
 // Deferring this keeps activity-specific component registrations out of the
 // initial parse for routes that never visit /activity.
 
-type AgentActivityModule = typeof import("./views/agent-activity");
-let agentActivityModule: AgentActivityModule | null = null;
-let agentActivityPromise: Promise<AgentActivityModule> | null = null;
+const agentActivityView = createLazyView(() => import("./views/agent-activity"), "activity");
 
 export function lazyRenderAgentActivity(
   state: AppViewState,
   client: GatewayBrowserClient,
   requestUpdate?: () => void,
 ): TemplateResult | typeof nothing {
-  if (agentActivityModule) return agentActivityModule.renderAgentActivity(state, client);
-  if (!agentActivityPromise) {
-    agentActivityPromise = import("./views/agent-activity").then((m) => {
-      agentActivityModule = m;
-      requestUpdate?.();
-      return m;
-    });
-  }
-  return PLACEHOLDER("activity");
+  return agentActivityView((m) => m.renderAgentActivity(state, client), requestUpdate) as TemplateResult | typeof nothing;
 }
 
 // ── Dashboard (/dashboard) ───────────────────────────────────────────────────
 // Non-dashboard wall windows skip loading dashboard's component subtree.
 
-type DashboardModule = typeof import("./views/dashboard");
-let dashboardModule: DashboardModule | null = null;
-let dashboardPromise: Promise<DashboardModule> | null = null;
+const dashboardView = createLazyView(() => import("./views/dashboard"), "dashboard");
 
 export function lazyRenderDashboard(
   state: AppViewState,
   client: GatewayBrowserClient,
   requestUpdate?: () => void,
 ): TemplateResult | typeof nothing {
-  if (dashboardModule) return dashboardModule.renderDashboard(state as any, client);
-  if (!dashboardPromise) {
-    dashboardPromise = import("./views/dashboard").then((m) => {
-      dashboardModule = m;
-      requestUpdate?.();
-      return m;
-    });
-  }
-  return PLACEHOLDER("dashboard");
+  return dashboardView((m) => m.renderDashboard(state as any, client), requestUpdate) as TemplateResult | typeof nothing;
 }
 
 // ── Discipline (/discipline) ─────────────────────────────────────────────────
 
-type DisciplineModule = typeof import("./views/discipline");
-let disciplineModule: DisciplineModule | null = null;
-let disciplinePromise: Promise<DisciplineModule> | null = null;
+const disciplineView = createLazyView(() => import("./views/discipline"), "discipline");
 
 export function lazyRenderDiscipline(
   state: AppViewState,
   client: GatewayBrowserClient,
   requestUpdate?: () => void,
 ): TemplateResult | typeof nothing {
-  if (disciplineModule) return disciplineModule.renderDiscipline(state, client);
-  if (!disciplinePromise) {
-    disciplinePromise = import("./views/discipline").then((m) => {
-      disciplineModule = m;
-      requestUpdate?.();
-      return m;
-    });
-  }
-  return PLACEHOLDER("discipline");
+  return disciplineView((m) => m.renderDiscipline(state, client), requestUpdate) as TemplateResult | typeof nothing;
 }
 
 // ── Storyboard ────────────────────────────────────────────────────────────────
 
-type StoryboardModule = typeof import("./views/storyboard");
-let storyboardModule: StoryboardModule | null = null;
-let storyboardPromise: Promise<StoryboardModule> | null = null;
+const storyboardView = createLazyView(() => import("./views/storyboard"), "storyboard");
 
 export function lazyRenderStoryboard(
   state: AppViewState,
   client: GatewayBrowserClient,
   requestUpdate?: () => void,
 ): TemplateResult {
-  if (storyboardModule) return storyboardModule.renderStoryboard(state, client);
-  if (!storyboardPromise) {
-    storyboardPromise = import("./views/storyboard").then((m) => {
-      storyboardModule = m;
-      requestUpdate?.();
-      return m;
-    });
-  }
-  return PLACEHOLDER("storyboard");
+  return storyboardView((m) => m.renderStoryboard(state, client), requestUpdate) as TemplateResult;
 }

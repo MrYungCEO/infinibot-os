@@ -58,6 +58,8 @@ export function subscribeEmbeddedPiSession(params: SubscribeEmbeddedPiSessionPar
     lastReasoningSent: undefined,
     compactionInFlight: false,
     pendingCompactionRetry: 0,
+    overflowErrorPending: false,
+    deferredLifecycleEnd: false,
     compactionRetryResolve: undefined,
     compactionRetryPromise: null,
     messagingToolSentTexts: [],
@@ -472,6 +474,9 @@ export function subscribeEmbeddedPiSession(params: SubscribeEmbeddedPiSessionPar
     toolMetas,
     unsubscribe,
     isCompacting: () => state.compactionInFlight || state.pendingCompactionRetry > 0,
+    /** True when an overflow attempt's lifecycle "end" was held back and no
+     * later attempt in this subscription emitted one. */
+    hasDeferredLifecycleEnd: () => state.deferredLifecycleEnd,
     getMessagingToolSentTexts: () => messagingToolSentTexts.slice(),
     getMessagingToolSentTargets: () => messagingToolSentTargets.slice(),
     // Returns true if any messaging tool successfully sent a message.

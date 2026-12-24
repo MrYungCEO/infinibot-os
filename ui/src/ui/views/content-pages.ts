@@ -18,6 +18,9 @@ import { PLATFORM_FEATURES, type PlatformFeature, type FeatureConfigField } from
 import "../components/doc-agent-panel.js";
 import "./content-studio/posting.js";
 import { communicationGlassShadowStyles, commIcon } from "./communication-glass.js";
+import "./content-connect-flow.js";
+import type { IgStatus } from "./content-connect-flow.js";
+import { igHealth, igHealthBanner, type IgFlowStep } from "./content-connect-model.js";
 
 // ─── Types (mirror src/content/types.ts) ────────────────────────────────────
 
@@ -406,6 +409,7 @@ export class ContentPagesHub extends LitElement {
   @state() private pages: ContentPage[] = [];
   @state() private businesses: Business[] = [];
   @state() private selectedPageId: string | null = null;
+  private urlPageOpened = false;
   @state() private detailTab: DetailTab = "overview";
   @state() private wizardOpen = false;
   @state() private wizardStep = 0;
@@ -446,31 +450,13 @@ export class ContentPagesHub extends LitElement {
   // ── Instagram setup modal state ──
   @state() private igSetupModal = false;
   @state() private igSetupPage: ContentPage | null = null;
-  @state() private igSetupStep = 0; // 0=enter-token, 1=validating/confirm, 2=connected
-  @state() private igSetupToken = '';
-  @state() private igSetupValidating = false;
-  @state() private igSetupError: string | null = null;
-  @state() private igSetupProfile: {
-    username: string;
-    followersCount: number;
-    mediaCount: number;
-    profilePictureUrl: string;
-    biography: string;
-  } | null = null;
-  @state() private igStatus: {
-    connected: boolean;
-    accountName?: string;
-    igBusinessAccountId?: string;
-    tokenExpiresAt?: number;
-    daysUntilExpiry?: number | null;
-    expiringSoon?: boolean;
-    lastSyncAt?: number;
-  } | null = null;
+  /** First screen of the guided flow (<ig-connect-flow>). */
+  @state() private igSetupStart: "auto" | IgFlowStep = "auto";
+  @state() private igStatus: IgStatus | null = null;
   @state() private igStatusLoading = false;
   /** Server truth for ManyChat: a verified, stored API key (manychat.status). */
   @state() private mcStatus: { connected: boolean; accountName?: string | null; subscriberCount?: number | null } | null = null;
   @state() private igDisconnecting = false;
-  @state() private igRefreshing = false;
   /** Per-pageId freshness metadata from `content.pages.stats` / live subscribe. */
   @state() private pageStatsMeta: Record<string, PageStatsMeta> = {};
   /** Per-pageId refresh-button spinner state. */
@@ -640,6 +626,12 @@ export class ContentPagesHub extends LitElement {
         includeArchived: false,
       });
       this.pages = res.pages ?? [];
+      // Deep link (?page=<id>, e.g. the Content Journal's "Open page"): open that page once.
+      const want = new URLSearchParams(window.location.search).get("page");
+      if (want && !this.urlPageOpened && this.pages.some((p) => p.id === want)) {
+        this.urlPageOpened = true;
+        void this.openPage(want);
+      }
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -954,7 +946,7 @@ export class ContentPagesHub extends LitElement {
         ${selected ? this.renderDetail(selected) : this.renderGrid()}
         ${this.wizardOpen ? this.renderWizard() : nothing}
         ${this.featureModal ? this.renderFeatureModal() : nothing}
-        ${this.igSetupModal ? this.renderIgSetupModal() : nothing}
+        ${this.igSetupModal ? this.renderIgConnectFlow() : nothing}
       </div>
       ${selected
         ? html`<doc-agent-panel
@@ -1798,12 +1790,9 @@ export class ContentPagesHub extends LitElement {
                 <span class="intg-dot"></span>
                 @${this.igStatus.accountName ?? 'Instagram'} · analytics synced ${fmtRelative(this.igStatus.lastSyncAt)}
               </span>
-              ${this.igStatus.expiringSoon ? html`
-                <span class="intg-conn-warn">Token expires in ${this.igStatus.daysUntilExpiry}d —
-                  <button class="btn-link" @click=${() => this.igRefreshToken()}>refresh now</button>
-                </span>
-              ` : nothing}
+              <button class="btn-ghost btn-ghost--sm" @click=${() => this.openIgSetup(page, "connected")}>Manage</button>
             </div>
+            ${this.renderIgHealthBanner(page)}
           `}
     ` : nothing;
 
@@ -2133,7 +2122,7 @@ export class ContentPagesHub extends LitElement {
           <div class="wizard-field wizard-field--wide">
             <span>Connect your Instagram account</span>
             <div class="intg-oauth-block">
-              <p class="wizard-hint">After creating the page, connect Instagram from the <strong>Integrations</strong> tab using the step-by-step setup modal.</p>
+              <p class="wizard-hint">After creating the page, connect Instagram from the <strong>Integrations</strong> tab — a guided 5-step flow checks your account, walks you through getting a token and verifies it live.</p>
               <p class="wizard-hint">You can skip this for now — connect any time after the page is created.</p>
             </div>
           </div>
@@ -2233,6 +2222,7 @@ export class ContentPagesHub extends LitElement {
     return html`
       <div class="integrations">
         ${page.surface === 'instagram' ? html`
+          ${this.renderIgHealthBanner(page)}
           <div class="panel">
             <div class="panel-head">Platform Connections</div>
             <div class="intg-connections">
@@ -2245,29 +2235,26 @@ export class ContentPagesHub extends LitElement {
                   ${igStatus?.connected && igStatus.lastSyncAt ? html`
                     <div class="intg-conn-meta">Last synced ${fmtRelative(igStatus.lastSyncAt)}</div>
                   ` : nothing}
-                  ${igStatus?.expiringSoon ? html`
-                    <div class="intg-conn-warn">${commIcon("alert", 13)} Token expires in ${igStatus.daysUntilExpiry} day${igStatus.daysUntilExpiry === 1 ? '' : 's'} — refresh now</div>
+                  ${igStatus?.connected && igStatus.tokenExpiresAt ? html`
+                    <div class="intg-conn-meta">Token ${igHealth(igStatus) === 'expired' ? 'expired' : 'expires'} ${new Date(igStatus.tokenExpiresAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</div>
                   ` : nothing}
                 </div>
                 <div class="intg-conn-status">
                   ${igStatus?.connected
-                    ? html`<span class="intg-badge intg-badge--connected">
-                        <span class="intg-dot"></span>
-                        ${igStatus.accountName ? `@${igStatus.accountName}` : 'Connected'}
-                      </span>`
+                    ? igHealth(igStatus) === 'expired'
+                      ? html`<span class="intg-badge intg-badge--disconnected">Token expired</span>`
+                      : html`<span class="intg-badge intg-badge--connected">
+                          <span class="intg-dot"></span>
+                          ${igStatus.accountName ? `@${igStatus.accountName}` : 'Connected'}
+                        </span>`
                     : html`<span class="intg-badge intg-badge--disconnected">Not connected</span>`}
                 </div>
                 <div class="intg-conn-actions">
                   ${igStatus?.connected ? html`
-                    <button class="btn-ghost btn-ghost--sm" @click=${() => this.openIgSetup(page)} title="Update credentials">
-                      Update
+                    <button class="${igHealth(igStatus) === 'ok' || igHealth(igStatus) === 'unknown' ? 'btn-ghost btn-ghost--sm' : 'btn-primary btn-primary--sm'}"
+                      @click=${() => this.openIgSetup(page, igHealth(igStatus) === 'expired' ? 'paste' : 'connected')} title="Manage, sync or reconnect">
+                      ${igHealth(igStatus) === 'expired' ? 'Reconnect' : 'Manage'}
                     </button>
-                    ${igStatus.expiringSoon ? html`
-                      <button class="btn-ghost btn-ghost--sm" ?disabled=${this.igRefreshing}
-                        @click=${() => this.igRefreshToken()}>
-                        ${this.igRefreshing ? 'Refreshing…' : 'Refresh token'}
-                      </button>
-                    ` : nothing}
                     <button class="btn-ghost btn-ghost--sm btn-ghost--danger" ?disabled=${this.igDisconnecting}
                       @click=${() => this.igDisconnect(page)}>
                       ${this.igDisconnecting ? 'Disconnecting…' : 'Disconnect'}
@@ -2398,98 +2385,79 @@ export class ContentPagesHub extends LitElement {
     }
   }
 
-  private openIgSetup(page: ContentPage): void {
+  private openIgSetup(page: ContentPage, start: "auto" | IgFlowStep = "auto"): void {
     this.igSetupPage = page;
-    this.igSetupStep = 0;
-    this.igSetupToken = '';
-    this.igSetupError = null;
-    this.igSetupProfile = null;
-    this.igSetupValidating = false;
+    this.igSetupStart = start;
     this.igSetupModal = true;
   }
 
   private closeIgSetup(): void {
     this.igSetupModal = false;
     this.igSetupPage = null;
-    this.igSetupError = null;
-    this.igSetupProfile = null;
   }
 
-  private async igSetupValidateToken(): Promise<void> {
-    const token = this.igSetupToken.trim();
-    if (!token) { this.igSetupError = 'Paste your access token first.'; return; }
-    const client = this.client;
-    if (!client) return;
-    this.igSetupValidating = true;
-    this.igSetupError = null;
-    this.igSetupProfile = null;
-    try {
-      const res = await client.request<{
-        valid: boolean;
-        username?: string;
-        followersCount?: number;
-        mediaCount?: number;
-        profilePictureUrl?: string;
-        biography?: string;
-      }>("instagram.setup.test", { accessToken: token });
-      if (!res.valid) {
-        this.igSetupError = 'Token validation failed. Check the token and try again.';
-        return;
-      }
-      this.igSetupProfile = {
-        username: res.username ?? '',
-        followersCount: res.followersCount ?? 0,
-        mediaCount: res.mediaCount ?? 0,
-        profilePictureUrl: res.profilePictureUrl ?? '',
-        biography: res.biography ?? '',
-      };
-      this.igSetupStep = 1;
-    } catch (e) {
-      this.igSetupError = e instanceof Error ? e.message : String(e);
-    } finally {
-      this.igSetupValidating = false;
-    }
-  }
-
-  private async igSetupConfirm(): Promise<void> {
-    const token = this.igSetupToken.trim();
+  /** Guided flow connected an account → mirror it onto the page's integrations. */
+  private async onIgConnected(status: IgStatus): Promise<void> {
+    this.igStatus = status;
     const page = this.igSetupPage;
     const client = this.client;
-    if (!token || !page || !client) return;
-    this.igSetupValidating = true;
-    this.igSetupError = null;
+    if (!page || !client) return;
     try {
-      const res = await client.request<{
-        connected: boolean;
-        accountName?: string;
-        igBusinessAccountId?: string;
-        tokenExpiresAt?: number;
-      }>("instagram.setup.connect", { accessToken: token });
-      if (!res.connected) {
-        this.igSetupError = 'Connection failed. Try again.';
-        return;
-      }
-      // Update the page's integrations record.
       const updated = await client.request<{ page: ContentPage }>("content.pages.integrations.update", {
         pageId: page.id,
         integrations: {
           instagramGraph: {
             connected: true,
-            igPageId: res.igBusinessAccountId,
-            accountName: res.accountName,
+            igPageId: status.igBusinessAccountId ?? undefined,
+            accountName: status.accountName ?? undefined,
             lastSyncAt: Date.now(),
           },
         },
       });
       this.pages = this.pages.map(p => p.id === page.id ? updated.page : p);
-      // Refresh global IG status.
-      await this.loadIgStatus();
-      this.igSetupStep = 2;
     } catch (e) {
-      this.igSetupError = e instanceof Error ? e.message : String(e);
-    } finally {
-      this.igSetupValidating = false;
+      this.error = e instanceof Error ? e.message : String(e);
     }
+    void this.loadIgStatus();
+  }
+
+  private async onIgDisconnected(): Promise<void> {
+    this.igStatus = { connected: false };
+    const page = this.igSetupPage;
+    const client = this.client;
+    if (!page || !client) return;
+    try {
+      const updated = await client.request<{ page: ContentPage }>("content.pages.integrations.update", {
+        pageId: page.id,
+        integrations: { instagramGraph: { connected: false } },
+      });
+      this.pages = this.pages.map(p => p.id === page.id ? updated.page : p);
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  private renderIgConnectFlow(): TemplateResult {
+    const client = this.client;
+    return html`<ig-connect-flow
+      .request=${client ? <T,>(m: string, p?: unknown) => client.request<T>(m, p ?? {}) : null}
+      .status=${this.igStatus}
+      .start=${this.igSetupStart}
+      @ig-close=${() => this.closeIgSetup()}
+      @ig-connected=${(e: CustomEvent<{ status: IgStatus }>) => void this.onIgConnected(e.detail.status)}
+      @ig-disconnected=${() => void this.onIgDisconnected()}
+    ></ig-connect-flow>`;
+  }
+
+  /** Expiring / expired banner that leads straight back into the reconnect step. */
+  private renderIgHealthBanner(page: ContentPage): TemplateResult | typeof nothing {
+    const text = igHealthBanner(this.igStatus);
+    if (!text) return nothing;
+    const expired = igHealth(this.igStatus) === "expired";
+    return html`<div class="ig-health ${expired ? 'ig-health--bad' : ''}" role="status">
+      ${commIcon("alert", 14)}<span>${text}</span>
+      <button class="btn-primary btn-primary--sm" @click=${() => this.openIgSetup(page, "paste")}>Reconnect</button>
+    </div>`;
   }
 
   private async loadMcStatus(): Promise<void> {
@@ -2544,20 +2512,6 @@ export class ContentPagesHub extends LitElement {
     }
   }
 
-  private async igRefreshToken(): Promise<void> {
-    const client = this.client;
-    if (!client) return;
-    this.igRefreshing = true;
-    try {
-      const res = await client.request<{ refreshed: boolean; daysUntilExpiry?: number }>("instagram.setup.refresh", {});
-      if (res.refreshed) await this.loadIgStatus();
-    } catch (e) {
-      this.error = e instanceof Error ? e.message : String(e);
-    } finally {
-      this.igRefreshing = false;
-    }
-  }
-
   private async openManyChatConnect(page: ContentPage): Promise<void> {
     const apiKey = prompt('Enter your ManyChat API key (from ManyChat → Settings → API):');
     if (!apiKey) return;
@@ -2607,143 +2561,6 @@ export class ContentPagesHub extends LitElement {
     } finally {
       this.mcConnecting = false;
     }
-  }
-
-  // ─── Instagram Setup Modal ────────────────────────────────────────────────
-
-  private renderIgSetupModal(): TemplateResult {
-    const step = this.igSetupStep;
-    const profile = this.igSetupProfile;
-
-    const header = (title: string, sub: string) => html`
-      <div class="fm-header">
-        <div>
-          <div class="fm-title">${title}</div>
-          <div class="fm-subtitle">${sub}</div>
-        </div>
-        <button class="wizard-close" @click=${() => this.closeIgSetup()}>×</button>
-      </div>
-    `;
-
-    const stepIndicator = html`
-      <div class="ig-steps">
-        ${['Get token', 'Confirm', 'Done'].map((label, i) => html`
-          <div class="ig-step ${i === step ? 'ig-step--active' : i < step ? 'ig-step--done' : ''}">
-            <div class="ig-step-dot">${i < step ? '✓' : i + 1}</div>
-            <div class="ig-step-label">${label}</div>
-          </div>
-          ${i < 2 ? html`<div class="ig-step-line ${i < step ? 'ig-step-line--done' : ''}"></div>` : nothing}
-        `)}
-      </div>
-    `;
-
-    // ── Step 0: Enter token ──────────────────────────────────────────
-    const step0 = html`
-      ${header('Connect Instagram', 'Paste a long-lived Page Access Token to connect your Instagram Business account.')}
-      <div class="fm-body">
-        ${stepIndicator}
-        <div class="ig-callout">
-          <strong>How to get your token</strong>
-          <ol class="ig-steps-list">
-            <li>Go to <a href="https://developers.facebook.com/tools/explorer/" target="_blank" rel="noopener" class="ig-link">Graph API Explorer</a></li>
-            <li>Select your Facebook App (or create one at <a href="https://developers.facebook.com/apps" target="_blank" rel="noopener" class="ig-link">developers.facebook.com/apps</a>)</li>
-            <li>Add permissions: <code>instagram_basic</code>, <code>instagram_manage_insights</code>, <code>pages_read_engagement</code>, <code>pages_show_list</code></li>
-            <li>Click <strong>Generate Access Token</strong> and copy it here</li>
-          </ol>
-          <details class="ig-help">
-            <summary>Why do I need this?</summary>
-            <p>The Graph API token lets InfiniBot read your follower count, post reach, impressions, and engagement data directly from Instagram — no screen-scraping, just the official API.</p>
-          </details>
-        </div>
-        <div class="fm-field">
-          <label class="fm-mono">Access Token</label>
-          <input
-            type="password"
-            class="fm-input"
-            placeholder="EAABwz..."
-            .value=${this.igSetupToken}
-            @input=${(e: InputEvent) => { this.igSetupToken = (e.target as HTMLInputElement).value; this.igSetupError = null; }}
-            @keydown=${(e: KeyboardEvent) => { if (e.key === 'Enter') void this.igSetupValidateToken(); }}
-          />
-          <span class="fm-hint">Long-lived tokens last 60 days. We'll remind you when it's time to refresh.</span>
-        </div>
-        ${this.igSetupError ? html`<div class="ig-error">${this.igSetupError}</div>` : nothing}
-      </div>
-      <div class="fm-footer">
-        <button class="btn-ghost" @click=${() => this.closeIgSetup()}>Cancel</button>
-        <button class="btn-primary" ?disabled=${!this.igSetupToken.trim() || this.igSetupValidating}
-          @click=${() => void this.igSetupValidateToken()}>
-          ${this.igSetupValidating ? 'Validating…' : 'Validate token →'}
-        </button>
-      </div>
-    `;
-
-    // ── Step 1: Confirm account ──────────────────────────────────────
-    const step1 = html`
-      ${header('Confirm account', 'Token validated — review your account details before connecting.')}
-      <div class="fm-body">
-        ${stepIndicator}
-        ${profile ? html`
-          <div class="ig-account-preview">
-            ${profile.profilePictureUrl ? html`<img class="ig-avatar" src="${profile.profilePictureUrl}" alt="Profile"/>` : nothing}
-            <div class="ig-account-info">
-              <div class="ig-account-handle">@${profile.username}</div>
-              <div class="ig-account-stats">
-                <span><strong>${fmtNumber(profile.followersCount)}</strong> followers</span>
-                <span><strong>${fmtNumber(profile.mediaCount)}</strong> posts</span>
-              </div>
-              ${profile.biography ? html`<div class="ig-account-bio">${profile.biography}</div>` : nothing}
-            </div>
-          </div>
-        ` : nothing}
-        <div class="ig-callout ig-callout--success">
-          Token is valid. Click <strong>Connect</strong> to store credentials securely and start pulling analytics.
-        </div>
-        ${this.igSetupError ? html`<div class="ig-error">${this.igSetupError}</div>` : nothing}
-      </div>
-      <div class="fm-footer">
-        <button class="btn-ghost" @click=${() => { this.igSetupStep = 0; this.igSetupError = null; }}>← Back</button>
-        <button class="btn-primary" ?disabled=${this.igSetupValidating}
-          @click=${() => void this.igSetupConfirm()}>
-          ${this.igSetupValidating ? 'Connecting…' : 'Connect →'}
-        </button>
-      </div>
-    `;
-
-    // ── Step 2: Success ──────────────────────────────────────────────
-    const step2 = html`
-      ${header('Instagram connected!', 'Your account is now linked.')}
-      <div class="fm-body">
-        ${stepIndicator}
-        <div class="ig-success-state">
-          <div class="ig-success-icon">✓</div>
-          <div class="ig-success-text">
-            ${this.igStatus?.accountName ? html`<strong>@${this.igStatus.accountName}</strong> is connected.` : 'Instagram is connected.'}
-            ${this.igStatus?.tokenExpiresAt ? html`
-              <div class="ig-success-expiry">
-                Token valid for ${this.igStatus.daysUntilExpiry ?? 60} more days.
-                We'll remind you when it's time to refresh.
-              </div>
-            ` : nothing}
-          </div>
-          <div class="ig-success-hint">
-            Go to the <strong>Analytics</strong> tab to see real follower counts and post insights.<br/>
-            Use <strong>Integrations → Update</strong> to change credentials at any time.
-          </div>
-        </div>
-      </div>
-      <div class="fm-footer">
-        <button class="btn-primary" @click=${() => this.closeIgSetup()}>Done</button>
-      </div>
-    `;
-
-    return html`
-      <div class="fm-overlay" @click=${(e: MouseEvent) => { if (e.target === e.currentTarget) this.closeIgSetup(); }}>
-        <div class="fm-modal fm-modal--ig">
-          ${step === 0 ? step0 : step === 1 ? step1 : step2}
-        </div>
-      </div>
-    `;
   }
 
   private renderFeatureModal(): TemplateResult {
@@ -3620,6 +3437,15 @@ export class ContentPagesHub extends LitElement {
     .intg-conn-name { font-size: 13px; font-weight: 600; color: var(--text, #f7f7f7); }
     .intg-conn-desc { font-size: 11px; color: rgba(247,247,247,0.5); }
     .intg-conn-meta { font-size: 10px; color: rgba(247,247,247,0.35); }
+    .ig-health {
+      display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 10px 12px; border-radius: 12px;
+      font-size: 13px; line-height: 1.45; color: var(--g-primary, #caa45a);
+      border: 1px solid color-mix(in srgb, var(--g-primary, #caa45a) 45%, transparent);
+      background: color-mix(in srgb, var(--g-primary, #caa45a) 9%, transparent);
+    }
+    .ig-health span { flex: 1; min-width: 0; color: var(--text, #f4f1ea); }
+    .ig-health--bad { color: #ff9a88; border-color: rgba(240,110,90,0.45); background: rgba(240,110,90,0.08); }
+    @media (max-width: 640px) { .ig-health { flex-wrap: wrap; } .ig-health .btn-primary { width: 100%; } }
     .intg-conn-warn { font-size: 10px; color: #fb923c; margin-top: 2px; }
     .intg-conn-status { display: flex; align-items: center; }
     .intg-conn-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }

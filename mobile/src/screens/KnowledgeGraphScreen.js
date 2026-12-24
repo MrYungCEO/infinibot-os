@@ -7,7 +7,7 @@
  * links + ribbons, status rings, super-nodes, labels by zoom, bloom) are the
  * web graph's own modules, bundled from ui/src (see src/kg/generated) and
  * drawn on expo-gl. The chrome around it is native and mirrors the web's
- * phone layout: toolbar + tools strip, status/layer legend, Signals HUD,
+ * features: toolbar + tools strip, Filters sheet, Signals HUD,
  * tap → peek card, Details panel, long-press → action sheet, bulk bar for
  * multi-selection, link / select (lasso) modes, drag onto a project = move,
  * dialogs (consolidate, sub-project consolidation, link/move pickers, tag,
@@ -29,11 +29,11 @@
  * it while the view moves and stays on screen at the edges (KgFloatingCard).
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, Platform, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { BackHandler, Platform, StyleSheet, View } from 'react-native';
+import { useSceneDimensions } from '../lib/layout/use-layout';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { DOCK_BOTTOM_SPACE } from '../components/FloatingDock';
 import { navigateToScreen } from '../navigation/screen-registry';
 import { useRotationWhileFocused } from '../infini/orientation';
 import { devicePerfTier, useAppActive } from '../infini/perf-tier';
@@ -43,7 +43,7 @@ import { KgFloatingCard } from '../kg/KgFloatingCard';
 import { useKgController } from '../kg/useKgController';
 import { openTargetFor } from '../kg/kg-open';
 import { deepLinkOf, deepLinkSig, projectScopeOf } from '../kg/kg-deep-link';
-import { KgBanner, KgButton, KgHud, KgHudPill, KgLegend, KgModeHint, KgShapeLegend, KgToast, KgToolbar } from '../kg/KgChrome';
+import { KgBanner, KgButton, KgHud, KgHudPill, KgFilterSheet, KgModeHint, KgToast, KgToolbar } from '../kg/KgChrome';
 import { KgBulkBar, KgDetailPanel, KgGroupSheet, KgMenuSheet, KgSettings } from '../kg/KgCards';
 import { KgDialog } from '../kg/KgDialogs';
 import { KgAiDrawer } from '../kg/KgAiDrawer';
@@ -52,7 +52,8 @@ import { KgScopeBar, KgScopeEmpty } from '../kg/KgScopeBar';
 import { KG } from '../kg/kg-theme';
 import { useTheme } from '../theme/ThemeProvider';
 import { useSecureLane, useSecureMode } from '../secure/useSecureMode';
-import { SecureBadge, SecureError, SecureToggle, secureFrameStyle } from '../secure/SecureControls';
+import { SecureBadge, SecureError, secureFrameStyle } from '../secure/SecureControls';
+import { themedStyles } from '../theme/themed-styles';
 
 export function KnowledgeGraphScreen(props) {
   return <KnowledgeGraphMain {...props} can3d={glStageAvailable()} />;
@@ -60,7 +61,7 @@ export function KnowledgeGraphScreen(props) {
 
 function KnowledgeGraphMain({ gateway, navigation, route, can3d }) {
   const insets = useSafeAreaInsets();
-  const { width: winW, height: winH } = useWindowDimensions();
+  const { width: winW, height: winH } = useSceneDimensions();
   const landscape = winW > winH;
   useRotationWhileFocused();
   const focused = useIsFocused();
@@ -123,17 +124,6 @@ function KnowledgeGraphMain({ gateway, navigation, route, can3d }) {
     if (link) c.applyDeepLink(link, !first);
   }, [sig]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Landscape is immersive: the app's floating dock steps aside (it would
-  // cover a third of a 390 pt-tall stage); portrait keeps it.
-  useFocusEffect(
-    useCallback(() => {
-      const tabs = navigation?.getParent?.();
-      if (!tabs?.setOptions) return undefined;
-      tabs.setOptions({ tabBarStyle: landscape ? { display: 'none' } : undefined });
-      return () => tabs.setOptions({ tabBarStyle: undefined });
-    }, [navigation, landscape]),
-  );
-
   // Phone back: the topmost layer first, then leave.
   useFocusEffect(
     useCallback(() => {
@@ -168,7 +158,9 @@ function KnowledgeGraphMain({ gateway, navigation, route, can3d }) {
   );
 
   const leave = useCallback(() => {
-    if (!c.closeTopmost() && navigation?.canGoBack?.()) navigation.goBack();
+    if (c.closeTopmost()) return;
+    if (navigation?.canGoBack?.()) navigation.goBack();
+    else navigation?.navigate?.('MainTabs');
   }, [c, navigation]);
 
   // Panels over the stage that labels must avoid (stage-local rects).
@@ -193,7 +185,8 @@ function KnowledgeGraphMain({ gateway, navigation, route, can3d }) {
     delete obstacles.current[key];
   };
 
-  const dock = landscape ? 8 + insets.bottom : DOCK_BOTTOM_SPACE + insets.bottom;
+  // Opens over the tabs (KnowledgeGraphModal), so only the safe area is reserved.
+  const dock = (landscape ? 8 : 12) + insets.bottom;
   // The flat map frames itself above the floating dock (the 3D stage ignores this).
   fitInset.current = landscape ? 0 : dock - 8;
   // The floating dock covers the stage bottom in portrait: labels / lobe tags avoid it.
@@ -205,9 +198,8 @@ function KnowledgeGraphMain({ gateway, navigation, route, can3d }) {
   const multi = c.selection.size > 1;
   const peek = c.peekId && !c.menu && !c.ai ? c.peekId : null;
   const detail = c.detailId && !multi && !c.ai && !c.menu ? c.detailId : null;
-  const bottomBusy = !!(detail || c.menu || multi || c.settingsOpen || groupSheet || c.ai || (c.hudOpen && !landscape));
+  const bottomBusy = !!(detail || c.menu || multi || c.settingsOpen || c.filtersOpen || groupSheet || c.ai || (c.hudOpen && !landscape));
   if (!c.hudOpen) dropObstacle('hud');
-  if (bottomBusy || renderer !== '3d') dropObstacle('shapes');
 
   return (
     <View style={[styles.root, { paddingTop: insets.top, paddingLeft: landscape ? insets.left : 0, paddingRight: landscape ? insets.right : 0 }, secureFrameStyle(colors, secureOn)]} testID="kg-native-screen">
@@ -216,21 +208,16 @@ function KnowledgeGraphMain({ gateway, navigation, route, can3d }) {
         landscape={landscape}
         can3d={can3d}
         onBack={leave}
-        onGroupPress={() => setGroupSheet((v) => !v)}
+        onGroupPress={() => { if (c.filtersOpen) c.toggleFilters(); setGroupSheet((v) => !v); }}
         secureBadge={secureOn ? <SecureBadge compact /> : null}
-        secureSlot={secure.supported ? (
-          <SecureToggle
-            compact
-            value={secureOn}
-            busy={secure.busy}
-            disabled={gateway?.status !== 'connected'}
-            onChange={(on) => void secure.setEnabled(on)}
-          />
-        ) : null}
+        secure={secure.supported ? {
+          on: secureOn,
+          disabled: secure.busy || gateway?.status !== 'connected',
+          onChange: (on) => void secure.setEnabled(on),
+        } : null}
       />
       {secure.error ? <SecureError text={secure.error} onDismiss={secure.clearError} style={{ marginHorizontal: 8, marginBottom: 4 }} /> : null}
       <KgScopeBar c={c} />
-      <KgLegend c={c} landscape={landscape} />
       <View
         style={styles.stage}
         testID="kg-stage"
@@ -290,13 +277,6 @@ function KnowledgeGraphMain({ gateway, navigation, route, can3d }) {
           </View>
         )}
 
-        {/* The 3D node-shape key (the web shows it in 3D only). */}
-        {!bottomBusy && renderer === '3d' ? (
-          <View style={[styles.shapesPos, { right: side.right, bottom: dock }]} onLayout={trackObstacle('shapes', dock)}>
-            <KgShapeLegend />
-          </View>
-        ) : null}
-
         <KgModeHint c={c} style={[styles.hint, { bottom: (bottomBusy ? 8 : dock + 70), alignSelf: 'center' }]} />
 
         {peek && stage ? (
@@ -324,6 +304,7 @@ function KnowledgeGraphMain({ gateway, navigation, route, can3d }) {
           </>
         ) : null}
         {c.settingsOpen ? <KgSettings c={c} style={[styles.sheet, landscape ? styles.sideCard : { left: 8, right: 8 }, { bottom: sheetBottom, maxHeight: '70%' }]} /> : null}
+        {c.filtersOpen && !c.menu && !c.ai ? <KgFilterSheet c={c} style={[styles.sheet, landscape ? [styles.sideCard, { top: 8 }] : { left: 8, right: 8, maxHeight: '58%' }, { bottom: sheetBottom }]} /> : null}
         {groupSheet ? (
           <>
             <View style={StyleSheet.absoluteFill} onStartShouldSetResponder={() => true} onResponderRelease={() => setGroupSheet(false)} />
@@ -345,7 +326,7 @@ function KnowledgeGraphMain({ gateway, navigation, route, can3d }) {
         <KgScopeEmpty c={c} />
         {c.snapshot && !c.nodes.length && !c.projectScope ? (
           <View style={styles.center} pointerEvents="none">
-            <KgBanner text={c.search ? 'No nodes match · clear search to see all' : 'Nothing to show · enable a layer or status above'} />
+            <KgBanner text={c.search ? 'No nodes match · clear search to see all' : 'Nothing to show · turn on a layer or status in Filters'} />
           </View>
         ) : null}
         {gateway?.status !== 'connected' && !c.snapshot ? <KgBanner text="Waiting for the gateway…" style={[styles.banner, { top: 44 }]} /> : null}
@@ -357,7 +338,7 @@ function KnowledgeGraphMain({ gateway, navigation, route, can3d }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1, backgroundColor: KG.bg },
   stage: { flex: 1, overflow: 'hidden', backgroundColor: KG.bg },
   center: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
@@ -365,11 +346,10 @@ const styles = StyleSheet.create({
   sideCard: { right: 8, width: 340, maxWidth: '48%' },
   hudSide: { position: 'absolute', top: 8, bottom: 8, width: 300, maxWidth: '44%' },
   pillPos: { position: 'absolute', top: 10 },
-  shapesPos: { position: 'absolute', maxWidth: '72%' },
   hint: { position: 'absolute', maxWidth: '92%' },
   banner: { position: 'absolute', alignSelf: 'center' },
   toast: { position: 'absolute' },
   busy: { position: 'absolute', left: 0, right: 0, top: 0, height: 2, backgroundColor: KG.gold, opacity: 0.8 },
-});
+}));
 
 export default KnowledgeGraphScreen;

@@ -1,5 +1,7 @@
 import type { InfinibotConfig } from "../config/config.js";
+import { createUiAiTools, withAiFirstHelpDescription } from "./tools/ui-ai-tools.js";
 import { createInfinibotHelpTool, createInfinibotStateTool } from "../infinibot-knowledge/tool.js";
+import { createGuideTools } from "../guides/tools.js";
 import { resolvePluginTools } from "../plugins/tools.js";
 import type { GatewayMessageChannel } from "../utils/message-channel.js";
 import { resolveSessionAgentId } from "./agent-scope.js";
@@ -26,10 +28,12 @@ import {
 } from "./tools/telegram-send-tool.js";
 import { createGmailTool } from "./tools/gmail-tool.js";
 import { createNodesTool } from "./tools/nodes-tool.js";
+import { createFleetTool } from "./tools/fleet-tool.js";
 import { createSessionStatusTool } from "./tools/session-status-tool.js";
 import { createSessionsHistoryTool } from "./tools/sessions-history-tool.js";
 import { createSessionsListTool } from "./tools/sessions-list-tool.js";
 import { createSessionsSendTool } from "./tools/sessions-send-tool.js";
+import { createLocalDelegateTool } from "./tools/local-delegate-tool.js";
 import { createSessionsSpawnTool } from "./tools/sessions-spawn-tool.js";
 import { createWebReachTools } from "./tools/web-reach.js";
 import { createWebFetchTool, createWebSearchTool } from "./tools/web-tools.js";
@@ -50,6 +54,23 @@ import { createVisionTool } from "./tools/vision-tool.js";
 import { createSubagentProgressTool } from "./tools/subagent-progress-tool.js";
 import { createCheckpointReportTool } from "./tools/checkpoint-report-tool.js";
 import { createRequestApprovalTool, createWaitApprovalTool } from "./tools/approval-tools.js";
+import { createChannelAccessTool } from "./tools/channel-access-tool.js";
+import {
+  createAskUserTool,
+  createRequestSecretTool,
+  createWaitUserInputTool,
+} from "./tools/user-input-tools.js";
+import {
+  createScheduleProposeTool,
+  createScheduleShowTool,
+  createWaitScheduleProposalTool,
+} from "./tools/schedule-chat-tools.js";
+import {
+  createBrowserConnectTool,
+  createOfferSetupTool,
+  createSuggestSetupTool,
+  createWaitSetupOfferTool,
+} from "./tools/setup-offer-tools.js";
 import {
   createSubagentInboxTool,
   createSubagentMessageTool,
@@ -57,10 +78,14 @@ import {
 import { createSubagentsListTool } from "./tools/subagents-list-tool.js";
 import { createVaultTool } from "./tools/vault-tool.js";
 import { createMeshTool } from "./tools/mesh-tool.js";
+import { createOfficeTool } from "./tools/office-tool.js";
 import { createSSHDevicesTool } from "./tools/ssh-devices-tool.js";
+import { createInstanceTransferTool } from "./tools/instance-transfer-tool.js";
+import { createCloudStorageTool } from "./tools/cloud-storage-tool.js";
 import { createTailscaleControlTool } from "./tools/tailscale-control-tool.js";
 import { createMCPTool } from "./tools/mcp-tool.js";
 import { createLoopsTool } from "./tools/loops-tool.js";
+import { createCdoTool } from "./tools/cdo-tool.js";
 import { createGoalRunTool } from "./tools/goal-run-tool.js";
 import { createQueueRunTool } from "./tools/queue-run-tool.js";
 import {
@@ -71,18 +96,23 @@ import {
 import { createScheduledTaskTool } from "./tools/scheduled-task-tool.js";
 import { createCharactersTool } from "./tools/characters-tool.js";
 import { createDesktopAppTool } from "./tools/desktop-app-tool.js";
+import { createDesktopOperatorTool } from "./tools/desktop-operator-tool.js";
 import { createDesktopUiTool } from "./tools/desktop-ui-tool.js";
 import { createScreenAnalyzeTool } from "./tools/screen-analyze-tool.js";
 import { createHyprlandWindowTool } from "./tools/hyprland-window-tool.js";
+import { withCanonicalScreen } from "./tools/desktop-screen-param.js";
 import { createHyprlandWorkspaceTool } from "./tools/hyprland-workspace-tool.js";
 import { createHyprlandLaunchTool } from "./tools/hyprland-launch-tool.js";
 import { createHyprlandCaptureTool } from "./tools/hyprland-capture-tool.js";
 import { createHyprlandInputTool } from "./tools/hyprland-input-tool.js";
 import { createHyprlandPickTool } from "./tools/hyprland-pick-tool.js";
 import { createHyprlandHighlightTool } from "./tools/hyprland-highlight-tool.js";
+import { createDesktopScreenTool } from "./tools/desktop-screen-tool.js";
+import { createOverlayCardsTool } from "./tools/overlay-cards-tool.js";
 import { createOverlayNotifyTool } from "./tools/overlay-notify-tool.js";
 import { createInfinibotTerminalTool } from "./tools/infinibot-terminal-tool.js";
 import { createUIControlTool } from "./tools/ui-control-tool.js";
+import { createWorkspacePreviewTools } from "./tools/workspace-preview-tool.js";
 import { createLeadTool } from "./tools/lead-tool.js";
 import { createLeadScrapeTool } from "./tools/lead-scrape-tool.js";
 import { createGithubProjectSyncTool } from "./tools/github-project-sync-tool.js";
@@ -94,6 +124,7 @@ import { createBusinessObjectsTool } from "./tools/business-objects-tool.js";
 import { createBusinessHubTool } from "./tools/business-hub-tool.js";
 import { createPeopleNetworkTool } from "./tools/people-network-tool.js";
 import { createObjectRelationsTool } from "./tools/object-relations-tool.js";
+import { createKnowledgeGraphTool } from "./tools/knowledge-graph-tool.js";
 import { createAutonomousTaskTool } from "./tools/autonomous-task-tool.js";
 import { createAndroidOpsTool } from "./tools/android-ops-tool.js";
 import { createLaunchPanelTool } from "./tools/launch-panel-tool.js";
@@ -178,6 +209,7 @@ export function createInfiniBotTools(options?: {
       agentSessionKey: options?.agentSessionKey,
       config: options?.config,
     }),
+    createFleetTool(),
     createCronTool({
       agentSessionKey: options?.agentSessionKey,
     }),
@@ -238,6 +270,7 @@ export function createInfiniBotTools(options?: {
       agentChannel: options?.agentChannel,
       sandboxed: options?.sandboxed,
     }),
+    createLocalDelegateTool({ agentSessionKey: options?.agentSessionKey }),
     createSessionsSpawnTool({
       agentSessionKey: options?.agentSessionKey,
       agentChannel: options?.agentChannel,
@@ -257,6 +290,13 @@ export function createInfiniBotTools(options?: {
       }),
       agentSessionKey: options?.agentSessionKey,
       workspaceDir: options?.workspaceDir,
+      agentChannel: options?.agentChannel,
+      agentAccountId: options?.agentAccountId,
+      agentTo: options?.agentTo,
+      agentThreadId: options?.agentThreadId,
+      agentGroupId: options?.agentGroupId,
+      agentGroupChannel: options?.agentGroupChannel,
+      agentGroupSpace: options?.agentGroupSpace,
     }),
     createOpenCodeCoderTool({
       agentId: resolveSessionAgentId({
@@ -265,6 +305,13 @@ export function createInfiniBotTools(options?: {
       }),
       agentSessionKey: options?.agentSessionKey,
       workspaceDir: options?.workspaceDir,
+      agentChannel: options?.agentChannel,
+      agentAccountId: options?.agentAccountId,
+      agentTo: options?.agentTo,
+      agentThreadId: options?.agentThreadId,
+      agentGroupId: options?.agentGroupId,
+      agentGroupChannel: options?.agentGroupChannel,
+      agentGroupSpace: options?.agentGroupSpace,
     }),
     createCodexCoderTool({
       agentId: resolveSessionAgentId({
@@ -273,6 +320,13 @@ export function createInfiniBotTools(options?: {
       }),
       agentSessionKey: options?.agentSessionKey,
       workspaceDir: options?.workspaceDir,
+      agentChannel: options?.agentChannel,
+      agentAccountId: options?.agentAccountId,
+      agentTo: options?.agentTo,
+      agentThreadId: options?.agentThreadId,
+      agentGroupId: options?.agentGroupId,
+      agentGroupChannel: options?.agentGroupChannel,
+      agentGroupSpace: options?.agentGroupSpace,
     }),
     createGrokCoderTool({
       agentId: resolveSessionAgentId({
@@ -373,6 +427,7 @@ export function createInfiniBotTools(options?: {
         config: options?.config,
       }),
     }),
+    createKnowledgeGraphTool({ agentSessionKey: options?.agentSessionKey }),
     createAutonomousTaskTool(),
     createVisionTool(),
     createSubagentsListTool({
@@ -387,6 +442,45 @@ export function createInfiniBotTools(options?: {
     // Operator approvals (Telegram + web inbox) before risky actions.
     createRequestApprovalTool({ agentSessionKey: options?.agentSessionKey }),
     createWaitApprovalTool(),
+    // DM pairing on Discord/Telegram/Slack…: approve via the owner's card, no CLI.
+    createChannelAccessTool({ agentSessionKey: options?.agentSessionKey }),
+    // Agent → user input: Q&A modal + secure secret modal (src/user-input/).
+    createAskUserTool({
+      agentSessionKey: options?.agentSessionKey,
+      agentChannel: options?.agentChannel,
+      config: options?.config,
+    }),
+    createRequestSecretTool({
+      agentSessionKey: options?.agentSessionKey,
+      agentChannel: options?.agentChannel,
+      config: options?.config,
+    }),
+    createWaitUserInputTool(),
+    // Schedules in chat: inline schedule cards + the confirm/edit schedule modal (src/schedules/).
+    createScheduleShowTool({
+      agentSessionKey: options?.agentSessionKey,
+      agentChannel: options?.agentChannel,
+      config: options?.config,
+    }),
+    createScheduleProposeTool({
+      agentSessionKey: options?.agentSessionKey,
+      agentChannel: options?.agentChannel,
+      config: options?.config,
+    }),
+    createWaitScheduleProposalTool(),
+    // Setup offers in chat: inline connect / add / browser / sign-in cards (src/setup-offers/).
+    createSuggestSetupTool(),
+    createOfferSetupTool({
+      agentSessionKey: options?.agentSessionKey,
+      agentChannel: options?.agentChannel,
+      config: options?.config,
+    }),
+    createBrowserConnectTool({
+      agentSessionKey: options?.agentSessionKey,
+      agentChannel: options?.agentChannel,
+      config: options?.config,
+    }),
+    createWaitSetupOfferTool(),
     createSubagentMessageTool({
       agentSessionKey: options?.agentSessionKey,
     }),
@@ -402,8 +496,35 @@ export function createInfiniBotTools(options?: {
     createMeshTool({
       agentSessionKey: options?.agentSessionKey,
     }),
+    // Agent office 3D + mesh-map customization (office.* RPCs, same store as the UI).
+    createOfficeTool({
+      agentId: resolveSessionAgentId({
+        sessionKey: options?.agentSessionKey,
+        config: options?.config,
+      }),
+    }),
     createSSHDevicesTool(),
     createTailscaleControlTool(),
+    // Backup & Transfer: move / back up / restore the instance (approval-gated).
+    createInstanceTransferTool({
+      agentSessionKey: options?.agentSessionKey,
+      agentId: resolveSessionAgentId({
+        sessionKey: options?.agentSessionKey,
+        config: options?.config,
+      }),
+    }),
+    // Workspace storage (cloud): explain usage, free up space, buy an add-on (approval first).
+    ...(isSaasMode() || process.env.FLEET_STORAGE_URL
+      ? [
+          createCloudStorageTool({
+            agentSessionKey: options?.agentSessionKey,
+            agentId: resolveSessionAgentId({
+              sessionKey: options?.agentSessionKey,
+              config: options?.config,
+            }),
+          }),
+        ]
+      : []),
     // Android Ops drives USB/Wi-Fi handsets through a local adb: self-hosted
     // only (a hosted tenant Machine has no adb and no handsets).
     ...(isSaasMode() ? [] : [createAndroidOpsTool()]),
@@ -414,32 +535,51 @@ export function createInfiniBotTools(options?: {
       }),
     }),
     createLoopsTool(),
+    // Chief Development Officer: completion ledger, monitors, client registry, brief.
+    createCdoTool(),
     createGoalRunTool(),
     createQueueRunTool(),
     // Verified completion: await sub-agents + mandatory visual verification.
     createSubagentsWaitTool(),
     createSubagentsEventsTool({ agentSessionKey: options?.agentSessionKey }),
     createVisualVerifyTool({ agentSessionKey: options?.agentSessionKey }),
-    createScheduledTaskTool(),
+    createScheduledTaskTool({
+      agentSessionKey: options?.agentSessionKey,
+      agentChannel: options?.agentChannel,
+    }),
     createCharactersTool(),
     createDesktopAppTool(),
     createDesktopUiTool(),
+    createDesktopOperatorTool(),
     createScreenAnalyzeTool(),
-    createHyprlandWindowTool(),
-    createHyprlandWorkspaceTool(),
-    createHyprlandLaunchTool(),
-    createHyprlandCaptureTool(),
+    // Canonical `screen` (Screen 1..N left to right, desktop/screen-map.ts) on every
+    // hyprland tool that targets a monitor: one numbering for tools, replies and voice.
+    withCanonicalScreen(createHyprlandWindowTool()),
+    withCanonicalScreen(createHyprlandWorkspaceTool()),
+    withCanonicalScreen(createHyprlandLaunchTool()),
+    withCanonicalScreen(createHyprlandCaptureTool()),
     createHyprlandInputTool(),
     createHyprlandPickTool(),
-    createHyprlandHighlightTool(),
+    withCanonicalScreen(createHyprlandHighlightTool(), { nested: "target" }),
     createOverlayNotifyTool(),
+    createDesktopScreenTool({ agentSessionKey: options?.agentSessionKey }),
+    createOverlayCardsTool({ agentSessionKey: options?.agentSessionKey }),
     createInfinibotTerminalTool(),
     createUIControlTool({ agentSessionKey: options?.agentSessionKey }),
+    ...createWorkspacePreviewTools({ agentSessionKey: options?.agentSessionKey }),
     // infinibot_help / infinibot_state: product knowledge (generated from the
     // code) + live state, so agents give real click-paths and navigate
     // instead of inventing them (src/infinibot-knowledge).
-    createInfinibotHelpTool({ tools: () => allTools }),
+    // AI-first: "show me / set up X" goes to ui_navigate / ui_do (they act on
+    // screen); infinibot_help stays the how/why/diagnosis expert.
+    withAiFirstHelpDescription(createInfinibotHelpTool({ tools: () => allTools })),
     createInfinibotStateTool(),
+    // guide_list / guide_start / guide_advance / guide_status / ui_locate:
+    // visible step-by-step setup walkthroughs in the user's UI (src/guides).
+    ...createGuideTools({ agentSessionKey: options?.agentSessionKey }),
+    // ui_find / ui_navigate / ui_do / ui_state: the AI-first action +
+    // navigation registry (src/ui-actions) — act in the UI, don't instruct.
+    ...createUiAiTools({ agentSessionKey: options?.agentSessionKey, tools: () => allTools }),
     createGithubProjectSyncTool(),
     createWorkloadTool(),
     createDailyReviewTool(),

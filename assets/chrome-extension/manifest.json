@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "InfiniBot Browser Relay",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "Pair InfiniBot with your existing Chrome profile for visible, permissioned browser control.",
   "icons": {
     "16": "icons/icon16.png",

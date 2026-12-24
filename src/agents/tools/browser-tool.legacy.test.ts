@@ -215,11 +215,14 @@ describe("browser tool snapshot maxChars", () => {
       },
     ]);
     const tool = createLegacyBrowserTool({ sandboxBridgeUrl: "http://127.0.0.1:9999" });
-    await tool.execute?.(null, { action: "status" });
+    // The tool now defaults to the host Chrome Relay; the sandbox bridge is
+    // used only when the caller asks for target=sandbox, and the profile is
+    // always pinned to "chrome".
+    await tool.execute?.(null, { action: "status", target: "sandbox" });
 
     expect(browserClientMocks.browserStatus).toHaveBeenCalledWith(
       "http://127.0.0.1:9999",
-      expect.objectContaining({ profile: undefined }),
+      expect.objectContaining({ profile: "chrome" }),
     );
     expect(gatewayMocks.callGatewayTool).not.toHaveBeenCalled();
   });

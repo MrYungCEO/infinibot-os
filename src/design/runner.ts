@@ -244,7 +244,9 @@ function pickClaudeCliModel(modelId: string): "opus" | "sonnet" | "haiku" {
   const lower = modelId.toLowerCase();
   if (lower.includes("opus")) return "opus";
   if (lower.includes("haiku")) return "haiku";
-  return "sonnet";
+  if (lower.includes("sonnet")) return "sonnet";
+  // Anything else: Claude Code's default tier (Opus, see cli-model-catalog.ts).
+  return "opus";
 }
 
 function extractAssistantText(stdout: string): string {

@@ -8,20 +8,41 @@
  * Props: gateway (useGateway()), onAddConnection(), onEditConnection(profile).
  */
 import React, { useEffect, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
-import { COLORS } from '../constants/theme';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   listProfiles, getActiveProfile, activateProfile, removeProfile, subscribeProfiles,
 } from '../connection/profile-store';
 import { describeProfile, PROFILE_KINDS } from '../connection/connection-logic';
 import { useCloudSignOut } from '../connection/CloudAuth';
+import { reachGateway } from '../connection/probe';
+import { BrandTheme } from '../theme/ThemeProvider';
+import { ConnectStage, Rise } from '../components/connection/ConnectStage';
+import { IconTile } from '../components/connection/parts';
+import { Button, Card, Chip, IconButton, RADIUS, SPACE, useUIKit } from '../ui-kit';
 
-const GOLD = '#D4AF37';
+function ago(ts, now = Date.now()) {
+  const min = Math.max(0, Math.round((now - ts) / 60000));
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  if (min < 1440) return `${Math.round(min / 60)} h ago`;
+  const d = Math.round(min / 1440);
+  return d === 1 ? 'yesterday' : `${d} days ago`;
+}
 
-export function ConnectionsScreen({ navigation, gateway, onAddConnection, onEditConnection }) {
-  const insets = useSafeAreaInsets();
+/** What the active connection is doing, as a chip. */
+function liveState(gateway) {
+  if (gateway?.authFailure) return { label: 'Needs a new password', tone: 'danger' };
+  if (gateway?.status === 'connected') return { label: 'Connected', tone: 'success' };
+  if (gateway?.status === 'connecting') return { label: 'Connecting…', tone: 'warning' };
+  return { label: 'Not connected', tone: 'danger' };
+}
+
+export function ConnectionsScreen(props) {
+  return <BrandTheme><Connections {...props} /></BrandTheme>;
+}
+
+function Connections({ navigation, gateway, onAddConnection, onEditConnection }) {
+  const { colors, type } = useUIKit();
   const [profiles, setProfiles] = useState([]);
   const [activeId, setActiveId] = useState(null);
   const [confirmId, setConfirmId] = useState(null);
@@ -35,6 +56,17 @@ export function ConnectionsScreen({ navigation, gateway, onAddConnection, onEdit
     refresh();
     return subscribeProfiles(refresh);
   }, []);
+
+  // Which saved computers answer right now? Only a greeting is exchanged, never a password.
+  const [reach, setReach] = useState({});
+  useEffect(() => {
+    let alive = true;
+    for (const p of profiles) {
+      if (p.kind === PROFILE_KINDS.CLOUD || p.id === activeId || !p.gatewayUrl) continue;
+      reachGateway(p.gatewayUrl, { timeoutMs: 5000 }).then((r) => { if (alive) setReach((m) => ({ ...m, [p.id]: { ok: r.ok } })); });
+    }
+    return () => { alive = false; };
+  }, [profiles, activeId]);
 
   const switchTo = async (p) => {
     if (p.id === activeId) return;
@@ -51,84 +83,84 @@ export function ConnectionsScreen({ navigation, gateway, onAddConnection, onEdit
   };
 
   return (
-    <View style={[s.root, { paddingTop: insets.top }]}>
-      <View style={s.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={s.hBtn} hitSlop={10}>
-          <Ionicons name="chevron-back" size={22} color={GOLD} />
-        </TouchableOpacity>
-        <Text style={s.hTitle}>Connections</Text>
-        <View style={s.hBtn} />
-      </View>
-      <ScrollView contentContainerStyle={{ padding: 14, gap: 10, paddingBottom: insets.bottom + 40 }}>
-        {profiles.map((p) => {
-          const on = p.id === activeId;
-          return (
-            <View key={p.id} style={[s.card, on && s.cardOn]} testID={`conn-card-${p.id}`}>
-              <TouchableOpacity onPress={() => switchTo(p)} activeOpacity={0.8} style={s.cardMain}
-                accessibilityRole="button" accessibilityLabel={on ? `${p.label} (active)` : `Switch to ${p.label}`}>
-                <Ionicons name={p.kind === PROFILE_KINDS.CLOUD ? 'cloud-outline' : 'server-outline'} size={22} color={on ? GOLD : 'rgba(255,255,255,0.6)'} />
-                <View style={{ flex: 1 }}>
-                  <Text style={s.name}>{p.label}</Text>
-                  <Text style={s.desc}>{describeProfile(p)}</Text>
-                  {on ? (
-                    <Text style={[s.status, gateway?.authFailure && s.statusBad]}>
-                      {gateway?.authFailure ? 'Credential rejected — tap Edit' : gateway?.status === 'connected' ? 'Connected' : gateway?.status || ''}
-                    </Text>
-                  ) : null}
-                </View>
-                {on ? <Ionicons name="checkmark-circle" size={20} color={GOLD} /> : null}
-              </TouchableOpacity>
-              <View style={s.cardActions}>
-                {p.kind === PROFILE_KINDS.SELF_HOSTED && onEditConnection ? (
-                  <TouchableOpacity onPress={() => onEditConnection(p)} style={s.actBtn} testID={`conn-edit-${p.id}`}
-                    accessibilityRole="button" accessibilityLabel={`Edit ${p.label}`}>
-                    <Ionicons name="create-outline" size={15} color={GOLD} />
-                    <Text style={s.actText}>Edit</Text>
-                  </TouchableOpacity>
-                ) : null}
-                <TouchableOpacity onPress={() => remove(p)} style={[s.actBtn, s.actDanger, confirmId === p.id && s.actDangerOn]}
-                  testID={`conn-delete-${p.id}`} accessibilityRole="button"
-                  accessibilityLabel={confirmId === p.id ? `Confirm delete ${p.label}` : `Delete ${p.label}`}>
-                  <Ionicons name="trash-outline" size={15} color="#f87171" />
-                  <Text style={[s.actText, { color: '#f87171' }]}>{confirmId === p.id ? 'Tap again to delete' : 'Delete'}</Text>
-                </TouchableOpacity>
+    <ConnectStage compact centered={false} eyebrow="InfiniBot" title="Your connections" onBack={() => navigation.goBack()} testID="connections">
+      <View style={s.list}>
+        {profiles.length ? null : (
+          <Rise>
+            <Card depth={2} radius={RADIUS.xl} padded={SPACE.xl}>
+              <View style={s.empty}>
+              <Text style={[type.h2, { color: colors.text }]}>No connections yet</Text>
+              <Text style={[type.body, s.center, { color: colors.textSecondary }]}>Sign in to InfiniBot Cloud or connect your own computer.</Text>
               </View>
-            </View>
+            </Card>
+          </Rise>
+        )}
+        {[...profiles].sort((a, b) => Number(b.id === activeId) - Number(a.id === activeId)).map((p, i) => {
+          const on = p.id === activeId;
+          const cloud = p.kind === PROFILE_KINDS.CLOUD;
+          const [via, where = via] = describeProfile(p).split(' · ');
+          const live = on ? liveState(gateway) : null;
+          const secure = cloud || /^wss:/.test(p.gatewayUrl || '');
+          return (
+            <Rise key={p.id} index={Math.min(i, 5)}>
+              {i === 0 || (i === 1 && profiles.some((x) => x.id === activeId)) ? (
+                <Text style={[type.label, s.section, { color: on ? colors.primary : colors.textSecondary }]}>{on ? 'In use' : 'Saved'}</Text>
+              ) : null}
+              <Card depth={on ? 2 : 1} radius={RADIUS.xl} tint={on ? 'primary' : 'neutral'} glow={on} testID={`conn-card-${p.id}`}>
+                <View style={s.head}>
+                  <Pressable onPress={() => switchTo(p)} style={({ pressed }) => [s.main, pressed && !on && s.pressed]}
+                    accessibilityRole="button" accessibilityState={{ selected: on }} accessibilityLabel={on ? `${p.label} (active)` : `Switch to ${p.label}`}>
+                    <IconTile icon={cloud ? 'cloud-outline' : 'laptop-outline'} tone={on ? undefined : colors.textSecondary} />
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text style={[type.h3, { color: colors.text }]} numberOfLines={1}>{p.label}</Text>
+                      <Text style={[type.small, { color: colors.textSecondary }]} numberOfLines={1} ellipsizeMode="middle">{where}</Text>
+                      {!on && p.lastUsedAt ? <Text style={[type.small, { color: colors.textSecondary }]}>Used {ago(p.lastUsedAt)}</Text> : null}
+                    </View>
+                  </Pressable>
+                  {!cloud && onEditConnection ? (
+                    <IconButton icon="create-outline" tone={colors.textSecondary} onPress={() => onEditConnection(p)} testID={`conn-edit-${p.id}`} accessibilityLabel={`Edit ${p.label}`} />
+                  ) : null}
+                  {confirmId === p.id ? null : (
+                    <IconButton icon="trash-outline" tone={colors.textSecondary} onPress={() => remove(p)} testID={`conn-delete-${p.id}`} accessibilityLabel={`Delete ${p.label}`} />
+                  )}
+                </View>
+                <View style={s.foot}>
+                  {confirmId === p.id ? <Text style={[type.small, { flex: 1, color: colors.text }]}>Remove it from this device?</Text> : (
+                  <View style={s.chips}>
+                    {!on && reach[p.id] ? <Chip label={reach[p.id].ok ? 'Online' : 'Not reachable'} tone={reach[p.id].ok ? 'success' : 'warning'} dot /> : null}
+                    {live ? <Chip label={live.label} tone={live.tone} dot /> : null}
+                    {cloud || (!on && secure) ? null : <Chip label={via} tone="neutral" icon={via === 'Tailscale' ? 'globe-outline' : 'wifi-outline'} />}
+                    {secure ? <Chip label="Secure" tone="neutral" icon="lock-closed-outline" /> : null}
+                    {p.altUrls?.length ? <Chip label="Backup" tone="neutral" icon="git-branch-outline" /> : null}
+                  </View>
+                  )}
+                  {confirmId === p.id ? (
+                    <Button variant="danger" icon="trash-outline" title="Delete" onPress={() => remove(p)} testID={`conn-delete-${p.id}`} accessibilityLabel={`Confirm delete ${p.label}`} />
+                  ) : on ? null : (
+                    <Button variant="outline" icon="swap-horizontal-outline" title="Switch" onPress={() => switchTo(p)} testID={`conn-switch-${p.id}`} accessibilityLabel={`Use ${p.label}`} />
+                  )}
+                </View>
+              </Card>
+            </Rise>
           );
         })}
-        <TouchableOpacity style={s.add} onPress={onAddConnection}>
-          <Ionicons name="add" size={18} color="#000" />
-          <Text style={s.addText}>Add connection</Text>
-        </TouchableOpacity>
-        <Text style={s.hint}>Tap a connection to switch. Edit fixes its address or password in place. Each connection keeps its own credentials; cloud connections use your InfiniBot account sign-in.</Text>
-      </ScrollView>
-    </View>
+        <Button size="lg" fullWidth icon="add" title="Add a connection" onPress={onAddConnection} style={{ marginTop: SPACE.sm }} />
+        <Text style={[type.small, s.center, { color: colors.text }]}>Each connection keeps its own password on this device.</Text>
+      </View>
+    </ConnectStage>
   );
 }
 
 const s = StyleSheet.create({
-  root: { flex: 1, backgroundColor: COLORS.bg || '#070707' },
-  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 8, gap: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(212,175,55,0.22)' },
-  hBtn: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.05)' },
-  hTitle: { flex: 1, textAlign: 'center', color: '#fff', fontSize: 16, fontWeight: '700' },
-  card: { padding: 14, borderRadius: 14, backgroundColor: 'rgba(14,14,20,0.85)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.06)', gap: 12 },
-  cardMain: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  cardActions: { flexDirection: 'row', gap: 8, justifyContent: 'flex-end' },
-  actBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36, paddingHorizontal: 12, borderRadius: 10,
-    borderWidth: 1, borderColor: 'rgba(212,175,55,0.35)',
-  },
-  actText: { color: GOLD, fontSize: 13, fontWeight: '700' },
-  actDanger: { borderColor: 'rgba(248,113,113,0.35)' },
-  actDangerOn: { backgroundColor: 'rgba(248,113,113,0.14)', borderColor: '#f87171' },
-  statusBad: { color: '#f87171' },
-  cardOn: { borderColor: 'rgba(212,175,55,0.5)' },
-  name: { color: '#fff', fontSize: 15, fontWeight: '700' },
-  desc: { color: 'rgba(255,255,255,0.5)', fontSize: 12, marginTop: 2 },
-  status: { color: GOLD, fontSize: 11, marginTop: 4, fontWeight: '700' },
-  add: { flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center', backgroundColor: GOLD, borderRadius: 12, paddingVertical: 13, marginTop: 6 },
-  addText: { color: '#000', fontWeight: '800' },
-  hint: { color: 'rgba(255,255,255,0.35)', fontSize: 12, textAlign: 'center', marginTop: 8, lineHeight: 17 },
+  list: { gap: SPACE.md },
+  section: { marginBottom: SPACE.sm, marginTop: SPACE.xs, marginLeft: SPACE.xs },
+  empty: { alignItems: 'center' },
+  center: { textAlign: 'center', marginTop: SPACE.xs },
+  head: { flexDirection: 'row', alignItems: 'center', paddingRight: SPACE.sm },
+  main: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: SPACE.md, padding: SPACE.lg, paddingBottom: SPACE.md, paddingRight: SPACE.xs },
+  pressed: { opacity: 0.8 },
+  chips: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  foot: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingHorizontal: SPACE.lg, paddingBottom: SPACE.lg },
 });
 
 export default ConnectionsScreen;

@@ -19,7 +19,10 @@ export interface WorkflowItem {
   createdAt: string;
   notionPageId?: string;
   notionSyncedAt?: string;
-  kind?: "static" | "continuous";
+  /** "flow" = node-graph flow (edited in <ib-flow-builder>, src/shared/flows). */
+  kind?: "static" | "continuous" | "flow";
+  /** Trigger summaries (full detail via workflows.triggers.list). */
+  triggers?: Array<{ id: string; type: string; enabled?: boolean; name?: string }>;
 }
 
 export interface WorkflowInputDef {
@@ -43,7 +46,7 @@ export interface WorkflowRequirement {
   optional?: boolean;
 }
 
-export type WorkflowKind = "static" | "continuous";
+export type WorkflowKind = "static" | "continuous" | "flow";
 
 export type ContinuousStopReason =
   | "manual"

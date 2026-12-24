@@ -15,11 +15,11 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 import { Ionicons } from '@expo/vector-icons';
 
 import { Chip, IconButton, ListRow, SPACE, RADIUS, useUIKit } from '../../../ui-kit';
-import { withAlpha } from '../../../theme/color-utils';
 import { METHOD } from '../../../constants/gateway';
 import { navigateToScreen } from '../../../navigation/screen-registry';
 import { newTerminalId, relTime, terminalRows, terminalTail } from '../grid-data';
 import { MiniLabel, PanelEmpty, PanelError, PanelLoading, PanelOpen, withTimeout } from '../panel-kit';
+import { themedStyles } from '../../../theme/themed-styles';
 
 let XtermTerminal = null;
 if (Platform.OS !== 'web') {
@@ -186,7 +186,7 @@ function AttachedTerminal({ termId, gateway, refreshSignal, onDetach }) {
         <Text style={[type.monoSmall, { color: colors.textSecondary, flex: 1 }]} numberOfLines={1}>{termId}</Text>
         <IconButton icon="swap-horizontal-outline" size="sm" onPress={onDetach} accessibilityLabel="Choose another terminal" />
       </View>
-      <View style={[styles.screen, { backgroundColor: withAlpha(colors.background || colors.surfaceDeep, 0.9) }]}>
+      <View style={[styles.screen, { backgroundColor: colors.glassPanel }]}>
         {!hydrated ? <PanelLoading rows={3} /> : isWeb ? (
           <ScrollView ref={scrollRef} nestedScrollEnabled contentContainerStyle={styles.tailPad}>
             <Text style={[type.monoSmall, { color: colors.text }]} selectable>{tail || ' '}</Text>
@@ -223,7 +223,7 @@ function AttachedTerminal({ termId, gateway, refreshSignal, onDetach }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   flex: { flex: 1 },
   pad: { padding: SPACE.md },
@@ -236,4 +236,4 @@ const styles = StyleSheet.create({
   key: { borderWidth: 1, borderRadius: RADIUS.sm, paddingHorizontal: SPACE.sm, minHeight: 32, justifyContent: 'center' },
   inputRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.xs, margin: SPACE.sm, borderWidth: 1, borderRadius: RADIUS.md, paddingLeft: SPACE.md },
   input: { flex: 1, minHeight: 40 },
-});
+}));

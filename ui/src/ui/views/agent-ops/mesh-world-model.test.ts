@@ -29,12 +29,12 @@ const plugins = [
     contributes: { pages: [{ tab: "flypic", route: "/flypic" }], tools: ["flypic_generate_image"], mapRoom: { theme: "media-studio" } },
   },
   {
-    id: "robovoice",
-    name: "Robovoice",
+    id: "voice-lab",
+    name: "Voice Lab",
     status: "loaded",
     enabled: true,
     manifestVersion: 2,
-    contributes: { pages: [{ tab: "robovoice", route: "/robovoice" }], tools: ["robovoice_call"], mapRoom: { theme: "voice-studio" } },
+    contributes: { pages: [{ tab: "voice-lab", route: "/voice-lab" }], tools: ["voice_lab_call"], mapRoom: { theme: "voice-studio" } },
   },
 ];
 
@@ -141,9 +141,9 @@ describe("MeshWorldModel", () => {
   it("plugin rooms are sticky across plugin list refreshes", () => {
     const { m } = model();
     m.setPluginItems(plugins);
-    const before = m.layout().zones.find((z) => z.id === "plugin:robovoice")!;
+    const before = m.layout().zones.find((z) => z.id === "plugin:voice-lab")!;
     m.setPluginItems([...plugins].reverse());
-    const after = m.layout().zones.find((z) => z.id === "plugin:robovoice")!;
+    const after = m.layout().zones.find((z) => z.id === "plugin:voice-lab")!;
     expect({ c: after.c, r: after.r }).toEqual({ c: before.c, r: before.r });
   });
 

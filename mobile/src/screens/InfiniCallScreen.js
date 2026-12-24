@@ -19,9 +19,9 @@
  * controls are frosted-glass <GlassButton>s with hairline gold.
  *
  * Calls run on the LOCAL voice system by default (useInfiniCall → the
- * gateway's /api/voice/* routes, same protocol as the web Voice page). When
- * the user picks Cloud voice (Robovoice — optional, free), tapping the face opens the
- * Robovoice console instead — the only way it is reached from the phone.
+ * gateway's /api/voice/* routes, same protocol as the web Voice page); the
+ * gateway runs each speech step on a local engine or the user's own provider
+ * key (Setup › Voice).
  *
  * Tap the face = talk / send / interrupt; long-press = call options. Quick
  * capture buttons record a note / idea / task / project / log, have AI
@@ -66,6 +66,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
 
+import { navigateToScreen } from '../navigation/screen-registry';
 import { useUIKit, useReducedMotion, SPACE, RADIUS } from '../ui-kit';
 import { withAlpha } from '../theme/color-utils';
 import { InfiniFace, haptic } from '../infini/InfiniFace';
@@ -75,12 +76,16 @@ import { useInfiniCall } from '../infini/useInfiniCall';
 import { useCallOptions } from '../infini/useCallOptions';
 import { CallOptionsSheet } from '../infini/CallOptionsSheet';
 import { CaptureSheet, CAPTURE_KINDS } from '../infini/CaptureSheet';
+import { PinnedAgentsRail } from '../infini/PinnedAgentsRail';
+import { railTapAction } from '../infini/pinned-rail-model';
 import { CaptureOrb } from '../infini/CaptureOrb';
 import { createCaptureQueue } from '../infini/capture-queue';
 import { faceStateFor, statusText } from '../infini/call-machine';
 import { rippleGrowth, swirlScale, syntheticSpeechLevel } from '../infini/face-math';
 import { devicePerfTier, effectBudget, useAppActive } from '../infini/perf-tier';
 import { useAmbientPause } from '../components/AmbientBackground';
+import { useAppearance } from '../components/ScreenBackdrop';
+import { COLORS } from '../constants/theme';
 import { effectiveInsets, infiniLayout } from '../infini/layout';
 import { useRotationWhileFocused } from '../infini/orientation';
 import { useWakeWord } from '../infini/wake/useWakeWord';
@@ -92,7 +97,6 @@ import {
   CAPTURE_ICONS,
   ChatLinesIcon,
   CloseIcon,
-  CloudIcon,
   EarIcon,
   KeyboardIcon,
   MicIcon,
@@ -103,6 +107,7 @@ import {
   SlidersIcon,
   TerminalIcon,
 } from '../infini/icons';
+import { themedStyles } from '../theme/themed-styles';
 
 function stripAnsi(s) {
   // eslint-disable-next-line no-control-regex
@@ -150,6 +155,7 @@ export function InfiniCallScreen({ navigation, gateway }) {
   // the app-wide backdrop under this opaque page stops breathing meanwhile.
   const appActive = useAppActive();
   const animPaused = !focused || !appActive;
+  const { photo } = useAppearance();
   useAmbientPause(focused);
   const budget = effectBudget(devicePerfTier());
   // Lay out against the screen's real box (an app-level banner can sit above
@@ -194,7 +200,6 @@ export function InfiniCallScreen({ navigation, gateway }) {
   const toastTimer = useRef(null);
   const connected = gateway?.status === 'connected';
   const cliMode = options.route?.mode === 'cli' && options.route?.target;
-  const cloud = options.engine === 'cloud';
 
   // ── "Hey Infini" ───────────────────────────────────────────────────────────
   const wakePhrases = useMemo(
@@ -218,7 +223,7 @@ export function InfiniCallScreen({ navigation, gateway }) {
     [call, reduced],
   );
   const wake = useWakeWord({
-    enabled: options.prefs.wake === true && !cloud,
+    enabled: options.prefs.wake === true,
     holdReason: wakeHoldReason({ micMuted, focused, inCall: state.inCall, sheetBusy: !!capture }),
     phrases: wakePhrases,
     sensitivity: options.prefs.wakeSensitivity,
@@ -331,19 +336,56 @@ export function InfiniCallScreen({ navigation, gateway }) {
     };
   }, [cliMode, terminalVisible, connected, gateway, options.route]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const openCloudConsole = useCallback(() => {
-    navigation.navigate('WebSurfaceModal', { path: '/voice', title: 'Robovoice', embed: true });
-  }, [navigation]);
-
   const onFaceTap = useCallback(() => {
-    if (cloud) return openCloudConsole();
     if (!gate.tapToTalk && (state.phase === 'idle' || state.phase === 'error')) {
       haptic('warn');
       showToastRef.current?.({ text: 'The mic is muted. Unmute it to talk, or type a message.', tone: 'warn', ms: 3200 });
       return;
     }
     call.tap();
-  }, [cloud, call, openCloudConsole, gate.tapToTalk, state.phase]);
+  }, [call, gate.tapToTalk, state.phase]);
+
+  // ── Pinned agents (same list as the chat sidebar / desktop orb) ─────────────
+  // Read-only fetch: never re-attaches the shared contacts store the chat screen owns.
+  const [pinned, setPinned] = useState({ contacts: [] });
+  useEffect(() => {
+    if (!connected || typeof gateway?.sendReq !== 'function') return undefined;
+    let alive = true;
+    const load = () =>
+      gateway
+        .sendReq('agentContacts.list', {})
+        .then((res) => alive && setPinned({ contacts: Array.isArray(res?.contacts) ? res.contacts : [] }))
+        .catch(() => {});
+    load();
+    const unsub = typeof gateway.subscribeEvent === 'function' ? gateway.subscribeEvent('agentContacts.changed', load) : null;
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [connected, gateway]);
+  const pendingCallRef = useRef(null);
+  const onPickPinned = useCallback(
+    async (agent) => {
+      haptic('light');
+      const action = railTapAction({ itemId: agent.id, targetAgentId: options.target.agentId, inCall: state.inCall, cliMode: Boolean(cliMode) });
+      if (action === 'talk') return onFaceTap();
+      if (action === 'switch') await call.end?.();
+      if (cliMode) await options.routeToAgent();
+      pendingCallRef.current = agent.id;
+      options.savePrefs({ agentId: agent.id, sessionKey: agent.sessionKey || undefined });
+    },
+    [call, cliMode, onFaceTap, options, state.inCall],
+  );
+  // Start listening once the new target is live (the call hook reads it on render).
+  useEffect(() => {
+    if (!pendingCallRef.current || pendingCallRef.current !== options.target.agentId) return;
+    pendingCallRef.current = null;
+    if (!gate.tapToTalk) {
+      showToastRef.current?.({ text: 'The mic is muted. Unmute it to talk, or type a message.', tone: 'warn', ms: 3200 });
+      return;
+    }
+    void call.start();
+  }, [options.target.agentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggleMic = useCallback(() => {
     haptic('medium');
@@ -387,8 +429,8 @@ export function InfiniCallScreen({ navigation, gateway }) {
           ? {
               label: 'Open',
               go: () => {
-                if (open.kind === 'idea') navigation.navigate('MainTabs', { screen: 'Knowledge', params: { screen: 'Ideas', initial: false } });
-                else if (open.kind === 'note') navigation.navigate('MainTabs', { screen: 'Knowledge', params: { screen: 'Notes', initial: false } });
+                if (open.kind === 'idea') navigateToScreen(navigation, { webPath: '/notes?view=ideas', title: 'Ideas' });
+                else if (open.kind === 'note') navigateToScreen(navigation, { webPath: '/notes', title: 'Documents' });
                 else navigation.navigate('MainTabs', { screen: 'Board' });
               },
             }
@@ -446,7 +488,7 @@ export function InfiniCallScreen({ navigation, gateway }) {
 
   // ── pieces ─────────────────────────────────────────────────────────────────
   const lines = state.transcript.slice(-30);
-  const wakeOn = options.prefs.wake === true && !cloud;
+  const wakeOn = options.prefs.wake === true;
   const wakeListening = (wake.listening || demoWake) && !micMuted;
   const showDebug = options.prefs.wakeDebug === true;
   const debugSnap = demoDebug || wake.debug;
@@ -479,11 +521,10 @@ export function InfiniCallScreen({ navigation, gateway }) {
       rippleGrowth={rippleGrowth(L.face.room, L.faceSize)}
       swirl={swirlScale(L.face.room, L.faceSize)}
       onPress={onFaceTap}
-      onLongPress={cloud ? () => setOptionsOpen(true) : undefined}
-      onHoldStart={cloud ? undefined : faceHoldStart}
-      onHoldEnd={cloud ? undefined : faceHoldEnd}
+      onHoldStart={faceHoldStart}
+      onHoldEnd={faceHoldEnd}
       accessibilityLabel={`InfiniBot. ${statusText(state, { targetLabel: options.label.title, micMuted })}`}
-      accessibilityHint={cloud ? 'Tap to open the cloud console. Long-press for call options.' : 'Tap to talk, send, or interrupt. Hold to talk and release to send.'}
+      accessibilityHint="Tap to talk, send, or interrupt. Hold to talk and release to send."
     />
   );
 
@@ -504,13 +545,13 @@ export function InfiniCallScreen({ navigation, gateway }) {
       accessibilityLabel={`Talking to ${options.label.title}. Change call options`}
       testID="infini-target"
     >
-      {cloud ? <CloudIcon size={16} color={GLASS.gold} /> : cliMode ? <TerminalIcon size={16} color={GLASS.gold} /> : <PulseDot color={connected ? '#46c28a' : '#e5675c'} active={connected && state.inCall} reduced={reduced} />}
+      {cliMode ? <TerminalIcon size={16} color={GLASS.gold} /> : <PulseDot color={connected ? '#46c28a' : '#e5675c'} active={connected && state.inCall} reduced={reduced} />}
       <View style={{ flexShrink: 1 }}>
         <Text style={[type.smallStrong, styles.chipTitle]} numberOfLines={1}>
-          {cloud ? 'Cloud voice (Robovoice)' : options.label.title}
+          {options.label.title}
         </Text>
         <Text style={[type.caption, { color: GLASS.textMuted }]} numberOfLines={1}>
-          {cloud ? 'Tap the face to open the console' : `${options.label.subtitle}${options.label.subtitle ? ' · ' : ''}Local voice`}
+          {`${options.label.subtitle}${options.label.subtitle ? ' · ' : ''}${options.speech?.label || 'Local voice'}`}
         </Text>
       </View>
     </GlassButton>
@@ -565,7 +606,7 @@ export function InfiniCallScreen({ navigation, gateway }) {
       accessibilityLiveRegion="polite"
       testID="infini-status"
     >
-      {cloud && !state.inCall ? 'Cloud voice is on — tap the face to start. Long-press to switch back to local voice.' : statusText(state, { targetLabel: options.label.title, handsFree: options.prefs.handsFree !== false, micMuted })}
+      {statusText(state, { targetLabel: options.label.title, handsFree: options.prefs.handsFree !== false, micMuted })}
     </Text>
   );
 
@@ -660,7 +701,7 @@ export function InfiniCallScreen({ navigation, gateway }) {
           value={typed}
           onChangeText={setTyped}
           placeholder={`Message ${options.label.title}…`}
-          placeholderTextColor={withAlpha(GLASS.text, 0.4)}
+          placeholderTextColor={COLORS.textMuted}
           style={[type.body, { flex: 1, color: GLASS.text, minHeight: 44 }]}
           onSubmitEditing={() => {
             void call.sendText(typed);
@@ -747,10 +788,6 @@ export function InfiniCallScreen({ navigation, gateway }) {
         onClose={() => setOptionsOpen(false)}
         options={options}
         wake={wake}
-        onOpenCloudConsole={() => {
-          setOptionsOpen(false);
-          openCloudConsole();
-        }}
       />
       <CaptureSheet kind={capture || 'note'} visible={!!capture} onClose={() => setCapture(null)} gateway={gateway} queue={queue} projects={projects} onSaved={onSaved} />
     </>
@@ -834,7 +871,7 @@ export function InfiniCallScreen({ navigation, gateway }) {
   );
 
   // ── layout ─────────────────────────────────────────────────────────────────
-  const backdrop = <InfiniBackdrop width={width} height={height} cx={L.face.cx} cy={L.face.cy} faceSize={L.faceSize} clear={landscape ? [L.leftRail] : [L.header, L.info]} reduced={reduced} paused={animPaused} motion={budget.auroraMotion} lite={budget.backdropLite} mood={faceState} />;
+  const backdrop = <InfiniBackdrop overPhoto={Boolean(photo)} width={width} height={height} cx={L.face.cx} cy={L.face.cy} faceSize={L.faceSize} clear={landscape ? [L.leftRail] : [L.header, L.info]} reduced={reduced} paused={animPaused} motion={budget.auroraMotion} lite={budget.backdropLite} mood={faceState} />;
   const mutedBadgeSize = Math.max(44, Math.round(L.faceSize * 0.16));
   const stage = (
     <View style={{ position: 'absolute', left: L.face.left, top: L.face.top, width: L.faceSize, height: L.faceSize }} testID="infini-stage">
@@ -890,6 +927,7 @@ export function InfiniCallScreen({ navigation, gateway }) {
                 {speakerBtnEl('small')}
               </View>
               {targetChip}
+              <PinnedAgentsRail contacts={pinned.contacts} activeId={cliMode ? null : options.target.agentId} onPick={onPickPinned} size={40} textStyle={type.caption} style={styles.pinnedLand} />
               <View style={styles.railInfo}>
                 {eyebrowEl}
                 {statusEl}
@@ -937,6 +975,15 @@ export function InfiniCallScreen({ navigation, gateway }) {
             {iconBtn(SlidersIcon, 'Call options', () => setOptionsOpen(true), 'infini-options')}
           </View>
 
+          <PinnedAgentsRail
+            contacts={pinned.contacts}
+            activeId={cliMode ? null : options.target.agentId}
+            onPick={onPickPinned}
+            size={44}
+            textStyle={type.caption}
+            style={[styles.pinnedPortrait, { left: hd.left, top: hd.top + hd.height + 6, width: hd.width }]}
+          />
+
           {typing ? (
             typingEl({ position: 'absolute', left: L.info.left, top: L.info.top + L.info.height - 52, width: L.info.width, height: 52 })
           ) : (
@@ -966,8 +1013,10 @@ export function InfiniCallScreen({ navigation, gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#000', overflow: 'hidden' },
+const styles = themedStyles(() => ({
+  root: { flex: 1, overflow: 'hidden' },
+  pinnedPortrait: { position: 'absolute', maxHeight: 70 },
+  pinnedLand: { flexGrow: 0, maxHeight: 64 },
   header: { position: 'absolute', flexDirection: 'row', alignItems: 'center', gap: 6 },
   iconBtn: { width: 44, height: 44 },
   iconHit: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
@@ -994,10 +1043,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(242,163,155,0.65)',
   },
-  typeRow: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: GLASS.hairline, borderRadius: RADIUS.lg, paddingHorizontal: SPACE.md, backgroundColor: 'rgba(12,10,6,0.8)' },
+  typeRow: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: GLASS.hairline, borderRadius: RADIUS.lg, paddingHorizontal: SPACE.md, backgroundColor: GLASS.fill },
   typeRowLand: { alignSelf: 'stretch', marginTop: SPACE.xs },
   badge: { position: 'absolute', top: 5, right: 5, minWidth: 16, height: 16, borderRadius: 8, paddingHorizontal: 3, alignItems: 'center', justifyContent: 'center', backgroundColor: GLASS.gold },
-  badgeText: { fontSize: 10, fontWeight: '700', color: '#120e07' },
+  badgeText: { fontSize: 10, fontWeight: '700', color: COLORS.background },
   bubble: { maxWidth: '88%', paddingHorizontal: SPACE.md, paddingVertical: SPACE.sm, borderRadius: RADIUS.lg, borderWidth: 1 },
   term: { backgroundColor: '#050505', borderRadius: RADIUS.md, padding: SPACE.sm },
   termPanel: { flex: 1, marginHorizontal: SPACE.md, marginBottom: SPACE.sm },
@@ -1011,7 +1060,7 @@ const styles = StyleSheet.create({
     padding: SPACE.md,
     borderRadius: RADIUS.lg,
     borderWidth: 1,
-    backgroundColor: 'rgba(14,12,8,0.96)',
+    backgroundColor: COLORS.glassSheet,
   },
   toastBtn: { minHeight: 44, minWidth: 56, alignItems: 'center', justifyContent: 'center' },
   // landscape rails
@@ -1020,12 +1069,12 @@ const styles = StyleSheet.create({
   railTopRight: { position: 'absolute', justifyContent: 'flex-end', height: 44 },
   railInfo: { flex: 1, justifyContent: 'center', gap: SPACE.xs },
   // panels
-  drawer: { position: 'absolute', backgroundColor: 'rgba(10,8,5,0.97)', borderColor: GLASS.hairline },
+  drawer: { position: 'absolute', backgroundColor: COLORS.glassSheet, borderColor: GLASS.hairline },
   drawerLeft: { left: 0, top: 0, bottom: 0, borderRightWidth: 1, borderTopRightRadius: RADIUS.xl, borderBottomRightRadius: RADIUS.xl },
   drawerRight: { right: 0, top: 0, bottom: 0, borderLeftWidth: 1, borderTopLeftRadius: RADIUS.xl, borderBottomLeftRadius: RADIUS.xl },
   sheetBottom: { left: 0, right: 0, bottom: 0, borderTopWidth: 1, borderTopLeftRadius: RADIUS.xl, borderTopRightRadius: RADIUS.xl, paddingTop: SPACE.xs },
   drawerHead: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: 48, paddingLeft: SPACE.lg, paddingRight: SPACE.xs },
   drawerBody: { paddingHorizontal: SPACE.lg, paddingBottom: SPACE.md, gap: SPACE.sm },
-});
+}));
 
 export default InfiniCallScreen;

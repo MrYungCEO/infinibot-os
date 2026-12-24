@@ -1,3 +1,14 @@
+import { runStatusFromAgentEvent as runStatusFromAgentEventImpl } from "../chat/run-status.js";
+import { getLiveTurn } from "../chat/live-turns.js";
+import {
+  disposeWorkspaceLive,
+  onWorkspaceAgentEvent,
+  registerWorkspacePreviewController,
+  restoreWorkspaceLiveTurn,
+  sendPreviewCommand,
+} from "./workspace-live.js";
+import { toApiAttachments } from "./chat.js";
+import type { ChatAttachment } from "../ui-types.js";
 /**
  * Workspace controller — per-project IDE-lite that bundles file tree,
  * code editor, diff view, live preview iframe, and a Claude Coder chat
@@ -11,6 +22,10 @@
 
 import type { AppViewState } from "../app-view-state.js";
 import type { GatewayBrowserClient } from "../gateway.js";
+import { isCloudBuild } from "../cloud/cloud-env.js";
+import { remoteChatParams } from "./workspace-remote.js";
+import { gatewayHttpBase } from "../gateway-http-auth.js";
+import { workspacePreviewSrc } from "../workspace-capability.js";
 import type { FileTreeNode } from "./files.js";
 import {
   TEMPLATE_LIBRARY,
@@ -33,6 +48,9 @@ export interface WorkspaceEntry {
   agentId?: string;
   icon?: string;
   gitRemote?: string;
+  /** Federation device this folder lives on; undefined = this computer. */
+  peerId?: string;
+  peerLabel?: string;
 }
 
 export interface WorkspaceTab {
@@ -158,9 +176,49 @@ export interface WorkspaceVersionEntry {
 
 export type WorkspaceDeviceMode = "desktop" | "tablet" | "mobile";
 export type WorkspaceScaffoldTemplate = "none" | "react-vite" | "next" | "html" | "astro";
-export type WorkspaceMobileSurface = "chat" | "preview";
+export type WorkspaceMobileSurface = "chat" | "preview" | "library";
+
+/**
+ * Set when the Workspace Studio runs embedded in another app (KinglyVault's
+ * <ib-workspace>). null inside InfiniBot itself, so nothing changes there.
+ */
+export interface WorkspaceEmbed {
+  /** Who hosts the studio, e.g. "KinglyVault". */
+  host: string;
+  /** InfiniBot-only tools the host does not offer. */
+  hide: ReadonlyArray<"terminal" | "workflows" | "database" | "visualVerify" | "inspector" | "modelPicker" | "devServerControls" | "splitPreview" | "projectModes">;
+  /** "Add workspace" opens the host's own new-project flow instead of the folder dialog. */
+  onAddWorkspace?: () => void;
+}
 
 export interface WorkspaceState {
+  /** Embedded in another app (KinglyVault). null inside InfiniBot. */
+  embed: WorkspaceEmbed | null;
+  /** Raw chat.history of the App Builder agent session (drawn by <ib-chat-thread> like the Chat page). */
+  agentRaw?: unknown[];
+  /** Optimistic user message shown until it lands in history. */
+  agentPendingText?: string | null;
+  /** Optimistic thumbnails of the images sent with that message. */
+  agentPendingImages?: string[];
+  /** When the optimistic message was sent (an image-only turn has no text to match). */
+  agentPendingSentAt?: number | null;
+  /** The composer's screenshot button is snapshotting the preview. */
+  agentCapturing?: boolean;
+  agentError?: string | null;
+  /** Live run status line ("queued #2 · loading Qwen… · step 3/7"); null when idle. */
+  agentStatus?: string | null;
+  /** "updated · file" toast over the preview after the agent edits a file. */
+  previewToast: { text: string; ts: number } | null;
+  /** Live tool cards the owner expanded (by toolCallId). */
+  agentOpenTools: Set<string>;
+  /** Model the session really resolves to (server truth, incl. routing). */
+  agentActiveModel?: string | null;
+  /** A pick made before the session key existed; applied once it does. */
+  agentPendingModel?: string | null | undefined;
+  /** New-workspace dialog: "__new__" (create a project), "__none__", or a project id to link. */
+  newWorkspaceProjectId?: string;
+  /** Project agents panel open in the chat column (undefined = open). */
+  projectBuildOpen?: boolean;
   loading: boolean;
   error: string | null;
   workspaces: WorkspaceEntry[];
@@ -190,6 +248,9 @@ export interface WorkspaceState {
   devUrl: string;
   /** Forces iframe reload (cache-bust query param). */
   previewNonce: number;
+  /** Hosted cloud: signed ticket for cross-site preview iframes (workspace-capability.ts). */
+  previewTicket: string | null;
+  previewTicketAt: number;
   previewRoute: string;
   previewDevice: WorkspaceDeviceMode;
   inspectorEnabled: boolean;
@@ -219,11 +280,13 @@ export interface WorkspaceState {
   commandPaletteOpen: boolean;
   /** On phones, switch the single-column surface between chat and preview. */
   mobileSurface: WorkspaceMobileSurface;
+  /** Library panel (styles, components, motion, photos) shown instead of the chat column. */
+  libraryOpen: boolean;
   /** Bottom workbench hosting Files / Code / Diff / Components. */
   workbenchOpen: boolean;
   /** Raw terminal is intentionally opt-in and lives in the bottom drawer. */
   terminalDrawerOpen: boolean;
-  /** Optional per-session model override for the native workspace agent. */
+  /** Optional per-session model override for the native App Builder agent. */
   agentModel: string | null;
   /** Gateway default shown when the workspace session has no override. */
   agentDefaultModel: string | null;
@@ -383,6 +446,7 @@ function pushRecentFolder(path: string): void {
 
 export function createInitialWorkspaceState(): WorkspaceState {
   return {
+    embed: null,
     loading: false,
     error: null,
     workspaces: [],
@@ -408,6 +472,8 @@ export function createInitialWorkspaceState(): WorkspaceState {
     resizingLeft: false,
     devUrl: "",
     previewNonce: 0,
+    previewTicket: null,
+    previewTicketAt: 0,
     previewRoute: "/",
     previewDevice: "desktop",
     inspectorEnabled: false,
@@ -430,11 +496,14 @@ export function createInitialWorkspaceState(): WorkspaceState {
     overflowOpen: false,
     commandPaletteOpen: false,
     mobileSurface: "preview",
+    libraryOpen: false,
     workbenchOpen: false,
     terminalDrawerOpen: false,
     agentModel: null,
     agentDefaultModel: null,
     agentThinkingLevel: null,
+    previewToast: null,
+    agentOpenTools: new Set<string>(),
     coderMessages: [],
     coderInput: "",
     coderRunning: false,
@@ -510,7 +579,23 @@ export async function loadWorkspaces(state: AppViewState, client: GatewayBrowser
         agentId?: string;
         icon?: string;
         gitRemote?: string;
+        peerId?: string;
+        peerLabel?: string;
       }>;
+    // Workspaces bound to a project show its thumbnail + build panel: make
+    // sure the kanban project list is loaded (cheap, cached server-side).
+    if (!Array.isArray(state.kanbanProjects) || state.kanbanProjects.length === 0) {
+      void client
+        .request<unknown>("kanban.projects.list", {})
+        .then((res) => {
+          const list = Array.isArray(res) ? res : ((res as { projects?: unknown[] })?.projects ?? []);
+          if (list.length && (!state.kanbanProjects || state.kanbanProjects.length === 0)) {
+            state.kanbanProjects = list as typeof state.kanbanProjects;
+            state.requestUpdate?.();
+          }
+        })
+        .catch(() => {});
+    }
     ws.workspaces = entries.map((e) => ({
       id: e.id,
       path: e.path,
@@ -520,6 +605,8 @@ export async function loadWorkspaces(state: AppViewState, client: GatewayBrowser
       agentId: e.agentId,
       icon: e.icon,
       gitRemote: e.gitRemote,
+      peerId: e.peerId || undefined,
+      peerLabel: e.peerLabel || undefined,
     }));
 
     // Auto-select the previously chosen workspace, or the first one.
@@ -530,7 +617,14 @@ export async function loadWorkspaces(state: AppViewState, client: GatewayBrowser
         return null;
       }
     })();
-    const target = ws.workspaces.find((w) => w.id === lastId) ?? ws.workspaces[0];
+    // /workspace?library=<tab>&app=<id> opens the Library on that app (used by agents and shared links).
+    const link = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
+    const wanted = link.get("app");
+    if (link.has("library") && !ws.selectedId) {
+      ws.libraryOpen = true;
+      ws.mobileSurface = "library";
+    }
+    const target = ws.workspaces.find((w) => w.id === wanted && !ws.selectedId) ?? ws.workspaces.find((w) => w.id === lastId) ?? ws.workspaces[0];
     if (target && ws.selectedId !== target.id) {
       // Restoring the last-used project is NOT an explicit open: it must not
       // auto-start a dev server the operator didn't ask for this session.
@@ -587,6 +681,16 @@ export async function selectWorkspace(
   ws.agentInput = "";
   ws.agentSending = false;
   ws.agentHistoryLoaded = false;
+  ws.agentRaw = [];
+  ws.agentPendingText = null;
+  ws.agentPendingImages = [];
+  ws.agentPendingSentAt = null;
+  ws.agentError = null;
+  ws.agentStatus = null;
+  // The picker shows this session's saved pick once history loads; never a
+  // stale value from the previous workspace.
+  ws.agentModel = null;
+  ws.agentActiveModel = null;
 
   try {
     localStorage.setItem(`${LS_KEY_PREFIX}lastSelected`, workspaceId);
@@ -919,6 +1023,40 @@ export function getPreviewUrl(ws: WorkspaceState): string | null {
   return `/api/workspace/preview/${id}/${safeRel}${nonce}`;
 }
 
+/**
+ * The iframe / "open in new tab" src for the Preview pane: getPreviewUrl made
+ * reachable from where the UI runs. On InfiniBot Cloud the UI and the tenant
+ * gateway are different sites, so gateway preview paths become absolute,
+ * ticketed URLs (null until the ticket arrives — the pane shows its poster).
+ */
+export function getPreviewSrc(ws: WorkspaceState): string | null {
+  return workspacePreviewSrc(getPreviewUrl(ws), { gatewayBase: previewGatewayBase(), ticket: ws.previewTicket });
+}
+
+/** Cross-site gateway base for previews: the Cloud build only (tickets are hosted-fleet only). */
+function previewGatewayBase(): string {
+  return isCloudBuild() ? gatewayHttpBase() : "";
+}
+
+const PREVIEW_TICKET_REFRESH_MS = 60 * 60_000;
+
+/** Hosted cloud only: fetch (and hourly refresh) the preview ticket. */
+export async function ensurePreviewTicket(state: AppViewState, client: GatewayBrowserClient): Promise<void> {
+  if (!previewGatewayBase()) return;
+  const ws = getWs(state);
+  if (ws.previewTicket && Date.now() - ws.previewTicketAt < PREVIEW_TICKET_REFRESH_MS) return;
+  try {
+    const r = await client.request<{ ticket?: string }>("documents.ticket", {});
+    if (r?.ticket) {
+      ws.previewTicket = r.ticket;
+      ws.previewTicketAt = Date.now();
+      state.requestUpdate?.();
+    }
+  } catch {
+    /* older gateway without documents.ticket: preview stays on its poster */
+  }
+}
+
 /** True if `tab.name` looks like an HTML document the preview pane can host. */
 export function isHtmlFile(name: string): boolean {
   return /\.(html?|xhtml)$/i.test(name);
@@ -1023,32 +1161,19 @@ export async function sendCoder(
       // Non-git workspaces still get the agent turn; the Versions rail simply
       // remains empty.
     }
-    const res = await client.request<{
-      result?: { content?: Array<{ type?: string; text?: string }> };
-      runId?: string;
-    }>("agent.tools.invoke", {
-      tool: "claude_coder",
-      args: {
-        task: `${text}${selectionContext(ws.selectedElement)}`,
-        workdir: entry.path,
-        projectHint: entry.name,
-        ...(entry.projectId ? { projectId: entry.projectId } : {}),
-        mode: "detach",
-      },
-      source: "workspace-ui",
+    // Same spawn path as the project page's "Spawn coder" (projects/project-workspace.ts):
+    // scoped to this workspace's path and always tagged with its projectId.
+    const { spawnProjectCoder } = await import("../projects/project-workspace.js");
+    const res = await spawnProjectCoder(client, {
+      task: `${text}${selectionContext(ws.selectedElement)}`,
+      workdir: entry.path,
+      projectHint: entry.name,
+      projectId: entry.projectId,
     });
-
-    const out =
-      res?.result?.content
-        ?.filter((c) => c?.type === "text" && typeof c.text === "string")
-        ?.map((c) => c.text!)
-        ?.join("\n")
-        ?.trim() ?? "(spawned — see Activity panel for streaming output)";
-
-    placeholder.text = out;
+    placeholder.text = res.text;
     placeholder.pending = false;
-    placeholder.runId = res?.runId;
-    if (res?.runId) ws.lastCoderRunId = res.runId;
+    placeholder.runId = res.runId;
+    if (res.runId) ws.lastCoderRunId = res.runId;
   } catch (err) {
     placeholder.text = `Error: ${(err as Error).message}`;
     placeholder.pending = false;
@@ -1144,9 +1269,14 @@ export async function loadLinkedBusinessRows(
   }
 }
 
-// ── New workspace creation ──────────────────────────────────────────
+// ── New app creation ──────────────────────────────────────────
 
 export function openNewWorkspaceDialog(state: AppViewState) {
+  const embed = getWs(state).embed;
+  if (embed?.onAddWorkspace) {
+    embed.onAddWorkspace();
+    return;
+  }
   const ws = getWs(state);
   ws.creatingWorkspace = true;
   ws.newWorkspacePath = "";
@@ -1227,7 +1357,7 @@ export async function browseForWorkspaceFolder(state: AppViewState) {
   }).api;
   if (!api?.pickFolder) return;
   try {
-    const res = await api.pickFolder({ title: "Pick a workspace folder" });
+    const res = await api.pickFolder({ title: "Pick an app folder" });
     if (res?.canceled || !res?.path) return;
     const ws = getWs(state);
     ws.newWorkspacePath = res.path;
@@ -1253,11 +1383,42 @@ export async function createWorkspace(
   const mode = ws.newWorkspaceMode;
   if (!path) return;
   try {
+    // Workspaces are first-class project workspaces: create (or link) the
+    // kanban project and bind both ways — directories.projectId on this side,
+    // the project's "Project directory" link on the other.
+    const pick = ws.newWorkspaceProjectId ?? "__new__";
+    let projectId: string | undefined;
+    if (pick === "__new__") {
+      try {
+        const created = await client.request<{ id?: string }>("kanban.projects.create", {
+          name,
+          description: `Workspace at ${path}`,
+          projectDirectory: path,
+        });
+        projectId = created?.id;
+      } catch {
+        projectId = undefined; // still create the workspace
+      }
+    } else if (pick !== "__none__") {
+      projectId = pick;
+      void client.request("kanban.projects.update", { id: pick, projectDirectory: path }).catch(() => {});
+    }
     const res = await client.request<{ id: string }>("directories.create", {
       path,
       name,
       active: true,
+      ...(projectId ? { projectId } : {}),
     });
+    ws.newWorkspaceProjectId = undefined;
+    if (projectId) {
+      // Refresh the project list so the new project's thumbnail shows at once.
+      void client.request<unknown>("kanban.projects.list", {}).then((list) => {
+        if (Array.isArray(list)) {
+          state.kanbanProjects = list as typeof state.kanbanProjects;
+          state.requestUpdate?.();
+        }
+      }).catch(() => {});
+    }
     pushRecentFolder(path);
     ws.creatingWorkspace = false;
     ws.newWorkspacePath = "";
@@ -1483,7 +1644,12 @@ export async function loadAgentHistory(
   client: GatewayBrowserClient,
 ) {
   const ws = getWs(state);
-  if (!ws.agentSessionKey || ws.agentLoading) return;
+  if (!ws.agentSessionKey) return;
+  if (ws.agentLoading) {
+    // A refresh requested mid-load must not be dropped — rerun when it ends.
+    (ws as WorkspaceState & { agentReloadQueued?: boolean }).agentReloadQueued = true;
+    return;
+  }
   ws.agentLoading = true;
   state.requestUpdate?.();
   try {
@@ -1492,9 +1658,12 @@ export async function loadAgentHistory(
         "chat.history",
         { sessionKey: ws.agentSessionKey, limit: 100 },
       ),
-      client.request<{ defaults?: { model?: string | null; modelProvider?: string | null } }>(
+      client.request<{
+        defaults?: { model?: string | null; modelProvider?: string | null };
+        sessions?: Array<{ key?: string; model?: string | null; modelOverridden?: boolean }>;
+      }>(
         "sessions.list",
-        { search: ws.agentSessionKey, limit: 1 },
+        { search: ws.agentSessionKey, limit: 5 },
       ).catch(() => null),
     ]);
     const defaults = sessionList?.defaults;
@@ -1503,6 +1672,19 @@ export async function loadAgentHistory(
         ? `${defaults.modelProvider}/${defaults.model}`
         : defaults.model
       : ws.agentDefaultModel;
+    // Hydrate the pick from the server so a reload shows what really runs.
+    const row = sessionList?.sessions?.find((r) => r.key === ws.agentSessionKey);
+    if (row) {
+      ws.agentActiveModel = row.model ?? null;
+      if (ws.agentPendingModel === undefined) {
+        ws.agentModel = row.modelOverridden && row.model ? row.model : null;
+      }
+    }
+    if (ws.agentPendingModel !== undefined) {
+      const pending = ws.agentPendingModel;
+      ws.agentPendingModel = undefined;
+      void setWorkspaceAgentModel(state, client, pending);
+    }
     const msgs = (res?.messages ?? []).map((m) => ({
       role: (m.role === "assistant" || m.role === "user" ? m.role : "system") as
         | "user"
@@ -1512,13 +1694,70 @@ export async function loadAgentHistory(
       ts: typeof m.timestamp === "number" ? m.timestamp : Date.now(),
     }));
     ws.agentMessages = msgs.filter((m) => m.text.trim().length > 0);
+    ws.agentRaw = res?.messages ?? [];
+    if (ws.agentPendingText || ws.agentPendingImages?.length) {
+      if (pendingTurnLanded(ws.agentPendingText ?? "", ws.agentPendingSentAt ?? 0, ws.agentRaw)) {
+        ws.agentPendingText = null;
+        ws.agentPendingImages = [];
+        ws.agentPendingSentAt = null;
+      }
+    }
   } catch (err) {
     /* silent — empty history is fine for new workspaces */
   } finally {
     ws.agentLoading = false;
     ws.agentHistoryLoaded = true;
     state.requestUpdate?.();
+    const q = ws as WorkspaceState & { agentReloadQueued?: boolean };
+    if (q.agentReloadQueued) {
+      q.agentReloadQueued = false;
+      void loadAgentHistory(state, state.client ?? client);
+    }
   }
+}
+
+/** True once a settled (non-pending) assistant reply newer than the last user
+ *  message is on screen. */
+export function agentReplySettled(ws: Pick<WorkspaceState, "agentMessages">): boolean {
+  const msgs = ws.agentMessages;
+  let lastUser = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i]!.role === "user") { lastUser = i; break; }
+  }
+  if (lastUser < 0) return false;
+  return msgs.slice(lastUser + 1).some((m) => m.role === "assistant" && !m.pending && m.text.trim().length > 0 && m.text !== "…");
+}
+
+export const AGENT_POLL_DELAYS_MS = [1500, 3000, 5000, 8000, 10_000];
+const AGENT_POLL_MAX_MS = 10 * 60_000;
+let agentPollGen = 0;
+
+/** After chat.send keep polling chat.history with backoff until the reply
+ *  lands, an error is shown, or ~10 min pass. Always uses the CURRENT client
+ *  (the gateway client is replaced on every reconnect). */
+export function pollAgentUntilSettled(
+  state: AppViewState,
+  client: GatewayBrowserClient,
+  opts?: { delays?: number[]; maxMs?: number },
+) {
+  const gen = ++agentPollGen;
+  const delays = opts?.delays ?? AGENT_POLL_DELAYS_MS;
+  const maxMs = opts?.maxMs ?? AGENT_POLL_MAX_MS;
+  const started = Date.now();
+  let i = 0;
+  const tick = async () => {
+    if (gen !== agentPollGen) return;
+    const ws = getWs(state);
+    if (Date.now() - started > maxMs) return;
+    await loadAgentHistory(state, state.client ?? client);
+    if (gen !== agentPollGen) return;
+    const last = ws.agentMessages[ws.agentMessages.length - 1];
+    if (agentReplySettled(ws) && !last?.pending && !getLiveTurn(ws.agentSessionKey)) return;
+    if (ws.agentError && last && !last.pending) return;
+    const d = delays[Math.min(i++, delays.length - 1)]!;
+    setTimeout(() => void tick(), d);
+  };
+  setTimeout(() => void tick(), delays[i++] ?? 1500);
 }
 
 export function setAgentInput(state: AppViewState, value: string) {
@@ -1527,13 +1766,42 @@ export function setAgentInput(state: AppViewState, value: string) {
   state.requestUpdate?.();
 }
 
+/**
+ * Has the optimistic user turn landed in chat.history? Text turns match on
+ * their text; an image-only turn on a user message (with an image) stamped at
+ * or after the send.
+ */
+export function pendingTurnLanded(pendingText: string, sentAt: number, raw: unknown[]): boolean {
+  const users = (raw ?? []).filter(
+    (m): m is Record<string, unknown> => Boolean(m) && typeof m === "object" && (m as { role?: unknown }).role === "user",
+  );
+  const pending = pendingText.trim().slice(0, 60);
+  if (pending) return users.some((m) => blocksToText(m.content as never).includes(pending));
+  return users.some(
+    (m) =>
+      (typeof m.timestamp !== "number" || m.timestamp >= sentAt - 5_000) &&
+      Array.isArray(m.content) &&
+      (m.content as Array<{ type?: string }>).some((c) => c?.type === "image"),
+  );
+}
+
+/** What to say when an image goes out with no typed text. */
+const IMAGE_ONLY_PROMPT = "Look at the attached image.";
+
 export async function sendAgentMessage(
   state: AppViewState,
   client: GatewayBrowserClient,
+  attachments: ChatAttachment[] = [],
 ) {
   const ws = getWs(state);
-  const text = ws.agentInput.trim();
-  if (!text || ws.agentSending || !ws.agentSessionKey) return;
+  const typed = ws.agentInput.trim();
+  if ((!typed && !attachments.length) || ws.agentSending || !ws.agentSessionKey) return;
+  const apiAttachments = attachments.length ? toApiAttachments(attachments) : [];
+  const text = typed || (attachments.some((a) => a.mimeType.startsWith("image/")) ? IMAGE_ONLY_PROMPT : "");
+  ws.agentPendingText = typed;
+  ws.agentPendingImages = attachments.filter((a) => a.mimeType.startsWith("image/") && a.dataUrl).map((a) => a.dataUrl);
+  ws.agentPendingSentAt = Date.now();
+  ws.agentError = null;
   ws.agentMessages.push({ role: "user", text, ts: Date.now() });
   ws.agentMessages.push({
     role: "assistant",
@@ -1546,40 +1814,62 @@ export async function sendAgentMessage(
   state.requestUpdate?.();
 
   const idempotencyKey = `ws_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  // The gateway client is replaced on every reconnect, so always resolve the
+  // live one per request instead of the one captured when the send started.
+  const cur = (): GatewayBrowserClient => state.client ?? client;
   try {
     // Every visual-agent turn gets a durable restore point. Keeping this in
     // the native chat path makes the polished UI as safe as detached coder
     // runs without exposing the raw CLI as the primary experience.
     if (ws.selectedId) {
       try {
-        await client.request("workspace.version.create", {
-          directoryId: ws.selectedId,
-          description: `Before agent turn: ${text.slice(0, 80)}`,
-        });
-        await loadWorkspaceVersions(state, client);
+        // Never let a slow checkpoint hold the turn hostage (cap at 8s).
+        await Promise.race([
+          cur().request("workspace.version.create", {
+            directoryId: ws.selectedId,
+            description: `Before agent turn: ${text.slice(0, 80)}`,
+          }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("checkpoint timeout")), 8_000)),
+        ]);
+        await loadWorkspaceVersions(state, cur());
       } catch {
         // Non-git directories can still use the agent chat.
       }
     }
-    await client.request("chat.send", {
+    const sendParams = {
       sessionKey: ws.agentSessionKey,
       message: ws.selectedElement && !text.includes(ws.selectedElement.selector)
         ? `${text}${selectionContext(ws.selectedElement)}`
         : text,
       deliver: false,
       idempotencyKey,
-    });
-    // Replies come back via the `chat` broadcast we subscribe to elsewhere.
-    // Poll history once after a short delay as a safety net for slow streams.
-    setTimeout(() => {
-      void loadAgentHistory(state, client);
-    }, 1500);
+      // Images reach vision models as content blocks (Basalt Qwen4, Claude);
+      // documents go by their OCR id / saved chat-uploads path.
+      ...(apiAttachments.length ? { attachments: apiAttachments } : {}),
+    };
+    // Retry across a reconnect (same idempotencyKey → no double run).
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      try {
+        await cur().request("chat.send", sendParams);
+        break;
+      } catch (err) {
+        if (!/not connected|closed|socket/i.test((err as Error).message) || Date.now() > deadline) throw err;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
+    // Replies come back via the `chat` broadcast, but the subscription can be
+    // missed (reconnect, fast run) — poll history with backoff as a safety net.
+    pollAgentUntilSettled(state, cur());
   } catch (err) {
     const last = ws.agentMessages[ws.agentMessages.length - 1];
     if (last) {
       last.text = `Error: ${(err as Error).message}`;
       last.pending = false;
     }
+    ws.agentError = `Couldn't send: ${(err as Error).message}`;
+    ws.agentPendingText = null;
+    ws.agentPendingImages = [];
   } finally {
     ws.agentSending = false;
     state.requestUpdate?.();
@@ -1589,17 +1879,51 @@ export async function sendAgentMessage(
 /** Hook into the gateway client's chat broadcasts so streamed assistant
  *  messages refresh the agent panel without a manual reload. */
 let chatUnsub: (() => void) | null = null;
+let chatClient: GatewayBrowserClient | null = null;
 
 function attachChatStream(state: AppViewState, client: GatewayBrowserClient) {
-  if (chatUnsub) return;
-  chatUnsub = client.subscribe?.((evt: { type?: string; data?: unknown }) => {
-    if (evt?.type !== "chat") return;
+  if (chatUnsub && chatClient === client) return;
+  if (chatUnsub) {
+    try { chatUnsub(); } catch { /* old client already closed */ }
+    chatUnsub = null;
+  }
+  chatClient = client;
+  // Gateway frames are { type: "event", event, payload } — the old check on
+  // evt.type === "chat" dropped every reply and error.
+  chatUnsub = client.subscribe?.((evt: { type?: string; event?: string; payload?: unknown }) => {
     const ws = getWs(state);
-    if (ws.coderMode !== "agent" || !ws.agentSessionKey) return;
-    const data = evt.data as { sessionKey?: string } | undefined;
+    if (!ws.agentSessionKey) return;
+    if (evt?.event === "agent") {
+      const ap = evt.payload as { sessionKey?: string } | undefined;
+      if (!ap?.sessionKey || ap.sessionKey === ws.agentSessionKey) onWorkspaceAgentEvent(state, state.client ?? client, evt.payload);
+      const status = runStatusFromAgentEventImpl(evt.payload, ws.agentSessionKey);
+      if (status !== undefined) {
+        ws.agentStatus = status;
+        state.requestUpdate?.();
+      }
+      return;
+    }
+    if (evt?.event !== "chat") return;
+    const data = evt.payload as
+      | { sessionKey?: string; state?: string; errorMessage?: string }
+      | undefined;
     if (data?.sessionKey && data.sessionKey !== ws.agentSessionKey) return;
+    if (data?.state === "error") {
+      const message = data.errorMessage?.trim() || "The run failed without a message.";
+      ws.agentError = message;
+      ws.agentStatus = null;
+      const last = ws.agentMessages[ws.agentMessages.length - 1];
+      if (last?.pending) {
+        last.text = `Error: ${message}`;
+        last.pending = false;
+      }
+      state.requestUpdate?.();
+      return;
+    }
+    if (data?.state === "final" || data?.state === "aborted") ws.agentStatus = null;
+    if (data?.state === "delta") { state.requestUpdate?.(); return; } // live text renders from live-turns; history refreshes on final
     // Cheap refresh — chat.history is fast (<10ms) for short transcripts.
-    void loadAgentHistory(state, client);
+    void loadAgentHistory(state, state.client ?? client);
   }) ?? null;
 }
 
@@ -1949,13 +2273,26 @@ export function diffLines(original: string, modified: string): DiffLine[] {
 // ── Polling lifecycle ───────────────────────────────────────────────
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pollClient: GatewayBrowserClient | null = null;
 
 export function startWorkspacePolling(state: AppViewState, client: GatewayBrowserClient) {
-  if (pollTimer) return;
+  if (pollTimer && pollClient === client) return;
+  // The gateway client is replaced on every reconnect — never keep timers or
+  // subscriptions bound to the old (closed) one.
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  pollClient = client;
   void loadWorkspaces(state, client);
+  void ensurePreviewTicket(state, client);
+  void loadAgentHistory(state, client);
   attachChatStream(state, client);
+  registerWorkspacePreviewController(state, client);
+  void restoreWorkspaceLiveTurn(state, client);
   pollTimer = setInterval(() => {
     const ws = getWs(state);
+    void ensurePreviewTicket(state, client);
     if (!ws.selectedId) return;
     void loadTree(state, client);
     void loadLinkedBusinessRows(state, client);
@@ -1967,10 +2304,14 @@ export function stopWorkspacePolling() {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+  pollClient = null;
   if (chatUnsub) {
     chatUnsub();
     chatUnsub = null;
   }
+  chatClient = null;
+  agentPollGen++;
+  disposeWorkspaceLive();
 }
 
 // ── Convenience accessor for the view layer ────────────────────────
@@ -2031,11 +2372,36 @@ export async function setWorkspaceAgentModel(
   model: string | null,
 ): Promise<void> {
   const ws = getWs(state);
-  if (!ws.agentSessionKey) return;
-  await client.request("sessions.patch", { key: ws.agentSessionKey, model });
+  if (!ws.agentSessionKey) {
+    // No session yet: keep the pick and apply it once the session exists.
+    ws.agentPendingModel = model;
+    ws.agentModel = model;
+    state.requestUpdate?.();
+    return;
+  }
+  const previous = ws.agentModel;
   ws.agentModel = model;
   state.requestUpdate?.();
+  try {
+    const res = await client.request<{ entry?: { providerOverride?: string; modelOverride?: string } }>(
+      "sessions.patch",
+      { key: ws.agentSessionKey, model },
+    );
+    const e = res?.entry;
+    ws.agentActiveModel = e?.modelOverride
+      ? e.providerOverride
+        ? `${e.providerOverride}/${e.modelOverride}`
+        : e.modelOverride
+      : ws.agentDefaultModel;
+    ws.agentError = null;
+  } catch (err) {
+    ws.agentModel = previous;
+    ws.agentError = `Couldn't switch brain: ${(err as Error).message}`;
+  }
+  state.requestUpdate?.();
 }
+
+export { runStatusFromAgentEvent } from "../chat/run-status.js";
 
 export async function setWorkspaceAgentThinking(
   state: AppViewState,
@@ -2057,6 +2423,33 @@ export function attachSelectedElementToAgent(state: AppViewState): void {
     ? `${ws.agentInput.trim()}\n\n${selection}`
     : `Update this selected element.\n\n${selection}`;
   state.requestUpdate?.();
+}
+
+/** data: URL → File (the workspace screenshot goes through the normal attachment upload). */
+export function dataUrlToFile(dataUrl: string, name: string): File | null {
+  const m = /^data:([^;,]+);base64,(.+)$/.exec(dataUrl);
+  if (!m) return null;
+  const bin = atob(m[2]!);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new File([bytes], name, { type: m[1] });
+}
+
+/**
+ * Snapshot the live preview pane (the in-page control bridge, the same op the
+ * agent's preview_screenshot uses through the owner's tab) as a PNG File, ready
+ * to attach to the workspace chat.
+ */
+export async function captureWorkspacePreview(state: AppViewState): Promise<File> {
+  const ws = getWs(state);
+  if (ws.viewMode !== "preview") {
+    setViewMode(state, "preview");
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  const res = await sendPreviewCommand("screenshot", {}, 10_000);
+  const file = typeof res.dataUrl === "string" ? dataUrlToFile(res.dataUrl, `preview-${Date.now()}.png`) : null;
+  if (!file) throw new Error("the preview did not return an image");
+  return file;
 }
 
 export function setInspectorEnabled(state: AppViewState, enabled: boolean): void {
@@ -2147,7 +2540,8 @@ async function pollWorkspaceRuntime(state: AppViewState, client: GatewayBrowserC
     const logs = await client.request<{ text?: string; cursor?: number }>("workspace.dev.logs", { directoryId: ws.selectedId, cursor: ws.runtimeLogCursor });
     if (logs?.text) ws.runtimeLogs = `${ws.runtimeLogs}${logs.text}`.slice(-120_000);
     ws.runtimeLogCursor = logs?.cursor ?? ws.runtimeLogCursor;
-    if (ws.runtimeServer?.status === "ready") ws.viewMode = "preview";
+    // Embedded hosts keep the workbench on Files / Code (their "preview" tab is the component library).
+    if (ws.runtimeServer?.status === "ready" && !ws.embed) ws.viewMode = "preview";
   } catch (err) { ws.error = (err as Error).message; }
   state.requestUpdate?.();
   if (ws.runtimePollToken === token && ["installing", "starting", "ready"].includes(ws.runtimeServer?.status ?? "")) {
@@ -2245,7 +2639,8 @@ export function installWorkspaceInspectorBridge(state: AppViewState, client: Gat
       screenshotPath: null,
     };
     const context = selectionContext(ws.selectedElement).trim();
-    if (!ws.agentInput.includes(ws.selectedElement.selector)) {
+    // While the Library is open the pick is a place on the page, not a chat request.
+    if (!ws.libraryOpen && !ws.agentInput.includes(ws.selectedElement.selector)) {
       ws.agentInput = ws.agentInput.trim()
         ? `${ws.agentInput.trim()}\n\n${context}`
         : `Update this selected element.\n\n${context}`;

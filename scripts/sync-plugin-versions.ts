@@ -37,6 +37,24 @@ function ensureChangelogEntry(changelogPath: string, version: string): boolean {
   return true;
 }
 
+/**
+ * A plugin that declares its own version in infinibot.plugin.json (every
+ * first-party marketplace plugin) is versioned there and ONLY there: the
+ * packer, the registry and the update engine all read the manifest. Its
+ * package.json mirrors that version; it never follows the host release
+ * number (that drift hid updates: package.json 2026.11.1 vs manifest 2026.9.28).
+ */
+function manifestVersion(dirName: string): string | undefined {
+  try {
+    const m = JSON.parse(readFileSync(join(extensionsDir, dirName, "infinibot.plugin.json"), "utf8")) as {
+      version?: unknown;
+    };
+    return typeof m.version === "string" && m.version.trim() ? m.version.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 for (const dir of dirs) {
   const packagePath = join(extensionsDir, dir.name, "package.json");
   let pkg: PackageJson;
@@ -51,17 +69,19 @@ for (const dir of dirs) {
     continue;
   }
 
+  const own = manifestVersion(dir.name);
+  const want = own ?? targetVersion;
   const changelogPath = join(extensionsDir, dir.name, "CHANGELOG.md");
-  if (ensureChangelogEntry(changelogPath, targetVersion)) {
+  if (!own && ensureChangelogEntry(changelogPath, targetVersion)) {
     changelogged.push(pkg.name);
   }
 
-  if (pkg.version === targetVersion) {
+  if (pkg.version === want) {
     skipped.push(pkg.name);
     continue;
   }
 
-  pkg.version = targetVersion;
+  pkg.version = want;
   writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}\n`);
   updated.push(pkg.name);
 }

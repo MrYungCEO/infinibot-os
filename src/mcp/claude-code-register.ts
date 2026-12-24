@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { smallMachineHeapCapMb } from "../agents/machine-memory.js";
 
 const log = createSubsystemLogger("mcp").child("claude-code-register");
 
@@ -119,6 +120,9 @@ export function buildInfinibotEntry(opts: ClaudeCodeRegisterOptions): Record<str
   if (opts.gatewayToken) env.MOLTBOT_GATEWAY_TOKEN = opts.gatewayToken;
   if (opts.gatewayPassword) env.MOLTBOT_GATEWAY_PASSWORD = opts.gatewayPassword;
   if (opts.defaultSessionKey) env.MOLTBOT_DEFAULT_SESSION_KEY = opts.defaultSessionKey;
+  // Small machines: cap the MCP server's heap (stdio MCP env is not inherited).
+  const heapCapMb = smallMachineHeapCapMb();
+  if (heapCapMb) env.NODE_OPTIONS = `--max-old-space-size=${heapCapMb}`;
   // Packaged desktop app: process.execPath is the Electron binary.
   if (process.versions.electron || process.env.ELECTRON_RUN_AS_NODE) env.ELECTRON_RUN_AS_NODE = "1";
 
@@ -202,6 +206,36 @@ function mirrorToLegacyPath(entry: Record<string, unknown>): void {
       error: err instanceof Error ? err.message : String(err),
     });
   }
+}
+
+/**
+ * The gateway URL of an existing entry that belongs to a DIFFERENT gateway.
+ * Several gateways can run on one machine (a live one and test ones); the last
+ * to start used to take over the shared entry, and every CLI lost its tools as
+ * soon as that gateway's temporary build was deleted. Null = ours to refresh.
+ */
+export function foreignGatewayEntryUrl(
+  gatewayUrl: string,
+  opts?: { configPath?: string },
+): string | null {
+  const servers = readConfig(opts?.configPath ?? defaultConfigPath()).mcpServers;
+  const entry = servers?.[INFINIBOT_MCP_ENTRY_KEY] as
+    | { args?: unknown; env?: Record<string, unknown> }
+    | undefined;
+  const url = entry?.env?.MOLTBOT_GATEWAY_URL;
+  if (typeof url !== "string" || !url.trim()) return null;
+  const port = (u: string) => {
+    try {
+      return new URL(u).port;
+    } catch {
+      return "";
+    }
+  };
+  if (port(url) === port(gatewayUrl)) return null;
+  // Its files are gone: that gateway was temporary, take the entry back.
+  const script = Array.isArray(entry?.args) ? entry.args.find((a) => typeof a === "string") : null;
+  if (typeof script !== "string" || !existsSync(script)) return null;
+  return url;
 }
 
 /**

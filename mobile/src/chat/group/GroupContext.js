@@ -6,13 +6,14 @@
  *   <ActivityLedger>  per-message real tool results + "Unverified" flags
  */
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useChatTokens } from '../chat-tokens';
 import { withAlpha } from '../../theme/color-utils';
 import { activityLine, activitySummary, repoStatusLine } from './group-logic';
 import { tap } from '../../utils/haptics';
+import { themedStyles } from '../../theme/themed-styles';
 
 function baseName(p) {
   const parts = String(p || '').replace(/\/+$/, '').split('/');
@@ -122,13 +123,13 @@ export function BindingChip({ binding, repo, onPress }) {
       <Ionicons name="folder-outline" size={12} color={t.accent} />
       {bound ? (
         <>
-          {b.workdir ? <Text numberOfLines={1} style={{ color: t.textStrong, fontFamily: t.font.mono, fontSize: 11, flexShrink: 1 }}>{baseName(b.workdir)}</Text> : null}
-          {repo?.isGitRepo ? <Text numberOfLines={1} style={{ color: t.muted, fontSize: 11, flexShrink: 0 }}>⎇ {repo.branch ?? '?'}</Text> : null}
-          {noRemote ? <Text numberOfLines={1} style={{ color: t.warn, fontSize: 11, fontFamily: t.font.semiBold, flexShrink: 0 }}>no remote</Text> : null}
-          {b.projectName || b.projectId ? <Text numberOfLines={1} style={{ color: t.muted, fontSize: 11, flexShrink: 1 }}>· {b.projectName || b.projectId}</Text> : null}
+          {b.workdir ? <Text numberOfLines={1} style={{ color: t.textStrong, fontFamily: t.font.mono, fontSize: 12, flexShrink: 1 }}>{baseName(b.workdir)}</Text> : null}
+          {repo?.isGitRepo ? <Text numberOfLines={1} style={{ color: t.muted, fontSize: 12, flexShrink: 0 }}>⎇ {repo.branch ?? '?'}</Text> : null}
+          {noRemote ? <Text numberOfLines={1} style={{ color: t.warn, fontSize: 12, fontFamily: t.font.semiBold, flexShrink: 0 }}>no remote</Text> : null}
+          {b.projectName || b.projectId ? <Text numberOfLines={1} style={{ color: t.muted, fontSize: 12, flexShrink: 1 }}>· {b.projectName || b.projectId}</Text> : null}
         </>
       ) : (
-        <Text style={{ color: t.muted, fontSize: 11 }}>No shared repo</Text>
+        <Text style={{ color: t.muted, fontSize: 12 }}>No shared repo</Text>
       )}
     </Pressable>
   );
@@ -159,11 +160,11 @@ export function ActivityLedger({ activity, unverified }) {
             <Text style={{ color: t.muted, fontSize: 12 }}>{s.count} tool call{s.count === 1 ? '' : 's'}</Text>
             <Text style={{ color: s.failed ? t.danger : t.ok, fontSize: 12, fontFamily: t.font.semiBold }}>{s.failed ? `${s.failed} failed` : 'all ok'}</Text>
             {s.push ? <Text style={{ color: s.push === 'pushed' ? t.ok : t.danger, fontSize: 12, fontFamily: t.font.semiBold }}>{s.push}</Text> : null}
-            {s.commits.map((c) => <Text key={c} style={{ color: t.muted, fontFamily: t.font.mono, fontSize: 11 }}>{c}</Text>)}
+            {s.commits.map((c) => <Text key={c} style={{ color: t.muted, fontFamily: t.font.mono, fontSize: 12 }}>{c}</Text>)}
             <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={12} color={t.muted} style={{ marginLeft: 'auto' }} />
           </Pressable>
           {open ? acts.map((a, i) => (
-            <Text key={i} selectable style={{ color: a.ok ? t.text : t.danger, fontFamily: t.font.mono, fontSize: 11, lineHeight: 15, paddingHorizontal: 10, paddingBottom: 4 }}>{activityLine(a)}</Text>
+            <Text key={i} selectable style={{ color: a.ok ? t.text : t.danger, fontFamily: t.font.mono, fontSize: 12, lineHeight: 15, paddingHorizontal: 10, paddingBottom: 4 }}>{activityLine(a)}</Text>
           )) : null}
         </View>
       ) : null}
@@ -171,7 +172,7 @@ export function ActivityLedger({ activity, unverified }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   box: { borderWidth: 1, borderRadius: 12, padding: 12, marginTop: 14 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   label: { fontSize: 12, letterSpacing: 0.3, marginTop: 10, marginBottom: 4 },
@@ -184,4 +185,4 @@ const styles = StyleSheet.create({
   flags: { borderWidth: 1, borderRadius: 10, padding: 8, gap: 3 },
   ledger: { borderWidth: 1, borderRadius: 10, overflow: 'hidden' },
   ledgerHead: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, paddingHorizontal: 10, minHeight: 32 },
-});
+}));

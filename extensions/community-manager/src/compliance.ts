@@ -1,6 +1,7 @@
 /**
  * Cheap, deterministic message checks (plan §2.3 / §2.6): scam links and
- * phrases, banned financial claims, invite links, and the Pulse disclaimer.
+ * phrases, banned claims (the community's own + optional financial ones), invite
+ * links, and the disclaimer.
  * The same claim filter guards the bot's own outbound text.
  */
 
@@ -50,13 +51,13 @@ export function detectScam(content: string, extraDomains: string[] = []): Findin
   return null;
 }
 
-export function detectBannedClaim(content: string, extraClaims: string[] = []): Finding | null {
+export function detectBannedClaim(content: string, extraClaims: string[] = [], financial = true): Finding | null {
   const text = normalize(content ?? "");
-  for (const claim of [...BUILTIN_BANNED_CLAIMS, ...extraClaims]) {
+  for (const claim of [...(financial ? BUILTIN_BANNED_CLAIMS : []), ...extraClaims]) {
     const c = normalize(claim.trim());
     if (c && text.includes(c)) return { kind: "banned_claim", rule: "banned-claim", match: claim.trim() };
   }
-  const ret = RETURN_PROMISE_RE.exec(content ?? "");
+  const ret = financial ? RETURN_PROMISE_RE.exec(content ?? "") : null;
   if (ret) return { kind: "banned_claim", rule: "return-promise", match: ret[0] };
   return null;
 }
@@ -68,16 +69,16 @@ export function detectInvite(content: string): Finding | null {
 
 export function classifyMessage(
   content: string,
-  opts: { extraClaims?: string[]; extraDomains?: string[]; blockInvites?: boolean } = {},
+  opts: { extraClaims?: string[]; extraDomains?: string[]; blockInvites?: boolean; financialClaims?: boolean } = {},
 ): Finding | null {
   return (
     detectScam(content, opts.extraDomains) ??
-    detectBannedClaim(content, opts.extraClaims) ??
+    detectBannedClaim(content, opts.extraClaims, opts.financialClaims !== false) ??
     (opts.blockInvites ? detectInvite(content) : null)
   );
 }
 
-/** Footer the disclaimer onto bot text posted in a trading channel. */
+/** Footer the disclaimer onto bot text posted in a disclaimer channel. */
 export function withDisclaimer(text: string, disclaimer: string): string {
   const d = disclaimer.trim();
   if (!d) return text;
@@ -97,7 +98,7 @@ export class OutboundBlockedError extends Error {
 /** The bot never sends a banned claim (plan §2.6 "staff and bot messages are checked too"). */
 export function assertCompliantOutbound(
   text: string,
-  opts: { extraClaims?: string[]; disclaimer?: string } = {},
+  opts: { extraClaims?: string[]; disclaimer?: string; financial?: boolean } = {},
 ): void {
   // The disclaimer footer itself says "not financial advice": drop it (and
   // any `-#` footer line) before checking so it can't trip its own filter.
@@ -105,6 +106,6 @@ export function assertCompliantOutbound(
   const d = opts.disclaimer?.trim();
   if (d) body = body.split(d).join("");
   body = body.replace(/\bnot\s+financial advice\b/gi, "");
-  const finding = detectBannedClaim(body, opts.extraClaims) ?? detectScam(body);
+  const finding = detectBannedClaim(body, opts.extraClaims, opts.financial !== false) ?? detectScam(body);
   if (finding) throw new OutboundBlockedError(finding);
 }

@@ -9,23 +9,27 @@
  *
  * When the gateway REJECTED the credential (authFailure from useGateway —
  * wrong password/token, pairing required) auto-reconnect is halted and the
- * banner says exactly that ("Wrong gateway password for <host>") with
+ * banner says exactly that ("Wrong password for <host>") with
  * Edit connection / Retry, plus "Use this build's credentials" when the build
  * carries a secret for the same host (credentialOffer).
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, Pressable, StyleSheet, ActivityIndicator } from 'react-native';
-import { describeAuthFailure } from '../connection/connection-logic';
+import { Animated, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
+import { describeAuthFailure } from '../connection/connection-logic';
+import { GlassLayer, MOTION, SPACE, useReducedMotion, useUIKit } from '../ui-kit';
+import { Notice } from './connection/parts';
 
-const GOLD = '#f1d38a';
 const SLOW_MS = 6000;
 const OK_MS = 2600;
 
 export function ConnectionBanner({
-  status, lastError, onRetry, onChange, authFailure, credentialOffer, onUseBuildCredentials, onEdit,
+  status, lastError, onRetry, onChange, authFailure, credentialOffer, onUseBuildCredentials, onEdit, topOffset = 0,
 }) {
   const insets = useSafeAreaInsets();
+  // topOffset: height of the 'Notifications are off' strip, so the card sits below it.
+  const top = Math.max(insets.top, topOffset) + 6;
   const [slow, setSlow] = useState(false);
   const [justConnected, setJustConnected] = useState(false);
   const prev = useRef(status);
@@ -54,7 +58,7 @@ export function ConnectionBanner({
   if (authFailure && status !== 'connected' && status !== 'connecting') {
     return (
       <AuthFailureCard
-        top={insets.top + 6}
+        top={top}
         failure={authFailure}
         credentialOffer={credentialOffer}
         onUseBuildCredentials={onUseBuildCredentials}
@@ -67,34 +71,56 @@ export function ConnectionBanner({
 
   if (!failed) {
     return (
-      <View pointerEvents="none" style={[styles.wrap, { top: insets.top + 6 }]} testID="connection-ok">
-        <View style={[styles.pill, styles.okPill]}>
-          <View style={[styles.dot, { backgroundColor: '#3fb27f' }]} />
-          <Text style={styles.okText}>Connected to your gateway</Text>
-        </View>
-      </View>
+      <Drop top={top} testID="connection-ok" pointerEvents="none">
+        <ConnectedPill />
+      </Drop>
     );
   }
 
+  const down = status === 'error';
   return (
-    <View style={[styles.wrap, { top: insets.top + 6 }]} testID="connection-banner" accessibilityRole="alert">
-      <View style={styles.card}>
-        <View style={styles.row}>
-          <View style={[styles.dot, { backgroundColor: status === 'error' ? '#e5675c' : '#f5a524' }]} />
-          <Text style={styles.title}>{status === 'error' ? 'Not connected' : 'Still connecting…'}</Text>
-        </View>
-        <Text style={styles.detail} numberOfLines={3}>
-          {lastError || 'The gateway isn’t answering. Check that it’s running and this device can reach it (same Wi-Fi or Tailscale).'}
-        </Text>
-        <View style={styles.actions}>
-          <Pressable onPress={onRetry} style={styles.btn} accessibilityRole="button" accessibilityLabel="Retry connecting" testID="connection-retry">
-            <Text style={styles.btnText}>Retry</Text>
-          </Pressable>
-          <Pressable onPress={onChange} style={[styles.btn, styles.btnGhost]} accessibilityRole="button" accessibilityLabel="Change connection" testID="connection-change">
-            <Text style={styles.btnGhostText}>Change connection</Text>
-          </Pressable>
-        </View>
-      </View>
+    <Drop top={top} testID="connection-banner">
+      <Notice
+        floating
+        style={styles.card}
+        tone={down ? 'danger' : 'warning'}
+        icon={down ? 'cloud-offline-outline' : 'time-outline'}
+        title={down ? 'Not connected' : 'Still connecting…'}
+        body={lastError || 'Your InfiniBot isn’t answering. Check that it’s running and this phone can reach it (same Wi-Fi, or Tailscale).'}
+        actions={[
+          { label: 'Retry', icon: 'refresh', onPress: onRetry, testID: 'connection-retry', accessibilityLabel: 'Retry connecting' },
+          { label: 'Change connection', onPress: onChange, testID: 'connection-change' },
+        ]}
+      />
+    </Drop>
+  );
+}
+
+/** Slides in from the top edge; just appears under Reduce Motion. */
+function Drop({ top, children, ...rest }) {
+  const insets = useSafeAreaInsets();
+  const reduced = useReducedMotion();
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (reduced) { v.setValue(1); return undefined; }
+    const a = Animated.timing(v, { toValue: 1, duration: MOTION.enter, useNativeDriver: true });
+    a.start();
+    return () => a.stop();
+  }, [reduced, v]);
+  return (
+    <Animated.View {...rest} style={[styles.wrap, { top, left: insets.left + 12, right: insets.right + 12, opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [-14, 0] }) }] }]}>
+      {children}
+    </Animated.View>
+  );
+}
+
+function ConnectedPill() {
+  const { colors, type } = useUIKit();
+  return (
+    <View style={styles.pill} accessibilityLiveRegion="polite">
+      <GlassLayer tier="thick" radius={22} tone={colors.success} />
+      <Ionicons name="checkmark-circle" size={18} color={colors.success} />
+      <Text style={[type.smallStrong, { color: colors.text }]}>Connected to InfiniBot</Text>
     </View>
   );
 }
@@ -104,10 +130,9 @@ function AuthFailureCard({ top, failure, credentialOffer, onUseBuildCredentials,
   const [offerError, setOfferError] = useState(null);
   const pairing = failure.kind === 'pairing';
   const mode = failure.authMode === 'token' ? 'token' : 'password';
-  const title = describeAuthFailure(failure, { gatewayUrl: failure.host });
   const detail = pairing
-    ? 'Approve this device on your computer (InfiniBot › Nodes / pairing requests), then tap Retry.'
-    : `The gateway uses a ${mode}. The one saved on this phone was rejected, so it stopped retrying. Fix it under Edit connection.`;
+    ? 'Approve this phone on your computer (InfiniBot › Nodes), then tap Retry.'
+    : `The ${mode} saved on this phone wasn’t accepted, so it stopped trying. Fix it under Edit connection.`;
   const useOffer = async () => {
     setBusy(true);
     setOfferError(null);
@@ -116,61 +141,27 @@ function AuthFailureCard({ top, failure, credentialOffer, onUseBuildCredentials,
     if (res && !res.ok) setOfferError(res.error || 'Those credentials were rejected too.');
   };
   return (
-    <View style={[styles.wrap, { top }]} testID="connection-auth-failure" accessibilityRole="alert">
-      <View style={[styles.card, styles.authCard]}>
-        <View style={styles.row}>
-          <View style={[styles.dot, { backgroundColor: '#e5675c' }]} />
-          <Text style={styles.title} testID="connection-auth-title">{title}</Text>
-        </View>
-        <Text style={styles.detail}>{detail}</Text>
-        {failure.message ? <Text style={styles.why} numberOfLines={2}>Gateway said: {failure.message}</Text> : null}
-        {credentialOffer ? (
-          <Pressable onPress={useOffer} disabled={busy} style={[styles.btn, styles.btnWide]} accessibilityRole="button"
-            accessibilityLabel="Use this build's credentials" testID="connection-use-build-creds">
-            {busy ? <ActivityIndicator color="#1a1408" /> : <Text style={styles.btnText}>Use this build's credentials</Text>}
-          </Pressable>
-        ) : null}
-        {offerError ? <Text style={styles.why}>{offerError}</Text> : null}
-        <View style={styles.actions}>
-          <Pressable onPress={onEdit} style={[styles.btn, credentialOffer && styles.btnGhost]} accessibilityRole="button"
-            accessibilityLabel="Edit connection" testID="connection-edit">
-            <Text style={credentialOffer ? styles.btnGhostText : styles.btnText}>Edit connection</Text>
-          </Pressable>
-          <Pressable onPress={onRetry} style={[styles.btn, styles.btnGhost]} accessibilityRole="button"
-            accessibilityLabel="Retry connecting" testID="connection-retry">
-            <Text style={styles.btnGhostText}>Retry</Text>
-          </Pressable>
-        </View>
-      </View>
-    </View>
+    <Drop top={top} testID="connection-auth-failure">
+      <Notice
+        floating
+        style={styles.card}
+        tone={pairing ? 'warning' : 'danger'}
+        icon={pairing ? 'phone-portrait-outline' : 'key-outline'}
+        testID="connection-auth"
+        title={describeAuthFailure(failure, { gatewayUrl: failure.host })}
+        body={offerError || detail}
+        actions={[
+          ...(credentialOffer ? [{ label: 'Use this build’s credentials', onPress: useOffer, loading: busy, testID: 'connection-use-build-creds' }] : []),
+          { label: pairing ? 'Retry' : 'Edit connection', onPress: pairing ? onRetry : onEdit, testID: pairing ? 'connection-retry' : 'connection-edit' },
+          { label: pairing ? 'Edit connection' : 'Retry', onPress: pairing ? onEdit : onRetry, testID: pairing ? 'connection-edit' : 'connection-retry' },
+        ]}
+      />
+    </Drop>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { position: 'absolute', left: 12, right: 12, alignItems: 'center', zIndex: 50 },
-  pill: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999 },
-  okPill: { backgroundColor: 'rgba(12,20,15,0.92)', borderWidth: 1, borderColor: 'rgba(63,178,127,0.5)' },
-  okText: { color: '#bfe8d3', fontSize: 13, fontWeight: '600' },
-  card: {
-    width: '100%',
-    maxWidth: 520,
-    padding: 14,
-    borderRadius: 16,
-    backgroundColor: 'rgba(16,13,8,0.96)',
-    borderWidth: 1,
-    borderColor: 'rgba(229,103,92,0.45)',
-    gap: 8,
-  },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  dot: { width: 8, height: 8, borderRadius: 4 },
-  title: { color: '#f4f1ea', fontSize: 15, fontWeight: '700' },
-  detail: { color: '#c9c3b6', fontSize: 13, lineHeight: 18 },
-  actions: { flexDirection: 'row', gap: 8, marginTop: 2 },
-  btn: { minHeight: 44, paddingHorizontal: 16, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: GOLD },
-  btnText: { color: '#1a1408', fontWeight: '700', fontSize: 14 },
-  btnGhost: { backgroundColor: 'transparent', borderWidth: 1, borderColor: 'rgba(241,211,138,0.45)' },
-  btnGhostText: { color: GOLD, fontWeight: '600', fontSize: 14 },
-  btnWide: { alignSelf: 'stretch', marginTop: 2 },
-  authCard: { borderColor: 'rgba(229,103,92,0.7)', backgroundColor: '#100d08' },
-  why: { color: 'rgba(201,195,182,0.7)', fontSize: 11.5, lineHeight: 16 },
+  wrap: { position: 'absolute', alignItems: 'center', zIndex: 50 },
+  card: { width: '100%', maxWidth: 520 },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingHorizontal: SPACE.lg, minHeight: 44, borderRadius: 22, boxShadow: '0px 14px 34px -10px rgba(0,0,0,0.6)' },
 });

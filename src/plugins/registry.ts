@@ -57,6 +57,11 @@ export type PluginToolRegistration = {
   factory: InfiniBotPluginToolFactory;
   names: string[];
   optional: boolean;
+  /**
+   * Owner-facing tool: the user's primary chat agents get it by default even
+   * when their allowlist predates the plugin (src/plugins/chat-grants.ts).
+   */
+  chatAgents?: boolean;
   source: string;
 };
 
@@ -114,6 +119,10 @@ export type PluginHookRegistration = {
   entry: HookEntry;
   events: string[];
   source: string;
+  /** The handler given to registerInternalHook (kept so a hot reload can unregister it). */
+  handler?: Parameters<typeof registerInternalHook>[1];
+  /** True when the handler was registered with the internal hook system. */
+  registered?: boolean;
 };
 
 export type PluginServiceRegistration = {
@@ -263,10 +272,12 @@ export function createPluginRegistry(registryParams: PluginRegistryParams) {
   const registerTool = (
     record: PluginRecord,
     tool: AnyAgentTool | InfiniBotPluginToolFactory,
-    opts?: { name?: string; names?: string[]; optional?: boolean },
+    opts?: { name?: string; names?: string[]; optional?: boolean; chatAgents?: boolean },
   ) => {
     const names = opts?.names ?? (opts?.name ? [opts.name] : []);
     const optional = opts?.optional === true;
+    // An optional tool is never auto-granted: it must stay opt-in by name.
+    const chatAgents = opts?.chatAgents === true && !optional;
     const baseFactory: InfiniBotPluginToolFactory =
       typeof tool === "function" ? tool : (_ctx: InfiniBotPluginToolContext) => tool;
     // InfiniBot Cloud: withhold tools of features that stay self-hosted only
@@ -306,6 +317,7 @@ export function createPluginRegistry(registryParams: PluginRegistryParams) {
       factory,
       names: normalized,
       optional,
+      ...(chatAgents ? { chatAgents: true } : {}),
       source: record.source,
     });
   };
@@ -454,12 +466,14 @@ export function createPluginRegistry(registryParams: PluginRegistryParams) {
         };
 
     record.hookNames.push(name);
-    registry.hooks.push({
+    const registration: PluginHookRegistration = {
       pluginId: record.id,
       entry: hookEntry,
       events: normalizedEvents,
       source: record.source,
-    });
+      handler,
+    };
+    registry.hooks.push(registration);
 
     const hookSystemEnabled = config?.hooks?.internal?.enabled === true;
     if (!hookSystemEnabled || opts?.register === false) {
@@ -469,6 +483,7 @@ export function createPluginRegistry(registryParams: PluginRegistryParams) {
     for (const event of normalizedEvents) {
       registerInternalHook(event, handler);
     }
+    registration.registered = true;
   };
 
   const registerGatewayMethod = (

@@ -294,6 +294,46 @@ export function columns(values: Array<{ label: string; value: number; tick?: str
   </svg>`;
 }
 
+// ── Stacked columns (any number of buckets × a few series) ──────────────────
+
+export function stackedColumns(
+  values: Array<{ label: string; tick?: string; parts: Record<string, number>; tip?: string }>,
+  keys: readonly string[],
+  colorOf: (k: string) => string,
+  opts: { unit: (v: number) => string; h?: number; w?: number; onPick?: (i: number) => void; ariaLabel?: string },
+): TemplateResult {
+  const W = opts.w ?? 1000;
+  const H = opts.h ?? 160;
+  const pad = { l: 44, b: 20, t: 6 };
+  const n = Math.max(1, values.length);
+  const totals = values.map((v) => keys.reduce((a, k) => a + (v.parts[k] ?? 0), 0));
+  const max = Math.max(1e-9, ...totals);
+  const bw = (W - pad.l) / n;
+  const y = (v: number) => ((H - pad.b - pad.t) * v) / max;
+  const gap = n > 60 ? 0.5 : bw > 24 ? 4 : 2;
+  return html`<svg class="dr-cols" viewBox="0 0 ${W} ${H}" role="img" aria-label=${opts.ariaLabel ?? "Stacked columns"}>
+    ${[0, max / 2, max].map((t) => svg`<line x1=${pad.l} x2=${W} y1=${H - pad.b - y(t)} y2=${H - pad.b - y(t)} class="dr-grid"></line>
+      ${t > 0 ? svg`<text x=${pad.l - 6} y=${H - pad.b - y(t) + 4} class="dr-axis" text-anchor="end">${opts.unit(t)}</text>` : nothing}`)}
+    ${values.map((v, i) => {
+      let acc = 0;
+      const tip = `${v.label}\n${keys.map((k) => `${k} ${opts.unit(v.parts[k] ?? 0)}`).join(" · ")}${v.tip ? `\n${v.tip}` : ""}`;
+      return svg`<g class=${opts.onPick ? "dr-click" : ""} @click=${opts.onPick ? () => opts.onPick!(i) : null}>
+        <rect x=${pad.l + i * bw} y=${pad.t} width=${bw} height=${H - pad.b - pad.t} fill="transparent" data-tip=${tip}></rect>
+        ${keys.map((k) => {
+          const val = v.parts[k] ?? 0;
+          if (val <= 0) return nothing;
+          const hh = y(val);
+          const yy = H - pad.b - y(acc) - hh;
+          acc += val;
+          return svg`<rect x=${pad.l + i * bw + gap} y=${yy + (n > 60 ? 0 : 1)} width=${Math.max(1, bw - gap * 2)} height=${Math.max(1, hh - (n > 60 ? 0 : 2))}
+            rx=${bw > 10 ? 2 : 0} fill=${colorOf(k)} pointer-events="none"></rect>`;
+        })}
+        ${v.tick ? svg`<text x=${pad.l + i * bw + bw / 2} y=${H - 5} class="dr-axis" text-anchor="middle">${v.tick}</text>` : nothing}
+      </g>`;
+    })}
+  </svg>`;
+}
+
 // ── Line (score trend) with crosshair-sized hit columns ──────────────────────
 
 export function lineTrend(values: Array<{ label: string; value: number; tick?: string }>, opts: { unit: (v: number) => string; max?: number; avgLine?: number[]; w?: number; onPick?: (i: number) => void }): TemplateResult {

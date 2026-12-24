@@ -164,6 +164,13 @@ describe("gateActionFor (hosted gateway: the steps survive a dropped socket)", (
     expect(at({ phase: "done", sameClient: true, connected: false })).toBe("app");
     expect(at({ phase: "done", sameClient: false })).toBe("load");
   });
+
+  it("setup known complete: a new socket keeps the app, it never re-enters the gate", () => {
+    // Fleet Machines restart the gateway on config writes and sleep when idle.
+    expect(at({ phase: "done", completed: true, sameClient: false })).toBe("rebind");
+    expect(at({ phase: "done", completed: true, sameClient: true })).toBe("app");
+    expect(at({ phase: "done", completed: true, sameClient: false, connected: false })).toBe("app");
+  });
 });
 
 describe("channelsExcludedOf (GET /api/me)", () => {

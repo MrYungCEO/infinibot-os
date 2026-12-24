@@ -84,6 +84,10 @@ export type AgentConfig = {
   subagents?: {
     /** Allow spawning sub-agents under other agent ids. Use "*" to allow any. */
     allowAgents?: string[];
+    /** Max spawn-tree depth for runs started by this agent (default 3). */
+    maxDepth?: number;
+    /** Max concurrent runs one session of this agent may start (default 12). */
+    maxChildren?: number;
     /** Per-agent default model for spawned sub-agents (string or {primary,fallbacks}). */
     model?: string | { primary?: string; fallbacks?: string[] };
   };
@@ -110,6 +114,19 @@ export type AgentConfig = {
     prune?: SandboxPruneSettings;
   };
   tools?: AgentToolsConfig;
+  department?: string;
+  role?: string;
+  /** Hidden from the roster and pickers; config kept so it can be restored. */
+  archived?: boolean;
+  /** "off" = no shared memory tools for this agent. */
+  memoryScope?: "shared" | "off";
+  approvals?: { mode?: "default" | "ask-risky" };
+  limits?: { timeoutMinutes?: number; dailyBudgetUsd?: number };
+  voice?: {
+    provider?: string;
+    voiceId?: string;
+  } & import("../gateway/voice/persona/persona-types.js").AgentVoicePersonaConfig;
+  _orchestration?: string;
   /**
    * Custom system prompt for this agent.
    * When set and not "default", replaces the built-in system prompt for this agent only.

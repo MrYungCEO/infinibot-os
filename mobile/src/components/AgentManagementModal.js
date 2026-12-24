@@ -2,8 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
-  Modal,
-  StyleSheet,
+
   TouchableOpacity,
   ScrollView,
   TextInput,
@@ -12,11 +11,14 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { GlassCard } from './GlassCard';
 import { PulsingDot } from './PulsingDot';
-import { COLORS, FONTS, SPACING, GLASS } from '../constants/theme';
+import { COLORS, FONTS, SPACING } from '../constants/theme';
 import { METHOD } from '../constants/gateway';
+import { themedStyles } from '../theme/themed-styles';
+import { ModalGlass } from '../ui-kit/Glass';
 
 function DetailRow({ label, value, icon }) {
   return (
@@ -147,6 +149,7 @@ export function AgentManagementModal({ visible, agent, sessions, onClose, sendRe
           style={styles.modalContainer}
         >
           <View style={styles.modalContent}>
+            <ModalGlass sheet radius={24} />
             {/* Header */}
             <View style={styles.header}>
               <View style={styles.headerLeft}>
@@ -308,7 +311,7 @@ export function AgentManagementModal({ visible, agent, sessions, onClose, sendRe
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   overlay: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.85)',
@@ -319,13 +322,13 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   modalContent: {
-    backgroundColor: COLORS.background,
+    backgroundColor: 'transparent',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     borderTopWidth: 1,
     borderLeftWidth: 1,
     borderRightWidth: 1,
-    borderColor: COLORS.cardBorder,
+    borderColor: 'transparent',
     maxHeight: '90%',
     minHeight: '60%',
   },
@@ -417,7 +420,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.3,
   },
   input: {
-    backgroundColor: COLORS.surfaceLight,
+    backgroundColor: COLORS.glassThin,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: COLORS.borderLight,
@@ -439,7 +442,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 6,
     borderRadius: 16,
-    backgroundColor: COLORS.surfaceLight,
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
     borderColor: 'transparent',
   },
@@ -540,4 +543,4 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     marginTop: 1,
   },
-});
+}));

@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { InfinibotConfig } from "../config/config.js";
+import { ORCHESTRATION_TOOLS } from "./orchestration-access.js";
 import { _setBrowserPairedForTests, resolveEffectiveToolPolicy } from "./pi-tools.policy.js";
+
+/** The agent's own allowlist, without the orchestration tools every agent gets. */
+const own = (allow?: string[]) => allow?.filter((n) => !ORCHESTRATION_TOOLS.includes(n));
 
 const cfg = (mainTools: Record<string, unknown>, globalTools: Record<string, unknown> = {}) =>
   ({
@@ -23,7 +27,7 @@ describe("paired Chrome enables the browser tool for the main agent", () => {
       config: cfg({ allow: ["kanban"] }),
       sessionKey: "agent:main:main",
     });
-    expect(p.agentPolicy?.allow).toEqual(["kanban", "browser"]);
+    expect(own(p.agentPolicy?.allow)).toEqual(["kanban", "browser"]);
   });
 
   it("does nothing before pairing", () => {
@@ -32,7 +36,7 @@ describe("paired Chrome enables the browser tool for the main agent", () => {
       config: cfg({ allow: ["kanban"] }),
       sessionKey: "agent:main:main",
     });
-    expect(p.agentPolicy?.allow).toEqual(["kanban"]);
+    expect(own(p.agentPolicy?.allow)).toEqual(["kanban"]);
   });
 
   it("respects an explicit deny (agent or global)", () => {
@@ -41,12 +45,12 @@ describe("paired Chrome enables the browser tool for the main agent", () => {
       config: cfg({ allow: ["kanban"], deny: ["browser"] }),
       sessionKey: "agent:main:main",
     });
-    expect(a.agentPolicy?.allow).toEqual(["kanban"]);
+    expect(own(a.agentPolicy?.allow)).toEqual(["kanban"]);
     const g = resolveEffectiveToolPolicy({
       config: cfg({ allow: ["kanban"] }, { deny: ["group:ui"] }),
       sessionKey: "agent:main:main",
     });
-    expect(g.agentPolicy?.allow).toEqual(["kanban"]);
+    expect(own(g.agentPolicy?.allow)).toEqual(["kanban"]);
   });
 
   it("leaves other agents alone", () => {
@@ -55,7 +59,7 @@ describe("paired Chrome enables the browser tool for the main agent", () => {
       config: cfg({ allow: ["kanban"] }),
       sessionKey: "agent:helper:main",
     });
-    expect(p.agentPolicy?.allow).toEqual(["kanban"]);
+    expect(own(p.agentPolicy?.allow)).toEqual(["kanban"]);
   });
 
   it("applies to MCP sessions of the main agent too", () => {
@@ -64,6 +68,6 @@ describe("paired Chrome enables the browser tool for the main agent", () => {
       config: cfg({ allow: ["kanban"] }),
       sessionKey: "agent:main:mcp-host-123-abc",
     });
-    expect(p.agentPolicy?.allow).toContain("browser");
+    expect(own(p.agentPolicy?.allow)).toContain("browser");
   });
 });

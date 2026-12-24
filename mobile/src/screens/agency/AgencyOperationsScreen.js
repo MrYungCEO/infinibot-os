@@ -14,8 +14,8 @@
  *
  * Data + mutations: ./ops/useAgencyOps.js. Pure logic: ./ops/agency-ops-*.js.
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { View, Text } from 'react-native';
 import { AppHeader, Button, Chip, Screen, Skeleton, SPACE, Tabs, useUIKit, EmptyState } from '../../ui-kit';
 import { PluginGate } from '../../components/PluginGate';
 import * as Clipboard from 'expo-clipboard';
@@ -49,6 +49,7 @@ import { EmployeeDetailSheet } from './ops/EmployeeDetailSheet';
 import { InvoiceComposerSheet } from './ops/InvoiceComposerSheet';
 import { ClientRevenueSheet } from './ops/ClientRevenueSheet';
 import { PaymentKeysSheet } from './ops/PaymentKeysSheet';
+import { themedStyles } from '../../theme/themed-styles';
 
 const TAB_COMPONENTS = {
   overview: OverviewTab,
@@ -84,6 +85,25 @@ export function AgencyOperationsScreen({ navigation, route, gateway }) {
   const [share, setShare] = useState(null); // { link, status }
   const [notice, setNotice] = useState(null);
   const [paymentKeysOpen, setPaymentKeysOpen] = useState(false);
+
+  // The Business page opens one client, their revenue, or a new invoice here.
+  // Wait for that agency's own clients: the composer and sheets read them.
+  const p = route?.params;
+  const wanted = useRef(null);
+  if (p?.at && wanted.current?.at !== p.at) wanted.current = { ...p, done: false };
+  useEffect(() => {
+    const w = wanted.current;
+    if (!w || w.done || !s.agencies.length) return;
+    if (w.agencyId && s.selectedAgencyId !== w.agencyId) {
+      if (s.agencies.some((a) => a.id === w.agencyId)) ops.selectAgency(w.agencyId); else w.done = true;
+      return;
+    }
+    if (!s.selectedAgencyId || !s.lastLoadedAt || s.loading) return;
+    w.done = true;
+    if (w.clientId) setClientId(w.clientId);
+    if (w.revenueClientId) setRevenueClientId(w.revenueClientId);
+    if (w.composeFor !== undefined) setComposer({ clientId: w.composeFor, backdated: false });
+  }, [p?.at, s.agencies, s.selectedAgencyId, s.lastLoadedAt, s.loading, ops]);
 
   const flash = useCallback((text, tone = 'success') => {
     setNotice({ text, tone });
@@ -265,12 +285,6 @@ export function AgencyOperationsScreen({ navigation, route, gateway }) {
         onRefresh={() => ops.load({ background: true })}
         testID="agency-ops-screen"
       >
-        <View style={styles.hero}>
-          <Text style={[type.label, { color: colors.primary }]}>Agency operations center</Text>
-          <Text style={[type.h1, { color: colors.text }]}>{section === 'overview' ? 'Agency Operations Center' : 'Agency Operating System'}</Text>
-          <Text style={[type.small, { color: colors.textSecondary }]}>Revenue, delivery, decisions and workforce in one operating rhythm.</Text>
-        </View>
-
         {s.agencies.length ? (
           <View style={[styles.agencyBar, { borderColor: colors.border }]}>
             <View style={{ flex: 1, minWidth: 200 }}>
@@ -366,11 +380,10 @@ export function AgencyOperationsScreen({ navigation, route, gateway }) {
   return <PluginGate pluginId="business-agency" title="Agencies" navigation={navigation}>{body}</PluginGate>;
 }
 
-const styles = StyleSheet.create({
-  hero: { paddingTop: SPACE.md, paddingBottom: SPACE.md, gap: 4 },
+const styles = themedStyles(() => ({
   agencyBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: SPACE.sm, borderWidth: 1, borderRadius: 16, padding: SPACE.md, marginBottom: SPACE.md },
   roleCol: { gap: 4, alignItems: 'flex-start', paddingBottom: 4 },
   agencyActions: { flexDirection: 'row', gap: SPACE.sm, flexWrap: 'wrap' },
-});
+}));
 
 export default AgencyOperationsScreen;

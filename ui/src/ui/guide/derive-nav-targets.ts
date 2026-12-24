@@ -48,9 +48,15 @@ const TOPBAR_EXTRA: Record<string, { title?: string; description: string; keywor
   live: { description: "Live Action mode: voice + the agent drives the UI.", keywords: ["voice control", "live action", "hands free"] },
   "plugin-right": { title: "Plugin topbar controls", description: "Controls plugins add to the topbar (e.g. the Solatrix wallet chip).", keywords: ["plugin controls"] },
   learn: { description: "Guided walkthroughs and courses for this page.", keywords: ["tutorial", "tour", "help"] },
-  agent: { description: "Show or hide the agent sidebar.", keywords: ["agent panel"] },
-  activity: { description: "Live agent activity feed.", keywords: ["activity feed", "what agents are doing"] },
-  approvals: { description: "Pending approvals from agents (exec, trades, messages).", keywords: ["approve", "pending approvals", "approval inbox"] },
+};
+
+const MEGA_NAV_EXTRA: Record<"agent" | "activity" | "approvals" | "notifications" | "hand" | "holo", { title: string; description: string; keywords: string[] }> = {
+  agent: { title: "Agent sidebar", description: "Show or hide the agent sidebar.", keywords: ["agent panel", "agent sidebar"] },
+  activity: { title: "Activity feed", description: "Live agent activity feed.", keywords: ["activity feed", "what agents are doing"] },
+  approvals: { title: "Approvals", description: "Pending approvals from agents (exec, trades, messages).", keywords: ["approve", "pending approvals", "approval inbox"] },
+  notifications: { title: "Notifications", description: "Notification history and alerts.", keywords: ["notifications", "bell", "alerts"] },
+  hand: { title: "Hand control", description: "Control InfiniBot with your hand (webcam). Ctrl+Alt+H.", keywords: ["hand control", "hand gesture", "gesture control", "webcam mouse"] },
+  holo: { title: "Holo mode", description: "Holographic HUD: camera AR view of your data. Ctrl+Alt+G.", keywords: ["holo mode", "holo hud", "holographic", "ar view"] },
 };
 
 function uniq(list: Array<string | undefined>): string[] {
@@ -233,6 +239,30 @@ export function deriveNavTargets(): UiTarget[] {
       selectors: [`[data-cb] [data-cb-item="${item.id}"]`],
       fallbackSelectors: item.lastHidden ? ["[data-cb] [data-cb-more] .cb-more__btn", "[data-cb] [data-cb-more]"] : undefined,
       fallbackHint: item.lastHidden ? "It's tucked into this ⋯ menu at this window width." : undefined,
+      source: "control-bar",
+    });
+  }
+  // Panels & modes mega-nav: one pinned trigger that lists the agent sidebar,
+  // activity feed, approvals, notifications, Hand control and Holo mode.
+  push({
+    id: "control:topbar/mega-nav",
+    kind: "control",
+    title: "Topbar › Panels & modes",
+    description: "One menu for the agent sidebar, activity feed, approvals, notifications, Hand control and Holo mode.",
+    keywords: ["topbar", "top bar", "panels", "modes", "panels menu", "hand control", "hand gesture", "holo mode", "holographic hud"],
+    selectors: ["[data-cb] ib-topbar-mega-nav", "ib-mobile-nav ib-topbar-mega-nav"],
+    source: "control-bar",
+  });
+  for (const id of ["agent", "activity", "approvals", "notifications", "hand", "holo"] as const) {
+    const extra = MEGA_NAV_EXTRA[id];
+    push({
+      id: `control:topbar/${id}`,
+      kind: "control",
+      title: `Topbar › Panels & modes › ${extra.title}`,
+      description: `${extra.description} In the top bar's Panels & modes menu.`,
+      keywords: uniq(["topbar", "top bar", "panels", ...extra.keywords]),
+      selectors: ["[data-cb] ib-topbar-mega-nav", "ib-mobile-nav ib-topbar-mega-nav"],
+      fallbackHint: "Open the Panels & modes menu in the top bar.",
       source: "control-bar",
     });
   }

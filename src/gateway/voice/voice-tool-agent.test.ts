@@ -275,7 +275,8 @@ describe("background work + barge-in", () => {
     const { deps, state } = workingAgent(80, "All three sites load.");
     const req = owner({ mode: "agent", message: "check all three purchase flows" });
     const r = await runGatewayVoiceTurn(req, deps, { speakBudgetMs: 20 });
-    expect(r.text).toMatch(/keep working on it/);
+    expect(r.text).toMatch(/background/);
+    expect(r.text).not.toMatch(/keep working on it|a bit longer|sorry/i);
     expect(r.timings?.detached).toBe(true);
     expect(busyBackground(voiceCallSessionKey(req))).toHaveLength(1);
     await sleep(100);

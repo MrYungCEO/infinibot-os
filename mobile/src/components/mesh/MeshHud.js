@@ -17,8 +17,12 @@
  * chevron pill (`detailsOpen`, persisted by the screen; closed by default in
  * portrait), and the pills go icon-only, so the HUD is a single slim row and
  * the map gets the screen.
+ *
+ * `slim` (inside the Agents hub): one 36 px row. The camera modes, Director and
+ * the details panel move into a menu with names and switches; `viewToggle` is
+ * the 2D / 3D / Office switch, drawn in the same row.
  */
-import React from 'react';
+import React, { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AGENT_SPRITES } from '../../lib/mesh/mesh-assets';
@@ -60,14 +64,46 @@ export function activeBreakdown(agents) {
 export function MeshHud({
   live, count, onBack, onFit, broadcast, onBroadcast, autoFocus, onAutoFocus, spread, onSpread, director, onDirector,
   stats, queue, agents, activeOpen, onToggleActive, onAgentPress, width, compact = false, onLayout,
-  decisions = [], onDecisions, detailsOpen = true, onToggleDetails,
+  decisions = [], onDecisions, detailsOpen = true, onToggleDetails, fps = false, onToggleFps, slim = false, viewToggle = null,
 }) {
+  const [menu, setMenu] = useState(false);
   const icons = compact || !!onToggleDetails;
   const breakdown = activeBreakdown(agents);
   const qMax = compact ? 2 : 4;
+  const modes = [
+    { key: 'autofocus', icon: 'target', label: 'Auto-focus', hint: 'Fly to agents as they act', on: autoFocus, onPress: onAutoFocus },
+    { key: 'broadcast', icon: 'broadcast', label: 'Broadcast camera', hint: 'A live tour of who is working', on: broadcast, onPress: onBroadcast },
+    { key: 'spread', icon: 'spread', label: 'Spread agents', hint: 'Keep crowded agents apart', on: spread, onPress: onSpread },
+    { key: 'director', icon: 'director', label: 'Director', hint: 'Lasso agents to stop or resume', on: director, onPress: () => { setMenu(false); onDirector(); } },
+    { key: 'details-toggle', icon: 'bolt', label: 'Stats and active agents', hint: 'Tools, tokens, queue, who is on', on: detailsOpen, onPress: onToggleDetails },
+    ...(onToggleFps ? [{ key: 'fps-toggle', icon: 'live', label: 'Frame rate', hint: 'Show how smoothly the map runs', on: fps, onPress: onToggleFps }] : []),
+  ];
+  const lit = [broadcast, director].filter(Boolean).length;
   return (
+    <>
+    {slim && menu ? <Pressable style={StyleSheet.absoluteFill} onPress={() => setMenu(false)} accessibilityLabel="Close map options" /> : null}
     <View style={[styles.col, compact && styles.colCompact, { width }]} pointerEvents="box-none" testID="mesh-hud" onLayout={onLayout}>
-      <View style={styles.toolbar} testID="mesh-toolbar">
+      {slim ? (
+        <View style={styles.slimRow} pointerEvents="box-none" testID="mesh-toolbar">
+          <Pressable onPress={onFit} style={({ pressed }) => [styles.slimBtn, styles.slimCount, pressed && styles.pressed]} accessibilityRole="button" accessibilityLabel={`${count} agents on the map. Fit all in view`} testID="mesh-fit" hitSlop={6}>
+            <View style={[styles.dot, !live && styles.dotOff]} />
+            <Text style={styles.slimNum}>{count}</Text>
+            <MeshIcon name="fit" size={14} color={GOLD_LT} strokeWidth={2} />
+          </Pressable>
+          {viewToggle}
+          {compact ? null : <View style={styles.slimGap} pointerEvents="none" />}
+          {decisions.length ? (
+            <Pressable onPress={onDecisions} style={({ pressed }) => [styles.slimBtn, styles.slimCount, styles.onGold, pressed && styles.pressed]} accessibilityRole="button" accessibilityLabel={`${decisions.length} owner decisions`} testID="mesh-decisions" hitSlop={6}>
+              <MeshIcon name="alert" size={15} color={GOLD_LT} />
+              <Text style={styles.slimNum}>{decisions.length}</Text>
+            </Pressable>
+          ) : null}
+          <Pressable onPress={() => setMenu((v) => !v)} style={({ pressed }) => [styles.slimBtn, (menu || lit > 0) && styles.onGold, pressed && styles.pressed]} accessibilityRole="button" accessibilityState={{ expanded: menu }} accessibilityLabel="Map options" testID="mesh-menu" hitSlop={6}>
+            <MeshIcon name="sliders" size={18} color={GOLD_LT} strokeWidth={2} />
+            {lit ? <View style={styles.onDot} /> : null}
+          </Pressable>
+        </View>
+      ) : <View style={styles.toolbar} testID="mesh-toolbar">
         <View style={styles.meshHud}>
           {onBack ? (
             <Pressable onPress={onBack} style={styles.back} accessibilityRole="button" accessibilityLabel="Back" testID="mesh-back" hitSlop={6}>
@@ -100,7 +136,7 @@ export function MeshHud({
           </Pressable>
         ) : null}
         {decisions.length ? <Pill icon="alert" iconOnly={icons} label={`Decisions (${decisions.length})`} a11y={`${decisions.length} owner decisions`} on onPress={onDecisions} testID="mesh-decisions" /> : null}
-      </View>
+      </View>}
 
       {detailsOpen ? (<>
       <View style={[styles.stats, compact && styles.statsCompact]} accessibilityRole="summary" accessibilityLabel="Live agent metrics">
@@ -155,12 +191,42 @@ export function MeshHud({
       ) : null}
       </>) : null}
     </View>
+    {slim && menu ? (
+      <View style={[styles.menu, compact ? { left: 8 } : { right: 8 }]} testID="mesh-options" accessibilityViewIsModal>
+        {modes.map((m) => (
+          <Pressable key={m.key} onPress={m.onPress} style={({ pressed }) => [styles.menuRow, pressed && styles.menuPressed]} accessibilityRole="switch" accessibilityState={{ checked: !!m.on }} accessibilityLabel={m.label} testID={`mesh-${m.key}`}>
+            <MeshIcon name={m.icon} size={17} color={m.on ? GOLD_LT : '#a1a1aa'} strokeWidth={1.9} />
+            <View style={styles.menuText}>
+              <Text style={[styles.menuLabel, m.on && { color: '#f8e7b4' }]}>{m.label}</Text>
+              {compact ? null : <Text style={styles.menuHint} numberOfLines={1}>{m.hint}</Text>}
+            </View>
+            <View style={[styles.track, m.on && styles.trackOn]}><View style={[styles.thumb, m.on && styles.thumbOn]} /></View>
+          </Pressable>
+        ))}
+      </View>
+    ) : null}
+    </>
   );
 }
 
 const styles = StyleSheet.create({
   col: { position: 'absolute', top: 8, left: 8, gap: 6 },
   colCompact: { gap: 5 },
+  slimRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  slimGap: { flex: 1 },
+  slimBtn: { height: 36, minWidth: 36, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(9,9,12,0.9)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(212,175,55,0.45)' },
+  slimCount: { flexDirection: 'row', gap: 6, paddingHorizontal: 10 },
+  slimNum: { color: '#f3e7c4', fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  menu: { position: 'absolute', top: 50, width: 272, borderRadius: 14, paddingVertical: 4, backgroundColor: 'rgba(12,11,8,0.98)', borderWidth: 1, borderColor: 'rgba(212,175,55,0.4)', elevation: 16, shadowColor: '#000', shadowOpacity: 0.5, shadowRadius: 18, shadowOffset: { width: 0, height: 8 } },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 46, paddingHorizontal: 14 },
+  menuPressed: { backgroundColor: 'rgba(212,175,55,0.12)' },
+  menuText: { flex: 1 },
+  menuLabel: { color: '#e4e4e7', fontSize: 14, fontWeight: '600' },
+  menuHint: { color: 'rgba(228,228,231,0.6)', fontSize: 12 },
+  track: { width: 34, height: 20, borderRadius: 10, padding: 2, backgroundColor: 'rgba(255,255,255,0.16)' },
+  trackOn: { backgroundColor: GOLD },
+  thumb: { width: 16, height: 16, borderRadius: 8, backgroundColor: '#d4d4d8' },
+  thumbOn: { backgroundColor: '#171106', transform: [{ translateX: 14 }] },
   toolbar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
   pill: { paddingHorizontal: 9, gap: 6, minHeight: 34, backgroundColor: PANEL, borderColor: 'rgba(255,255,255,0.16)' },
   pillIcon: { width: 38, paddingHorizontal: 0, justifyContent: 'center' },

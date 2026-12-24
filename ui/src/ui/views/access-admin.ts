@@ -10,6 +10,7 @@
  * every RPC (src/access/authz.ts).
  */
 
+import "../components/tailscale-dashboard-link.js";
 import { html, nothing, type TemplateResult } from "lit";
 import type { GatewayBrowserClient } from "../gateway";
 import {
@@ -1084,6 +1085,9 @@ export function renderAccessAdmin(
       ? html`<div class="acx-banner acx-banner--gold">${sgIcon("key", 15)}<span>${S.secret.label}: <code class="sg-mono">${S.secret.value}</code> — share it privately; it is shown once.</span>
           <button class="sg-btn sg-btn--sm" @click=${() => void copy(S.secret!.value)}>${sgIcon("copy", 13)} Copy</button>
           <button class="sg-btn sg-btn--sm sg-btn--ghost" @click=${() => ((S.secret = null), _update())}>${sgIcon("close", 13)}</button></div>`
+      : nothing}
+    ${admin
+      ? html`<ib-tailscale-dashboard-link context="settings" .client=${client} style="margin-bottom:16px"></ib-tailscale-dashboard-link>`
       : nothing}
     <nav class="sg-seg acx-tabs" role="tablist" aria-label="Team and access sections">
       ${sections.map(

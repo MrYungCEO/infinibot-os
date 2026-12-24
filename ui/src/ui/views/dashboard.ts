@@ -16,7 +16,6 @@
 
 import { html, nothing, type TemplateResult } from "lit";
 import { isTabAvailable } from "../plugin-host.js";
-import { isCloudVoiceActive } from "../controllers/voice-provider";
 import "../components/credit-usage-breakdown";
 import type { GatewayBrowserClient } from "../gateway";
 import { icons } from "../icons";
@@ -121,6 +120,7 @@ const DASHBOARD_RENDERED_TABS = new Set([
   "config",
   "content-pages",
   "credits",
+  "storage",
   "dashboard",
   "databases",
   "debug",
@@ -265,14 +265,14 @@ let _autoLoaded = false;
 let _refreshTimer: ReturnType<typeof setInterval> | null = null;
 
 // ── Voice card (first-run discovery) ────────────────────────────────────────
-// Local voice is the default and needs no setup. Only when the user picked
-// Cloud voice (Robovoice) and this install isn't linked yet does the dashboard
-// offer to finish linking it (or switch back to local). Dismissible.
+// When speech-to-text or text-to-speech isn't answering (voice.runtime.status),
+// the dashboard offers Setup › Voice: start local voice or add a provider key.
+// Dismissible.
 const VOICE_CARD_DISMISS_KEY = "infinibot-voice-card-dismissed";
-let _voiceCard: { loaded: boolean; loading: boolean; linked: boolean; dismissed: boolean } = {
+let _voiceCard: { loaded: boolean; loading: boolean; ready: boolean; dismissed: boolean } = {
   loaded: false,
   loading: false,
-  linked: false,
+  ready: true,
   dismissed:
     typeof localStorage !== "undefined" && localStorage.getItem(VOICE_CARD_DISMISS_KEY) === "1",
 };
@@ -359,17 +359,12 @@ async function loadVoiceCardStatus(host: DashboardHost): Promise<void> {
   if (_voiceCard.loaded || _voiceCard.loading) return;
   _voiceCard.loading = true;
   try {
-    // Local voice (the default) needs no link: the card is for cloud voice only.
-    if (!isCloudVoiceActive()) _voiceCard.linked = true;
-    else if (isTabAvailable("robovoice") && host.client) {
-      const st = (await host.client.request("robovoice.link.status", { remote: false })) as {
-        linked?: boolean;
-        unlinkedAt?: string | null;
-      };
-      _voiceCard.linked = Boolean(st?.linked && !st.unlinkedAt);
+    if (host.client) {
+      const st = (await host.client.request("voice.runtime.status", {})) as { ok?: boolean };
+      _voiceCard.ready = st?.ok === true;
     }
   } catch {
-    /* unknown → offer to finish cloud voice setup */
+    /* unknown → no nag */
   } finally {
     _voiceCard.loaded = true;
     _voiceCard.loading = false;
@@ -385,16 +380,19 @@ function dismissVoiceCard(host: DashboardHost): void {
 
 function renderVoiceSetupCard(host: DashboardHost): TemplateResult | typeof nothing {
   void loadVoiceCardStatus(host);
-  if (!_voiceCard.loaded || _voiceCard.linked || _voiceCard.dismissed) return nothing;
+  if (!_voiceCard.loaded || _voiceCard.ready || _voiceCard.dismissed) return nothing;
   return html`
-    <div class="dash-voice-card" data-testid="dash-voice-robovoice">
+    <div class="dash-voice-card" data-testid="dash-voice-setup">
       <span class="dash-voice-icon">${icons.mic}</span>
       <div class="dash-voice-text">
-        <strong>Finish setting up Cloud voice</strong>
-        <span>You picked Cloud voice (Robovoice). Link this install to use it, or switch back to local voice any time.</span>
+        <strong>Voice isn't running</strong>
+        <span>Start local voice on this computer, or add an OpenAI, Groq, Deepgram, ElevenLabs or Cartesia key.</span>
       </div>
-      <button class="dash-voice-cta" @click=${() => host.setTab?.("voice")}>
-        Open Voice page →
+      <button class="dash-voice-cta" @click=${() => {
+        host.setTab?.("setup");
+        window.dispatchEvent(new CustomEvent("infinibot:setup-section", { detail: { section: "voice" } }));
+      }}>
+        Set up voice →
       </button>
       <button class="dash-voice-dismiss" title="Dismiss" @click=${() => dismissVoiceCard(host)}>${icons.x}</button>
     </div>
@@ -1171,17 +1169,17 @@ function renderNeedsNow(
       tab: "inbox",
     });
   }
-  if (_voiceCard.loaded && !_voiceCard.linked) {
+  if (_voiceCard.loaded && !_voiceCard.ready) {
     tiles.push({
       id: "voice",
       priority: 62,
       tone: "warn",
       icon: icons.mic,
       value: "OFF",
-      label: "Cloud voice not linked",
-      detail: "Link Robovoice, or switch back to local voice",
-      action: "Open Voice page",
-      tab: "voice",
+      label: "Voice not running",
+      detail: "Start local voice or add a provider key",
+      action: "Open Setup",
+      tab: "setup",
     });
   }
   if (systemPressure >= 80 || ds.systemHealth.nodesOnline < ds.systemHealth.nodesTotal) {

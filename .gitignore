@@ -154,3 +154,13 @@ ui/public/content-intel-thumbs/
 ui/src/dev/live-dump.json
 ui/src/ui/admin/verify/shots-v2/
 docs/dist-landing/
+
+# Content Studio browser posting: per-identity Chrome profiles (logged-in sessions — never commit)
+browser-profiles/
+.infinibot/browser-profiles/
+
+# Vendored QuickJS (MIT) for the Infinitrade indicator sandbox — must ship with the plugin.
+!extensions/infinitrade/src/icode/vendor/
+
+# MediaPipe runtime mirrored from node_modules by ui/vite.config.ts (hand control)
+ui/public/hand-control/wasm/

@@ -155,6 +155,8 @@ export type AppViewState = {
     slug: string;
     /** True until a list page has consumed it (prevents re-opening loops). */
     pending: boolean;
+    /** Sub-tab of the item to show (projects: content | notes | tasks | files …). */
+    section?: string;
   } | null;
   nostrProfileFormState: NostrProfileFormState | null;
   nostrProfileAccountId: string | null;
@@ -257,8 +259,10 @@ export type AppViewState = {
   leadQualifierFormsState?: import("./controllers/lead-qualifier-forms").LeadQualifierFormsState;
   /** Cron jobs / scheduled workflows on the Schedule view. */
   cronState?: import("./controllers/cron").CronState;
-  /** Sub-tab selected on /schedule (calendar | cron | workflows). */
-  scheduleTab?: "calendar" | "cron" | "workflows";
+  /** Every schedule (cron, workflows, tasks, daily review, reminders…) on /schedule. */
+  schedulesState?: import("./controllers/schedules").SchedulesState;
+  /** Sub-tab selected on /schedule. */
+  scheduleTab?: "calendar" | "all" | "recurring" | "cron" | "workflows";
   kanbanGalleryView: boolean;
   kanbanSelectedProjectId: string | null;
   /** Background revalidation in progress — cached data is already displayed. */

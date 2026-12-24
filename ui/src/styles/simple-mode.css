@@ -1,0 +1,401 @@
+/* Simple mode (ui/src/ui/controllers/ui-mode.ts): calm, ChatGPT-like shell.
+   No topbar row; <ib-simple-sidebar> in the nav column; content full height. */
+
+.shell.shell--simple {
+  --simple-nav-width: 276px;
+  grid-template-columns: var(--simple-nav-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "nav content";
+  /* clip, not hidden: a hidden shell is still a scroll container, and the
+     chat's scrollIntoView() scrolled the whole app up ~250px after a send. */
+  overflow: clip;
+}
+:root:has(infinibot-app > .shell--simple) {
+  --nav-width: var(--simple-nav-width, 276px);
+}
+/* Small laptops / tablets (720–1099 px): a slimmer labelled sidebar so the
+   page keeps most of the width. Below 720 px the phone shell takes over. */
+@media (min-width: 720px) and (max-width: 1099px) {
+  .shell.shell--simple {
+    --simple-nav-width: 240px;
+  }
+}
+/* Simple sidebar collapsed to its icon rail (<ib-simple-sidebar rail>). */
+.shell.shell--simple:has(> ib-simple-sidebar[rail]) {
+  --simple-nav-width: 68px;
+}
+.shell--simple > .content {
+  padding-top: 0;
+}
+.shell--simple > .content:not(.content--webchat) {
+  padding-top: 18px;
+}
+
+/* Floating menu button (pages without their own; Chat has one in its header). */
+.simple-menu-fab {
+  display: none;
+}
+
+@media (max-width: 719px) {
+  /* The sidebar is a fixed drawer here: one full-width content track. */
+  .shell.shell--simple {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-areas: "content";
+  }
+  :root:has(infinibot-app > .shell--simple) {
+    --nav-width: 0px;
+  }
+  .shell--simple > .content:not(.content--webchat) {
+    padding-top: calc(60px + env(safe-area-inset-top, 0px));
+  }
+  .simple-menu-fab {
+    position: fixed;
+    top: calc(10px + env(safe-area-inset-top, 0px));
+    left: 10px;
+    z-index: 900;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    border: 1px solid color-mix(in srgb, var(--g-fg, #f5f5f4) 10%, transparent);
+    background: color-mix(in srgb, #0a0a0c 78%, transparent);
+    color: var(--g-fg, #f5f5f4);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    cursor: pointer;
+  }
+  .simple-menu-fab svg {
+    width: 18px;
+    height: 18px;
+  }
+}
+
+/* "You're in Simple mode" banner on advanced pages opened by deep link. */
+.simple-mode-banner {
+  /* Floats over the page (full-bleed pages like Mesh have no flow to sit in). */
+  position: fixed;
+  z-index: 950;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  left: calc(var(--simple-nav-width, 276px) + (100vw - var(--simple-nav-width, 264px)) / 2);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(calc(100vw - var(--simple-nav-width, 276px) - 32px), 720px);
+  box-sizing: border-box;
+  box-shadow: 0 18px 50px #000b;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  animation: simple-banner-in 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  padding: 10px 10px 10px 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--g-primary, #d4af37) 30%, transparent);
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--g-primary, #d4af37) 11%, transparent), transparent 75%),
+    color-mix(in srgb, #0a0a0c 88%, transparent);
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--g-fg, #f5f5f4) 82%, transparent);
+}
+.simple-mode-banner b {
+  color: var(--g-fg, #f5f5f4);
+  font-weight: 600;
+}
+.simple-mode-banner__ico {
+  display: inline-flex;
+  color: var(--g-primary, #d4af37);
+}
+.simple-mode-banner__ico svg,
+.simple-mode-banner__x svg {
+  width: 15px;
+  height: 15px;
+}
+.simple-mode-banner__text {
+  flex: 1;
+  min-width: 0;
+}
+.simple-mode-banner__btn {
+  flex-shrink: 0;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 0;
+  color: #111;
+  background: linear-gradient(180deg, #f1d27a, var(--g-primary, #d4af37));
+  cursor: pointer;
+}
+.simple-mode-banner__x {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.6;
+}
+.simple-mode-banner__x:hover {
+  opacity: 1;
+}
+@keyframes simple-banner-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .simple-mode-banner {
+    animation: none;
+  }
+}
+@media (max-width: 719px) {
+  .simple-mode-banner {
+    left: 50%;
+    width: calc(100vw - 20px);
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+}
+@media (max-width: 600px) {
+  .simple-mode-banner {
+    flex-wrap: wrap;
+  }
+  .simple-mode-banner__text {
+    flex-basis: calc(100% - 70px);
+  }
+  .simple-mode-banner__btn {
+    margin-left: 27px;
+  }
+}
+
+/* Advanced sidebar: the mode switch above the System footer. */
+.nav-mode-switch {
+  padding: 8px 10px 4px;
+}
+.nav--collapsed .nav-mode-switch {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0;
+}
+
+/* Settings card */
+.mode-settings-card {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.mode-settings-card__text {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.mode-settings-card ib-mode-switch {
+  width: 240px;
+  max-width: 100%;
+}
+
+/* ── Essentials nav chrome (views/essentials-chrome.ts) ─────────────────── */
+
+/* Tabs inside an essential (Tasks, Agents, Memory, Files) or a Settings
+   section. Each tab is an existing route, so deep links keep landing. */
+.ib-page-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 0 auto 14px;
+  padding: 0 20px;
+  max-width: 1400px;
+  box-sizing: border-box;
+  position: relative;
+  z-index: 5;
+}
+.content--mesh > .ib-page-strip,
+.content--knowledge-graph > .ib-page-strip {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 0;
+  z-index: 40;
+}
+.ib-page-strip__title {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--g-fg, #f5f5f4) 42%, transparent);
+  white-space: nowrap;
+}
+.content--mesh > .ib-page-strip .ib-page-strip__title,
+.content--knowledge-graph > .ib-page-strip .ib-page-strip__title {
+  display: none;
+}
+.ib-page-strip__tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--g-fg, #f5f5f4) 9%, transparent);
+  background: color-mix(in srgb, #0b0b0e 80%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ib-page-strip__tab {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: color-mix(in srgb, var(--g-fg, #f5f5f4) 62%, transparent);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.18s, background 0.18s;
+}
+.ib-page-strip__tab:hover {
+  color: var(--g-fg, #f5f5f4);
+}
+.ib-page-strip__tab.is-on {
+  color: var(--g-fg, #f5f5f4);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--g-primary, #d4af37) 26%, transparent),
+    color-mix(in srgb, var(--g-primary, #d4af37) 12%, transparent)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--g-primary, #d4af37) 36%, transparent);
+}
+
+/* "Part of Business · Pin to sidebar" on a module page not in the sidebar. */
+.module-pin-chip {
+  position: fixed;
+  z-index: 940;
+  right: 18px;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--g-primary, #d4af37) 28%, transparent);
+  background: color-mix(in srgb, #0a0a0c 86%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 12px 36px #000a;
+  font-size: 12.5px;
+  color: color-mix(in srgb, var(--g-fg, #f5f5f4) 78%, transparent);
+  animation: simple-banner-in 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.module-pin-chip svg {
+  width: 14px;
+  height: 14px;
+}
+.module-pin-chip__ico {
+  display: inline-flex;
+  color: var(--g-primary, #d4af37);
+}
+.module-pin-chip__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: inherit;
+  font-weight: 650;
+  padding: 6px 11px;
+  border: 0;
+  border-radius: 999px;
+  color: #141007;
+  background: linear-gradient(180deg, #f1d27a, var(--g-primary, #d4af37));
+  cursor: pointer;
+}
+.module-pin-chip__x {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+}
+.module-pin-chip__x:hover {
+  opacity: 1;
+}
+
+/* Phone bottom bar (essentials): Chat, Voice, Tasks, Agents, More. */
+.ib-tabbar {
+  display: none;
+}
+@media (max-width: 719px) {
+  .shell.shell--simple:has(> .ib-tabbar) {
+    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-areas: "content" "tabbar";
+  }
+  .ib-tabbar {
+    grid-area: tabbar;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 2px;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid color-mix(in srgb, var(--g-fg, #f5f5f4) 8%, transparent);
+    background: color-mix(in srgb, #08080a 92%, transparent);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    z-index: 800;
+  }
+  .ib-tabbar__item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-height: 50px;
+    border: 0;
+    border-radius: 12px;
+    background: none;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    color: color-mix(in srgb, var(--g-fg, #f5f5f4) 55%, transparent);
+    cursor: pointer;
+  }
+  .ib-tabbar__item svg {
+    width: 20px;
+    height: 20px;
+  }
+  .ib-tabbar__item.is-on {
+    color: var(--g-fg, #f5f5f4);
+  }
+  .ib-tabbar__item.is-on svg {
+    color: var(--g-primary, #d4af37);
+    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--g-primary, #d4af37) 55%, transparent));
+  }
+  /* The bar is the way around on a phone: no floating menu / back buttons. */
+  .shell--simple:has(> .ib-tabbar) > .simple-menu-fab,
+  .shell--simple:has(> .ib-tabbar) > ib-simple-back-to-chat {
+    display: none;
+  }
+  .shell--simple:has(> .ib-tabbar) > .content:not(.content--webchat) {
+    padding-top: calc(14px + env(safe-area-inset-top, 0px));
+  }
+  .module-pin-chip {
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+    right: 10px;
+  }
+  .ib-page-strip {
+    padding: 0 12px;
+  }
+  .ib-page-strip__title {
+    display: none;
+  }
+}

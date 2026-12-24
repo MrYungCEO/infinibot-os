@@ -923,6 +923,56 @@ const table: PanelKindDef = {
   link: () => ({ tab: "", label: "" }),
 };
 
+/**
+ * A LIVE browser view in the chat: the tab an agent is working in (InfiniBot's
+ * own browser or the user's Chrome tab connected through the extension). The
+ * user watches at screencast latency, can Take over (click/type) and Give back.
+ * Frames never go through this resolver: the UI card subscribes with
+ * browser.viewer.open while it is visible (src/gateway/server-methods/browser-viewer.ts).
+ */
+const browserKind: PanelKindDef = {
+  id: "browser",
+  title: "Live browser",
+  description:
+    "a LIVE view of the browser you are driving (show it BEFORE you start filling a form / clicking around, " +
+    "so the user can watch and take over at any time)",
+  queryHelp:
+    "browser: { targetId?: string (tab id from the browser tool), profile?: 'default'|'chrome'|<name>, task?: short label }",
+  refreshMs: 0,
+  methods: ["browser.viewer.status"],
+  async resolve(q, call) {
+    const targetId = str(q, "targetId", "tabId", "id") ?? null;
+    const profile = str(q, "profile") ?? null;
+    const task = str(q, "task", "label") ?? "";
+    let available = true;
+    let reason: string | null = null;
+    try {
+      const st = (await call("browser.viewer.status", {})) as Rec;
+      available = st.available !== false;
+      reason = typeof st.reason === "string" ? st.reason : null;
+    } catch (err) {
+      // The UI asks again with the user's own connection; don't dead-end here.
+      reason = err instanceof Error ? err.message : String(err);
+    }
+    if (!available) {
+      throw new Error(reason ?? "The live browser isn't available on this plan or machine.");
+    }
+    const where = profile === "chrome" ? "your Chrome" : "InfiniBot's browser";
+    return {
+      data: { targetId, profile, task },
+      count: 1,
+      empty: false,
+      title: task ? `Live browser · ${task}` : "Live browser",
+      summary: `Live view of ${where} · Take over any time`,
+    };
+  },
+  toText(data) {
+    const d = data as { task?: string };
+    return `Live browser${d.task ? ` (${d.task})` : ""}: open InfiniBot to watch it live and take over.`;
+  },
+  link: () => ({ tab: "browser", path: "/browser", label: "Open Browser page" }),
+};
+
 export const PANEL_KIND_DEFS: readonly PanelKindDef[] = [
   mesh,
   project,
@@ -932,5 +982,6 @@ export const PANEL_KIND_DEFS: readonly PanelKindDef[] = [
   business,
   clientsKind,
   opportunities,
+  browserKind,
   table,
 ];

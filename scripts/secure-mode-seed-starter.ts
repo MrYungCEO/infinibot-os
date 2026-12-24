@@ -23,9 +23,7 @@ const STARTER: Array<{ title: string; status: SecureTaskStatus; priority: "low" 
   { title: "No external egress for secure runs: local-only tool allowlist, fail closed", status: "review", priority: "high", description: "Secure runs get read + secure_lane only. Link/media understanding, TTS, hooks, notifications text, Telegram completions and memory flush are skipped or redacted." },
   { title: "Secure Mode toggles + persistent indicator on KG, Kanban/Dashboard/HQ, Documents, chat, group chat and mobile", status: "review", priority: "medium", description: "secure.status / secure.set single source of truth, broadcast as secure.mode.changed." },
   { title: "Audit / threat-model doc (docs/security/secure-mode.md)", status: "done", priority: "medium", description: "What is isolated, what is encrypted, known gaps." },
-  { title: "Restart the live gateway to activate Secure Mode (restart-pending)", status: "todo", priority: "high", description: "Merged into deploy/flypic-fixes-live; the running gateway does not serve secure.* until restarted." },
   { title: "Verify encrypted swap / no hibernation on this host", status: "todo", priority: "medium", description: "Threat-model gap: live secure transcripts sit in tmpfs while unlocked." },
-  { title: "Optional: install libsecret-tools (secret-tool) for the primary keyring path", status: "todo", priority: "low", description: "This host currently uses libsecret through python-gi, which works." },
   { title: "Decide on a local-model exception for coder CLIs (currently always blocked)", status: "todo", priority: "low", description: "The gateway cannot verify where a CLI routes model calls." },
 ];
 

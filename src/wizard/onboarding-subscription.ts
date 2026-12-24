@@ -11,9 +11,9 @@
 
 import type { InfinibotConfig } from "../config/config.js";
 import type { RuntimeEnv } from "../runtime.js";
-import { getCliProviderInfo, resolveCliRoutingOrder } from "../agents/cli-routing.js";
+import { getCliProviderInfo } from "../agents/cli-routing.js";
 import {
-  applyCliRoutingSet,
+  applyBrainChoice,
   cliRoutingAvailable,
   testCliProvider,
 } from "../agents/cli-routing-setup.js";
@@ -193,8 +193,7 @@ export async function promptSubscriptionBrain(params: {
       return null;
     }
     progress.stop(`Connected. ${info.account} says: "${test.reply.slice(0, 80)}"`);
-    const order = resolveCliRoutingOrder(params.config).filter((id) => id !== choice);
-    return applyCliRoutingSet(params.config, { enabled: true, providers: [choice, ...order] });
+    return applyBrainChoice(params.config, { kind: "subscription", provider: choice });
   }
 }
 

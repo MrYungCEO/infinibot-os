@@ -47,6 +47,11 @@ export interface TtsSynthesizeOptions {
   format?: "mp3" | "wav" | "pcm" | "opus";
   /** Speaking rate multiplier where supported (1 = normal). */
   speed?: number;
+  /**
+   * Native provider only: force the local engine. "kokoro" skips Chatterbox
+   * (a persona bound to a Kokoro voice); "chatterbox" sends `voice` to it.
+   */
+  engine?: "chatterbox" | "kokoro";
 }
 
 export interface TtsProvider {

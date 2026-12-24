@@ -16,6 +16,9 @@
  * Emits `mesh3d-fallback` ({ reason }) when WebGL is unavailable or the
  * context is lost, so the host can drop back to 2D.
  */
+import { normalizeFrame } from "../../views/office3d/comms-model";
+import { meshCustomizationStore } from "../../views/agent-ops/mesh-customization-client";
+import { openCharacterEditor } from "../../views/agent-ops/character-editor-bus";
 import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { customElement, property, query, state } from "lit/decorators.js";
 import { icons } from "../../icons";
@@ -35,6 +38,30 @@ import { isTabAvailable } from "../../plugin-host";
 import type { QualityMode } from "./quality";
 import { AgentPanelLayer, agentPanelStyles, type PanelData } from "./agent-panels";
 import { ACTIVITY_LABEL, MeshWorldScene, STATE_COLOR } from "./world-scene";
+import { agentContacts, type AgentContactRow } from "../../chat/agent-contacts-store";
+import { agentContactSessionKey, agentIdFromContactKey, normalizeContactAgentId } from "../../../../../src/shared/agent-contacts/keys.js";
+import { webchatPathForKey } from "../../chat/chat-sessions";
+import { inferBasePathFromPathname } from "../../navigation";
+import { VOICE_CALL_STATE_EVENT } from "../../views/voice-robovoice/call-store.js";
+import {
+  PINNED_PLAZA_ID,
+  contactStatus,
+  defaultDockTab,
+  meshDeepLinkSearch,
+  onWorldIslandsChange,
+  parseMeshDeepLink,
+  setAgentPinned,
+  worldIslandById,
+  worldIslands,
+  withPinnedAgents,
+  type DockTab,
+  type PinnedVisual,
+  type SheetSnap,
+} from "./pinned-world";
+import "./agent-dock";
+import type { DockActivity } from "./agent-dock";
+
+export { registerWorldIsland, type WorldIslandDef } from "./pinned-world";
 import { parseColor, type ThemeTokens } from "./world-theme";
 
 export interface Mesh3DActions {
@@ -124,8 +151,12 @@ interface TickerItem {
 export class MeshWorld3D extends LitElement {
   @property({ attribute: false }) model: MeshWorldModel | null = null;
   @property({ attribute: false }) actions: Mesh3DActions | null = null;
+  /** Gateway client: pinned contacts (agentContacts.*), the dock's chat / docs RPCs. */
+  @property({ attribute: false }) client: { request: <T = unknown>(method: string, params?: unknown) => Promise<T>; subscribe?: (fn: (evt: { event?: string; payload?: unknown }) => void) => () => void } | null = null;
+  /** Follow ?agent=<id>&tab=… on mount and keep it in the URL while the dock is open. */
+  @property({ type: Boolean, attribute: "deep-link" }) deepLink = true;
   /** Phone layout (bottom sheet, smaller minimap, conservative quality). */
-  @property({ type: Boolean }) mobile = false;
+  @property({ type: Boolean, reflect: true }) mobile = false;
 
   @state() private selected: string | null = null;
   @state() private zoneSel: string | null = null;
@@ -141,7 +172,7 @@ export class MeshWorld3D extends LitElement {
   @state() private quality: QualityMode = "auto";
   @state() private tierLabel = "";
   @state() private fps = 0;
-  @state() private counts = { agents: 0, working: 0, plugins: 0, nodes: 0 };
+  @state() private counts = { agents: 0, working: 0, plugins: 0, nodes: 0, pinned: 0 };
   @state() private minimap = true;
   @state() private help = false;
   @state() private cinematic = false;
@@ -178,6 +209,26 @@ export class MeshWorld3D extends LitElement {
   private readonly recent = new Map<string, Array<{ text: string; at: number }>>();
   /** Desktop: the classic side panel (compose) is open for the selection. */
   @state() private sheetOpen = false;
+  /** Pinned agents (sidebar contacts) — same store as the sidebar. */
+  @state() private contacts: AgentContactRow[] = [];
+  private contactsLoaded = false;
+  private contactsTimer: ReturnType<typeof setInterval> | null = null;
+  private unsubContacts: (() => void) | null = null;
+  private unsubChars: (() => void) | null = null;
+  private unsubIslands: (() => void) | null = null;
+  /** Avatar key → pinned visual (status ring, unread, call pulse). */
+  private pinnedMap = new Map<string, PinnedVisual>();
+  /** Plaza avatars for pinned agents with no live run. */
+  private synthetic = new Map<string, MeshAgent>();
+  /** The agent dock (chat / call / docs / activity) for one avatar. */
+  @state() private dock: { key: string; agentId: string; sessionKey: string; name: string; tab: DockTab } | null = null;
+  @state() private sheetSnap: SheetSnap = "half";
+  private pendingDeep: { agentId: string; tab: DockTab; key?: string } | null = null;
+  private pendingDeepAt = 0;
+  private viewReady = false;
+  private call: { phase?: string; agentId?: string | null; sessionKey?: string | null } | null = null;
+  private speakTimer: ReturnType<typeof setInterval> | null = null;
+  private voiceMod: typeof import("../../views/voice-robovoice/call-store.js") | null = null;
 
   static override styles = [agentPanelStyles, css`
     :host {
@@ -197,6 +248,20 @@ export class MeshWorld3D extends LitElement {
     .stage {
       position: absolute;
       inset: 0;
+      transition: filter 0.25s ease;
+    }
+    /* Phone sheet fully expanded: the world is paused (no frames) and dimmed. */
+    :host([world-paused]) .stage {
+      filter: brightness(0.42) saturate(0.6);
+    }
+    :host([dock-open]) .mm-wrap,
+    :host([dock-open]) .panel {
+      display: none;
+    }
+    :host([dock-open][mobile]) .ticker,
+    :host([dock-open][mobile]) .stats,
+    :host([dock-open][mobile]) .follow-badge {
+      display: none;
     }
     .stage canvas {
       outline: none;
@@ -747,6 +812,26 @@ export class MeshWorld3D extends LitElement {
     }
     window.addEventListener("keydown", this.onKey);
     document.addEventListener("visibilitychange", this.onVisibility);
+    // CLI agent characters live in the mesh customization: follow it so edits show live.
+    if (this.client) void meshCustomizationStore.attach(this.client as never);
+    this.unsubChars?.();
+    this.unsubChars = meshCustomizationStore.subscribe(() => this.scene?.refreshCharacters());
+    this.unsubContacts = agentContacts.subscribe((st) => {
+      this.contacts = st.contacts;
+      this.contactsLoaded = st.loaded;
+      this.scheduleSync();
+    });
+    this.unsubIslands = onWorldIslandsChange(() => this.scheduleSync());
+    window.addEventListener(VOICE_CALL_STATE_EVENT, this.onCallState);
+    if (this.deepLink) {
+      this.pendingDeep = parseMeshDeepLink(window.location.search);
+      this.pendingDeepAt = performance.now();
+    }
+    void import("../../views/voice-robovoice/call-store.js").then((m) => {
+      this.voiceMod = m;
+      const st = m.voiceCall.state;
+      this.onCallState(new CustomEvent(VOICE_CALL_STATE_EVENT, { detail: { phase: st.phase, agentId: st.agentId, sessionKey: st.sessionKey } }));
+    }).catch(() => undefined);
   }
 
   override firstUpdated(): void {
@@ -762,16 +847,85 @@ export class MeshWorld3D extends LitElement {
       }
     }
     this.toggleAttribute("hud-collapsed", !this.hudOpen);
+    this.toggleAttribute("dock-open", !!this.dock);
   }
 
   override updated(changed: PropertyValues): void {
     if (changed.has("model") && this.scene) this.bindModel();
+    if (changed.has("client") && this.client) {
+      this.ensureContacts();
+      this.subscribeComms();
+    }
+  }
+
+  private commsUnsub: (() => void) | null = null;
+  /** Last office-comms visuals drawn (harness / tests). */
+  commsLog: Array<{ at: number; kind: string; label: string }> = [];
+  /**
+   * Office comms parity: the same gateway frames the Agent Office animates
+   * (verification.completion, subagent.message, agent.mail, review.message,
+   * session/mesh.message) become beams + rings in the world.
+   */
+  private subscribeComms(): void {
+    this.commsUnsub?.();
+    const c = this.client;
+    this.commsUnsub = c?.subscribe ? c.subscribe((evt) => this.injectFrame(evt)) : null;
+  }
+
+  /** Feed one gateway frame (also used by the replay harness). */
+  injectFrame(evt: { event?: string; payload?: unknown }): void {
+    if (!this.scene) return;
+    const sigs = normalizeFrame(evt).filter((s) => s.kind === "reviewing" || s.kind === "verdict" || s.kind === "message");
+    if (!sigs.length) return;
+    for (const v of this.scene.playSignals(sigs)) {
+      this.commsLog.push({ at: Date.now(), kind: v.kind, label: v.label });
+      if (this.commsLog.length > 50) this.commsLog.shift();
+    }
+  }
+
+  /**
+   * Point the shared contacts store at our client and load it once the socket
+   * is past its handshake (a request before hello is rejected, and the store
+   * would otherwise keep an empty list until the next agentContacts event).
+   */
+  private ensureContacts(): void {
+    const c = this.client as (Parameters<typeof agentContacts.attach>[0] & { connected?: boolean }) | null;
+    if (!c) return;
+    agentContacts.attach(c);
+    if (this.contactsTimer) clearInterval(this.contactsTimer);
+    let tries = 0;
+    const tick = () => {
+      if (!this.isConnected || ++tries > 120) {
+        if (this.contactsTimer) clearInterval(this.contactsTimer);
+        this.contactsTimer = null;
+        return;
+      }
+      if (c.connected === false) return;
+      if (this.contactsTimer) clearInterval(this.contactsTimer);
+      this.contactsTimer = null;
+      void agentContacts.refresh();
+    };
+    this.contactsTimer = setInterval(tick, 1000);
+    tick();
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.commsUnsub?.();
+    this.commsUnsub = null;
     window.removeEventListener("keydown", this.onKey);
     document.removeEventListener("visibilitychange", this.onVisibility);
+    window.removeEventListener(VOICE_CALL_STATE_EVENT, this.onCallState);
+    this.unsubContacts?.();
+    this.unsubContacts = null;
+    this.unsubChars?.();
+    this.unsubChars = null;
+    this.unsubIslands?.();
+    this.unsubIslands = null;
+    if (this.speakTimer) clearInterval(this.speakTimer);
+    this.speakTimer = null;
+    if (this.contactsTimer) clearInterval(this.contactsTimer);
+    this.contactsTimer = null;
     this.teardown();
   }
 
@@ -789,8 +943,11 @@ export class MeshWorld3D extends LitElement {
           onFrame: () => this.placePanels(),
           onAgentHover: (key, pt) => this.hoverAgent(key, pt),
           onZoneHover: (id, pt) => this.hoverZone(id, pt),
-          onAgentClick: (key) => this.selectAgent(key, true, true),
-          onZoneClick: (id) => this.selectZone(id),
+          onAgentClick: (key) => this.openDock(key),
+          onZoneClick: (id) => {
+            if (worldIslandById(id)?.onSelect?.() === true) return;
+            this.selectZone(id);
+          },
           onTierChange: () => this.refreshHud(),
           onFollowEnd: () => (this.following = null),
           onReset: () => {
@@ -820,28 +977,18 @@ export class MeshWorld3D extends LitElement {
         data: (key) => this.panelData(key),
         hover: (key) => this.scene?.setPanelHover(key),
         select: (key) => this.selectAgent(key, true),
-        open: (key) => {
-          const a = this.model?.agents.get(key);
-          if (a && this.actions?.openAgent(a) !== true) {
-            this.selectAgent(key);
-            this.sheetOpen = true;
-          }
-        },
+        open: (key) => this.openDock(key, "activity"),
         focus: (key) => {
           this.selectAgent(key, true);
           this.toggleFollow(key);
         },
         stop: (key) => {
-          const a = this.model?.agents.get(key);
+          const a = this.agentByKey(key);
           if (a) void this.doStop(a);
         },
-        message: (key) => {
-          this.selectAgent(key);
-          this.sheetOpen = true;
-          this.composeOpen = true;
-        },
+        message: (key) => this.openDock(key, "chat"),
         task: (key) => {
-          const a = this.model?.agents.get(key);
+          const a = this.agentByKey(key);
           if (a?.kanbanTaskId) this.actions?.openTask?.(a.kanbanTaskId);
         },
         measured: (box) => this.scene?.setPanelBox(box),
@@ -853,12 +1000,14 @@ export class MeshWorld3D extends LitElement {
     this.themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-theme-mode", "data-palette", "style", "class"] });
     this.bindModel();
     this.scene.resetView(0);
+    this.viewReady = true;
     this.resyncTimer = setInterval(() => this.scheduleSync(), 2500);
     this.hudTimer = setInterval(() => this.refreshHud(), 500);
     this.exposeProbe();
   }
 
   private teardown(): void {
+    this.viewReady = false;
     this.unsub?.();
     this.unsub = null;
     if (this.syncRaf) cancelAnimationFrame(this.syncRaf);
@@ -926,7 +1075,7 @@ export class MeshWorld3D extends LitElement {
 
   /** Live content for one agent's overlay panel. */
   private panelData(key: string): PanelData | null {
-    const a = this.model?.agents.get(key);
+    const a = this.agentByKey(key);
     if (!a) return null;
     const placed = this.layout?.agents.find((p) => p.key === key);
     const card = buildAgentHoverCardModel(a, this.model?.nodes.get(a.nodeId), null);
@@ -968,8 +1117,13 @@ export class MeshWorld3D extends LitElement {
 
   private readonly onVisibility = (): void => this.applyActive();
 
+  private get sheetCovers(): boolean {
+    return this.mobile && !!this.dock && this.sheetSnap === "full";
+  }
+
   private applyActive(): void {
-    this.scene?.setActive(this.onScreen && document.visibilityState !== "hidden");
+    this.scene?.setActive(this.onScreen && document.visibilityState !== "hidden" && !this.sheetCovers);
+    this.toggleAttribute("world-paused", this.sheetCovers);
   }
 
   private bindModel(): void {
@@ -1002,8 +1156,18 @@ export class MeshWorld3D extends LitElement {
     const scene = this.scene;
     if (!m || !scene) return;
     this.lastSync = performance.now();
-    this.layout = m.layout();
+    const merged = withPinnedAgents(m.layout(), {
+      contacts: this.contacts,
+      live: m.agents,
+      islands: worldIslands(),
+      extra: (id) => this.callExtra(id),
+      nodeName: (id) => m.nodes.get(id)?.name,
+    });
+    this.layout = merged.layout;
+    this.pinnedMap = merged.pinned;
+    this.synthetic = merged.synthetic;
     scene.setLayout(this.layout);
+    scene.setPinned(this.pinnedMap);
     const fx = m.effectsSince(this.lastFx);
     if (fx.length) {
       this.lastFx = fx[fx.length - 1].id;
@@ -1011,9 +1175,10 @@ export class MeshWorld3D extends LitElement {
       this.pushTicker(fx);
     }
     const c = m.counts();
-    this.counts = { agents: c.agents, working: c.working, plugins: c.plugins, nodes: c.nodes };
-    if (this.selected && !m.agents.has(this.selected)) this.selected = null;
+    this.counts = { agents: c.agents + this.synthetic.size, working: c.working, plugins: c.plugins, nodes: c.nodes, pinned: this.pinnedMap.size };
+    if (this.selected && !this.agentByKey(this.selected)) this.selected = null;
     if (this.zoneSel && !this.layout.zones.some((z) => z.id === this.zoneSel)) this.zoneSel = null;
+    this.consumeDeepLink();
     this.requestUpdate();
     this.drawMinimap();
   }
@@ -1023,7 +1188,7 @@ export class MeshWorld3D extends LitElement {
     if (!this.scene) return;
     const host = this.getBoundingClientRect();
     const rects: Array<{ x: number; y: number; w: number; h: number }> = [];
-    for (const sel of [".toolbar", ".stats", ".ticker", ".mm-wrap", ".panel", ".follow-badge"]) {
+    for (const sel of [".toolbar", ".stats", ".ticker", ".mm-wrap", ".panel", ".follow-badge", "mesh-agent-dock"]) {
       const el = this.renderRoot.querySelector(sel) as HTMLElement | null;
       if (!el || !el.offsetParent) continue;
       const r = el.getBoundingClientRect();
@@ -1047,7 +1212,7 @@ export class MeshWorld3D extends LitElement {
   // ── ticker ──
 
   private agentName(key: string): string {
-    const a = this.model?.agents.get(key);
+    const a = this.agentByKey(key);
     return (a?.label || a?.agentId || key.split(":").pop() || key).slice(0, 28);
   }
 
@@ -1113,7 +1278,7 @@ export class MeshWorld3D extends LitElement {
       this.tooltip = null;
       return;
     }
-    const a = this.model?.agents.get(key);
+    const a = this.agentByKey(key);
     if (!a) return;
     const card = buildAgentHoverCardModel(a, this.model?.nodes.get(a.nodeId), null);
     const act = this.scene?.agentActivity(key);
@@ -1169,10 +1334,248 @@ export class MeshWorld3D extends LitElement {
     if (key && openFocus && this.actions && (this.mobile || !this.panels)) {
       this.focusTimer = setTimeout(() => {
         this.focusTimer = null;
-        const a = this.selected === key ? this.model?.agents.get(key) : undefined;
+        const a = this.selected === key ? this.agentByKey(key) : undefined;
         if (a && this.actions?.openAgent(a) === true) this.focusOpened = true;
       }, fly ? 720 : 0);
     }
+  }
+
+  // ── pinned agents + agent dock ──
+
+  /** Live model agent, or a pinned agent standing on the plaza. */
+  private agentByKey(key: string): MeshAgent | undefined {
+    return this.model?.agents.get(key) ?? this.synthetic.get(key);
+  }
+
+  private callLive(): boolean {
+    const ph = this.call?.phase;
+    return ph === "starting" || ph === "connecting" || ph === "active";
+  }
+
+  /** In-call + speaking level for a pinned agent (its ring pulses while it talks). */
+  private callExtra(agentId: string): { inCall?: boolean; speaking?: number } | undefined {
+    if (!this.callLive()) return undefined;
+    const c = this.call!;
+    const key = (() => {
+      try {
+        return agentContactSessionKey(agentId);
+      } catch {
+        return "";
+      }
+    })();
+    const mine = c.sessionKey ? c.sessionKey === key : c.agentId === agentId;
+    if (!mine) return undefined;
+    let speaking = 0;
+    const lv = this.voiceMod?.voiceCall.levels();
+    if (lv) speaking = lv.agentSpeaking ? Math.max(0.35, lv.agentLevel || 0) : Math.min(0.2, lv.agentLevel || 0);
+    return { inCall: true, speaking };
+  }
+
+  private readonly onCallState = (e: Event): void => {
+    this.call = (e as CustomEvent<{ phase?: string; agentId?: string | null; sessionKey?: string | null }>).detail ?? null;
+    const live = this.callLive();
+    if (live && !this.speakTimer) {
+      // ~10 Hz: refresh the in-call ring / speaking pulse without a layout pass.
+      this.speakTimer = setInterval(() => this.refreshPinnedVisuals(), 100);
+    } else if (!live && this.speakTimer) {
+      clearInterval(this.speakTimer);
+      this.speakTimer = null;
+    }
+    this.scheduleSync();
+  };
+
+  private refreshPinnedVisuals(): void {
+    if (!this.scene || !this.pinnedMap.size) return;
+    let changed = false;
+    for (const [key, v] of this.pinnedMap) {
+      const ex = this.callExtra(v.agentId);
+      const row = this.contacts.find((c) => c.sessionKey === key);
+      const live = this.model?.agents.get(key);
+      const status = row ? contactStatus(row, { inCall: ex?.inCall, liveWorking: !!live && /running|working|active|busy|streaming|thinking/i.test(live.status) }) : v.status;
+      const speaking = ex?.speaking ?? 0;
+      if (status !== v.status || Math.abs(speaking - v.speaking) > 0.02) {
+        this.pinnedMap.set(key, { ...v, status, speaking });
+        changed = true;
+      }
+    }
+    if (changed) this.scene.setPinned(this.pinnedMap);
+  }
+
+  /** Open the dock for an avatar (camera flies to and frames it). */
+  openDock(key: string, tab?: DockTab): void {
+    const a = this.agentByKey(key);
+    const pv = this.pinnedMap.get(key);
+    const agentId =
+      normalizeContactAgentId(pv?.agentId ?? a?.agentId ?? agentIdFromContactKey(key) ?? (this.dock?.key === key ? this.dock.agentId : "")) ?? "main";
+    const contact = this.contacts.find((c) => c.agentId === agentId);
+    const name = pv?.name || (contact ? contact.label || contact.name : "") || a?.label || agentId;
+    const t = tab ?? (this.dock?.key === key ? this.dock.tab : defaultDockTab(!!pv));
+    this.selectAgent(key, false);
+    // Frame the agent in the part of the world the dock leaves visible.
+    this.scene?.flyToAgent(key, this.mobile ? 15 : 19, this.mobile ? 0.3 : 0, this.mobile ? 0 : 0.17);
+    this.tooltip = null;
+    this.dock = { key, agentId, sessionKey: contact?.sessionKey || agentContactSessionKey(agentId), name, tab: t };
+    if (contact && contact.unread > 0 && t === "chat") void agentContacts.markRead(agentId);
+    this.writeDeepLink();
+    void this.updateComplete.then(() => this.syncLabelAvoid());
+  }
+
+  /** Open the dock for an agent id (deep links): its pinned avatar, else a live run, else the dock alone. */
+  openDockForAgent(agentId: string, tab?: DockTab): boolean {
+    const id = normalizeContactAgentId(agentId);
+    if (!id) return false;
+    const contact = this.contacts.find((c) => c.agentId === id);
+    const key =
+      (contact && this.agentByKey(contact.sessionKey) ? contact.sessionKey : null) ??
+      this.layout?.agents.find((p) => p.agent.agentId === id)?.key ??
+      null;
+    if (key) {
+      this.openDock(key, tab);
+      return true;
+    }
+    this.selectAgent(null);
+    this.dock = { key: agentContactSessionKey(id), agentId: id, sessionKey: agentContactSessionKey(id), name: contact ? contact.label || contact.name : id, tab: tab ?? "chat" };
+    this.writeDeepLink();
+    return true;
+  }
+
+  closeDock(): void {
+    const d = this.dock;
+    this.dock = null;
+    this.sheetSnap = "half";
+    if (d && this.selected === d.key) this.selectAgent(null);
+    this.writeDeepLink();
+    this.applyActive();
+    void this.updateComplete.then(() => this.syncLabelAvoid());
+  }
+
+  private consumeDeepLink(): void {
+    const want = this.pendingDeep;
+    // After mount()'s initial resetView, so the camera flight to the agent sticks.
+    if (!want || !this.scene || !this.viewReady) return;
+    const id = want.agentId;
+    if (want.key && this.agentByKey(want.key)) {
+      this.pendingDeep = null;
+      this.openDock(want.key, want.tab);
+      return;
+    }
+    const contact = this.contacts.find((c) => c.agentId === id);
+    const placed = !want.key && (contact && this.agentByKey(contact.sessionKey)) || this.layout?.agents.some((p) => p.agent.agentId === id);
+    // Wait for the contacts list so a pinned agent opens on its plaza avatar, not a dock alone.
+    if (!placed && (!this.contactsLoaded || performance.now() - this.pendingDeepAt < 8000)) return;
+    this.pendingDeep = null;
+    this.openDockForAgent(id, want.tab);
+  }
+
+  private writeDeepLink(): void {
+    if (!this.deepLink) return;
+    try {
+      const loc = window.location;
+      const search = meshDeepLinkSearch(loc.search, this.dock?.agentId ?? null, this.dock?.tab ?? null);
+      if (search !== loc.search) window.history.replaceState(window.history.state, "", `${loc.pathname}${search}${loc.hash}`);
+    } catch {
+      /* sandboxed */
+    }
+  }
+
+  private onDockTab(tab: DockTab): void {
+    if (!this.dock) return;
+    this.dock = { ...this.dock, tab };
+    const row = this.contacts.find((c) => c.agentId === this.dock!.agentId);
+    if (tab === "chat" && row && row.unread > 0) void agentContacts.markRead(row.agentId);
+    this.writeDeepLink();
+  }
+
+  /** Phone: a fully expanded sheet covers the world — pause rendering (battery) and dim it. */
+  private onDockSheet(snap: SheetSnap): void {
+    this.sheetSnap = snap;
+    this.applyActive();
+  }
+
+  private async onDockPin(pin: boolean): Promise<void> {
+    const d = this.dock;
+    if (!d) return;
+    this.ensureContacts();
+    await setAgentPinned(agentContacts, d.agentId, pin);
+    this.flash(pin ? `${d.name} pinned — it's in your sidebar Agents and on the plaza` : `${d.name} unpinned`);
+  }
+
+  private onDockAction(act: string): void {
+    const d = this.dock;
+    if (!d) return;
+    const a = this.agentByKey(d.key);
+    switch (act) {
+      case "open-session": {
+        const base = inferBasePathFromPathname(window.location.pathname);
+        window.history.pushState({}, "", webchatPathForKey(d.sessionKey, base));
+        window.dispatchEvent(new PopStateEvent("popstate"));
+        window.dispatchEvent(new CustomEvent("infinibot:webchat-new", { detail: { key: d.sessionKey } }));
+        break;
+      }
+      case "details":
+        if (a && this.model?.agents.has(d.key)) this.actions?.openAgent(a);
+        break;
+      case "follow":
+        this.toggleFollow(d.key);
+        break;
+      case "stop":
+        if (a) void this.doStop(a);
+        break;
+      case "task":
+        if (a?.kanbanTaskId) this.actions?.openTask?.(a.kanbanTaskId);
+        break;
+      case "character":
+        openCharacterEditor(a ?? { sessionKey: d.key, agentId: d.agentId, label: d.name }, { pinned: this.pinnedMap.has(d.key) || this.contacts.some((c) => c.agentId === d.agentId) });
+        break;
+    }
+  }
+
+  private dockActivity(key: string): DockActivity | null {
+    const live = this.model?.agents.get(key);
+    const pd = this.panelData(key);
+    if (!pd) return null;
+    return {
+      stateLabel: pd.stateLabel,
+      tone: pd.tone,
+      task: live ? pd.task : "",
+      tool: pd.tool,
+      progress: pd.progress,
+      elapsed: live ? pd.elapsed : "—",
+      zone: pd.zone,
+      recent: pd.recent,
+      running: !!live && pd.running,
+      following: pd.following,
+      canTask: pd.canTask,
+      hasRun: !!live,
+    };
+  }
+
+  private renderDock() {
+    const d = this.dock;
+    if (!d) return nothing;
+    const pv = this.pinnedMap.get(d.key) ?? [...this.pinnedMap.values()].find((v) => v.agentId === d.agentId);
+    const contact = this.contacts.find((c) => c.agentId === d.agentId);
+    const status = pv?.status ?? (contact ? contactStatus(contact) : this.agentByKey(d.key) ? "working" : "idle");
+    return html`<mesh-agent-dock
+      data-testid="mesh3d-dock"
+      .client=${this.client}
+      .agentId=${d.agentId}
+      .sessionKey=${d.sessionKey}
+      .name=${contact ? contact.label || contact.name : pv?.name || d.name}
+      .pinned=${!!contact}
+      .canPin=${agentContacts.state.supported}
+      .status=${status}
+      .nodeLabel=${pv?.nodeLabel ?? null}
+      .unread=${contact?.unread ?? 0}
+      .activity=${this.dockActivity(d.key)}
+      .tab=${d.tab}
+      ?mobile=${this.mobile}
+      @dock-close=${() => this.closeDock()}
+      @dock-tab=${(e: CustomEvent<{ tab: DockTab }>) => this.onDockTab(e.detail.tab)}
+      @dock-sheet=${(e: CustomEvent<{ snap: SheetSnap }>) => this.onDockSheet(e.detail.snap)}
+      @dock-pin=${(e: CustomEvent<{ pin: boolean }>) => void this.onDockPin(e.detail.pin)}
+      @dock-action=${(e: CustomEvent<{ act: string }>) => this.onDockAction(e.detail.act)}
+    ></mesh-agent-dock>`;
   }
 
   private selectZone(id: string): void {
@@ -1245,6 +1648,8 @@ export class MeshWorld3D extends LitElement {
       return;
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    // Keys aimed at the dock (its buttons, the chat) are not world shortcuts.
+    if (e.key !== "Escape" && path.some((n) => n instanceof HTMLElement && n.tagName === "MESH-AGENT-DOCK")) return;
     const k = e.key;
     let handled = true;
     switch (k) {
@@ -1273,6 +1678,7 @@ export class MeshWorld3D extends LitElement {
         break;
       case "Escape":
         if (this.help) this.help = false;
+        else if (this.dock) this.closeDock();
         else if (this.following) this.toggleFollow(null);
         else if (this.selected || this.zoneSel) {
           this.selectAgent(null);
@@ -1413,6 +1819,30 @@ export class MeshWorld3D extends LitElement {
       setAutoRotate: (on: boolean) => el.scene?.setAutoRotate(on),
       resetView: () => el.scene?.resetView(0),
       selected: () => el.selected,
+      pinned: () => el.scene?.pinnedLabels() ?? [],
+      contacts: () => el.contacts.map((c) => ({ agentId: c.agentId, sessionKey: c.sessionKey, name: c.label || c.name })),
+      openDock: (key: string, tab?: DockTab) => el.openDock(key, tab),
+      openAgent: (agentId: string, tab?: DockTab) => el.openDockForAgent(agentId, tab),
+      dock: () => (el.dock ? { ...el.dock } : null),
+      pinnedState: () => [...el.pinnedMap].map(([key, v]) => ({ key, ...v })),
+      /** Perf / layout checks only: add `n` local-only pinned rows (no gateway writes; the next store update replaces them). */
+      simulatePinned: (n: number) => {
+        const base = el.contacts.filter((c) => !c.agentId.startsWith("sim-"));
+        const extra = Array.from({ length: Math.max(0, n - base.length) }, (_, i) => ({
+          ...base[0],
+          agentId: `sim-${i}`,
+          sessionKey: `agent:sim-${i}:contact`,
+          name: `Sim Agent ${i + 1}`,
+          label: undefined,
+          unread: i % 5 === 0 ? 2 : 0,
+          working: i % 4 === 0,
+          updatedAt: Date.now(),
+        })) as AgentContactRow[];
+        el.contacts = [...base, ...extra];
+        el.sync();
+        return el.contacts.length;
+      },
+      closeDock: () => el.closeDock(),
       zoneSelected: () => el.zoneSel,
     };
   }
@@ -1435,8 +1865,8 @@ export class MeshWorld3D extends LitElement {
 
   private renderAgentPanel() {
     const key = this.selected;
-    const a = key ? this.model?.agents.get(key) : undefined;
-    if (!a || !this.actions || this.focusOpened) return nothing;
+    const a = key ? this.agentByKey(key) : undefined;
+    if (!a || !this.actions || this.focusOpened || this.dock) return nothing;
     if (!this.mobile && this.panels && !this.sheetOpen) return nothing;
     const card = buildAgentHoverCardModel(a, this.model?.nodes.get(a.nodeId), null);
     const tone = this.toneOf(a);
@@ -1490,7 +1920,7 @@ export class MeshWorld3D extends LitElement {
       <aside class="panel glass" role="dialog" aria-label="${z.name}" data-testid="mesh3d-zone-panel">
         <button class="close" title="Close (Esc)" aria-label="Close" @click=${() => (this.zoneSel = null)}>${icons.x}</button>
         <h3>${z.name}</h3>
-        <div class="sub">${z.kind === "plugin" ? "Plugin building" : z.kind === "island" ? "Federation node" : "Station sector"} · ${z.subtitle}</div>
+        <div class="sub">${z.kind === "plugin" ? "Plugin building" : z.id === PINNED_PLAZA_ID ? "Your pinned agents — tap one to chat, call or open its docs" : z.id.startsWith("island:") ? "Island" : z.kind === "island" ? "Federation node" : "Station sector"} · ${z.subtitle}</div>
         <span class="chip" style="color:${hex(this.scene?.palette.accent ?? z.accent)}">${z.monogram ? html`<b>${z.monogram}</b>` : nothing}${occ.length} agent${occ.length === 1 ? "" : "s"} here</span>
         <dl style="margin-top:12px">
           ${z.pluginId ? html`<dt>Plugin</dt><dd>${z.pluginId}</dd>` : nothing}
@@ -1500,7 +1930,7 @@ export class MeshWorld3D extends LitElement {
         </dl>
         ${occ.length
           ? html`<div class="occ">
-              ${occ.map((p) => html`<button @click=${() => this.selectAgent(p.key, true)}><span class="dot" style="color:${this.stateTone(p.state)}"></span>${p.agent.label || p.agent.agentId}</button>`)}
+              ${occ.map((p) => html`<button @click=${() => this.openDock(p.key)}><span class="dot" style="color:${this.stateTone(p.state)}"></span>${p.agent.label || p.agent.agentId}</button>`)}
             </div>`
           : nothing}
         ${z.kind === "plugin"
@@ -1617,6 +2047,7 @@ export class MeshWorld3D extends LitElement {
 
       <div class="stats glass" aria-live="polite" data-testid="mesh3d-stats">
         <span><b>${this.counts.agents}</b> agents</span>
+        ${this.counts.pinned ? html`<span data-testid="mesh3d-pinned-count"><b>${this.counts.pinned}</b> pinned</span>` : nothing}
         <span><b>${this.counts.working}</b> working</span>
         <span><b>${this.counts.plugins}</b> plugins</span>
         ${this.counts.nodes > 1 ? html`<span><b>${this.counts.nodes}</b> nodes</span>` : nothing}
@@ -1641,7 +2072,7 @@ export class MeshWorld3D extends LitElement {
         ? html`<div class="mm-wrap glass"><canvas class="mm" aria-label="Minimap — click to move the camera" @pointerdown=${(e: PointerEvent) => this.onMinimapClick(e)}></canvas></div>`
         : nothing}
 
-      ${this.renderAgentPanel()} ${this.renderZonePanel()}
+      ${this.renderAgentPanel()} ${this.renderZonePanel()} ${this.renderDock()}
 
       ${this.tooltip && !this.mobile
         ? html`<div class="tooltip glass" style=${this.tooltipStyle(this.tooltip)}>

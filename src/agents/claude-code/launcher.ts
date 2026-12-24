@@ -6,6 +6,7 @@
  * builds the appropriate CLI flags, and manages the subprocess lifecycle.
  */
 
+import { CLAUDE_CLI_DEFAULT_MODEL } from "../cli-model-catalog.js";
 import { randomUUID } from "node:crypto";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runCommandWithTimeout, type SpawnResult } from "../../process/exec.js";
@@ -130,8 +131,8 @@ function buildArgs(
     }
   }
 
-  // Model override
-  const model = options.model;
+  // Model: the caller's pick, else Claude Code's catalogue default (Opus 5.6).
+  const model = options.model?.trim() || CLAUDE_CLI_DEFAULT_MODEL;
   if (model) {
     args.push("--model", model);
   }
@@ -363,6 +364,7 @@ export async function spawnClaudeCodeAgent(
       timeoutMs,
       cwd: workdir,
       env,
+      killTree: true,
       ...(stdinText !== undefined ? { input: stdinText } : {}),
     });
 

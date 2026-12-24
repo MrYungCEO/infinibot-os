@@ -114,7 +114,12 @@ import { getFederationAuditLogger, type AuditEventType } from "./audit-log.js";
 import { pushStreamChunk, pushStreamError, type StreamChunk } from "./hub-forward.js";
 import { removeRemoteSessionsForNode } from "./remote-session-registry.js";
 import { appendSpawnEvent } from "../agents/spawn-ledger.js";
-import { revokedSatelliteIds, upsertPairedDevice, tokenFingerprint } from "./paired-devices.js";
+import {
+  isSatelliteToken,
+  revokedSatelliteIds,
+  upsertPairedDevice,
+  tokenFingerprint,
+} from "./paired-devices.js";
 
 /** TTL/size bound for the tunneled handlers' dedupe map (mirrors the gateway's own). */
 export const TUNNELED_DEDUPE_TTL_MS = 5 * 60_000;
@@ -559,6 +564,17 @@ export class FederationHub extends EventEmitter {
         `Failed to fulfill identity.sync.request from ${nodeId}: ${err instanceof Error ? err.message : String(err)}`,
       );
     });
+  }
+
+  /**
+   * Verify a satellite's signed device credential for the replica sync HTTP
+   * endpoint (same signature/expiry/revocation checks as register). Returns
+   * the satellite id, or null. The token itself is never logged.
+   */
+  authenticateSatelliteToken(token: unknown): string | null {
+    if (!isSatelliteToken(token)) return null;
+    if (this.security.diagnoseSatelliteToken(token)) return null;
+    return this.security.validateSatelliteToken(token) ? token.satelliteId : null;
   }
 
   /**
@@ -2296,6 +2312,10 @@ export class FederationHub extends EventEmitter {
       };
     }
 
+    // Satellites on desktop <= 2026.12.11 keep the heartbeat-ack time from the
+    // previous socket and drop a new connection as "stale" right after the
+    // register ack. A fresh ack first resets their liveness window.
+    socket.send(buildHeartbeatAckMessage(Date.now()));
     const ack = buildRegisterAckMessage(true, node.id, undefined, securityPayload);
     socket.send(ack);
 

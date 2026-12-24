@@ -37,10 +37,23 @@ import {
   getActiveColors,
   getActiveFonts,
   getActiveBackground,
+  getActiveLook,
+  getThemeVersion,
+  setActiveLook,
   setActiveTheme,
   subscribeTheme,
 } from './runtime.js';
-import { BUILT_IN_PALETTES, DEFAULT_THEME, resolveMode } from './palettes.js';
+import { BUILT_IN_PALETTES, DEFAULT_THEME, resolveColors, resolveMode } from './palettes.js';
+import {
+  APPEARANCE_CHANGED_EVENT,
+  getAppearance,
+  isNewer,
+  loadDeviceAppearance,
+  openAccount,
+  subscribeAppearance,
+  syncAppearance,
+} from './appearance/appearance-store.js';
+import { getActiveProfile } from '../connection/profile-store';
 
 const ThemeContext = createContext(null);
 
@@ -175,6 +188,31 @@ export function ThemeProvider({ gateway, children }) {
     };
   }, [gateway?.sendReq, gateway?.subscribeEvent, gateway?.status, syncEnabled]);
 
+  // 3b) Background photo, its dim and the glass clarity (Appearance on the web).
+  useEffect(() => {
+    const apply = () => {
+      const a = getAppearance();
+      setActiveLook({ photo: a.photo?.key, dim: a.dim, clarity: a.clarity, grid: a.photo?.grid });
+    };
+    const unsub = subscribeAppearance(apply);
+    loadDeviceAppearance().then(apply);
+    return unsub;
+  }, []);
+  useEffect(() => {
+    if (!gateway?.sendReq) return undefined;
+    const { sendReq, subscribeEvent, status } = gateway;
+    let alive = true;
+    (async () => {
+      const p = await getActiveProfile().catch(() => null);
+      await openAccount(p?.id); // the last look, also offline
+      if (alive && status === 'connected') await syncAppearance(sendReq);
+    })();
+    const unsub = status === 'connected'
+      ? subscribeEvent?.(APPEARANCE_CHANGED_EVENT, (payload) => { if (isNewer(payload)) syncAppearance(sendReq); })
+      : null;
+    return () => { alive = false; unsub?.(); };
+  }, [gateway?.sendReq, gateway?.subscribeEvent, gateway?.status]);
+
   // 4) React to "system" mode changes when the device theme switches.
   useEffect(() => {
     const sub = Appearance.addChangeListener(() => {
@@ -243,9 +281,11 @@ export function ThemeProvider({ gateway, children }) {
     [gateway, syncEnabled],
   );
 
+  const version = getThemeVersion();
   const value = useMemo(() => {
     return {
       isReady,
+      look: getActiveLook(),
       mode: getActiveTheme().mode,
       palette: getActiveTheme().paletteId,
       background: getActiveBackground(),
@@ -260,11 +300,25 @@ export function ThemeProvider({ gateway, children }) {
       setLocalOverride,
       pushThemeToMaster,
     };
-    // The setTick state is what triggers re-evaluation here; we don't depend
-    // on it directly because the getters always read live state.
+    // The getters read live state; `version` says when it changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isReady, palettes, syncEnabled, masterTheme, localOverride, setSyncEnabled, setLocalOverride, pushThemeToMaster]);
+  }, [version, isReady, palettes, syncEnabled, masterTheme, localOverride, setSyncEnabled, setLocalOverride, pushThemeToMaster]);
 
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+}
+
+/**
+ * InfiniBot's own gold for the pages about getting connected (first run,
+ * sign-in, pairing, connections), so they match the logo. Only while the app
+ * wears its default silver look: a theme the user chose is left alone.
+ */
+export function BrandTheme({ children }) {
+  const theme = useTheme();
+  const value = useMemo(() => {
+    if (theme.palette !== DEFAULT_THEME.paletteId || theme.mode !== 'dark' || theme.tokens?.primary) return theme;
+    const colors = resolveColors({ mode: 'dark', paletteId: 'infinibot-gold', tokens: {} }, theme.look);
+    return { ...theme, colors: { ...colors, brand: true, borderStrong: 'rgba(255,221,158,0.24)' } };
+  }, [theme]);
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 
@@ -275,6 +329,7 @@ export function useTheme() {
     // splash) still get usable colors. Reads from the runtime cache.
     return {
       isReady: false,
+      look: getActiveLook(),
       mode: getActiveTheme().mode,
       palette: getActiveTheme().paletteId,
       background: getActiveBackground(),

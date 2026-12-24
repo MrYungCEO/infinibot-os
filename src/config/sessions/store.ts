@@ -221,6 +221,29 @@ export function readSessionUpdatedAt(params: {
   }
 }
 
+/**
+ * 2026-12-13 gateway load: each session kept a ~540 KB skillsSnapshot (the
+ * full skills prompt), which grew the main store to 86 MB; every read deep-
+ * cloned it and every save rewrote it. A missing snapshot is rebuilt on the
+ * session's next run (commands/agent.ts, cron isolated run), so drop it from
+ * sessions idle longer than a day. INFINIBOT_SESSION_SNAPSHOT_IDLE_MS=0 = off.
+ */
+const SNAPSHOT_IDLE_MS = Number(process.env.INFINIBOT_SESSION_SNAPSHOT_IDLE_MS ?? 86_400_000);
+function pruneIdleSkillsSnapshots(store: Record<string, SessionEntry>): void {
+  if (!(SNAPSHOT_IDLE_MS > 0)) return;
+  const cutoff = Date.now() - SNAPSHOT_IDLE_MS;
+  for (const [key, entry] of Object.entries(store)) {
+    if (!entry || !entry.skillsSnapshot) continue;
+    if ((entry.updatedAt ?? 0) >= cutoff) continue;
+    if (Object.isFrozen(entry)) {
+      const { skillsSnapshot: _drop, ...rest } = entry;
+      store[key] = rest as SessionEntry;
+    } else {
+      delete entry.skillsSnapshot;
+    }
+  }
+}
+
 async function saveSessionStoreUnlocked(
   storePath: string,
   store: Record<string, SessionEntry>,
@@ -229,6 +252,7 @@ async function saveSessionStoreUnlocked(
   invalidateSessionStoreCache(storePath);
 
   normalizeSessionStore(store);
+  pruneIdleSkillsSnapshots(store);
 
   await fs.promises.mkdir(path.dirname(storePath), { recursive: true });
   const json = JSON.stringify(store, null, 2);

@@ -54,52 +54,92 @@
   --glass-gold-a40: color-mix(in srgb, var(--glass-gold) 40%, transparent);
   --glass-ink: #0b0906; /* text on solid gold */
 
-  /* ── Text ───────────────────────────────────────────────── */
-  --glass-fg: #f4f1ea;
-  --glass-fg-2: rgba(244, 241, 234, 0.72);
-  --glass-fg-3: rgba(244, 241, 234, 0.5);
-  --glass-fg-4: rgba(244, 241, 234, 0.32);
+  /* ── Text (white SF-style ink; fg-2 is AA on every material) ─ */
+  --glass-fg: #ffffff;
+  --glass-fg-2: rgba(255, 255, 255, 0.78);
+  --glass-fg-3: rgba(255, 255, 255, 0.66);
+  --glass-fg-4: rgba(255, 255, 255, 0.48);
 
-  /* ── Surfaces: four frosted tiers, thin → thick ─────────── */
+  /* ── Materials: visionOS-style clear glass, four tiers ───────
+     Numbers mirror ui/src/ui/glass-materials.ts (glass-materials.test.ts
+     keeps them in sync and proves the AA contrast maths).
+       chrome   floating nav rail, top bar, pill command bars
+       regular  windows, page panels, cards on the page
+       thick    menus, popovers, modals
+       thin     wells / rows / chips sitting ON another glass (no blur)
+     --glass-clarity (0 frosted … 1 clear) comes from Appearance →
+     Background ("Glass clarity"); default 0.6. */
+  --glass-clarity: 0.6;
+  /* Clear frosted (visionOS): a light-grey frost over a locally dimmed
+     backdrop, not smoked glass. brightness() is the local scrim that keeps
+     white text AA (Chromium applies it in sRGB: white x0.5 = 128). */
+  --glass-chrome-fill: rgb(160 160 164 / calc(0.3 - 0.18 * var(--glass-clarity)));
+  --glass-regular-fill: rgb(26 26 30 / calc(0.66 - 0.28 * var(--glass-clarity)));
+  --glass-thick-fill: rgb(20 20 23 / calc(0.88 - 0.14 * var(--glass-clarity)));
+  --glass-thin-fill: rgb(255 255 255 / calc(0.055 + 0.025 * var(--glass-clarity)));
+  --glass-chrome-blur: blur(36px) saturate(190%) brightness(0.5);
+  --glass-regular-blur: blur(32px) saturate(170%) brightness(0.82);
+  --glass-thick-blur: blur(48px) saturate(160%) brightness(0.72);
+  --glass-thin-blur: none;
+  /* Specular light from the top-left: a bright hairline that fades out. */
+  --glass-specular-edge: linear-gradient(155deg,
+      rgba(255, 255, 255, 0.5) 0%,
+      rgba(255, 255, 255, 0.16) 18%,
+      rgba(255, 255, 255, 0.05) 46%,
+      rgba(255, 255, 255, 0.04) 78%,
+      rgba(255, 255, 255, 0.12) 100%);
+  --glass-inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 1px 0 0 rgba(255, 255, 255, 0.06);
+  --glass-chrome-shadow: var(--glass-inner-highlight), 0 1px 2px rgba(0, 0, 0, 0.12), 0 12px 32px -12px rgba(0, 0, 0, 0.45);
+  --glass-chrome-text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 0 12px rgba(0, 0, 0, 0.25);
+  --glass-regular-shadow: var(--glass-inner-highlight), 0 2px 6px rgba(0, 0, 0, 0.12), 0 24px 60px -26px rgba(0, 0, 0, 0.55);
+  --glass-thick-shadow: var(--glass-inner-highlight), 0 6px 16px rgba(0, 0, 0, 0.22), 0 36px 90px -28px rgba(0, 0, 0, 0.7);
+  --glass-thin-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.015) 34%, rgba(255, 255, 255, 0) 58%);
+  /* Tier shorthands: `background: var(--glass-regular)` etc. */
+  --glass-chrome: var(--glass-sheen), var(--glass-chrome-fill);
+  --glass-regular: var(--glass-sheen), var(--glass-regular-fill);
+  --glass-thick: var(--glass-sheen), var(--glass-thick-fill);
+  --glass-thin: var(--glass-thin-fill);
+  /* Selected item = a lighter frosted pill, not a coloured block. */
+  --glass-selected: rgba(255, 255, 255, 0.15);
+  --glass-selected-hover: rgba(255, 255, 255, 0.2);
+  --glass-radius-window: 28px;
+
+  /* Legacy surface names now point at the tiers (every older page migrates). */
   --glass-base: #07070a;
-  --glass-1: rgba(22, 20, 17, 0.42);  /* rails, page frame */
-  --glass-2: rgba(24, 22, 19, 0.56);  /* panels, top bar */
-  --glass-3: rgba(30, 27, 23, 0.66);  /* cards, bubbles */
-  --glass-4: rgba(18, 17, 15, 0.86);  /* menus, popovers, modals */
-  --glass-solid: #121110;             /* reduced-transparency fallback */
-  --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.012) 38%, rgba(255, 255, 255, 0) 60%);
-  --glass-tint: linear-gradient(135deg, var(--glass-gold-a06) 0%, transparent 46%);
-  --glass-hover: rgba(255, 255, 255, 0.045);
-  --glass-press: rgba(255, 255, 255, 0.07);
+  --glass-1: var(--glass-chrome-fill);  /* rails, page frame */
+  --glass-2: var(--glass-regular-fill); /* panels, top bar */
+  --glass-3: var(--glass-regular-fill); /* cards, bubbles */
+  --glass-4: var(--glass-thick-fill);   /* menus, popovers, modals */
+  --glass-solid: #161618;               /* reduced-transparency fallback */
+  --glass-tint: linear-gradient(135deg, var(--glass-gold-a06) 0%, transparent 40%);
+  --glass-hover: rgba(255, 255, 255, 0.07);
+  --glass-press: rgba(255, 255, 255, 0.11);
 
-  /* ── Borders: hairlines + gold→transparent gradient edge ─ */
-  --glass-stroke: rgba(255, 255, 255, 0.075);
-  --glass-stroke-strong: rgba(255, 255, 255, 0.13);
-  --glass-stroke-gold: color-mix(in srgb, var(--glass-gold) 28%, transparent);
-  --glass-edge: linear-gradient(160deg,
-      color-mix(in srgb, var(--glass-gold) 55%, transparent) 0%,
-      color-mix(in srgb, var(--glass-gold) 14%, transparent) 26%,
-      rgba(255, 255, 255, 0.05) 55%,
-      color-mix(in srgb, var(--glass-gold) 18%, transparent) 100%);
-  --glass-edge-soft: linear-gradient(160deg,
-      rgba(255, 255, 255, 0.16) 0%,
-      rgba(255, 255, 255, 0.04) 40%,
-      color-mix(in srgb, var(--glass-gold) 10%, transparent) 100%);
+  /* ── Borders: white specular hairlines (gold is for focus/accent) ── */
+  --glass-stroke: rgba(255, 255, 255, 0.1);
+  --glass-stroke-strong: rgba(255, 255, 255, 0.17);
+  --glass-stroke-gold: color-mix(in srgb, var(--glass-gold) 34%, transparent);
+  --glass-edge: var(--glass-specular-edge);
+  --glass-edge-soft: linear-gradient(155deg,
+      rgba(255, 255, 255, 0.3) 0%,
+      rgba(255, 255, 255, 0.06) 40%,
+      rgba(255, 255, 255, 0.08) 100%);
 
-  /* ── Blur (performance-safe: at most ~3 stacked layers) ─── */
-  --glass-blur-sm: blur(10px) saturate(150%);
-  --glass-blur: blur(20px) saturate(170%);
-  --glass-blur-lg: blur(32px) saturate(185%);
+  /* ── Blur (one layer per surface; rows inside never add their own) ── */
+  --glass-blur-sm: blur(18px) saturate(170%) brightness(0.9);
+  --glass-blur: var(--glass-regular-blur);
+  --glass-blur-lg: var(--glass-thick-blur);
 
-  /* ── Depth: specular top edge + inner shade + soft drop ─── */
-  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.075);
-  --glass-inner-shade: inset 0 -1px 0 rgba(0, 0, 0, 0.35);
-  --glass-elev-1: var(--glass-specular), 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px -12px rgba(0, 0, 0, 0.55);
-  --glass-elev-2: var(--glass-specular), var(--glass-inner-shade), 0 2px 6px rgba(0, 0, 0, 0.28), 0 18px 44px -18px rgba(0, 0, 0, 0.7);
-  --glass-elev-3: var(--glass-specular), var(--glass-inner-shade), 0 4px 10px rgba(0, 0, 0, 0.3), 0 28px 60px -22px rgba(0, 0, 0, 0.78);
-  --glass-elev-4: var(--glass-specular), var(--glass-inner-shade), 0 10px 24px rgba(0, 0, 0, 0.38), 0 44px 96px -28px rgba(0, 0, 0, 0.85);
-  --glass-glow: 0 0 0 1px var(--glass-gold-a24), 0 8px 28px -8px var(--glass-gold-a40);
-  --glass-glow-soft: 0 0 22px -6px var(--glass-gold-a40);
+  /* ── Depth: specular top edge + soft drop ───────────────── */
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --glass-inner-shade: inset 0 -1px 0 rgba(0, 0, 0, 0.18);
+  --glass-elev-1: var(--glass-specular), 0 1px 2px rgba(0, 0, 0, 0.16), 0 10px 26px -14px rgba(0, 0, 0, 0.5);
+  --glass-elev-2: var(--glass-regular-shadow);
+  --glass-elev-3: var(--glass-specular), 0 4px 10px rgba(0, 0, 0, 0.2), 0 30px 70px -26px rgba(0, 0, 0, 0.62);
+  --glass-elev-4: var(--glass-thick-shadow);
+  --glass-glow: 0 0 0 1px var(--glass-gold-a24), 0 8px 24px -10px var(--glass-gold-a40);
+  --glass-glow-soft: 0 0 18px -8px var(--glass-gold-a40);
   --glass-focus-ring: 0 0 0 1px color-mix(in srgb, var(--glass-gold) 70%, transparent), 0 0 0 4px var(--glass-gold-a16);
 
   /* ── Gold fills ─────────────────────────────────────────── */
@@ -129,28 +169,37 @@
 :root[data-theme="light"] {
   --glass-fg: #17140f;
   --glass-fg-2: rgba(23, 20, 15, 0.72);
-  --glass-fg-3: rgba(23, 20, 15, 0.52);
+  --glass-fg-3: rgba(23, 20, 15, 0.62);
   --glass-fg-4: rgba(23, 20, 15, 0.34);
   --glass-gold: color-mix(in srgb, var(--g-primary, #fbbf24) 78%, #8a5a00);
   --glass-gold-hi: color-mix(in srgb, var(--g-primary, #fbbf24) 70%, #fff7e0);
   --glass-gold-deep: color-mix(in srgb, var(--g-primary, #fbbf24) 62%, #6b4400);
   --glass-ink: #1a1306;
   --glass-base: #f3f0ea;
-  --glass-1: rgba(255, 255, 255, 0.5);
-  --glass-2: rgba(255, 255, 255, 0.62);
-  --glass-3: rgba(255, 255, 255, 0.74);
-  --glass-4: rgba(255, 253, 250, 0.9);
+  --glass-chrome-fill: rgb(250 250 252 / calc(0.82 - 0.22 * var(--glass-clarity)));
+  --glass-regular-fill: rgb(252 252 253 / calc(0.86 - 0.22 * var(--glass-clarity)));
+  --glass-thick-fill: rgb(253 253 254 / calc(0.94 - 0.08 * var(--glass-clarity)));
+  --glass-thin-fill: rgb(255 255 255 / calc(0.4 + 0.1 * var(--glass-clarity)));
+  --glass-chrome-blur: blur(40px) saturate(180%) brightness(1.06);
+  --glass-regular-blur: blur(32px) saturate(170%) brightness(1.06);
+  --glass-thick-blur: blur(48px) saturate(160%) brightness(1.04);
+  --glass-blur-sm: blur(18px) saturate(170%) brightness(1.04);
+  --glass-specular-edge: linear-gradient(155deg, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.5) 24%, rgba(23, 20, 15, 0.06) 62%, rgba(23, 20, 15, 0.1) 100%);
+  --glass-inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 1px 0 0 rgba(255, 255, 255, 0.5);
+  --glass-chrome-shadow: var(--glass-inner-highlight), 0 1px 2px rgba(40, 32, 20, 0.06), 0 12px 32px -14px rgba(40, 32, 20, 0.22);
+  --glass-chrome-text-shadow: none;
+  --glass-regular-shadow: var(--glass-inner-highlight), 0 2px 6px rgba(40, 32, 20, 0.05), 0 24px 56px -26px rgba(40, 32, 20, 0.28);
+  --glass-thick-shadow: var(--glass-inner-highlight), 0 6px 16px rgba(40, 32, 20, 0.1), 0 36px 90px -30px rgba(40, 32, 20, 0.36);
+  --glass-thin-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  --glass-selected: rgba(255, 255, 255, 0.72);
+  --glass-selected-hover: rgba(255, 255, 255, 0.85);
   --glass-solid: #fbfaf7;
   --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.75) 0%, rgba(255, 255, 255, 0.2) 40%, rgba(255, 255, 255, 0) 62%);
   --glass-hover: rgba(23, 20, 15, 0.045);
   --glass-press: rgba(23, 20, 15, 0.075);
   --glass-stroke: rgba(23, 20, 15, 0.08);
   --glass-stroke-strong: rgba(23, 20, 15, 0.14);
-  --glass-edge: linear-gradient(160deg,
-      color-mix(in srgb, var(--glass-gold) 50%, transparent) 0%,
-      rgba(255, 255, 255, 0.9) 30%,
-      rgba(23, 20, 15, 0.06) 70%,
-      color-mix(in srgb, var(--glass-gold) 22%, transparent) 100%);
+  --glass-edge: var(--glass-specular-edge);
   --glass-edge-soft: linear-gradient(160deg, rgba(255, 255, 255, 0.95) 0%, rgba(23, 20, 15, 0.07) 60%, rgba(23, 20, 15, 0.1) 100%);
   --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --glass-inner-shade: inset 0 -1px 0 rgba(23, 20, 15, 0.04);
@@ -167,43 +216,79 @@
 
 /* ── HUD theme keeps its violet energy; glass follows it ───── */
 :root[data-theme="hud"] {
-  --glass-1: rgba(18, 12, 38, 0.45);
-  --glass-2: rgba(20, 14, 42, 0.58);
-  --glass-3: rgba(26, 18, 52, 0.68);
-  --glass-4: rgba(14, 10, 30, 0.88);
+  --glass-chrome-fill: rgb(20 14 42 / calc(0.62 - 0.28 * var(--glass-clarity)));
+  --glass-regular-fill: rgb(18 12 38 / calc(0.66 - 0.28 * var(--glass-clarity)));
+  --glass-thick-fill: rgb(14 10 30 / calc(0.88 - 0.14 * var(--glass-clarity)));
   --glass-orb-3: color-mix(in srgb, var(--g-accent, #a855f7) 18%, transparent);
 }
 
 /* ── Accessibility fallbacks ───────────────────────────────── */
 @media (prefers-reduced-transparency: reduce) {
-  :root {
-    --glass-1: var(--glass-solid);
-    --glass-2: var(--glass-solid);
-    --glass-3: var(--glass-solid);
-    --glass-4: var(--glass-solid);
+  :root,
+  :root[data-theme] {
+    --glass-chrome-fill: var(--glass-solid);
+    --glass-regular-fill: var(--glass-solid);
+    --glass-thick-fill: var(--glass-solid);
+    --glass-chrome-blur: none;
+    --glass-regular-blur: none;
+    --glass-thick-blur: none;
     --glass-blur-sm: none;
-    --glass-blur: none;
-    --glass-blur-lg: none;
     --glass-noise-opacity: 0;
     --glass-ambient-opacity: 0.35;
   }
 }
 /* App-level switch (Appearance → glass off) mirrors the OS preference. */
-:root.glass-reduced {
-  --glass-1: var(--glass-solid);
-  --glass-2: var(--glass-solid);
-  --glass-3: var(--glass-solid);
-  --glass-4: var(--glass-solid);
+:root.glass-reduced,
+:root.glass-reduced[data-theme] {
+  --glass-chrome-fill: var(--glass-solid);
+  --glass-regular-fill: var(--glass-solid);
+  --glass-thick-fill: var(--glass-solid);
+  --glass-chrome-blur: none;
+  --glass-regular-blur: none;
+  --glass-thick-blur: none;
   --glass-blur-sm: none;
-  --glass-blur: none;
-  --glass-blur-lg: none;
   --glass-noise-opacity: 0;
 }
-/* Low-end devices: keep the look, halve the blur cost. */
+/* Low-end devices: keep the look, cut the blur radius (the cost). brightness()
+   stays: the AA contrast maths in glass-materials.ts relies on it. */
 :root.perf-mode {
-  --glass-blur-sm: blur(6px) saturate(140%);
-  --glass-blur: blur(10px) saturate(155%);
-  --glass-blur-lg: blur(16px) saturate(165%);
+  --glass-blur-sm: blur(8px) saturate(150%) brightness(0.9);
+  --glass-chrome-blur: blur(14px) saturate(160%) brightness(0.5);
+  --glass-regular-blur: blur(12px) saturate(160%) brightness(0.82);
+  --glass-thick-blur: blur(16px) saturate(150%) brightness(0.72);
+}
+:root.perf-mode[data-theme="light"] {
+  --glass-blur-sm: blur(8px) saturate(150%) brightness(1.04);
+  --glass-chrome-blur: blur(14px) saturate(160%) brightness(1.06);
+  --glass-regular-blur: blur(12px) saturate(160%) brightness(1.06);
+  --glass-thick-blur: blur(16px) saturate(150%) brightness(1.04);
+}
+
+/* No backdrop-filter (old WebKitGTK, some Linux GPUs): nothing frosts what
+   shows through, so the tiers get more opaque instead of turning muddy. */
+/* low-power.css strips every backdrop-filter (GPU-mode low/none), so the
+   same opaque fallback applies there. */
+:root.low-power {
+  --glass-chrome-fill: rgb(30 30 34 / 0.86);
+  --glass-regular-fill: rgb(26 26 30 / 0.9);
+  --glass-thick-fill: rgb(20 20 23 / 0.96);
+}
+:root.low-power[data-theme="light"] {
+  --glass-chrome-fill: rgb(250 250 252 / 0.92);
+  --glass-regular-fill: rgb(252 252 253 / 0.94);
+  --glass-thick-fill: rgb(253 253 254 / 0.98);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --glass-chrome-fill: rgb(30 30 34 / 0.86);
+    --glass-regular-fill: rgb(26 26 30 / 0.9);
+    --glass-thick-fill: rgb(20 20 23 / 0.96);
+  }
+  :root[data-theme="light"] {
+    --glass-chrome-fill: rgb(250 250 252 / 0.92);
+    --glass-regular-fill: rgb(252 252 253 / 0.94);
+    --glass-thick-fill: rgb(253 253 254 / 0.98);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   :root {

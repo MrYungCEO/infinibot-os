@@ -11,7 +11,8 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { completeSimple, type TextContent } from "@mariozechner/pi-ai";
+import type { TextContent } from "@mariozechner/pi-ai";
+import { completeSimpleLocalAware } from "../local-runtimes/local-complete.js";
 import { EdgeTTS } from "node-edge-tts";
 
 import type { ReplyPayload } from "../auto-reply/types.js";
@@ -26,6 +27,12 @@ import type {
   TtsModelOverrideConfig,
 } from "../config/types.tts.js";
 import { logVerbose } from "../globals.js";
+import {
+  chatterboxTTS,
+  isChatterboxNativeEngine,
+  resolveChatterboxConfig,
+  type ResolvedChatterboxConfig,
+} from "./chatterbox.js";
 import { isVoiceCompatibleAudio } from "../media/audio.js";
 import { CONFIG_DIR, resolveUserPath } from "../utils.js";
 import { getApiKeyForModel, requireApiKey } from "../agents/model-auth.js";
@@ -52,7 +59,7 @@ const DEFAULT_EDGE_VOICE = "en-US-MichelleNeural";
 const DEFAULT_EDGE_LANG = "en-US";
 const DEFAULT_EDGE_OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
 const DEFAULT_KOKORO_BASE_URL = "http://localhost:8882";
-const DEFAULT_KOKORO_VOICE = "af_nova";
+const DEFAULT_KOKORO_VOICE = "af_heart";
 const DEFAULT_KOKORO_MODEL = "kokoro";
 
 const DEFAULT_ELEVENLABS_VOICE_SETTINGS = {
@@ -133,6 +140,7 @@ export type ResolvedTtsConfig = {
     speed: number;
     model: string;
   };
+  chatterbox: ResolvedChatterboxConfig;
   prefsPath?: string;
   maxTextLength: number;
   timeoutMs: number;
@@ -153,6 +161,7 @@ type TtsUserPrefs = {
     edgeVoice?: string;
     kokoroVoice?: string;
     kokoroSpeed?: number;
+    chatterboxVoice?: string;
   };
 };
 
@@ -175,6 +184,13 @@ export type TtsVoiceSettings = {
     voice: string;
     speed: number;
     baseUrl: string;
+  };
+  chatterbox: {
+    voice: string;
+    baseUrl: string;
+    exaggeration: number;
+    cfgWeight: number;
+    temperature: number;
   };
 };
 
@@ -291,13 +307,16 @@ function resolveModelOverridePolicy(
 
 export function resolveTtsConfig(cfg: InfinibotConfig): ResolvedTtsConfig {
   const raw: TtsConfig = cfg.messages?.tts ?? {};
-  const providerSource = raw.provider ? "config" : "default";
+  // `voice.native.tts = "chatterbox"` makes Chatterbox the default TTS engine
+  // everywhere (unless messages.tts.provider pins something else).
+  const nativeChatterbox = !raw.provider && isChatterboxNativeEngine(cfg);
+  const providerSource = raw.provider || nativeChatterbox ? "config" : "default";
   const edgeOutputFormat = raw.edge?.outputFormat?.trim();
   const auto = normalizeTtsAutoMode(raw.auto) ?? (raw.enabled ? "always" : "off");
   return {
     auto,
     mode: raw.mode ?? "final",
-    provider: raw.provider ?? "edge",
+    provider: raw.provider ?? (nativeChatterbox ? "chatterbox" : "edge"),
     providerSource,
     summaryModel: raw.summaryModel?.trim() || undefined,
     modelOverrides: resolveModelOverridePolicy(raw.modelOverrides),
@@ -350,6 +369,7 @@ export function resolveTtsConfig(cfg: InfinibotConfig): ResolvedTtsConfig {
       speed: raw.kokoro?.speed && raw.kokoro.speed > 0 ? raw.kokoro.speed : 1.0,
       model: raw.kokoro?.model?.trim() || DEFAULT_KOKORO_MODEL,
     },
+    chatterbox: resolveChatterboxConfig(raw.chatterbox),
     prefsPath: raw.prefsPath,
     maxTextLength: raw.maxTextLength ?? DEFAULT_MAX_TEXT_LENGTH,
     timeoutMs: raw.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -526,6 +546,13 @@ export function getTtsVoiceSettings(
       speed: prefs.tts?.kokoroSpeed ?? config.kokoro.speed,
       baseUrl: config.kokoro.baseUrl,
     },
+    chatterbox: {
+      voice: prefs.tts?.chatterboxVoice ?? config.chatterbox.voice,
+      baseUrl: config.chatterbox.baseUrl,
+      exaggeration: config.chatterbox.exaggeration,
+      cfgWeight: config.chatterbox.cfgWeight,
+      temperature: config.chatterbox.temperature,
+    },
   };
 }
 
@@ -539,6 +566,7 @@ export function setTtsVoiceSettings(
     edgeVoice?: string;
     kokoroVoice?: string;
     kokoroSpeed?: number;
+    chatterboxVoice?: string;
   },
 ): void {
   updatePrefs(prefsPath, (prefs) => {
@@ -555,6 +583,9 @@ export function setTtsVoiceSettings(
       ...(settings.edgeVoice !== undefined && { edgeVoice: settings.edgeVoice }),
       ...(settings.kokoroVoice !== undefined && { kokoroVoice: settings.kokoroVoice }),
       ...(settings.kokoroSpeed !== undefined && { kokoroSpeed: settings.kokoroSpeed }),
+      ...(settings.chatterboxVoice !== undefined && {
+        chatterboxVoice: settings.chatterboxVoice,
+      }),
     };
   });
 }
@@ -659,15 +690,26 @@ export function resolveTtsApiKey(
   return undefined;
 }
 
-export const TTS_PROVIDERS = ["openai", "elevenlabs", "edge", "kokoro"] as const;
+export const TTS_PROVIDERS = ["openai", "elevenlabs", "edge", "kokoro", "chatterbox"] as const;
 
 export function resolveTtsProviderOrder(primary: TtsProvider): TtsProvider[] {
-  return [primary, ...TTS_PROVIDERS.filter((provider) => provider !== primary)];
+  // Chatterbox's fallback is ALWAYS local Kokoro first (same machine, no key,
+  // no network), then the usual chain. Chatterbox is never an implicit
+  // fallback for other providers — it needs a GPU server the user opted into.
+  if (primary === "chatterbox") {
+    return [
+      "chatterbox",
+      "kokoro",
+      ...TTS_PROVIDERS.filter((p) => p !== "chatterbox" && p !== "kokoro"),
+    ];
+  }
+  return [primary, ...TTS_PROVIDERS.filter((p) => p !== primary && p !== "chatterbox")];
 }
 
 export function isTtsProviderConfigured(config: ResolvedTtsConfig, provider: TtsProvider): boolean {
   if (provider === "edge") return config.edge.enabled;
   if (provider === "kokoro") return true; // local server, no key needed
+  if (provider === "chatterbox") return true; // local server, no key needed
   return Boolean(resolveTtsApiKey(config, provider));
 }
 
@@ -1033,7 +1075,7 @@ async function summarizeText(params: {
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const res = await completeSimple(
+      const res = await completeSimpleLocalAware(
         resolved.model,
         {
           messages: [
@@ -1387,7 +1429,36 @@ export async function textToSpeech(params: {
         };
       }
 
+      if (provider === "chatterbox") {
+        const prefsVoice = readPrefs(prefsPath).tts?.chatterboxVoice;
+        const audioBuffer = await chatterboxTTS({
+          text: params.text,
+          config: config.chatterbox,
+          voice: prefsVoice,
+          responseFormat: "mp3",
+        });
+        const tempDir = mkdtempSync(path.join(tmpdir(), "tts-"));
+        const audioPath = path.join(tempDir, `voice-${Date.now()}.mp3`);
+        writeFileSync(audioPath, audioBuffer);
+        scheduleCleanup(tempDir);
+        const latencyMs = Date.now() - providerStart;
+        console.info(
+          `[tts] engine=chatterbox voice=${prefsVoice || config.chatterbox.voice} chars=${params.text.length} bytes=${audioBuffer.length} latencyMs=${latencyMs}`,
+        );
+        return {
+          success: true,
+          audioPath,
+          latencyMs,
+          provider,
+          outputFormat: "mp3",
+          voiceCompatible: false,
+        };
+      }
+
       if (provider === "kokoro") {
+        if (lastError?.startsWith("chatterbox")) {
+          console.warn(`[tts] engine=kokoro (fallback: ${lastError})`);
+        }
         const voice = params.overrides?.kokoro?.voice ?? config.kokoro.voice;
         const speed = params.overrides?.kokoro?.speed ?? config.kokoro.speed;
         const model = params.overrides?.kokoro?.model ?? config.kokoro.model;
@@ -1519,6 +1590,27 @@ export async function textToSpeechTelephony(params: {
     try {
       if (provider === "edge") {
         lastError = "edge: unsupported for telephony";
+        continue;
+      }
+
+      if (provider === "chatterbox") {
+        const audioBuffer = await chatterboxTTS({
+          text: params.text,
+          config: config.chatterbox,
+          voice: readPrefs(prefsPath).tts?.chatterboxVoice,
+          responseFormat: "pcm",
+        });
+        return {
+          success: true,
+          audioBuffer,
+          latencyMs: Date.now() - providerStart,
+          provider,
+          outputFormat: "pcm",
+          sampleRate: 24000,
+        };
+      }
+      if (provider === "kokoro") {
+        lastError = "kokoro: unsupported for telephony";
         continue;
       }
 

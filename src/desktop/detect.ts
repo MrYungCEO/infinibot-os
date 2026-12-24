@@ -24,13 +24,17 @@ export async function detectBackend(): Promise<DesktopBackend> {
     return mod.createWindowsBackend();
   }
 
-  if (
-    process.platform === "linux" &&
-    typeof process.env.HYPRLAND_INSTANCE_SIGNATURE === "string" &&
-    process.env.HYPRLAND_INSTANCE_SIGNATURE.length > 0
-  ) {
-    const mod = await import("./backends/hyprland/index.js");
-    return mod.createHyprlandBackend();
+  if (process.platform === "linux") {
+    const { resolveHyprInstance } = await import("./backends/hyprland/instance.js");
+    const hyprlandError = await resolveHyprInstance().then(
+      () => undefined,
+      (err: Error) => err.message,
+    );
+    if (hyprlandError === undefined) {
+      const mod = await import("./backends/hyprland/index.js");
+      return mod.createHyprlandBackend();
+    }
+    return new NoneBackend(hyprlandError);
   }
 
   return new NoneBackend();
@@ -44,8 +48,10 @@ class NoneBackend implements DesktopBackend {
   readonly kind: BackendKind = "none";
   readonly capabilities: ReadonlySet<Capability> = new Set();
 
+  constructor(private readonly hyprlandError?: string) {}
+
   private fail(cap: Capability): never {
-    const detail = describeUnsupported();
+    const detail = this.hyprlandError ?? describeUnsupported();
     throw new NotSupportedError(cap, "none", detail);
   }
 

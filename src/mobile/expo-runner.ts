@@ -11,18 +11,47 @@
  *   • write a `.env.local` first so the Expo app boots already pointed
  *     at this gateway with the right token
  *
- * Single-instance: there's exactly one Expo process per gateway. Calling
- * `start` while one is running returns the existing state. Calling
- * `stop` terminates it cleanly.
+ * Single-instance: there's exactly one Expo server per gateway. Start first
+ * REUSES a healthy `expo start` already serving this project (a second Metro
+ * would hit the inotify limit), else runs the project-local expo CLI in a pty
+ * (`script -qfc`) inside its own `systemd-run --user` unit on a free port, so
+ * it survives gateway restarts and Stop takes the whole tree. Readiness is the
+ * manifest answering `expo-platform: ios`; a startup timeout stops it and
+ * surfaces the real log + a fix hint.
  */
 
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, networkInterfaces } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { resolveStateDir } from "../config/paths.js";
 import { resolveInfiniBotPackageRootSync } from "../infra/infinibot-root.js";
 import { getTailnetHostname } from "../infra/tailscale.js";
+import {
+  buildExpoStartArgs,
+  buildSystemdRunArgs,
+  chooseFreePort,
+  classifyExpoFailure,
+  cleanPtyText,
+  findReusableExpoServer,
+  isPortFree,
+  listTcpListeners,
+  probeManifest,
+  qrSvg,
+  tailscaleIpv4,
+  waitForExpoReady,
+  type ExpoHintKind,
+} from "./expo-server.js";
 
 // ── Types ─────────────────────────────────────────────────────
 
@@ -54,6 +83,15 @@ export interface ExpoState {
   notice?: string | null;
   /** Whether this run started expo-cli with EXPO_OFFLINE=1. */
   offline?: boolean;
+  /** Metro port of the current server. */
+  port?: number | null;
+  /** Plain-language fix for the current error (Tailscale down, port busy, login…). */
+  hint?: string | null;
+  failureKind?: ExpoHintKind | null;
+  /** True when Start reused a dev server that was already running. */
+  reused?: boolean;
+  /** QR for `url`, rendered by the gateway (no external QR service). */
+  qrSvg?: string | null;
 }
 
 export interface StartExpoOptions {
@@ -70,6 +108,8 @@ export interface StartExpoOptions {
   /** Internal: set when the runner is auto-relaunching in LAN mode after a
    * tunnel failure, so we don't loop the fallback. Not for external callers. */
   _lanFallback?: boolean;
+  /** Skip reuse of a running server (Restart). */
+  fresh?: boolean;
   /**
    * EXPO_OFFLINE policy (config `mobile.expoOffline`): "auto" (default) runs
    * online when expo-cli is logged in, true/false force it. Tunnel mode is
@@ -187,6 +227,59 @@ export function decideExpoOffline(input: {
   };
 }
 
+/**
+ * Build the environment for the `npx expo start` child.
+ *
+ * - PATH: put the gateway's own Node first. `npx` is resolved through PATH
+ *   with `shell: true`, and the gateway's runtime PATH can list a system
+ *   Node (`/usr/bin/node` v20) ahead of the nvm one it runs on. Expo SDK 58
+ *   needs Node >=22.13, so on the wrong Node it warns and Metro dies early.
+ * - REACT_NATIVE_PACKAGER_HOSTNAME: in tailscale mode `--lan` would put the
+ *   LAN IP into the manifest's launch/bundle URLs, which a phone on the
+ *   tailnet (but not the Wi-Fi) can't reach. Pin them to the tailnet host.
+ * - EXPO_OFFLINE: only when decideExpoOffline() says so (signed manifests
+ *   need it unset).
+ */
+export function buildExpoSpawnEnv(input: {
+  baseEnv?: NodeJS.ProcessEnv;
+  execPath?: string;
+  offline: boolean;
+  mode: ExpoMode;
+  packagerHost?: string | null;
+}): NodeJS.ProcessEnv {
+  const base = input.baseEnv ?? process.env;
+  const nodeDir = dirname(input.execPath ?? process.execPath);
+  const pathKey = Object.keys(base).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+  const parts = (base[pathKey] ?? "").split(delimiter).filter((d) => d && d !== nodeDir);
+  const env: NodeJS.ProcessEnv = {
+    ...base,
+    [pathKey]: [nodeDir, ...parts].join(delimiter),
+    CI: undefined,
+    npm_config_yes: "true",
+    EXPO_OFFLINE: input.offline ? "1" : undefined,
+  };
+  if (input.mode === "tailscale" && input.packagerHost) {
+    env.REACT_NATIVE_PACKAGER_HOSTNAME = input.packagerHost;
+  }
+  return env;
+}
+
+/** Turn a known fatal Metro/expo-cli log line into a plain-language error. */
+export function explainExpoFailure(line: string): string | null {
+  if (/ENOSPC[^\n]*file watchers|System limit for number of file watchers/i.test(line)) {
+    return (
+      "Metro ran out of file watchers (Linux inotify limit). Stop other Expo/Metro dev " +
+      "servers, or raise the limit: sudo sysctl fs.inotify.max_user_watches=524288 " +
+      "(and add it to /etc/sysctl.d to keep it), then start again."
+    );
+  }
+  const node = /Node\.js \((v[\d.]+)\) is outdated and unsupported[^(]*\(required: ([^)]+)\)/i.exec(
+    line,
+  );
+  if (node) return `Expo was started on Node ${node[1]}; it needs Node ${node[2]}.`;
+  return null;
+}
+
 // ── Singleton state ──────────────────────────────────────────
 
 // Guard so legacy-path selection only warns once per distinct path per
@@ -198,28 +291,81 @@ let state: ExpoState = {
   status: "stopped",
   url: null,
   devUrl: null,
-  mode: "tunnel",
+  mode: "tailscale",
   pid: null,
   log: [],
   startedAt: null,
   exitCode: null,
   error: null,
   projectDir: defaultProjectDir(),
+  port: null,
+  hint: null,
+  failureKind: null,
+  reused: false,
+  qrSvg: null,
 };
-let proc: ChildProcess | null = null;
 const listeners = new Set<(state: ExpoState) => void>();
 
-// Remembered for the tunnel→LAN auto-fallback (see handleClose). When a
-// tunnel can't establish, Expo aborts and Metro never serves, so we relaunch
-// the same project in LAN mode once so the user still gets a scannable QR.
-let lastOpts: StartExpoOptions = {};
-let tunnelFailed = false;
-let triedLanFallback = false;
+/**
+ * The dev server this gateway is driving, persisted to
+ * `<state>/mobile/expo-server.json` so a restarted gateway re-adopts it
+ * (the server itself lives in its own systemd --user unit).
+ */
+export interface TrackedExpoServer {
+  /** "unit" = we started it via systemd-run; "pid" = direct spawn; "adopted" = reused. */
+  kind: "unit" | "pid" | "adopted";
+  unit?: string;
+  pid?: number;
+  port: number;
+  projectDir: string;
+  mode: ExpoMode;
+  logPath?: string;
+  startedAt: number;
+  notice?: string | null;
+  offline?: boolean;
+}
 
-/** Pre-resolved Tailscale MagicDNS hostname for the current run. */
-let resolvedTailscaleHost: string | null = null;
+let tracked: TrackedExpoServer | null = null;
+/** Bumped by every start/stop so an in-flight readiness wait can tell it's stale. */
+let startToken = 0;
+let tailTimer: ReturnType<typeof setInterval> | null = null;
+let logOffset = 0;
+let logPartial = "";
+let adopting: Promise<void> | null = null;
 
 const MAX_LOG_LINES = 200;
+const DEFAULT_START_TIMEOUT_MS = 150_000;
+
+function startTimeoutMs(): number {
+  const v = Number(process.env.INFINIBOT_EXPO_START_TIMEOUT_MS);
+  return Number.isFinite(v) && v > 0 ? v : DEFAULT_START_TIMEOUT_MS;
+}
+
+function mobileStateDir(): string {
+  const dir = join(resolveStateDir(), "mobile");
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+function trackedFile(): string {
+  return join(mobileStateDir(), "expo-server.json");
+}
+function saveTracked(t: TrackedExpoServer | null): void {
+  tracked = t;
+  try {
+    if (t) writeFileSync(trackedFile(), JSON.stringify(t, null, 2));
+    else rmSync(trackedFile(), { force: true });
+  } catch {
+    /* best effort */
+  }
+}
+function loadTracked(): TrackedExpoServer | null {
+  try {
+    const t = JSON.parse(readFileSync(trackedFile(), "utf-8")) as TrackedExpoServer;
+    return t && typeof t.port === "number" ? t : null;
+  } catch {
+    return null;
+  }
+}
 
 // ── Public API ───────────────────────────────────────────────
 
@@ -232,69 +378,199 @@ export function onExpoStateChange(listener: (state: ExpoState) => void): () => v
   return () => listeners.delete(listener);
 }
 
-export async function startExpo(opts: StartExpoOptions = {}): Promise<ExpoState> {
-  if (proc && state.status !== "stopped" && state.status !== "exited" && state.status !== "error") {
+function pidAlive(pid: number | undefined | null): boolean {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function unitActive(unit: string): boolean {
+  const r = spawnSync("systemctl", ["--user", "is-active", "--quiet", unit], { timeout: 4000 });
+  return r.status === 0;
+}
+
+function trackedAlive(t: TrackedExpoServer): boolean {
+  if (t.kind === "unit" && t.unit) return unitActive(t.unit);
+  return pidAlive(t.pid);
+}
+
+function fail(kind: ExpoHintKind, error: string, hint: string): ExpoState {
+  pushLog(`[expo-runner] ${error.split("\n")[0]}`);
+  state = { ...state, status: "error", error, hint, failureKind: kind, pid: null };
+  notify();
+  return getExpoState();
+}
+
+function markReady(
+  url: string,
+  port: number,
+  opts: { reused: boolean; pid?: number | null },
+): void {
+  let svg: string | null = null;
+  try {
+    svg = qrSvg(url);
+  } catch {
+    svg = null;
+  }
+  state = {
+    ...state,
+    status: "ready",
+    url,
+    devUrl: `http://${url.replace(/^exps?:\/\//, "")}`,
+    port,
+    pid: opts.pid ?? state.pid,
+    error: null,
+    hint: null,
+    failureKind: null,
+    reused: opts.reused,
+    qrSvg: svg,
+  };
+  notify();
+}
+
+/**
+ * Re-adopt the tracked dev server after a gateway restart (called by
+ * `mobile.expo.status`). Healthy → ready; alive but not serving yet →
+ * starting; gone → forget it.
+ */
+export async function syncExpoState(): Promise<ExpoState> {
+  if (state.status === "starting" || state.status === "ready" || tracked) {
     return getExpoState();
   }
-
-  // Remember the request so the close handler can relaunch in LAN mode if a
-  // tunnel fails. A user-initiated start (not our own auto-fallback) resets
-  // the retry guard.
-  lastOpts = opts;
-  tunnelFailed = false;
-  if (!opts._lanFallback) triedLanFallback = false;
-
-  const projectDir = resolve(opts.projectDir ?? defaultProjectDir());
-  if (!existsSync(projectDir)) {
+  if (adopting) {
+    await adopting;
+    return getExpoState();
+  }
+  adopting = (async () => {
+    const t = loadTracked();
+    if (!t) return;
+    if (!trackedAlive(t)) {
+      saveTracked(null);
+      return;
+    }
+    const health = await probeManifest(t.port);
+    tracked = t;
     state = {
       ...state,
-      status: "error",
-      error: `Expo project not found at ${projectDir}`,
-      projectDir,
+      mode: t.mode,
+      projectDir: t.projectDir,
+      port: t.port,
+      pid: t.pid ?? null,
+      startedAt: t.startedAt,
+      notice: t.notice ?? null,
+      offline: t.offline,
+      log: [],
     };
-    notify();
+    logOffset = 0;
+    logPartial = "";
+    startTail();
+    if (health.ok && health.expUrl) {
+      pushLog(`[expo-runner] re-adopted the dev server on port ${t.port} after a gateway restart`);
+      markReady(health.expUrl, t.port, { reused: t.kind === "adopted", pid: t.pid });
+    } else {
+      state = { ...state, status: "starting" };
+      notify();
+      void awaitReady(++startToken, t.port);
+    }
+  })();
+  try {
+    await adopting;
+  } finally {
+    adopting = null;
+  }
+  return getExpoState();
+}
+
+function localExpoBin(projectDir: string): string {
+  const name = process.platform === "win32" ? "expo.cmd" : "expo";
+  return join(projectDir, "node_modules", ".bin", name);
+}
+
+function canUseSystemd(): boolean {
+  if (process.platform !== "linux") return false;
+  if (process.env.INFINIBOT_EXPO_NO_SYSTEMD === "1") return false;
+  return existsSync("/usr/bin/systemd-run") && existsSync("/usr/bin/script");
+}
+
+export async function startExpo(opts: StartExpoOptions = {}): Promise<ExpoState> {
+  if (state.status === "starting" || (state.status === "ready" && tracked)) {
     return getExpoState();
   }
-
-  const mode = opts.mode ?? "tunnel";
-  const offlineDecision = decideExpoOffline({
+  const token = ++startToken;
+  const projectDir = resolve(opts.projectDir ?? defaultProjectDir());
+  const mode = opts.mode ?? "tailscale";
+  state = {
+    status: "starting",
+    url: null,
+    devUrl: null,
     mode,
-    setting: opts.expoOffline ?? "auto",
-    auth: detectExpoAuth(),
-    project: readExpoProjectIdentity(projectDir),
-  });
-  let port = opts.port ?? 8081;
-  // Expo prompts "Use port N+1 instead?" when the requested port is busy;
-  // in non-interactive mode it bails. Kill any leftover Metro on the port
-  // so we always reclaim the canonical 8081 — there's exactly one Metro
-  // at a time anyway, and the dashboard is the source of truth.
-  if (!(await isPortFree(port))) {
-    const killed = killPortOwners(port);
-    if (killed.length > 0) {
-      pushLog(`[expo-runner] reclaimed port ${port} from pid ${killed.join(", ")}`);
-      await waitForPortFree(port, 3000);
-    }
-  }
-  // Still busy: the owner isn't ours to kill (e.g. `tailscale serve` binding the
-  // tailnet IP). Expo would bail on its "use port N+1?" prompt, so pick the next
-  // free port ourselves.
-  if (!(await isPortFree(port))) {
-    const requested = port;
-    for (let candidate = requested + 1; candidate <= requested + 20; candidate++) {
-      if (await isPortFree(candidate)) {
-        port = candidate;
-        break;
-      }
-    }
-    pushLog(
-      port === requested
-        ? `[expo-runner] port ${requested} is busy and no free port found in ${requested + 1}-${requested + 20}`
-        : `[expo-runner] port ${requested} is held by another process; using ${port}`,
+    pid: null,
+    log: [],
+    startedAt: Date.now(),
+    exitCode: null,
+    error: null,
+    projectDir,
+    notice: null,
+    offline: false,
+    port: null,
+    hint: null,
+    failureKind: null,
+    reused: false,
+    qrSvg: null,
+  };
+  notify();
+
+  if (!existsSync(projectDir)) {
+    return fail(
+      "deps",
+      `Expo project not found at ${projectDir}`,
+      "Set the mobile project folder in /mobile settings.",
     );
   }
 
-  // Pre-bake gateway connection into .env.local so the Expo app has it
-  // at boot — saves the user typing on a tiny phone keyboard.
+  // Tailscale mode: the manifest must advertise the tailnet IP or the phone
+  // can't reach the bundle. `tailscale ip -4` is the source of truth.
+  let packagerHost: string | null = null;
+  if (mode === "tailscale") {
+    packagerHost = tailscaleIpv4() ?? detectTailscaleAddress();
+    if (!packagerHost) {
+      return fail(
+        "tailscale-down",
+        "Tailscale isn't connected on this computer (`tailscale ip -4` returned nothing).",
+        "Open Tailscale or run `tailscale up`, check the phone is on the same tailnet, then Start again.",
+      );
+    }
+    pushLog(`[expo-runner] tailscale IP: ${packagerHost}`);
+  }
+
+  // Reuse a healthy dev server for this project instead of starting another
+  // Metro: a second/third Metro runs out of inotify watches (ENOSPC).
+  if (!opts.fresh) {
+    const reuse = await findReusableExpoServer(projectDir, mode, packagerHost);
+    if (token !== startToken) return getExpoState();
+    if (reuse) {
+      pushLog(
+        `[expo-runner] reusing the running dev server on port ${reuse.port} (pid ${reuse.pid})`,
+      );
+      saveTracked({
+        kind: "adopted",
+        pid: reuse.pid,
+        port: reuse.port,
+        projectDir,
+        mode,
+        startedAt: Date.now(),
+      });
+      markReady(reuse.expUrl, reuse.port, { reused: true, pid: reuse.pid });
+      startTail();
+      return getExpoState();
+    }
+  }
+
+  // Pre-bake gateway connection into .env.local so the app has it at boot.
   if (opts.gatewayUrl || opts.gatewayToken) {
     try {
       writeEnvLocal(projectDir, {
@@ -308,271 +584,294 @@ export async function startExpo(opts: StartExpoOptions = {}): Promise<ExpoState>
     }
   }
 
-  if (tunnelFallbackTimer) {
-    clearTimeout(tunnelFallbackTimer);
-    tunnelFallbackTimer = null;
-  }
-
-  // Pre-resolve Tailscale MagicDNS hostname for cleaner URLs.
-  if (mode === "tailscale") {
-    resolvedTailscaleHost = await detectTailscaleHost();
-    if (resolvedTailscaleHost) {
-      pushLog(`[expo-runner] tailscale host: ${resolvedTailscaleHost}`);
-    }
-  } else {
-    resolvedTailscaleHost = null;
-  }
-
-  state = {
-    status: "starting",
-    url: null,
-    devUrl: null,
+  const offlineDecision = decideExpoOffline({
     mode,
-    pid: null,
-    log: [],
-    startedAt: Date.now(),
-    exitCode: null,
-    error: null,
-    projectDir,
-    notice: offlineDecision.notice ?? null,
-    offline: offlineDecision.offline,
-  };
+    setting: opts.expoOffline ?? "auto",
+    auth: detectExpoAuth(),
+    project: readExpoProjectIdentity(projectDir),
+  });
+  state = { ...state, notice: offlineDecision.notice ?? null, offline: offlineDecision.offline };
   pushLog(
     `[expo-runner] ${offlineDecision.offline ? "EXPO_OFFLINE=1" : "online"}: ${offlineDecision.reason}`,
   );
   if (offlineDecision.notice) pushLog(`[expo-runner] ${offlineDecision.notice}`);
   notify();
 
-  // `npx --yes` (below) only fetches the `expo` CLI into a temp cache — it
-  // does NOT install this project's own dependencies. A fresh `npm i -g
-  // infinibot` (or a git clone) ships `mobile/` without `node_modules`, so
-  // `expo start` would immediately die with "Cannot determine the project's
-  // Expo SDK version because the module `expo` is not installed". Install the
-  // project deps once, up front, when they're missing so the dashboard's
-  // "spawn" works out of the box on a clean machine.
   const deps = await ensureDependenciesInstalled(projectDir);
+  if (token !== startToken) return getExpoState();
   if (!deps.ok) {
-    state = { ...state, status: "error", error: deps.error ?? "dependency install failed" };
-    notify();
-    return getExpoState();
+    return fail(
+      "deps",
+      deps.error ?? "dependency install failed",
+      "Run `npm install` in the mobile project folder.",
+    );
+  }
+  const expoBin = localExpoBin(projectDir);
+  if (!existsSync(expoBin)) {
+    return fail(
+      "deps",
+      `The project-local expo CLI is missing (${expoBin}).`,
+      "Run `npm install` in the mobile project folder, then Start again.",
+    );
   }
 
-  // `--yes` tells npx to auto-accept the "Need to install the following
-  // packages" prompt. Without it, projects with no local `node_modules`
-  // (or any nested `npx <missing-pkg>` Metro fires during bundling) abort
-  // with "npx is in non-interactive mode" — Expo Go then surfaces that
-  // as a 500 when fetching the bundle. `npm_config_yes` does the same
-  // for any nested `npm install` that Metro/expo-cli spawns themselves.
-  // tailscale mode uses --lan (Metro binds all interfaces) — we construct
-  // the exp:// URL from the Tailscale IP ourselves; there's no native
-  // --tailscale flag in the expo CLI.
-  const expoModeFlag = mode === "tailscale" ? "lan" : mode;
-  const args = ["--yes", "expo", "start", `--${expoModeFlag}`, "--port", String(port)];
-  // We previously set --non-interactive + CI=1, but both have the same
-  // side effect: Expo suppresses the startup banner that contains the
-  // `exp://` URL we parse for the QR. With stdio:ignore on stdin, Metro
-  // can't read keystrokes anyway, so we leave interactive mode on and
-  // get the banner back.
+  // Never kill whoever holds a port — pick the next free one ourselves (Expo
+  // would otherwise sit on its "Use port N+1 instead?" prompt).
+  const requested = opts.port ?? 8081;
+  const busy = new Set(listTcpListeners().map((l) => l.port));
+  const port = await chooseFreePort(requested, { busy });
+  if (port == null) {
+    return fail(
+      "port-busy",
+      `Ports ${requested}-${requested + 20} are all in use.`,
+      "Stop an old dev server (or whatever holds those ports), then Start again.",
+    );
+  }
+  if (port !== requested) pushLog(`[expo-runner] port ${requested} is busy; using ${port}`);
 
-  proc = spawn(npxBin(), args, {
-    cwd: projectDir,
-    shell: true,
-    // EXPO_OFFLINE=1 stops expo-cli from making account-bound network calls
-    // (dev-client lookup, EAS metadata, push token registration). Without
-    // it, expo prompts "use EXPO_TOKEN to authenticate" when stdin isn't a
-    // TTY and Expo Go surfaces it as a 500 fetching the bundle.
-    //
-    // EXCEPTION: tunnel mode. The tunnel (ngrok) is a network service, so
-    // EXPO_OFFLINE=1 disables it outright — expo silently logs "Tunnel URL
-    // not found … falling back to LAN URL" and never prints an exp:// URL,
-    // which leaves the dashboard stuck on "Starting Metro…" with no QR. For
-    // tunnel mode we stay online; if the tunnel can't establish we fall back
-    // to a LAN URL ourselves (see handleOutput) so a QR still renders.
-    env: {
-      ...process.env,
-      CI: undefined,
-      npm_config_yes: "true",
-      // Online when expo-cli is logged in (Expo Go needs the signed
-      // manifest for an owner-bound project) — see decideExpoOffline().
-      ...(offlineDecision.offline ? { EXPO_OFFLINE: "1" } : { EXPO_OFFLINE: undefined }),
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const env = buildExpoSpawnEnv({ offline: offlineDecision.offline, mode, packagerHost });
+  const expoArgs = buildExpoStartArgs(mode, port);
+  const logPath = join(mobileStateDir(), `expo-${port}.log`);
+  try {
+    writeFileSync(logPath, "");
+  } catch {
+    /* ignore */
+  }
+  logOffset = 0;
+  logPartial = "";
 
-  state.pid = proc.pid ?? null;
-  notify();
-
-  proc.stdout?.on("data", (b: Buffer) => handleOutput(b.toString()));
-  proc.stderr?.on("data", (b: Buffer) => handleOutput(b.toString()));
-  proc.on("error", (err) => {
-    pushLog(`[expo-runner] spawn error: ${err.message}`);
-    state = { ...state, status: "error", error: err.message };
-    proc = null;
-    notify();
-  });
-  proc.on("close", (code) => {
-    pushLog(`[expo-runner] exited with code ${code}`);
-    proc = null;
-    // Tunnel couldn't establish (Expo aborts before Metro serves, so a LAN
-    // URL would be a dead link). The bundled ngrok agent is frequently
-    // unavailable; relaunch the same project in LAN mode once so the user
-    // still gets a working, scannable QR on the same Wi-Fi.
-    if (
-      state.mode === "tunnel" &&
-      !state.url &&
-      !triedLanFallback &&
-      (tunnelFailed || code !== 0)
-    ) {
-      triedLanFallback = true;
-      pushLog("[expo-runner] tunnel failed — relaunching in LAN mode so a QR can still render");
-      state = { ...state, status: "starting", error: null };
-      notify();
-      void startExpo({ ...lastOpts, mode: "lan", _lanFallback: true });
-      return;
+  let next: TrackedExpoServer | null = null;
+  if (canUseSystemd()) {
+    const unit = `infinibot-expo-${port}-${Date.now().toString(36)}`;
+    const r = spawnSync(
+      "systemd-run",
+      buildSystemdRunArgs({ unit, projectDir, expoBin, expoArgs, logPath, env }),
+      {
+        encoding: "utf-8",
+        timeout: 15000,
+        env,
+      },
+    );
+    if (r.status === 0) {
+      const mainPid = Number(
+        spawnSync("systemctl", ["--user", "show", "-p", "MainPID", "--value", unit], {
+          encoding: "utf-8",
+          timeout: 4000,
+        }).stdout?.trim(),
+      );
+      next = {
+        kind: "unit",
+        unit,
+        pid: mainPid > 0 ? mainPid : undefined,
+        port,
+        projectDir,
+        mode,
+        logPath,
+        startedAt: Date.now(),
+      };
+      pushLog(`[expo-runner] started ${unit}: expo ${expoArgs.join(" ")}`);
+    } else {
+      pushLog(
+        `[expo-runner] systemd-run failed (${(r.stderr || r.error?.message || "").trim()}); spawning directly`,
+      );
     }
-    state = {
-      ...state,
-      status: code === 0 ? "exited" : "error",
-      exitCode: code,
-      pid: null,
-    };
-    notify();
-  });
-
+  }
+  if (!next) {
+    try {
+      const fd = openSync(logPath, "a");
+      const child = spawn(expoBin, expoArgs, {
+        cwd: projectDir,
+        env,
+        stdio: ["ignore", fd, fd],
+        detached: process.platform !== "win32",
+        shell: process.platform === "win32",
+      });
+      child.on("error", (err) => pushLog(`[expo-runner] spawn error: ${err.message}`));
+      child.unref();
+      closeSync(fd);
+      next = {
+        kind: "pid",
+        pid: child.pid,
+        port,
+        projectDir,
+        mode,
+        logPath,
+        startedAt: Date.now(),
+      };
+      pushLog(`[expo-runner] spawned pid ${child.pid}: expo ${expoArgs.join(" ")}`);
+    } catch (err) {
+      return fail(
+        "exited",
+        `Could not start expo: ${err instanceof Error ? err.message : String(err)}`,
+        "See the log below.",
+      );
+    }
+  }
+  next.notice = offlineDecision.notice ?? null;
+  next.offline = offlineDecision.offline;
+  saveTracked(next);
+  state = { ...state, pid: next.pid ?? null, port };
+  notify();
+  startTail();
+  void awaitReady(token, port, opts);
   return getExpoState();
+}
+
+async function awaitReady(token: number, port: number, opts: StartExpoOptions = {}): Promise<void> {
+  const timeoutMs = startTimeoutMs();
+  const result = await waitForExpoReady({
+    probe: () => probeManifest(port),
+    isAlive: () => (tracked ? trackedAlive(tracked) : false),
+    timeoutMs,
+    cancelled: () => token !== startToken,
+  });
+  if (token !== startToken) return;
+  readNewLog();
+  if (result.ok && result.health.expUrl) {
+    pushLog(`[expo-runner] ready: manifest served on port ${port}`);
+    markReady(result.health.expUrl, port, { reused: false });
+    return;
+  }
+  if (!result.ok && result.reason === "cancelled") return;
+  const reason = !result.ok && result.reason === "timeout" ? "timeout" : "exited";
+  const failure = classifyExpoFailure({ reason, log: state.log, timeoutMs });
+  // Never leave a half-started Metro behind.
+  if (tracked) killTracked(tracked);
+  saveTracked(null);
+  stopTail();
+  if (
+    reason === "exited" &&
+    state.mode === "tunnel" &&
+    !opts._lanFallback &&
+    /tunnel/i.test(state.log.join("\n"))
+  ) {
+    pushLog("[expo-runner] tunnel failed — relaunching in LAN mode so a QR can still render");
+    state = { ...state, status: "stopped" };
+    void startExpo({ ...opts, mode: "lan", _lanFallback: true, fresh: true });
+    return;
+  }
+  fail(failure.kind, failure.error, failure.hint);
+}
+
+function killTracked(t: TrackedExpoServer): void {
+  if (t.kind === "unit" && t.unit) {
+    spawnSync("systemctl", ["--user", "stop", t.unit], { timeout: 15000 });
+    return;
+  }
+  const pid = t.pid;
+  if (!pid) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+    return;
+  }
+  // A hand-started server usually sits under a `script` pty wrapper: stop
+  // that too so nothing is left holding the port.
+  const parent = parentScriptPid(pid);
+  killExpoTree(pid, "SIGTERM");
+  if (parent) killExpoTree(parent, "SIGTERM");
+  setTimeout(() => {
+    killExpoTree(pid, "SIGKILL");
+    if (parent) killExpoTree(parent, "SIGKILL");
+  }, 3000).unref();
+}
+
+function parentScriptPid(pid: number): number | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf-8");
+    const ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    if (!ppid || ppid <= 1) return null;
+    const comm = readFileSync(`/proc/${ppid}/comm`, "utf-8").trim();
+    return comm === "script" ? ppid : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function stopExpo(): Promise<ExpoState> {
-  if (tunnelFallbackTimer) {
-    clearTimeout(tunnelFallbackTimer);
-    tunnelFallbackTimer = null;
-  }
-  if (!proc) {
-    state = { ...state, status: "stopped" };
-    notify();
-    return getExpoState();
-  }
-  try {
-    if (process.platform === "win32") {
-      // npx forks cmd.exe → expo node child. SIGTERM doesn't propagate,
-      // so we taskkill the tree.
-      const { spawnSync } = await import("node:child_process");
-      spawnSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
-    } else {
-      proc.kill("SIGTERM");
-      // Give Metro a moment to gracefully exit; force after 3s.
-      setTimeout(() => proc?.kill("SIGKILL"), 3000).unref();
+  startToken++;
+  const t = tracked ?? loadTracked();
+  if (t) {
+    try {
+      killTracked(t);
+      pushLog(`[expo-runner] stopped the dev server on port ${t.port}`);
+    } catch (err) {
+      pushLog(`[expo-runner] stop error: ${err instanceof Error ? err.message : String(err)}`);
     }
-  } catch (err) {
-    pushLog(`[expo-runner] stop error: ${err instanceof Error ? err.message : String(err)}`);
   }
-  state = { ...state, status: "stopped" };
-  proc = null;
+  saveTracked(null);
+  stopTail();
+  state = {
+    ...state,
+    status: "stopped",
+    url: null,
+    devUrl: null,
+    pid: null,
+    qrSvg: null,
+    reused: false,
+  };
   notify();
   return getExpoState();
 }
 
-// ── Output parsing ──────────────────────────────────────────
-
-const URL_PATTERNS = [
-  /(exp:\/\/[^\s]+)/, // tunnel + lan banners
-  /(exps:\/\/[^\s]+)/, // dev clients
-];
-
-function handleOutput(chunk: string): void {
-  const lines = chunk.split(/\r?\n/);
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    pushLog(line);
-    // Metro prints a banner like:
-    //   › Metro waiting on exp://192.168.1.150:8081
-    //   › Tunnel ready. URL: exp://abc-username.tunnel.expo.app
-    if (!state.url) {
-      for (const re of URL_PATTERNS) {
-        const m = line.match(re);
-        if (m) {
-          state = { ...state, url: m[1], status: "ready" };
-          break;
-        }
-      }
-    }
-    // Metro also prints "Web is waiting on http://..." and similar dev URLs.
-    if (!state.devUrl) {
-      const httpM = line.match(/(https?:\/\/[\w.\-:]+:\d+)/);
-      if (httpM && /metro|dev|web|expo|waiting/i.test(line)) {
-        state = { ...state, devUrl: httpM[1] };
-      }
-    }
-    // Fallback for LAN / localhost / tailscale — Expo SDK 54 with a non-TTY
-    // stdin never prints the `exp://` banner (or the QR); it only logs
-    // "Waiting on http://localhost:8081". We construct the equivalent exp://
-    // URL from the LAN/Tailscale address + port ourselves so the QR renders.
-    if (
-      !state.url &&
-      (state.mode === "lan" || state.mode === "localhost" || state.mode === "tailscale") &&
-      /Waiting on http:\/\/localhost:(\d+)/.test(line)
-    ) {
-      const m = line.match(/localhost:(\d+)/);
-      const lanPort = m ? Number(m[1]) : 8081;
-      applyLanFallback(lanPort);
-    }
-    // Tunnel-mode fallback — when "Tunnel ready" lands without a URL on
-    // the same line, Expo usually prints the URL on a follow-up line as
-    // "› Web is waiting on https://*.tunnel.expo.dev" or similar. The
-    // generic pattern above will match it as devUrl; promote that to
-    // url when no exp:// has shown up.
-    if (
-      !state.url &&
-      state.mode === "tunnel" &&
-      /tunnel\.expo\.dev|tunnel\.expo\.app/i.test(line)
-    ) {
-      const m = line.match(/(https?:\/\/[\w.\-:]+\.tunnel\.expo\.(?:dev|app)[^\s]*)/i);
-      if (m) {
-        // Convert https → exp for the QR — Expo Go reads either, but
-        // exp:// triggers the deep-link banner directly.
-        const expUrl = m[1].replace(/^https?:/, "exp:");
-        state = { ...state, url: expUrl, status: "ready" };
-      }
-    }
-    // Tunnel-mode dev-server probe — Expo SDK 54 sometimes prints
-    // "Tunnel ready." without ever logging the actual tunnel URL when
-    // stdin isn't a TTY. Once Metro is listening, we can ask its dev
-    // server for the manifest, which contains the tunnel URL inside
-    // `extra.expoGo.developer.host` / `bundleUrl`.
-    if (
-      !state.url &&
-      state.mode === "tunnel" &&
-      /Tunnel ready|Waiting on http:\/\/localhost:(\d+)/.test(line)
-    ) {
-      const portM = line.match(/localhost:(\d+)/);
-      const probePort = portM ? Number(portM[1]) : 8081;
-      // Defer so Expo's tunnel registration completes first.
-      setTimeout(() => void probeTunnelUrl(probePort), 1500);
-      // Last-resort LAN fallback: the bundled ngrok agent (v2) is frequently
-      // unavailable ("remote gone away") and expo just keeps logging without
-      // ever surfacing a tunnel URL. If neither the banner nor the probe has
-      // produced a URL after a grace period, render a LAN QR so the user can
-      // still pair on the same Wi-Fi rather than staring at a dead spinner.
-      scheduleTunnelLanFallback(probePort);
-    }
-    // Expo says it outright when the tunnel can't be established. In online
-    // mode it then aborts before Metro serves, so a LAN URL would be a dead
-    // link — flag it and let the close handler relaunch in LAN mode instead.
-    if (
-      state.mode === "tunnel" &&
-      /failed to start tunnel|remote gone away|Tunnel URL not found/i.test(line)
-    ) {
-      tunnelFailed = true;
+/** Stop whatever we drive, then start a brand-new server (no reuse). */
+export async function restartExpo(opts: StartExpoOptions = {}): Promise<ExpoState> {
+  const port = state.port ?? tracked?.port;
+  await stopExpo();
+  if (port) {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline && !(await isPortFree(port))) {
+      await new Promise((r) => setTimeout(r, 250));
     }
   }
-  notify();
+  return startExpo({ ...opts, port: opts.port ?? port ?? undefined, fresh: true });
+}
+
+// ── Log tail + liveness ──────────────────────────────────────
+
+function readNewLog(): void {
+  const path = tracked?.logPath;
+  if (!path) return;
+  try {
+    const size = statSync(path).size;
+    if (size < logOffset) logOffset = 0;
+    if (size === logOffset) return;
+    const fd = openSync(path, "r");
+    const buf = Buffer.alloc(Math.min(size - logOffset, 256 * 1024));
+    readSync(fd, buf, 0, buf.length, logOffset);
+    closeSync(fd);
+    logOffset += buf.length;
+    const text = logPartial + cleanPtyText(buf.toString("utf-8"));
+    const parts = text.split(/\r?\n|\r/);
+    logPartial = parts.pop() ?? "";
+    for (const line of parts) pushLog(line);
+  } catch {
+    /* log not there yet */
+  }
+}
+
+function startTail(): void {
+  if (tailTimer) return;
+  tailTimer = setInterval(() => {
+    readNewLog();
+    if (state.status === "ready" && tracked && !trackedAlive(tracked)) {
+      pushLog(`[expo-runner] the dev server on port ${tracked.port} exited`);
+      saveTracked(null);
+      stopTail();
+      state = { ...state, status: "exited", url: null, pid: null, qrSvg: null };
+    }
+    notify();
+  }, 2000);
+  tailTimer.unref?.();
+}
+
+function stopTail(): void {
+  if (tailTimer) clearInterval(tailTimer);
+  tailTimer = null;
 }
 
 /**
  * Resolve the Tailscale MagicDNS hostname (preferred) or fall back to the raw
- * Tailscale IP (100.x.x.x). The hostname is cleaner for URLs and works
- * without any `tailscale serve` / `tailscale funnel` config — MagicDNS
- * resolves to the Tailscale IP within the tailnet automatically.
+ * Tailscale IP (100.x.x.x).
  */
 export async function detectTailscaleHost(): Promise<string | null> {
   try {
@@ -581,16 +880,7 @@ export async function detectTailscaleHost(): Promise<string | null> {
   } catch {
     /* tailscale binary unavailable — fall back to IP detection */
   }
-  // Fallback: scan interfaces for Tailscale's CGNAT range 100.64.0.0/10.
-  const ifaces = networkInterfaces();
-  for (const [, list] of Object.entries(ifaces)) {
-    if (!list) continue;
-    for (const i of list) {
-      if (i.family !== "IPv4" || i.internal) continue;
-      if (i.address.startsWith("100.")) return i.address;
-    }
-  }
-  return null;
+  return detectTailscaleAddress();
 }
 
 /** Synchronous fallback — only checks the CGNAT IP (no tailscale binary). */
@@ -607,159 +897,23 @@ export function detectTailscaleAddress(): string | null {
 }
 
 /**
- * Build a LAN (or Tailscale) exp:// URL and mark the runner ready.
- * Used as the universal fallback when Expo never prints an exp:// banner
- * (SDK 54, non-TTY) or when a tunnel fails to establish.
- * `degraded` logs a note so the dashboard makes clear the connection is now
- * same-Wi-Fi-only (or same-tailnet-only).
+ * Signal the Expo child's whole process group (it is spawned detached, so its
+ * pid is the group id). Falls back to the single pid. Returns true when a
+ * signal was delivered.
  */
-function applyLanFallback(port: number, opts: { degraded?: boolean } = {}): void {
-  if (state.url) return;
-  let host: string | null;
-  if (state.mode === "tailscale") {
-    // Prefer the MagicDNS hostname (e.g. myhost.tailnet-name.ts.net) for
-    // cleaner URLs — it resolves to the same Tailscale IP within the tailnet.
-    host = resolvedTailscaleHost ?? detectTailscaleAddress();
-  } else if (state.mode === "localhost") {
-    host = "127.0.0.1";
-  } else {
-    host = detectLanAddress();
-  }
-  if (!host) {
-    const label = state.mode === "tailscale" ? "Tailscale" : "LAN";
-    pushLog(`[expo-runner] no ${label} address found — cannot build fallback exp:// URL`);
-    return;
-  }
-  if (opts.degraded) {
-    pushLog(
-      `[expo-runner] tunnel unavailable — falling back to ${state.mode === "tailscale" ? "Tailscale" : "LAN"} URL exp://${host}:${port}`,
-    );
-  }
-  state = { ...state, url: `exp://${host}:${port}`, status: "ready" };
-  notify();
-}
-
-let tunnelFallbackTimer: ReturnType<typeof setTimeout> | null = null;
-
-/**
- * Arm a one-shot timer that converts a stuck-but-alive tunnel into a LAN QR.
- * Only fires while Metro is still running (proc != null) — if the tunnel
- * attempt has already aborted, the close handler's LAN relaunch owns recovery
- * and a LAN URL here would point at a dead server.
- */
-function scheduleTunnelLanFallback(port: number): void {
-  if (tunnelFallbackTimer) return;
-  tunnelFallbackTimer = setTimeout(() => {
-    tunnelFallbackTimer = null;
-    if (proc && !state.url && state.mode === "tunnel") {
-      applyLanFallback(port, { degraded: true });
-    }
-  }, 12000);
-  tunnelFallbackTimer.unref?.();
-}
-
-/**
- * Hits Expo's local dev server to discover the tunnel URL. Tries multiple
- * known endpoints (Expo's path keeps shifting between SDK versions).
- * Updates state.url on success, no-op on failure (the user can fall back
- * to LAN mode or paste the URL manually).
- */
-async function probeTunnelUrl(port: number): Promise<void> {
-  if (state.url) return; // someone else won the race
-  const candidates: Array<{ url: string; headers: Record<string, string> }> = [
-    // SDK 50+ classic manifest endpoint
-    {
-      url: `http://localhost:${port}/`,
-      headers: { "Expo-Platform": "ios", Accept: "application/expo+json,application/json" },
-    },
-    // Newer dev-server JSON endpoint
-    { url: `http://localhost:${port}/_expo/api/v2/manifest`, headers: { "Expo-Platform": "ios" } },
-    // Some setups expose this
-    { url: `http://localhost:${port}/expo/manifest`, headers: { "Expo-Platform": "ios" } },
-  ];
-  for (const { url, headers } of candidates) {
+export function killExpoTree(pid: number | undefined, signal: NodeJS.Signals): boolean {
+  if (!pid) return false;
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch {
     try {
-      const res = await fetch(url, { headers });
-      if (!res.ok) continue;
-      const text = await res.text();
-      // Look for any tunnel URL in the response — Expo embeds the host in
-      // bundleUrl, packagerOpts.host, developer.host, etc. We don't care
-      // which field; we just want the first match.
-      const m = text.match(
-        /(https?:\/\/[\w.-]+\.tunnel\.expo\.(?:dev|app)(?::\d+)?(?:\/[^\s"'<>)]*)?)/i,
-      );
-      if (m) {
-        const expUrl = m[1].replace(/^https?:/, "exp:");
-        state = { ...state, url: expUrl, status: "ready" };
-        pushLog(`[expo-runner] discovered tunnel URL via dev-server probe: ${expUrl}`);
-        notify();
-        return;
-      }
+      process.kill(pid, signal);
+      return true;
     } catch {
-      // Endpoint may not exist on this SDK — try the next.
+      return false; // already gone
     }
   }
-}
-
-function isPortFree(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const srv = createServer();
-    srv.once("error", () => resolve(false));
-    srv.once("listening", () => srv.close(() => resolve(true)));
-    srv.listen(port, "0.0.0.0");
-  });
-}
-
-async function waitForPortFree(port: number, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await isPortFree(port)) return;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
-
-/**
- * Kill every process listening on `port` so we can reclaim it. Returns the
- * PIDs we signaled. Cross-platform: lsof on POSIX, netstat+taskkill on
- * Windows. Best-effort — quiet on missing tools.
- */
-function killPortOwners(port: number): number[] {
-  const pids = new Set<number>();
-  if (process.platform === "win32") {
-    const out = spawnSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf-8" }).stdout ?? "";
-    for (const line of out.split(/\r?\n/)) {
-      const m = line.match(/LISTENING\s+(\d+)\s*$/);
-      if (m && /:(\d+)\s/.test(line) && line.includes(`:${port}`)) pids.add(Number(m[1]));
-    }
-    for (const pid of pids)
-      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
-  } else {
-    const out =
-      spawnSync("lsof", ["-ti", `:${port}`, "-sTCP:LISTEN"], { encoding: "utf-8" }).stdout ?? "";
-    for (const line of out.split(/\r?\n/)) {
-      const pid = Number(line.trim());
-      if (Number.isFinite(pid) && pid > 0) pids.add(pid);
-    }
-    for (const pid of pids) {
-      try {
-        process.kill(pid, "SIGTERM");
-      } catch {
-        /* already gone */
-      }
-    }
-    // Escalate to SIGKILL for stragglers after a short grace period.
-    setTimeout(() => {
-      for (const pid of pids) {
-        try {
-          process.kill(pid, 0);
-          process.kill(pid, "SIGKILL");
-        } catch {
-          /* exited */
-        }
-      }
-    }, 1500).unref();
-  }
-  return [...pids];
 }
 
 function pushLog(line: string): void {
@@ -864,12 +1018,6 @@ function isExpoProject(dir: string): boolean {
 
 function defaultProjectDir(): string {
   return resolveDefaultProjectDir();
-}
-
-function npxBin(): string {
-  // On Windows shells, `npx` resolves to `npx.cmd`. We let `shell: true`
-  // do the right thing rather than hardcoding either.
-  return "npx";
 }
 
 function npmBin(): string {

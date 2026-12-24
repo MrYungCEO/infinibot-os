@@ -101,10 +101,18 @@ class HighlightWindow(Gtk.Window):
         # the compositor places it on the right output. Without this every
         # surface defaults to the focused output and the margins (which are
         # per-output) land off-screen for windows on other monitors.
+        gdk_mon = None
         if monitor_name or monitor_origin:
             gdk_mon = _find_gdk_monitor(name=monitor_name, origin=monitor_origin)
             if gdk_mon is not None:
                 GtkLayerShell.set_monitor(self, gdk_mon)
+        # One line per surface so misplacements can be diagnosed from the log.
+        sys.stderr.write(
+            f"highlight {hid}: monitor={monitor_name} origin={monitor_origin} "
+            f"gdk={'set' if (monitor_name or monitor_origin) and gdk_mon is not None else 'default'} "
+            f"margins=({int(geometry['x'])},{int(geometry['y'])}) size={int(geometry['width'])}x{int(geometry['height'])}\n"
+        )
+        sys.stderr.flush()
         GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
         GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.LEFT, True)
         GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, int(geometry["y"]))
@@ -462,6 +470,24 @@ def _find_gdk_monitor(name: Optional[str] = None, origin: Optional[tuple[int, in
     return None
 
 
+def _monitor_for_global_rect(geom: dict):
+    """(name, x, y) of the Hyprland monitor containing the rect's centre (logical px)."""
+    import subprocess
+    try:
+        out = subprocess.run(["hyprctl", "-j", "monitors"], capture_output=True, timeout=3, check=False)
+        monitors = json.loads(out.stdout.decode("utf-8") or "[]")
+    except Exception:
+        return None
+    cx = float(geom["x"]) + float(geom["width"]) / 2
+    cy = float(geom["y"]) + float(geom["height"]) / 2
+    for m in monitors:
+        sc = float(m.get("scale") or 1)
+        w, h = m["width"] / sc, m["height"] / sc
+        if m["x"] <= cx < m["x"] + w and m["y"] <= cy < m["y"] + h:
+            return str(m["name"]), int(m["x"]), int(m["y"])
+    return None
+
+
 def _hex_to_rgb(hexstr: str) -> tuple[float, float, float]:
     s = hexstr.strip().lstrip("#")
     if len(s) == 3:
@@ -723,6 +749,15 @@ class Server:
                 label=style_in.get("label"),
                 fill_alpha=float(style_in.get("fill_alpha", 0.15)),
             )
+            if msg.get("global"):
+                # Global (all-monitor) coordinates: pick the monitor that holds the
+                # rect's centre and convert to its local margins (opt-in, so older
+                # callers keep their behaviour).
+                found = _monitor_for_global_rect(geom)
+                if found is not None:
+                    name, ox, oy = found
+                    geom = {**geom, "x": int(geom["x"]) - ox, "y": int(geom["y"]) - oy}
+                    return self.overlay.add(hid, geom, style, monitor=name, monitor_origin=(ox, oy))
             return self.overlay.add(hid, geom, style)
         if op == "clear_highlight":
             return self.overlay.remove(str(msg["id"]))

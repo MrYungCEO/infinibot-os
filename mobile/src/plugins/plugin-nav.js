@@ -9,13 +9,11 @@
  * navSection.order then title.
  *
  * Differences from web, on purpose:
- *   - A page is routable on mobile when it has a web `route` (rendered in an
- *     authed WebSurface) OR a native screen in NATIVE_PLUGIN_PAGES. The web's
+ *   - A page is routable on mobile when it has a web `route` (it opens in the
+ *     in-app browser) OR a native screen in NATIVE_PLUGIN_PAGES. The web's
  *     FIRST_PARTY_PAGES check is a property of the web bundle, not of mobile.
- *   - Core catalogue entries that moved into a plugin are tagged `plugin:` in
- *     screen-registry.js; once the plugin list is known they are removed (the
- *     plugin's own section supersedes them, or the plugin is off and the page
- *     is gone) — see mergeCatalogue().
+ *   - The sections feed the in-app browser's page picker (navigation/
+ *     web-routes.js browserSections), not the app's own menus.
  */
 
 /** Default web sidebar order for a navSection without `order`. */
@@ -154,26 +152,6 @@ export function derivePluginSections(listResult) {
   return out.sort(
     (a, b) => a.order - b.order || a.title.localeCompare(b.title) || a.pluginId.localeCompare(b.pluginId),
   );
-}
-
-/**
- * Merge the static core catalogue with plugin sections.
- *
- * @param coreSections  SCREEN_SECTIONS (entries may carry `plugin: '<id>'`)
- * @param pluginSections derivePluginSections() output, or null while unknown
- * @returns sections: core (minus plugin-owned entries once plugins are known,
- *          and minus sections left empty), with a "Plugins" index entry, then
- *          one section per enabled plugin (tagged `plugin: true`).
- */
-export function mergeCatalogue(coreSections, pluginSections) {
-  if (!pluginSections) return coreSections; // offline / first load: static fallback
-  const core = [];
-  for (const s of coreSections) {
-    const items = s.items.filter((it) => !it.plugin);
-    if (items.length) core.push(items.length === s.items.length ? s : { ...s, items });
-  }
-  const plugin = pluginSections.map((s) => ({ ...s, isPluginSection: true }));
-  return [...core, ...plugin];
 }
 
 /**

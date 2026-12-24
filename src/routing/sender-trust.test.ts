@@ -4,7 +4,7 @@ import { resolveChannelOwnerIds, resolveTurnTrust } from "./sender-trust.js";
 
 const ownerCfg: InfinibotConfig = {
   channels: {
-    telegram: { dmPolicy: "allowlist", allowFrom: ["8390923206", "tg:123456789"] },
+    telegram: { dmPolicy: "allowlist", allowFrom: ["1000000001", "tg:123456789"] },
   },
 } as InfinibotConfig;
 
@@ -35,7 +35,7 @@ describe("resolveTurnTrust", () => {
     const a = resolveTurnTrust({
       config: ownerCfg,
       messageProvider: "telegram",
-      senderId: "8390923206",
+      senderId: "1000000001",
     });
     expect(a).toMatchObject({ level: "owner", trusted: true, channel: "telegram" });
     const b = resolveTurnTrust({
@@ -60,7 +60,7 @@ describe("resolveTurnTrust", () => {
     const trust = resolveTurnTrust({
       config: {} as InfinibotConfig,
       messageProvider: "telegram",
-      senderId: "8390923206",
+      senderId: "1000000001",
     });
     expect(trust.level).toBe("untrusted-sender");
   });

@@ -43,7 +43,7 @@ job to specialist agents (for example a researcher, a writer and a coder). Typic
 
 | Area | What it does |
 | --- | --- |
-| **Chat, Grid and Voice** | Chat with any agent, run many sessions side by side, and talk out loud. Local voice is the default, with a built-in engine (no Docker); Cloud voice (Robovoice) is optional |
+| **Chat, Grid and Voice** | Chat with any agent, run many sessions side by side, and talk out loud. Local voice is the default, with a built-in engine (no Docker); cloud voices run on your own provider key |
 | **Use your subscription** | Run your agents on the Claude, ChatGPT, Google (Gemini) or Grok plan you already have, through the provider's official CLI (Claude Code, Codex CLI, Gemini CLI, Grok Build; also OpenCode). No API key. Desktop app and self-host |
 | **Group chat** | Several agents in one conversation with shared context |
 | **Agents** | Your agent roster, sub-agents and coding agents (Claude Code, Codex, OpenCode), with a live agent map |
@@ -63,7 +63,7 @@ job to specialist agents (for example a researcher, a writer and a coder). Typic
 
 ### Plugins
 
-Free plugins are included: Business & Agency, Canvas Library, Content Studio, Discipline, Whiteboard and Robovoice.
+Free plugins are included: Business & Agency, Canvas Library, Content Studio, Discipline and Whiteboard.
 Paid plugins (Infinitrade, Solatrix, OmniClinic, Droid Swarm, InfiniCode, Products, FlyPic) unlock on the Plugins page
 (**Home › Plugins**); Pro plans include every Pro plugin. Current prices: [pricing page](https://cloud.infinibotos.com/pricing).
 

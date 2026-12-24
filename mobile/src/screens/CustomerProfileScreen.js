@@ -5,15 +5,17 @@
 import React, { useState, useCallback, useMemo } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  ActivityIndicator, RefreshControl, useWindowDimensions, Modal,
+  ActivityIndicator, RefreshControl,
   TextInput, Alert, Linking
 } from 'react-native';
+import { Modal, useSceneDimensions } from '../lib/layout/use-layout';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { useCustomerProfile } from '../hooks/useCustomerProfile';
 import { BlockRenderer } from '../components/BlockRenderer';
 import { SimplePropertyEditorModal } from '../components/SimplePropertyEditor';
+import { themedStyles } from '../theme/themed-styles';
 
 // Property type icons
 const TYPE_ICONS = {
@@ -43,11 +45,11 @@ const TYPE_ICONS = {
 const STATUS_COLORS = {
   default: { bg: 'rgba(107,114,128,0.15)', text: '#9ca3af' },
   gray: { bg: 'rgba(107,114,128,0.15)', text: '#9ca3af' },
-  blue: { bg: 'rgba(59,130,246,0.15)', text: '#60a5fa' },
-  green: { bg: 'rgba(34,197,94,0.15)', text: '#4ade80' },
+  blue: { bg: 'rgba(59,130,246,0.15)', get text() { return COLORS.info; } },
+  green: { bg: 'rgba(34,197,94,0.15)', get text() { return COLORS.success; } },
   yellow: { bg: COLORS.primaryLight, text: COLORS.primary },
   orange: { bg: 'rgba(234,88,12,0.15)', text: '#fb923c' },
-  red: { bg: 'rgba(239,68,68,0.15)', text: '#f87171' },
+  red: { bg: 'rgba(239,68,68,0.15)', get text() { return COLORS.error; } },
   purple: { bg: 'rgba(168,85,247,0.15)', text: '#c084fc' },
   pink: { bg: 'rgba(236,72,153,0.15)', text: '#f472b6' },
   brown: { bg: 'rgba(161,98,7,0.15)', text: '#d97706' },
@@ -143,7 +145,7 @@ function PropertyValue({ prop, schema, onEdit }) {
         const opt = schema?.options?.find(o => o.name === value);
         const colors = STATUS_COLORS[opt?.color] || STATUS_COLORS.default;
         return (
-          <View style={[styles.selectBadge, { backgroundColor: colors.bg }]}>
+          <View style={[styles.selectBadge, { backgroundColor: colors.glassThin }]}>
             <Text style={[styles.selectText, { color: colors.text }]}>{value}</Text>
           </View>
         );
@@ -156,7 +158,7 @@ function PropertyValue({ prop, schema, onEdit }) {
               const opt = schema?.options?.find(o => o.name === v);
               const colors = STATUS_COLORS[opt?.color] || STATUS_COLORS.default;
               return (
-                <View key={i} style={[styles.selectBadge, styles.multiSelectBadge, { backgroundColor: colors.bg }]}>
+                <View key={i} style={[styles.selectBadge, styles.multiSelectBadge, { backgroundColor: colors.glassThin }]}>
                   <Text style={[styles.selectText, { color: colors.text }]}>{v}</Text>
                 </View>
               );
@@ -329,7 +331,7 @@ function Section({ title, icon, children, collapsed, onToggle }) {
 
 export function CustomerProfileScreen({ route, navigation, gateway }) {
   const { pageId, clientData } = route.params || {};
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const isTablet = width >= 768;
   
   const profile = useCustomerProfile(gateway, pageId);
@@ -404,7 +406,7 @@ export function CustomerProfileScreen({ route, navigation, gateway }) {
             const opt = prop.schema?.options?.find(o => o.name === prop.value);
             const colors = STATUS_COLORS[opt?.color] || STATUS_COLORS.default;
             return (
-              <View key={prop.name} style={[styles.quickBadge, { backgroundColor: colors.bg }]}>
+              <View key={prop.name} style={[styles.quickBadge, { backgroundColor: colors.glassThin }]}>
                 <Text style={[styles.quickBadgeText, { color: colors.text }]}>{prop.value}</Text>
               </View>
             );
@@ -461,18 +463,18 @@ export function CustomerProfileScreen({ route, navigation, gateway }) {
       {/* Success/Error banners */}
       {success && (
         <View style={styles.successBar}>
-          <Text style={styles.successText}><Ionicons name="checkmark-circle" size={13} color="#4ade80" /> {success}</Text>
+          <Text style={styles.successText}><Ionicons name="checkmark-circle" size={13} color={COLORS.success} /> {success}</Text>
         </View>
       )}
       {error && (
         <View style={styles.errorBar}>
-          <Ionicons name="warning-outline" size={14} color="#f87171" style={{ marginRight: 6 }} />
+          <Ionicons name="warning-outline" size={14} color={COLORS.error} style={{ marginRight: 6 }} />
           <Text style={styles.errorText}>{error}</Text>
           <TouchableOpacity onPress={refresh} style={{ paddingHorizontal: 10 }}>
             <Text style={[styles.errorText, { flex: 0, fontWeight: '700' }]}>Retry</Text>
           </TouchableOpacity>
           <TouchableOpacity onPress={clearError}>
-            <Ionicons name="close" size={18} color="#f87171" />
+            <Ionicons name="close" size={18} color={COLORS.error} />
           </TouchableOpacity>
         </View>
       )}
@@ -599,10 +601,9 @@ export function CustomerProfileScreen({ route, navigation, gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
   },
   loadingContainer: {
     flex: 1,
@@ -625,7 +626,7 @@ const styles = StyleSheet.create({
   },
   successText: {
     fontSize: 12,
-    color: '#4ade80',
+    color: COLORS.success,
   },
   errorBar: {
     flexDirection: 'row',
@@ -639,7 +640,7 @@ const styles = StyleSheet.create({
   errorText: {
     flex: 1,
     fontSize: 12,
-    color: '#f87171',
+    color: COLORS.error,
   },
   
   // Scroll
@@ -726,7 +727,7 @@ const styles = StyleSheet.create({
   
   // Panels
   propertiesPanel: {
-    backgroundColor: 'rgba(8,8,8,0.95)',
+    backgroundColor: COLORS.glassSheet,
     borderWidth: 1,
     borderColor: COLORS.primaryDim,
     borderRadius: 12,
@@ -737,7 +738,7 @@ const styles = StyleSheet.create({
     borderRadius: 16,
   },
   contentPanel: {
-    backgroundColor: 'rgba(8,8,8,0.95)',
+    backgroundColor: COLORS.glassSheet,
     borderWidth: 1,
     borderColor: COLORS.primaryDim,
     borderRadius: 12,
@@ -758,7 +759,7 @@ const styles = StyleSheet.create({
   panelTitle: {
     fontSize: 11,
     fontWeight: '700',
-    color: COLORS.goldDim,
+    color: COLORS.primary,
     letterSpacing: 1.5,
   },
   panelCount: {
@@ -772,7 +773,7 @@ const styles = StyleSheet.create({
   // Section
   section: {
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.03)',
+    borderBottomColor: COLORS.border,
   },
   sectionHeader: {
     flexDirection: 'row',
@@ -790,7 +791,7 @@ const styles = StyleSheet.create({
   sectionTitle: {
     fontSize: 10,
     fontWeight: '700',
-    color: COLORS.goldDim,
+    color: COLORS.primary,
     letterSpacing: 1.5,
     textTransform: 'uppercase',
   },
@@ -805,7 +806,7 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.02)',
+    borderBottomColor: COLORS.border,
   },
   propLabelRow: {
     width: 140,
@@ -909,7 +910,7 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingVertical: 3,
     paddingHorizontal: 8,
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 4,
   },
   relationText: {
@@ -974,7 +975,7 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingVertical: 16,
     paddingHorizontal: 24,
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: COLORS.primaryMuted,
@@ -983,6 +984,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: COLORS.text,
   },
-});
+}));
 
 export default CustomerProfileScreen;

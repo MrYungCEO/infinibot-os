@@ -31,8 +31,8 @@ const sessions = (id: PlanTier) =>
   `${PLAN_LIMITS[id].browsers} browser session${PLAN_LIMITS[id].browsers === 1 ? "" : "s"}`;
 
 export const PLAN_LIMIT_TIERS: Readonly<Record<PlanTier, TierInfo>> = {
-  starter: tier("starter", "Starter", 19, "2 GB", "Sleeps when idle; Telegram and schedules wake it"),
+  starter: tier("starter", "Cloud", 19, "2 GB", "Sleeps when idle; you, messages and schedules wake it (up to 6 active h/day)"),
   pro: tier("pro", "Pro", 49, "2 GB", "Always-on: 24/7 channels incl. WhatsApp + scheduled jobs"),
   business: tier("business", "Business", 99, "4 GB", `${sessions("business")}, 24/7 channels + jobs`),
-  scale: tier("scale", "Scale", 199, "8 GB", `${sessions("scale")}, priority capacity`),
+  scale: tier("scale", "Agency", 199, "4 GB", `${sessions("scale")}, priority capacity`),
 };

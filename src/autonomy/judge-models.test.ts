@@ -24,7 +24,7 @@ import {
   type JudgeCandidate,
 } from "./judge-models.js";
 
-// The owner's real shape: no Anthropic key, ollama-cloud reasoning default.
+// A sample shape: no Anthropic key, ollama-cloud reasoning default.
 const OWNER_CFG = {
   agents: {
     defaults: {

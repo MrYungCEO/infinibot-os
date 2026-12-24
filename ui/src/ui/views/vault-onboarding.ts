@@ -122,7 +122,7 @@ function renderWelcome(state: OnboardingWizardState, next: () => void) {
         <div class="vo-hero-icon">${ICONS.crown}</div>
         <h1>Your Kingdom Awaits</h1>
         <p>
-          Welcome to the Kingly Vault. Let us craft a personalized learning path
+          Welcome to InfiniBot Courses. Let us craft a personalized learning path
           forged from your ambitions — drawing from our curated courses to build
           a journey that's truly yours.
         </p>

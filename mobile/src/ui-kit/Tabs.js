@@ -20,6 +20,10 @@ import { useUIKit, SPACE, RADIUS, HIT } from './tokens';
 import { a11yPress } from './a11y';
 import { withAlpha } from '../theme/color-utils';
 
+
+/** Selected = a lighter frosted pill (the web's --glass-selected); the icon carries the colour. */
+const selectedFill = (colors) => (colors.isLight ? 'rgba(255,255,255,0.78)' : 'rgba(255,255,255,0.11)');
+
 export function Tabs({
   tabs = [],
   active,
@@ -42,8 +46,8 @@ export function Tabs({
             style={({ pressed }) => [
               styles.tab,
               {
-                backgroundColor: on ? withAlpha(colors.primary, 0.16) : 'transparent',
-                borderColor: on ? withAlpha(colors.primary, 0.42) : 'transparent',
+                backgroundColor: on ? selectedFill(colors) : 'transparent',
+                borderColor: on ? colors.borderStrong : 'transparent',
                 opacity: pressed ? 0.75 : 1,
               },
               !scrollable && styles.tabFlex,
@@ -58,14 +62,14 @@ export function Tabs({
               />
             ) : null}
             <Text
-              style={[type.smallStrong, { color: on ? colors.primary : colors.textSecondary }]}
+              style={[type.smallStrong, { color: on ? colors.text : colors.textSecondary }]}
               numberOfLines={1}
             >
               {tab.label}
             </Text>
             {tab.count !== undefined && tab.count !== null ? (
               <Text
-                style={[type.monoSmall, { color: on ? withAlpha(colors.primary, 0.75) : colors.textMuted }]}
+                style={[type.monoSmall, { color: on ? colors.text : colors.textMuted }]}
               >
                 {tab.count}
               </Text>
@@ -112,13 +116,13 @@ export function SegmentedControl({
 }) {
   const { colors, type } = useUIKit();
   const items = options.map((o) => (typeof o === 'string' ? { key: o, label: o } : o));
-  const height = size === 'sm' ? 36 : HIT.min;
+  const height = HIT.min;
 
   return (
     <View
       style={[
         styles.segTrack,
-        { backgroundColor: withAlpha(colors.text || '#fff', 0.06), borderColor: colors.borderSubtle },
+        { backgroundColor: colors.isLight ? 'rgba(23,20,15,0.05)' : 'rgba(0,0,0,0.2)', borderColor: colors.borderSubtle },
         style,
       ]}
       accessibilityRole="tablist"
@@ -130,12 +134,13 @@ export function SegmentedControl({
           <Pressable
             key={item.key}
             onPress={() => onChange?.(item.key)}
+            testID={item.testID}
             style={({ pressed }) => [
               styles.seg,
               { height, opacity: pressed ? 0.75 : 1 },
               on && {
-                backgroundColor: withAlpha(colors.primary, 0.16),
-                borderColor: withAlpha(colors.primary, 0.4),
+                backgroundColor: colors.brand ? withAlpha(colors.primary, 0.2) : selectedFill(colors),
+                borderColor: colors.brand ? withAlpha(colors.primary, 0.5) : colors.borderStrong,
                 borderWidth: 1,
               },
             ]}
@@ -145,7 +150,7 @@ export function SegmentedControl({
               <Ionicons name={item.icon} size={15} color={on ? colors.primary : colors.textMuted} />
             ) : null}
             <Text
-              style={[type.smallStrong, { color: on ? colors.primary : colors.textSecondary }]}
+              style={[type.smallStrong, { color: on ? colors.text : colors.textSecondary }]}
               numberOfLines={1}
             >
               {item.label}

@@ -1,0 +1,322 @@
+/* ============================================================
+ * InfiniBot Glass — materials + background photo + window frame
+ *
+ * visionOS-style clear glass: frosted tiers (tokens.css) with a bright
+ * specular top/left hairline, a soft inner highlight and quiet depth.
+ * The selected item is a lighter frosted pill, never a coloured block.
+ *
+ * Performance budget:
+ *   - the background photo is ONE fixed layer, blurred once with `filter`;
+ *   - the app window and the rail each frost ONE backdrop (on a pseudo-
+ *     element, so fixed-position overlays inside pages keep the viewport as
+ *     their containing block);
+ *   - surfaces INSIDE the window use the thin tier (no backdrop-filter), so
+ *     nothing blurs an already-blurred backdrop twice.
+ * ============================================================ */
+
+/* ── 1. Utility classes (new code should use these) ───────────── */
+.mat-chrome,
+.mat-regular,
+.mat-thick,
+.mat-thin {
+  position: relative;
+  color: var(--glass-fg);
+}
+.mat-chrome {
+  background: var(--glass-chrome);
+  backdrop-filter: var(--glass-chrome-blur);
+  -webkit-backdrop-filter: var(--glass-chrome-blur);
+  box-shadow: var(--glass-chrome-shadow);
+}
+.mat-regular {
+  background: var(--glass-regular);
+  backdrop-filter: var(--glass-regular-blur);
+  -webkit-backdrop-filter: var(--glass-regular-blur);
+  box-shadow: var(--glass-regular-shadow);
+}
+.mat-thick {
+  background: var(--glass-thick);
+  backdrop-filter: var(--glass-thick-blur);
+  -webkit-backdrop-filter: var(--glass-thick-blur);
+  box-shadow: var(--glass-thick-shadow);
+}
+.mat-thin {
+  background: var(--glass-thin);
+  box-shadow: var(--glass-thin-shadow);
+}
+/* Specular edge: bright at the top-left, fading round the shape. */
+.mat-edge::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: var(--glass-specular-edge);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  pointer-events: none;
+}
+.mat-selected {
+  background: var(--glass-selected);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  color: var(--glass-fg);
+}
+
+/* ── 2. Background photo (Appearance → Background) ────────────── */
+.ib-bg-photo {
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+  background: var(--glass-base);
+}
+.ib-bg-photo[hidden] { display: none; }
+.ib-bg-photo__img {
+  position: absolute;
+  /* Overscan by 2× the radius so the blur never fades in from the edges. */
+  inset: calc(var(--bg-photo-blur, 0px) * -2);
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  filter: blur(var(--bg-photo-blur, 0px));
+  transform: translateZ(0);
+}
+/* Dim (dark) / veil (light) scrim — raised automatically for AA contrast. */
+.ib-bg-photo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / var(--bg-scrim, 0.25));
+}
+:root[data-theme="light"] .ib-bg-photo::after {
+  background: rgb(255 255 255 / var(--bg-scrim, 0.25));
+}
+/* A photo replaces the animated backgrounds: one layer, no WebGL cost. */
+:root[data-bg-photo] .glass-ambient,
+:root[data-bg-photo] .infinibot-bg-layer,
+:root[data-bg-photo] #bg-effect,
+:root[data-bg-photo] [data-bg-effect],
+:root[data-bg-photo] terminal-background {
+  display: none !important;
+}
+/* html paints the base colour; body must stay transparent: its background
+   paints ABOVE negative-z layers and would cover the photo. */
+:root[data-bg-photo] {
+  background: var(--glass-base) !important;
+}
+:root[data-bg-photo] body {
+  background: transparent !important;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .ib-bg-photo__img { filter: blur(24px); }
+  .ib-bg-photo::after { background: rgb(0 0 0 / 0.55); }
+}
+
+/* ── 3. The app window (desktop): floating clear-glass panel ────── */
+@media (min-width: 900px) {
+  :root .shell > main.content {
+    margin: 10px 10px 10px 8px;
+    border-radius: var(--glass-radius-window);
+    position: relative;
+    isolation: isolate;
+    min-height: 0;
+  }
+  /* The frosted pane lives on ::before so fixed overlays inside pages are
+     not re-parented by backdrop-filter (it creates a containing block). */
+  :root .shell > main.content::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
+    background: var(--glass-regular);
+    backdrop-filter: var(--glass-regular-blur);
+    -webkit-backdrop-filter: var(--glass-regular-blur);
+    box-shadow: var(--glass-regular-shadow);
+  }
+  :root .shell > main.content::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    padding: 1px;
+    pointer-events: none;
+    background: var(--glass-specular-edge);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  }
+  /* With the advanced top bar the window sits under it. */
+  :root .shell:not(.shell--simple) > main.content { margin-top: 6px; }
+}
+/* Phone: no margins; the window is the whole screen. */
+@media (max-width: 899px) {
+  :root[data-bg-photo] .shell > main.content {
+    position: relative;
+    isolation: isolate;
+  }
+  :root[data-bg-photo] .shell > main.content::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: var(--glass-regular-fill);
+  }
+}
+
+/* Surfaces INSIDE the window are thin glass: the window already frosted the
+   photo once. Menus/popovers/modals (--glass-4 / blur-lg) stay thick. */
+:root .shell > main.content {
+  --glass-1: var(--glass-thin-fill);
+  --glass-2: var(--glass-thin-fill);
+  --glass-3: var(--glass-thin-fill);
+  --glass-blur: none;
+  --glass-blur-sm: none;
+  --glass-elev-1: var(--glass-thin-shadow);
+  --glass-elev-2: var(--glass-thin-shadow), 0 1px 2px rgba(0, 0, 0, 0.1);
+  --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0) 50%);
+  --glass-edge: linear-gradient(155deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.05) 40%, rgba(255, 255, 255, 0.06) 100%);
+}
+:root[data-theme="light"] .shell > main.content {
+  --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0) 50%);
+  --glass-edge: linear-gradient(155deg, rgba(255, 255, 255, 0.95) 0%, rgba(23, 20, 15, 0.06) 60%);
+}
+/* Page-level aurora blobs fight a photo; let the photo be the colour. */
+:root[data-bg-photo] .shell > main.content .sg-aurora { display: none; }
+
+/* In-page tab strip (nav build's .ib-page-strip): frosted segmented pill. */
+:root .ib-page-strip__tabs {
+  border: 0;
+  background: rgba(0, 0, 0, 0.2);
+  box-shadow: inset 0 0 0 1px var(--glass-stroke), inset 0 1px 2px rgba(0, 0, 0, 0.2);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+:root .ib-page-strip__tab { color: var(--glass-fg-2); }
+:root .ib-page-strip__tab:hover { color: var(--glass-fg); background: var(--glass-hover); }
+:root .ib-page-strip__tab.is-on {
+  color: var(--glass-fg);
+  background: var(--glass-selected);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 8px -3px rgba(0, 0, 0, 0.35);
+}
+:root[data-theme="light"] .ib-page-strip__tabs { background: rgba(255, 255, 255, 0.45); }
+/* Floating strips over full-bleed views (mesh, knowledge graph) need a pane. */
+:root :is(.content--mesh, .content--knowledge-graph) > .ib-page-strip .ib-page-strip__tabs {
+  background: var(--glass-chrome);
+  backdrop-filter: var(--glass-chrome-blur);
+  -webkit-backdrop-filter: var(--glass-chrome-blur);
+  box-shadow: var(--glass-chrome-shadow);
+}
+
+/* Agents roster page paints its own opaque backdrop; let the window glass
+   carry it so the page reads as part of the same pane. */
+:root .shell > main.content .agp-root {
+  background: transparent;
+  border-radius: inherit;
+}
+:root .shell > main.content .agp-top {
+  background: none;
+  border-bottom-color: var(--glass-stroke);
+}
+:root .shell > main.content .agp-rail {
+  background: rgba(0, 0, 0, 0.08);
+  border-right-color: var(--glass-stroke);
+}
+:root[data-theme="light"] .shell > main.content .agp-rail { background: rgba(255, 255, 255, 0.2); }
+
+/* Phone: the mesh/KG canvases own a toolbar row at the top; the nav strip
+   (absolutely centred there on desktop) drops just below it. */
+@media (max-width: 799px) {
+  :root :is(.content--mesh, .content--knowledge-graph) > .ib-page-strip {
+    top: 54px;
+  }
+}
+
+/* ── 4. Phone bottom bar: <ib-mobile-nav> .tabs is skinned as a floating
+   chrome pill in glass-skins.ts (MOBILE_NAV). ── */
+/* The phone tab bar floats 8px up: content reserves that gap too. */
+html[data-mnav]:not([data-mnav-kb]) {
+  --mnav-pad-bottom: calc(var(--mnav-tabs-h) + 16px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Phone: 44px touch targets on the shared controls. */
+@media (max-width: 799px) {
+  :root .ib-page-strip__tab { min-height: 44px; }
+  :root .content :is(select, .sg-btn, .sg-input, .agp-btn, .agp-chip, .host-subtabs__tab) { min-height: 44px; }
+  :root .content :is(.agp-icon, .agp-primary) { min-width: 44px; }
+  :root .content .agp-root input[type="search"], :root .content .agp-root input:not([type]) { min-height: 44px; }
+}
+
+/* Keyboard focus: one gold ring everywhere (light DOM; skins cover shadow DOM). */
+:root :is(button, a, input, select, textarea, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid var(--glass-gold, #d4af37);
+  outline-offset: 2px;
+}
+
+/* Agents page (light DOM): glass tiles + house title, readable captions. */
+:root .agp-root {
+  --agp-faint: var(--glass-fg-3);
+  --agp-dim: var(--glass-fg-2);
+}
+:root .agp-root :is(.agp-kpi, .agp-btn:not(.agp-primary)) {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+:root[data-theme="light"] .agp-root :is(.agp-kpi, .agp-btn:not(.agp-primary)) {
+  background: rgba(255, 255, 255, 0.55);
+  border-color: rgba(23, 20, 15, 0.1);
+}
+:root .agp-root .agp-kpi { border-radius: 16px; }
+:root .agp-title h1 {
+  width: fit-content;
+  max-width: 100%;
+  background: linear-gradient(90deg, var(--glass-fg) 45%, var(--glass-gold-hi));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Over a photo, faint text gets brighter tiers (busy backdrops eat contrast).
+   The chrome stays clear: legibility comes from ink, a soft halo and a local
+   scrim (--glass-text-scrim) behind small secondary copy, never a darker rail. */
+:root[data-bg-photo]:not([data-theme="light"]) {
+  --glass-fg-2: rgba(255, 255, 255, 0.84);
+  --glass-fg-3: rgba(255, 255, 255, 0.76);
+  --glass-fg-4: rgba(255, 255, 255, 0.6);
+  --glass-text-scrim: rgba(8, 8, 12, 0.24);
+  --glass-text-halo: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 10px rgba(0, 0, 0, 0.35);
+}
+/* Bright photo under dark-theme glass: white ink needs a firmer halo + scrim. */
+:root[data-bg-photo][data-bg-tone="light"]:not([data-theme="light"]) {
+  --glass-chrome-text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6), 0 0 14px rgba(0, 0, 0, 0.4);
+  --glass-text-scrim: rgba(8, 8, 12, 0.34);
+  --glass-text-halo: 0 1px 2px rgba(0, 0, 0, 0.65), 0 0 12px rgba(0, 0, 0, 0.45);
+}
+:root[data-bg-photo][data-theme="light"] {
+  --glass-fg-2: rgba(23, 20, 15, 0.8);
+  --glass-fg-3: rgba(23, 20, 15, 0.72);
+  --glass-fg-4: rgba(23, 20, 15, 0.56);
+  --glass-text-scrim: rgba(255, 255, 255, 0.5);
+  --glass-text-halo: 0 0 8px rgba(255, 255, 255, 0.7);
+}
+
+/* ── 5. Accessibility ─────────────────────────────────────────── */
+@media (prefers-reduced-transparency: reduce) {
+  :root .shell > main.content::before {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--glass-solid);
+  }
+}
+:root.glass-reduced .shell > main.content::before {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--glass-solid);
+}

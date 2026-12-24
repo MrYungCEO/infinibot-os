@@ -15,11 +15,12 @@
  */
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { View, Text, TouchableOpacity, TextInput, StyleSheet } from 'react-native';
+import { View, Text, TouchableOpacity, TextInput } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONT_FAMILY } from '../constants/theme';
 import { withAlpha } from '../theme/color-utils';
 import { openDeepLink } from '../navigation/deep-link-dispatcher';
+import { themedStyles } from '../theme/themed-styles';
 
 const DURATIONS = [25, 45, 90];
 
@@ -634,10 +635,10 @@ function DurPicker({ value, onPick }) {
   );
 }
 
-const s = StyleSheet.create({
+const s = themedStyles(() => ({
   wrap: { gap: 12, marginTop: 4 },
   card: {
-    backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.cardBorder,
+    backgroundColor: COLORS.glassPanel, borderWidth: 1, borderColor: COLORS.cardBorder,
     borderRadius: 16, padding: 14,
   },
   anchor: { flexDirection: 'row', alignItems: 'center', borderColor: withAlpha(COLORS.info, 0.4), backgroundColor: withAlpha(COLORS.info, 0.08) },
@@ -649,81 +650,81 @@ const s = StyleSheet.create({
   nowbar: { borderColor: withAlpha(COLORS.success, 0.4) },
   ribbon: { fontSize: 12.5, fontWeight: '700', borderRadius: 8, paddingVertical: 7, paddingHorizontal: 10, marginBottom: 10, overflow: 'hidden' },
   nowRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  nowEyebrow: { color: COLORS.success, fontSize: 10, fontWeight: '800', letterSpacing: 1 },
+  nowEyebrow: { color: COLORS.success, fontSize: 12, fontWeight: '800', letterSpacing: 1 },
   nowTitle: { color: COLORS.text, fontSize: 18, fontWeight: '800', marginTop: 2 },
   nowRemaining: { color: COLORS.success, fontSize: 22, fontWeight: '800' },
-  nowOf: { color: COLORS.textMuted, fontSize: 11 },
+  nowOf: { color: COLORS.textMuted, fontSize: 12 },
   track: { height: 5, borderRadius: 4, backgroundColor: withAlpha(COLORS.text, 0.08), marginVertical: 12, overflow: 'hidden' },
   trackFill: { height: '100%', backgroundColor: COLORS.success, borderRadius: 4 },
 
   sectionHead: { color: COLORS.primary, fontSize: 12, fontWeight: '800', letterSpacing: 1 },
-  sectionSub: { color: COLORS.textMuted, fontSize: 11.5, marginTop: 3, marginBottom: 8 },
+  sectionSub: { color: COLORS.textMuted, fontSize: 12, marginTop: 3, marginBottom: 8 },
   empty: { color: COLORS.textMuted, fontSize: 12.5, paddingVertical: 6 },
   emptyRow: { borderWidth: 1, borderColor: COLORS.cardBorder, borderStyle: 'dashed', borderRadius: 10,
     paddingVertical: 10, paddingHorizontal: 12, textAlign: 'center', marginBottom: 8 },
   toast: { color: COLORS.error, backgroundColor: withAlpha(COLORS.error, 0.14), borderWidth: 1,
     borderColor: withAlpha(COLORS.error, 0.4), borderRadius: 8, paddingVertical: 7, paddingHorizontal: 10,
-    fontSize: 11.5, fontWeight: '600', marginBottom: 8, overflow: 'hidden' },
+    fontSize: 12, fontWeight: '600', marginBottom: 8, overflow: 'hidden' },
 
   cand: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10,
     borderWidth: 1, borderColor: COLORS.borderSubtle || COLORS.cardBorder, borderRadius: 10, padding: 10, marginBottom: 8 },
   candTitle: { color: COLORS.text, fontWeight: '700', fontSize: 13.5 },
-  candReason: { color: COLORS.textMuted, fontSize: 11.5, marginTop: 2 },
-  tag: { fontWeight: '800', fontSize: 11 },
+  candReason: { color: COLORS.textMuted, fontSize: 12, marginTop: 2 },
+  tag: { fontWeight: '800', fontSize: 12 },
 
   candCol: { alignItems: 'flex-end', gap: 6 },
   candActions: { flexDirection: 'row', gap: 6 },
   btnReject: { backgroundColor: 'transparent', borderColor: withAlpha(COLORS.error, 0.5) },
   btnRejectTxt: { color: COLORS.error, fontSize: 12.5, fontWeight: '800' },
   scheduleToggle: { paddingVertical: 2, paddingHorizontal: 4 },
-  scheduleTxt: { color: COLORS.textMuted, fontSize: 11 },
+  scheduleTxt: { color: COLORS.textMuted, fontSize: 12 },
   scheduleBody: { flexDirection: 'row', alignItems: 'center', gap: 6 },
 
   reject: { marginTop: 10, borderWidth: 1, borderColor: COLORS.cardBorder, borderStyle: 'dashed', borderRadius: 8, paddingVertical: 9, alignItems: 'center' },
   rejectTxt: { color: COLORS.textMuted, fontSize: 12.5 },
 
   inlineRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
-  input: { flex: 1, minWidth: 150, backgroundColor: COLORS.inputBg || withAlpha(COLORS.text, 0.06),
+  input: { flex: 1, minWidth: 150, backgroundColor: COLORS.glassThin,
     borderWidth: 1, borderColor: COLORS.cardBorder, borderRadius: 8, color: COLORS.text, paddingVertical: 8, paddingHorizontal: 10, fontSize: 13 },
 
   durs: { flexDirection: 'row', gap: 3 },
   dur: { backgroundColor: withAlpha(COLORS.text, 0.05), borderWidth: 1, borderColor: COLORS.cardBorder, borderRadius: 6, paddingVertical: 3, paddingHorizontal: 7 },
   durActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  durTxt: { color: COLORS.textMuted, fontSize: 11 },
+  durTxt: { color: COLORS.textMuted, fontSize: 12 },
   durActiveTxt: { color: COLORS.background, fontWeight: '700' },
 
   row: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: withAlpha(COLORS.text, 0.05) },
   chip: { borderRadius: 5, paddingVertical: 2, paddingHorizontal: 6, minWidth: 54, alignItems: 'center' },
-  chipTxt: { fontSize: 10, fontWeight: '800', textTransform: 'uppercase' },
+  chipTxt: { fontSize: 12, fontWeight: '800', textTransform: 'uppercase' },
 
   // ── radar: project group → task sub-view ──
   group: { borderBottomWidth: 1, borderBottomColor: withAlpha(COLORS.text, 0.05), paddingVertical: 6 },
   projHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 5 },
   projName: { color: COLORS.text, fontWeight: '800', fontSize: 13.5 },
-  projMeta: { color: COLORS.textMuted, fontSize: 11 },
-  subEmpty: { color: COLORS.textMuted, fontSize: 11.5, fontStyle: 'italic', paddingLeft: 22, paddingVertical: 4 },
+  projMeta: { color: COLORS.textMuted, fontSize: 12 },
+  subEmpty: { color: COLORS.textMuted, fontSize: 12, fontStyle: 'italic', paddingLeft: 22, paddingVertical: 4 },
   taskRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4, paddingLeft: 22 },
   taskPill: { borderRadius: 4, paddingVertical: 1, paddingHorizontal: 6, minWidth: 64, alignItems: 'center' },
-  taskPillTxt: { fontSize: 9.5, fontWeight: '800', textTransform: 'uppercase' },
+  taskPillTxt: { fontSize: 12, fontWeight: '800', textTransform: 'uppercase' },
   taskTitle: { flex: 1, minWidth: 0, color: COLORS.textSecondary, fontSize: 12.5 },
 
   // ── signals feed ──
   signalRow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: withAlpha(COLORS.text, 0.05) },
   signalDot: { width: 8, height: 8, borderRadius: 4, flexShrink: 0 },
   signalTitle: { color: COLORS.text, fontWeight: '700', fontSize: 12.5 },
-  signalDetail: { color: COLORS.textMuted, fontSize: 11, marginTop: 1 },
-  signalTime: { color: COLORS.textMuted, fontSize: 10.5, flexShrink: 0 },
+  signalDetail: { color: COLORS.textMuted, fontSize: 12, marginTop: 1 },
+  signalTime: { color: COLORS.textMuted, fontSize: 12, flexShrink: 0 },
   rowName: { color: COLORS.text, fontWeight: '700', fontSize: 13.5 },
-  rowMeta: { color: COLORS.textMuted, fontSize: 11.5 },
+  rowMeta: { color: COLORS.textMuted, fontSize: 12 },
   driftBar: { width: 64, height: 6, borderRadius: 4, backgroundColor: withAlpha(COLORS.text, 0.08), overflow: 'hidden' },
   driftFill: { height: '100%', backgroundColor: COLORS.warning, borderRadius: 4 },
 
   extras: { marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: withAlpha(COLORS.text, 0.06) },
-  extrasHead: { color: COLORS.textMuted, fontSize: 11 },
+  extrasHead: { color: COLORS.textMuted, fontSize: 12 },
   extrasRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 },
   extra: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: withAlpha(COLORS.text, 0.04), borderRadius: 6, paddingVertical: 3, paddingHorizontal: 8 },
-  extraTxt: { color: COLORS.textSecondary, fontSize: 11.5, maxWidth: 120 },
-  extraPromote: { color: COLORS.primary, fontSize: 10.5, fontWeight: '700' },
+  extraTxt: { color: COLORS.textSecondary, fontSize: 12, maxWidth: 120 },
+  extraPromote: { color: COLORS.primary, fontSize: 12, fontWeight: '700' },
 
   btn: { backgroundColor: withAlpha(COLORS.text, 0.07), borderWidth: 1, borderColor: COLORS.cardBorder, borderRadius: 8, paddingVertical: 7, paddingHorizontal: 12 },
   btnTxt: { color: COLORS.text, fontSize: 12.5, fontWeight: '700' },
@@ -732,7 +733,7 @@ const s = StyleSheet.create({
   btnGhost: { paddingVertical: 7, paddingHorizontal: 10 },
   btnGhostTxt: { color: COLORS.textMuted, fontSize: 12.5, fontWeight: '700' },
   mini: { borderWidth: 1, borderColor: COLORS.cardBorder, borderRadius: 6, paddingVertical: 2, paddingHorizontal: 7 },
-  miniTxt: { color: COLORS.textMuted, fontSize: 10.5 },
-});
+  miniTxt: { color: COLORS.textMuted, fontSize: 12 },
+}));
 
 export default ProactiveSection;

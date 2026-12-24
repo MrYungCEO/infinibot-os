@@ -510,11 +510,14 @@ export function tileHorizontal<T extends GridRect>(rects: T[], env: GridEnv): T[
   const count = rects.length;
   if (count === 0) return rects;
   const panelWidth = Math.floor(env.containerWidth / count);
+  // The last column takes the floor() remainder so the row ends flush with the
+  // canvas edge (otherwise up to count-1 px of dead space showed on the right).
+  const lastExtra = env.containerWidth - panelWidth * count;
   return rects.map((panel, i) => ({
     ...panel,
     x: i * panelWidth,
     y: 0,
-    width: panelWidth,
+    width: panelWidth + (i === count - 1 ? lastExtra : 0),
     height: env.containerHeight,
     minimized: false,
     maximized: false,
@@ -526,15 +529,51 @@ export function tileVertical<T extends GridRect>(rects: T[], env: GridEnv): T[] 
   const count = rects.length;
   if (count === 0) return rects;
   const panelHeight = Math.floor(env.containerHeight / count);
+  const lastExtra = env.containerHeight - panelHeight * count;
   return rects.map((panel, i) => ({
     ...panel,
     x: 0,
     y: i * panelHeight,
     width: env.containerWidth,
-    height: panelHeight,
+    height: panelHeight + (i === count - 1 ? lastExtra : 0),
     minimized: false,
     maximized: false,
   }));
+}
+
+/**
+ * Place `count` tiles in a cols x rows matrix that fills `innerW` x `innerH`
+ * exactly. A partial LAST row is stretched across the full width (its tiles
+ * share the row evenly) so the grid never leaves an empty cell / hole; floor()
+ * remainders go to the trailing column / row so edges stay flush.
+ */
+function matrixRects(
+  count: number,
+  cols: number,
+  innerW: number,
+  innerH: number,
+  gap: number,
+): Array<{ x: number; y: number; width: number; height: number }> {
+  const rows = Math.ceil(count / cols);
+  const panelHeight = Math.floor(innerH / rows);
+  const lastRowExtra = innerH - panelHeight * rows;
+  const out: Array<{ x: number; y: number; width: number; height: number }> = [];
+  for (let i = 0; i < count; i++) {
+    const row = Math.floor(i / cols);
+    const isLastRow = row === rows - 1;
+    const rowCount = isLastRow ? count - row * cols : cols;
+    const rowInnerW = innerW - gap * (rowCount - 1);
+    const panelWidth = Math.floor(rowInnerW / rowCount);
+    const rowExtra = rowInnerW - panelWidth * rowCount;
+    const col = i - row * cols;
+    out.push({
+      x: gap + col * (panelWidth + gap),
+      y: gap + row * (panelHeight + gap),
+      width: panelWidth + (col === rowCount - 1 ? rowExtra : 0),
+      height: panelHeight + (isLastRow ? lastRowExtra : 0),
+    });
+  }
+  return out;
 }
 
 /** Arrange all tiles in a near-square grid (ceil(sqrt) columns). */
@@ -546,29 +585,10 @@ export function tileGrid<T extends GridRect>(rects: T[], env: GridEnv): T[] {
   // `gap` adds a uniform gutter between tiles and around the canvas edge
   // (gap === 0 reduces to the original flush, edge-to-edge layout).
   const gap = env.gap ?? 0;
-  const innerW = env.containerWidth - gap * (cols + 1);
+  const innerW = env.containerWidth - gap * 2;
   const innerH = env.containerHeight - gap * (rows + 1);
-  const panelWidth = Math.floor(innerW / cols);
-  const panelHeight = Math.floor(innerH / rows);
-  // Math.floor leaves up to (cols-1)/(rows-1) px of remainder; push it into the
-  // trailing tiles so the grid fills snugly to the (gap-inset) canvas edge.
-  const lastColExtra = innerW - panelWidth * cols;
-  const lastRowExtra = innerH - panelHeight * rows;
-  return rects.map((panel, i) => {
-    const col = i % cols;
-    const row = Math.floor(i / cols);
-    const isLastCol = col === cols - 1;
-    const isLastRow = row === rows - 1;
-    return {
-      ...panel,
-      x: gap + col * (panelWidth + gap),
-      y: gap + row * (panelHeight + gap),
-      width: panelWidth + (isLastCol ? lastColExtra : 0),
-      height: panelHeight + (isLastRow ? lastRowExtra : 0),
-      minimized: false,
-      maximized: false,
-    };
-  });
+  const cells = matrixRects(count, cols, innerW, innerH, gap);
+  return rects.map((panel, i) => ({ ...panel, ...cells[i], minimized: false, maximized: false }));
 }
 
 /** Arrange tiles into an explicit column count (used by quick presets). */
@@ -580,29 +600,10 @@ export function tileColumns<T extends GridRect>(rects: T[], cols: number, env: G
   // `gap` adds a uniform gutter between tiles and around the canvas edge
   // (gap === 0 reduces to the original flush, edge-to-edge layout).
   const gap = env.gap ?? 0;
-  const innerW = env.containerWidth - gap * (effectiveCols + 1);
+  const innerW = env.containerWidth - gap * 2;
   const innerH = env.containerHeight - gap * (rows + 1);
-  const panelWidth = Math.floor(innerW / effectiveCols);
-  const panelHeight = Math.floor(innerH / rows);
-  // Distribute sub-pixel remainder so tiles fill exactly to the (gap-inset)
-  // canvas edge (same technique as tileGrid — prevents 1-px gaps).
-  const lastColExtra = innerW - panelWidth * effectiveCols;
-  const lastRowExtra = innerH - panelHeight * rows;
-  return rects.map((panel, i) => {
-    const col = i % effectiveCols;
-    const row = Math.floor(i / effectiveCols);
-    const isLastCol = col === effectiveCols - 1;
-    const isLastRow = row === rows - 1;
-    return {
-      ...panel,
-      x: gap + col * (panelWidth + gap),
-      y: gap + row * (panelHeight + gap),
-      width: panelWidth + (isLastCol ? lastColExtra : 0),
-      height: panelHeight + (isLastRow ? lastRowExtra : 0),
-      minimized: false,
-      maximized: false,
-    };
-  });
+  const cells = matrixRects(count, effectiveCols, innerW, innerH, gap);
+  return rects.map((panel, i) => ({ ...panel, ...cells[i], minimized: false, maximized: false }));
 }
 
 /**
@@ -641,6 +642,8 @@ export function tileFocus<T extends GridRect>(
   const sideX = side === "left" ? env.containerWidth - gap - sideWidth : gap;
   const stackCount = count - 1;
   const stackHeight = Math.floor((usableH - gap * (stackCount - 1)) / stackCount);
+  // Bottom stacked tile absorbs the floor() remainder so the stack ends flush.
+  const stackExtra = usableH - gap * (stackCount - 1) - stackHeight * stackCount;
 
   return rects.map((panel, i) => {
     if (i === 0) {
@@ -660,9 +663,143 @@ export function tileFocus<T extends GridRect>(
       x: sideX,
       y: gap + idx * (stackHeight + gap),
       width: sideWidth,
-      height: stackHeight,
+      height: stackHeight + (idx === stackCount - 1 ? stackExtra : 0),
       minimized: false,
       maximized: false,
     };
   });
+}
+
+// ============================================================
+// Pane gutter (rounded glass cards over flush tiles)
+// ============================================================
+//
+// Tile rects stay flush and the canvas keeps exactly the size it had before
+// the glass restyle (no canvas inset), so every snap / dock / compact pass and
+// every tile rect is identical to the flush layout. The visible gutter is drawn
+// INSIDE each tile: the tile pads its card by g/2. Two neighbouring cards are
+// therefore g apart and a card is g/2 from the canvas edge.
+//
+// xterm cols/rows must not change versus the flush layout (owner acceptance
+// 2026-12-17). The card is g narrower and g shorter than its tile, so:
+//   - width:  the xterm scrollbar reserve shrinks by exactly g (FitAddon always
+//             subtracts the scrollbar size from the measured width), and
+//   - height: the pane header shrinks by exactly g.
+// The width/height FitAddon divides by the cell size are then byte-identical
+// to before, for every pane count and window size. Views publish these values
+// as CSS custom properties so CSS and math never drift.
+
+/** Visible gap (px) between two neighbouring pane cards (edge gap is half). */
+export const PANE_GUTTER = 8;
+/** xterm's default vertical scrollbar size (ViewportConstants.DEFAULT_SCROLL_BAR_WIDTH). */
+export const XTERM_DEFAULT_SCROLLBAR = 14;
+/** Scrollbar size for gutter panes: the reserve gives back the horizontal gutter. */
+export const PANE_SCROLLBAR_SIZE = XTERM_DEFAULT_SCROLLBAR - PANE_GUTTER;
+/** Pane header heights: the header gives back the vertical gutter. */
+export const TERM_CARD_HEADER_FLUSH = 32;
+export const TERM_CARD_HEADER_GLASS = TERM_CARD_HEADER_FLUSH - PANE_GUTTER;
+
+/**
+ * The visible card rect of a flush tile (tile padding g/2 on every side), in
+ * canvas coordinates.
+ */
+export function paneCardRect(rect: RectBox, gutter = PANE_GUTTER): RectBox {
+  const half = gutter / 2;
+  return {
+    x: rect.x + half,
+    y: rect.y + half,
+    width: Math.max(0, rect.width - gutter),
+    height: Math.max(0, rect.height - gutter),
+  };
+}
+
+/**
+ * Width / height FitAddon measures for a pane: the card minus the scrollbar
+ * reserve (width) or the header + footer chrome (height). Used by tests to
+ * prove the glass pane hands xterm the same box as the flush pane.
+ */
+export function paneFitBox(
+  tile: { width: number; height: number },
+  opts: { glass: boolean; footer: number },
+): { width: number; height: number } {
+  const g = opts.glass ? PANE_GUTTER : 0;
+  const scrollbar = opts.glass ? PANE_SCROLLBAR_SIZE : XTERM_DEFAULT_SCROLLBAR;
+  const header = opts.glass ? TERM_CARD_HEADER_GLASS : TERM_CARD_HEADER_FLUSH;
+  return {
+    width: tile.width - g - scrollbar,
+    height: tile.height - g - header - opts.footer,
+  };
+}
+
+export interface PaneGridAudit {
+  /** Pairs of tiles whose (flush) rects intersect. */
+  overlaps: Array<[string, string]>;
+  /** Every distinct horizontal/vertical gap between facing card edges. */
+  innerGaps: number[];
+  /** Gaps from the outer workspace edge to the nearest card, per side. */
+  edgeGaps: { left: number; top: number; right: number; bottom: number };
+  /** Outer-area pixels not covered by any flush tile (0 = no holes). */
+  uncoveredArea: number;
+}
+
+/**
+ * Audit a flush tile layout as rendered with the pane gutter: overlap pairs,
+ * the set of inner gaps between facing card edges, the outer edge gaps and
+ * any canvas area no tile covers. A correct layout has no overlaps, every
+ * inner gap === gutter, every edge gap === gutter / 2 and uncoveredArea === 0.
+ * `outerWidth` / `outerHeight` are the canvas size (the canvas is not inset).
+ */
+export function auditPaneGrid(
+  tiles: Array<RectBox & { id: string }>,
+  outerWidth: number,
+  outerHeight: number,
+  gutter = PANE_GUTTER,
+): PaneGridAudit {
+  const cards = tiles.map((t) => ({ id: t.id, ...paneCardRect(t, gutter) }));
+  const overlaps: Array<[string, string]> = [];
+  const EPS = 0.001;
+  // Overlap is judged on the flush tiles: overlapping tiles are broken
+  // geometry even when the inset cards happen not to touch yet.
+  for (let i = 0; i < tiles.length; i++) {
+    for (let j = i + 1; j < tiles.length; j++) {
+      const a = tiles[i];
+      const b = tiles[j];
+      const ox = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+      const oy = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+      if (ox > EPS && oy > EPS) overlaps.push([a.id, b.id]);
+    }
+  }
+  // A gutter is the gap to the NEAREST facing neighbour (sharing a row or
+  // column band) — larger spans such as col 1 -> col 3 are not gutters.
+  const nearest = new Set<number>();
+  for (const a of cards) {
+    let right = Infinity;
+    let down = Infinity;
+    for (const b of cards) {
+      if (a === b) continue;
+      const oy = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+      const ox = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+      if (oy > EPS && b.x >= a.x + a.width - EPS) right = Math.min(right, b.x - (a.x + a.width));
+      if (ox > EPS && b.y >= a.y + a.height - EPS) down = Math.min(down, b.y - (a.y + a.height));
+    }
+    if (Number.isFinite(right)) nearest.add(+right.toFixed(3));
+    if (Number.isFinite(down)) nearest.add(+down.toFixed(3));
+  }
+  const edgeGaps = cards.length
+    ? {
+        left: Math.min(...cards.map((c) => c.x)),
+        top: Math.min(...cards.map((c) => c.y)),
+        right: outerWidth - Math.max(...cards.map((c) => c.x + c.width)),
+        bottom: outerHeight - Math.max(...cards.map((c) => c.y + c.height)),
+      }
+    : { left: 0, top: 0, right: 0, bottom: 0 };
+  // Coverage of the flush canvas by tile rects (pixel-exact for integer rects).
+  const canvas = { width: outerWidth, height: outerHeight };
+  const tileArea = tiles.reduce((sum, t) => {
+    const w = Math.max(0, Math.min(t.x + t.width, canvas.width) - Math.max(t.x, 0));
+    const h = Math.max(0, Math.min(t.y + t.height, canvas.height) - Math.max(t.y, 0));
+    return sum + w * h;
+  }, 0);
+  const uncoveredArea = overlaps.length ? NaN : Math.max(0, canvas.width * canvas.height - tileArea);
+  return { overlaps, innerGaps: [...nearest].sort((x, y) => x - y), edgeGaps, uncoveredArea };
 }

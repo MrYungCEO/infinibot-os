@@ -109,26 +109,48 @@ export function toAttachments(images) {
 // ── model rows (ui/src/ui/model-filter.ts normalizeModelsList, simplified) ─
 
 /** models.list → picker rows: usable models, "Your models" (allowlist) first, then by provider. */
+/**
+ * A model on a local engine, whatever its provider is called: `ollama/…`,
+ * `llamacpp/…`, `llamacpp-local/…`, `llamacpp-worker/…`, `vllm-local/…`,
+ * `lmstudio/…` (hosted `ollama-cloud/…` is not local). Mirrors the web's
+ * isLocalRef (ui/src/ui/model-filter.ts).
+ */
+export function isLocalRef(ref) {
+  return Boolean(ref && /^(?:ollama|vllm|lmstudio|llama-?cpp)(?:[-_](?!cloud(?:[-_/]|$))[a-z0-9_.-]*)?\//i.test(ref));
+}
+
+/**
+ * models.list → picker rows (web parity, ui/src/ui/model-picker-logic.ts):
+ *   local   every usable local-engine model (catalog `free: "local"` or the
+ *           ref shape), listed first as "On this computer"
+ *   mine    the allowlist / pinned picks
+ *   groups  the rest by provider, local engines first, then A→Z
+ */
 export function modelRows(res, query = '') {
   const rows = (Array.isArray(res?.models) ? res.models : [])
     .filter((m) => m && typeof m.id === 'string')
-    .map((m) => ({
-      id: m.provider ? `${m.provider}/${m.id}` : m.id,
-      name: (typeof m.name === 'string' && m.name) || m.id,
-      provider: m.provider || '',
-      reasoning: m.reasoning === true,
-      vision: m.vision === true,
-      contextWindow: m.contextWindow,
-      allowed: m.allowed,
-      pinned: m.pinned,
-      free: m.free,
-      usable: m.unconfigured !== true && m.available !== false && m.unavailable !== true,
-    }))
+    .map((m) => {
+      const id = m.provider ? `${m.provider}/${m.id}` : m.id;
+      return {
+        id,
+        name: (typeof m.name === 'string' && m.name) || m.id,
+        provider: m.provider || '',
+        reasoning: m.reasoning === true,
+        vision: m.vision === true,
+        contextWindow: m.contextWindow,
+        allowed: m.allowed,
+        pinned: m.pinned,
+        free: m.free,
+        local: m.free === 'local' || isLocalRef(id),
+        usable: m.unconfigured !== true && m.available !== false && m.unavailable !== true,
+      };
+    })
     .filter((m) => m.usable);
   const q = String(query || '').trim().toLowerCase();
   const hit = (m) => !q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
-  const mine = rows.filter((m) => (m.pinned === true || m.allowed === true) && hit(m));
-  const rest = rows.filter((m) => !(m.pinned === true || m.allowed === true) && hit(m));
+  const local = rows.filter((m) => m.local && hit(m));
+  const mine = rows.filter((m) => !m.local && (m.pinned === true || m.allowed === true) && hit(m));
+  const rest = rows.filter((m) => !m.local && !(m.pinned === true || m.allowed === true) && hit(m));
   const byProvider = new Map();
   for (const m of rest) {
     if (!byProvider.has(m.provider)) byProvider.set(m.provider, []);
@@ -137,7 +159,7 @@ export function modelRows(res, query = '') {
   const groups = [...byProvider.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([provider, models]) => ({ provider, models }));
-  return { mine, groups, total: mine.length + rest.length };
+  return { local, mine, groups, total: local.length + mine.length + rest.length };
 }
 
 /** The gateway rejects models outside the allowlist — add first (as the web picker does). */

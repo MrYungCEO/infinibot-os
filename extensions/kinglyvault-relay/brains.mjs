@@ -18,7 +18,9 @@ export const BRAINS_VERSION = 1;
 export const MAX_MODELS_PER_PROVIDER = 40;
 export const MAX_MODELS_TOTAL = 300;
 
-const LOCAL_PROVIDERS = new Set(['ollama', 'vllm', 'lmstudio', 'lm-studio', 'llamacpp']);
+const LOCAL_PROVIDERS = new Set(['ollama', 'vllm', 'lmstudio', 'lm-studio', 'llamacpp', 'strata', 'basalt']);
+/** Suffixed local engine ids the Local Models hub writes (llamacpp-qwen4, strata-qwen4, basalt-qwen4). */
+const LOCAL_PROVIDER_RE = /^(?:ollama|vllm|lmstudio|lm-studio|llamacpp|llama-cpp|strata|basalt)[-_.](?!cloud(?:[-_.]|$))/i;
 /** Model choices KV may offer for a subscription CLI (besides "default"). */
 const CLI_MODEL_CHOICES = {
   'claude-cli': [
@@ -69,7 +71,7 @@ export function refOf(provider, model) {
 
 function providerKind(id) {
   if (id.endsWith('-cli')) return 'cli';
-  if (LOCAL_PROVIDERS.has(id)) return 'local';
+  if (LOCAL_PROVIDERS.has(id) || LOCAL_PROVIDER_RE.test(id)) return 'local';
   return 'api';
 }
 

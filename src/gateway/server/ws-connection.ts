@@ -1,3 +1,5 @@
+import { browserViewerConnectionClosed } from "../server-methods/browser-viewer.js";
+import { forgeConnectionClosed } from "../../workspace/forge/live-hub.js";
 import { noteFleetActivity } from "../../saas/fleet-idle.js";
 import { randomUUID } from "node:crypto";
 
@@ -188,6 +190,11 @@ export function attachGatewayWsConnectionHandler(params: {
           `webchat disconnected code=${code} reason=${reason?.toString() || "n/a"} conn=${connId}`,
         );
       }
+      // A closed tab / reload must stop its live browser stream (and hand any
+      // browser control back to the agent) now, not after the 35 s idle prune.
+      browserViewerConnectionClosed(connId);
+      // Workspace Live: stop polling UI Forge runs nobody is watching any more.
+      forgeConnectionClosed(connId);
       if (client?.presenceKey) {
         upsertPresence(client.presenceKey, { reason: "disconnect" });
         incrementPresenceVersion();

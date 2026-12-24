@@ -62,6 +62,8 @@ import { formatError } from "../../server-utils.js";
 import { formatForLog, logWs } from "../../ws-log.js";
 
 import { truncateCloseReason } from "../close-reason.js";
+import { authenticateSatelliteUiRequest } from "../../../federation/satellite-ui-auth.js";
+import { recordSatelliteLiveView } from "../../../federation/sync-monitor.js";
 import {
   buildGatewaySnapshot,
   getHealthCache,
@@ -247,7 +249,9 @@ export function attachGatewayWsMessageHandler(params: {
   socket.on("message", async (data) => {
     if (isClosed()) return;
     const text = rawDataToString(data);
-    if (text.includes("connect")) {
+    // Only the handshake frame: a substring match also logged other frames
+    // (e.g. browser.viewer.input carrying typed text that contains "connect").
+    if (/"method"\s*:\s*"connect"/.test(text) && !text.includes('"browser.viewer.')) {
       // Redact auth payloads before logging so passwords/tokens never hit logs.
       const redacted = text.replace(
         /"(password|token|secret|apiKey|api_key|bearer)"\s*:\s*"[^"]*"/gi,
@@ -472,8 +476,16 @@ export function attachGatewayWsMessageHandler(params: {
         // auth to bypass the secure-context device-auth requirement so the
         // control UI can connect over http://*.ts.net without pairing.
         const tailscaleSharedAuthBypass = isControlUi && hostIsTailscaleServe && hasSharedAuth;
+        // A paired federation satellite showing this gateway's UI through its
+        // loopback proxy (electron/master-proxy.js) presents its signed device
+        // credential: same trust as the *.ts.net link, password still required.
+        const satelliteUiId =
+          isControlUi && hasSharedAuth ? authenticateSatelliteUiRequest(upgradeReq) : null;
         const allowControlUiBypass =
-          allowInsecureControlUi || disableControlUiDeviceAuth || tailscaleSharedAuthBypass;
+          allowInsecureControlUi ||
+          disableControlUiDeviceAuth ||
+          tailscaleSharedAuthBypass ||
+          Boolean(satelliteUiId);
         const device = disableControlUiDeviceAuth ? null : deviceRaw;
         if (!device) {
           // Allow shared-secret authenticated connections (token or password) to skip device identity
@@ -825,6 +837,11 @@ export function attachGatewayWsMessageHandler(params: {
           return;
         }
 
+        if (satelliteUiId) {
+          recordSatelliteLiveView(satelliteUiId);
+          logWsControl.info(`satellite live view conn=${connId} satellite=${satelliteUiId}`);
+        }
+
         // A Clerk-authenticated SaaS member is already authenticated; device
         // pairing is a separate trust mechanism for non-SaaS/local clients and
         // must not gate a verified Clerk session (otherwise the hosted control UI
@@ -1048,6 +1065,7 @@ export function attachGatewayWsMessageHandler(params: {
           connId,
           presenceKey,
           authMethod,
+          ...(satelliteUiId ? { federationSatelliteId: satelliteUiId } : {}),
           authUser: saasTenant?.user.email ?? authResult.user,
           saasTenantId: saasTenant?.tenant.id,
           saasNamespace: saasTenant?.tenant.stateNamespace,

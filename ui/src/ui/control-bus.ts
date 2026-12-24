@@ -469,7 +469,7 @@ class UIControlBusImpl {
             await this.client.request("ui.response", {
                 requestId,
                 ok: result.ok,
-                payload: result.result,
+                payload: responsePayload(result),
                 error: result.error,
             });
         } catch (err) {
@@ -477,6 +477,18 @@ class UIControlBusImpl {
             console.warn("[ui-control] failed to send ui.response:", (err as Error).message);
         }
     }
+}
+
+/**
+ * What travels back to the agent as `payload`. Failures often carry more than
+ * an error string — `code` (AMBIGUOUS / HUMAN_ONLY / NOT_FOUND) and
+ * `candidates` to retry with — which used to be dropped on the floor because
+ * only `result` was forwarded.
+ */
+export function responsePayload(result: ControlActionResult): unknown {
+    if (result.result !== undefined || result.ok) return result.result;
+    const { ok: _ok, error: _error, result: _result, ...rest } = result as ControlActionResult & Record<string, unknown>;
+    return Object.keys(rest).length ? rest : undefined;
 }
 
 export const UIControlBus = new UIControlBusImpl();

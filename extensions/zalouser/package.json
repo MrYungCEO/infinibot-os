@@ -1,6 +1,6 @@
 {
   "name": "@infinibot/zalouser",
-  "version": "2026.11.1",
+  "version": "2026.11.30",
   "type": "module",
   "description": "InfiniBot Zalo Personal Account plugin via zca-cli",
   "license": "FSL-1.1-ALv2",

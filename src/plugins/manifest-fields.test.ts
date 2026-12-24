@@ -192,6 +192,17 @@ const KITCHEN_SINK = {
       placement: "auto",
     },
     learn: "learn.json",
+    ui: {
+      targets: [{ id: "plugin:sink/main", title: "Sink", route: "/sink/more" }],
+      actions: [
+        {
+          id: "sink.list.run",
+          title: "List sink items",
+          rpc: "sink.list",
+          target: "plugin:sink/main",
+        },
+      ],
+    },
     importers: [
       {
         id: "csv",
@@ -222,8 +233,8 @@ const KITCHEN_SINK = {
 function writeSink(dir: string, manifest: unknown) {
   fs.writeFileSync(path.join(dir, "infinibot.plugin.json"), JSON.stringify(manifest));
   const learn = fs
-    .readFileSync(path.join(REPO_ROOT, "extensions", "flypic", "learn.json"), "utf-8")
-    .replaceAll("flypic", "sink");
+    .readFileSync(path.join(REPO_ROOT, "extensions", "business-agency", "learn.json"), "utf-8")
+    .replaceAll("business-agency", "sink");
   fs.writeFileSync(path.join(dir, "learn.json"), learn);
 }
 

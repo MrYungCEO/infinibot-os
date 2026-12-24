@@ -1,13 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  canBackUpManually,
   checkDesktopFeed,
   compareVersions,
   desktopChipModel,
+  desktopErrorCopy,
+  desktopUpdateNeedsAttention,
   detectDesktopMode,
   fetchLatestDesktopVersion,
   parseFeedVersion,
+  type DesktopMode,
   type DesktopUpdateState,
 } from "./desktop-update";
+import { readManualBackupOffer } from "./manual-backup";
 
 const LATEST_YML = `version: 2026.10.18
 files:
@@ -153,19 +158,58 @@ describe("desktopChipModel", () => {
       action: "install",
     });
   });
-  it("updater error with a newer version known → Update vX available — Download", () => {
-    const m = desktopChipModel(
-      state({ status: "error", version: "2026.10.18", error: "New version 2026.10.18 is not signed by the application owner" }),
-    );
-    expect(m).toMatchObject({ text: "Update v2026.10.18 available — Download", action: "open-download" });
+  it("a failed update offers Try again first, with a readable reason, never only a browser link", () => {
+    const s = state({ status: "error", stage: "backup", version: "2026.10.18", error: "backup failed: EBUSY", reason: "Another program is using a.db." });
+    expect(desktopChipModel(s)).toMatchObject({ kind: "error", text: "Try again", action: "retry" });
+    expect(desktopErrorCopy(s)).toEqual({ heading: "Update to 2026.10.18 didn't finish", reason: "Another program is using a.db." });
+    // Older desktop shells send no reason: still no raw code in the text.
+    expect(desktopErrorCopy({ ...s, reason: undefined })?.reason).not.toMatch(/EBUSY/);
   });
-  it("error without a newer version → retry, never 'up to date'", () => {
-    const m = desktopChipModel(state({ status: "error", error: "net::ERR_INTERNET_DISCONNECTED" }));
-    expect(m).toMatchObject({ kind: "error", text: "Update check failed — retry", action: "check" });
+  it("a failed check → Try again, never 'up to date'", () => {
+    const s = state({ status: "error", stage: "check", error: "net::ERR_INTERNET_DISCONNECTED" });
+    expect(desktopChipModel(s)).toMatchObject({ kind: "error", action: "retry" });
+    expect(desktopErrorCopy(s)?.heading).toBe("Couldn't check for updates");
+  });
+  it("a failed backup offers the manual backup next to Try again, only where the shell can do it", () => {
+    const ipc = (bridge: object) => ({ kind: "ipc", bridge }) as unknown as DesktopMode;
+    const now = ipc({ manualBackup: async () => true });
+    const old = ipc({ retry: async () => state({}) });
+    const s = state({ status: "error", stage: "backup", version: "2026.10.18" });
+    expect(desktopChipModel(s).action).toBe("retry");
+    expect(canBackUpManually(now, s)).toBe(true);
+    expect(canBackUpManually(old, s)).toBe(false);
+    expect(canBackUpManually({ kind: "feed", platform: "win32" }, s)).toBe(false);
+    for (const p of [{ stage: "install" }, { stage: "download" }, { status: "ready", stage: null }, { manualBackup: true }])
+      expect(canBackUpManually(now, { ...s, ...p } as DesktopUpdateState)).toBe(false);
+    // While the native dialog waits there is nothing to press here.
+    expect(desktopChipModel({ ...s, manualBackup: true })).toMatchObject({ text: "Waiting for your copy…", action: null });
+  });
+  it("shows the backup while it runs", () => {
+    expect(desktopChipModel(state({ status: "ready", version: "2026.10.18", backingUp: true, backupPercent: 40 }))).toMatchObject({
+      text: "Backing up your data… 40%",
+      action: null,
+      progress: 40,
+    });
+  });
+  it("Simple view shows the widget only when there is something to do", () => {
+    const at = (p: Partial<DesktopUpdateState>) => desktopUpdateNeedsAttention(state({ version: "2026.10.18", ...p }));
+    expect(at({ status: "error" })).toBe(true);
+    expect(at({ status: "ready" })).toBe(true);
+    expect(at({ status: "checking" })).toBe(false);
+    expect(at({ status: "up-to-date", currentVersion: "2026.10.18" })).toBe(false);
+    expect(desktopUpdateNeedsAttention(null)).toBe(false);
   });
   it("up to date shows the running version", () => {
     expect(desktopChipModel(state({ status: "up-to-date", currentVersion: "2026.10.18" })).text).toBe(
       "Up to date — v2026.10.18",
     );
+  });
+});
+
+describe("gateway updates: the manual backup offer", () => {
+  it("needs both the token and the folder; older gateways send neither", () => {
+    expect(readManualBackupOffer({ manualBackup: { token: "t", dataDir: "/d" } })).toEqual({ token: "t", dataDir: "/d" });
+    for (const r of [null, {}, { manualBackup: {} }, { manualBackup: { token: "", dataDir: "/d" } }, { manualBackup: { token: "t" } }])
+      expect(readManualBackupOffer(r)).toBeNull();
   });
 });

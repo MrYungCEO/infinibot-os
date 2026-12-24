@@ -23,7 +23,6 @@ import {
   adoptBusinessAgencyAgents,
   businessAgencyHasExistingData,
 } from "../business-agency/migration.js";
-import { cloudPluginDecision } from "../saas/fleet-plugins.js";
 import { canvasLibraryHasExistingData } from "./canvas-library-migration.js";
 
 export type CoreSurfaceMigration = {
@@ -115,22 +114,6 @@ export function disciplineHasExistingData(stateDir: string): boolean {
   );
 }
 
-/**
- * InfiniBot Cloud: every plan includes Robovoice (src/saas/cloud-plan-plugins.ts),
- * but bundled plugins ship off, so tenants saw "The Robovoice plugin is turned
- * off on this install". On a fleet tenant Machine where Robovoice may load
- * (voice broker configured), turn it on once. The tenant's own on/off choice
- * wins, as for every migration here. Elsewhere it is not decided at all.
- */
-export const FLEET_ROBOVOICE_MIGRATION: CoreSurfaceMigration = {
-  pluginId: "robovoice",
-  label: "Robovoice (included in every InfiniBot Cloud plan)",
-  applies: () => cloudPluginDecision("robovoice", "bundled")?.loadable === true,
-  hasExistingData: () => true,
-  enabledNote:
-    "Robovoice is included in your InfiniBot Cloud plan — turned ON (turn it off in Setup › Plugins).",
-};
-
 export const CORE_SURFACE_MIGRATIONS: CoreSurfaceMigration[] = [
   {
     pluginId: "discipline",
@@ -152,7 +135,6 @@ export const CORE_SURFACE_MIGRATIONS: CoreSurfaceMigration[] = [
     hasExistingData: businessAgencyHasExistingData,
     adoptAgents: adoptBusinessAgencyAgents,
   },
-  FLEET_ROBOVOICE_MIGRATION,
 ];
 
 // ── runner ──────────────────────────────────────────────────────────────────

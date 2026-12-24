@@ -1,4 +1,5 @@
 import { truncateText } from "./format";
+import { sameChatSession } from "./user-input/store";
 
 const TOOL_STREAM_LIMIT = 50;
 const TOOL_STREAM_THROTTLE_MS = 80;
@@ -28,7 +29,7 @@ export type ToolStreamEntry = {
   message: Record<string, unknown>;
 };
 
-type ToolStreamHost = {
+export type ToolStreamHost = {
   sessionKey: string;
   chatRunId: string | null;
   toolStreamById: Map<string, ToolStreamEntry>;
@@ -55,7 +56,7 @@ function extractToolOutputText(value: unknown): string | null {
   return parts.join("\n");
 }
 
-function formatToolOutput(value: unknown): string | null {
+export function formatToolOutput(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value === "number" || typeof value === "boolean") {
     return String(value);
@@ -196,13 +197,47 @@ export function handleAgentEvent(host: ToolStreamHost, payload?: AgentEventPaylo
     return;
   }
 
+  // Loop guard stopped a repeating run: show a small notice card in the live tool stream.
+  if (payload.stream === "loop-guard") {
+    const d = payload.data ?? {};
+    if (d.phase !== "force-final" && d.phase !== "cycle") return;
+    if (!host.chatRunId || payload.runId !== host.chatRunId) return;
+    const now = Date.now();
+    const id = `loop-guard-${payload.runId}-${String(d.phase)}`;
+    if (host.toolStreamById.has(id)) return;
+    const message =
+      typeof d.message === "string" && d.message
+        ? d.message
+        : "Stopped repeating searches — answering with what it found.";
+    const entry: ToolStreamEntry = {
+      toolCallId: id,
+      runId: payload.runId,
+      sessionKey: typeof payload.sessionKey === "string" ? payload.sessionKey : undefined,
+      name: "loop-guard",
+      args: undefined,
+      output: message,
+      startedAt: now,
+      updatedAt: now,
+      endedAt: now,
+      message: {},
+    };
+    entry.message = buildToolStreamMessage(entry);
+    host.toolStreamById.set(id, entry);
+    host.toolStreamOrder.push(id);
+    trimToolStream(host);
+    scheduleToolStreamSync(host, true);
+    return;
+  }
+
   // "tool" = full events (verbose sessions); "tool_status" = the name-only
   // start/result ping every session gets, so each call still shows up live.
   if (payload.stream !== "tool" && payload.stream !== "tool_status") return;
   const statusOnly = payload.stream === "tool_status";
   const sessionKey =
     typeof payload.sessionKey === "string" ? payload.sessionKey : undefined;
-  if (sessionKey && sessionKey !== host.sessionKey) return;
+  // Alias-aware: CLI brains' events carry the canonical "agent:<id>:<rest>"
+  // key while the chat may hold the short alias ("main", "webchat-x").
+  if (sessionKey && !sameChatSession(sessionKey, host.sessionKey)) return;
   // Fallback: only accept session-less events for the active run.
   if (!sessionKey && host.chatRunId && payload.runId !== host.chatRunId) return;
   if (host.chatRunId && payload.runId !== host.chatRunId) return;
@@ -252,4 +287,39 @@ export function handleAgentEvent(host: ToolStreamHost, payload?: AgentEventPaylo
   entry.message = buildToolStreamMessage(entry);
   trimToolStream(host);
   scheduleToolStreamSync(host, phase === "result");
+}
+
+/**
+ * Re-open a chat mid-turn: rebuild its tool stream from the per-session live
+ * store (chat/live-turns.ts). Tools already persisted in the transcript are
+ * skipped by the caller, so nothing renders twice.
+ */
+export function seedToolStream(
+  host: ToolStreamHost,
+  runId: string,
+  sessionKey: string,
+  tools: Array<{ toolCallId: string; name: string; args?: unknown; output?: string; startedAt: number; endedAt?: number; isError?: boolean }>,
+) {
+  host.toolStreamById.clear();
+  host.toolStreamOrder = [];
+  for (const t of tools) {
+    const entry: ToolStreamEntry = {
+      toolCallId: t.toolCallId,
+      runId,
+      sessionKey,
+      name: t.name,
+      args: t.args,
+      output: t.output,
+      startedAt: t.startedAt,
+      updatedAt: t.endedAt ?? t.startedAt,
+      ...(t.endedAt != null ? { endedAt: t.endedAt } : {}),
+      ...(t.isError ? { isError: true } : {}),
+      message: {},
+    };
+    entry.message = buildToolStreamMessage(entry);
+    host.toolStreamById.set(t.toolCallId, entry);
+    host.toolStreamOrder.push(t.toolCallId);
+  }
+  trimToolStream(host);
+  flushToolStreamSync(host);
 }

@@ -19,6 +19,12 @@
  * — refusing it would break sign-in — and counts while it is open.
  */
 import type { CdpConnection, CdpEvent } from "./cdp-connection.js";
+import {
+  getBrowserControl,
+  noteUserInput,
+  releaseControlForConnection,
+  type BrowserController,
+} from "./control.js";
 import { viewerInputToCdp, type ViewerViewport } from "./input.js";
 import { toText } from "../../utils/to-text.js";
 
@@ -35,6 +41,10 @@ export type ViewerState = {
   profile: string;
   /** Last thing an agent did in this browser (the panel shows "Agent is driving"). */
   agent: ViewerAgentActivity | null;
+  /** Who drives this profile right now (Take over / Give back). */
+  control: { by: BrowserController; since: number };
+  /** "relay" = the user's own Chrome via the extension; "managed" = InfiniBot's browser. */
+  source: "managed" | "relay";
 };
 
 export type ViewerAgentActivity = { profile: string; url: string; action: string; at: number };
@@ -49,6 +59,14 @@ export type BrowserViewerDeps = {
   connect: (wsUrl: string) => Promise<CdpConnection>;
   emit: ViewerEmit;
   now?: () => number;
+  /**
+   * True when `profile` is the user's own Chrome reached through the extension
+   * relay. There the viewer must never detach the tab's debugger session (it
+   * is the agent's too), never bring a tab to the front (that steals the
+   * user's focus), and must poll screenshots for background tabs, which
+   * Chrome doesn't paint.
+   */
+  isRelayProfile?: (profile: string) => boolean;
 };
 
 export const VIEWER_FRAME_EVENT = "browser.viewer.frame";
@@ -61,8 +79,30 @@ const MIN_FRAME_INTERVAL_MS = 80;
 /** A subscriber that hasn't acked or sent anything for this long is gone. */
 const SUBSCRIBER_TTL_MS = 35_000;
 const PHONE_METRICS = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
+/** No screencast frame for this long → take a screenshot instead (background tab). */
+const STALE_FRAME_MS = 1500;
+/** Screenshot fallback cadence while the screencast is silent. */
+const FALLBACK_INTERVAL_MS = 700;
 
-type Subscriber = { inflight: number; lastSeen: number };
+/** Stream quality tiers: frames are dropped to the lower tier when acks lag. */
+export const QUALITY_TIERS = [
+  { quality: 60, maxWidth: 1600, maxHeight: 1600 },
+  { quality: 45, maxWidth: 1280, maxHeight: 1280 },
+  { quality: 32, maxWidth: 960, maxHeight: 960 },
+] as const;
+const SLOW_ACK_MS = 260;
+const FAST_ACK_MS = 110;
+const TIER_HOLD_MS = 3000;
+
+/** Input event kinds that mean "the user is driving now" (hover alone doesn't). */
+export function inputTakesControl(event: unknown): boolean {
+  if (!event || typeof event !== "object") return false;
+  const e = event as { kind?: unknown; type?: unknown };
+  if (e.kind === "mouse") return e.type === "down" || e.type === "wheel";
+  return e.kind === "key" || e.kind === "text" || e.kind === "wheel" || e.kind === "touch";
+}
+
+type Subscriber = { inflight: number; lastSeen: number; sentAt: number };
 
 export class BrowserViewer {
   private readonly subscribers = new Map<string, Subscriber>();
@@ -83,6 +123,12 @@ export class BrowserViewer {
   private pendingAck: { sessionId: string; ackId: number; timer: NodeJS.Timeout } | null = null;
   private stateTimer: NodeJS.Timeout | null = null;
   private pruneTimer: NodeJS.Timeout | null = null;
+  private lastScreencastAt = 0;
+  private fallbackTimer: NodeJS.Timeout | null = null;
+  private fallbackBusy = false;
+  private tier = 0;
+  private tierChangedAt = 0;
+  private ackRtt = 0;
 
   constructor(private readonly deps: BrowserViewerDeps) {}
 
@@ -98,6 +144,15 @@ export class BrowserViewer {
     return this.subscribers.has(connId);
   }
 
+  private get relay(): boolean {
+    return this.deps.isRelayProfile?.(this.profileName) ?? false;
+  }
+
+  /** Current quality tier index (0 = best). */
+  get qualityTier(): number {
+    return this.tier;
+  }
+
   state(): ViewerState {
     return {
       connected: Boolean(this.conn && !this.conn.isClosed),
@@ -108,13 +163,23 @@ export class BrowserViewer {
       dialog: this.dialog,
       profile: this.profileName,
       agent: this.agent,
+      control: (() => {
+        const c = getBrowserControl(this.profileName);
+        return { by: c.by, since: c.since };
+      })(),
+      source: this.relay ? "relay" : "managed",
     };
+  }
+
+  /** Control changed (control.ts): push it to whoever is watching. */
+  notifyControlChanged(): void {
+    this.emitStateSoon();
   }
 
   // ── subscription ──────────────────────────────────────────────────────────
 
   async subscribe(connId: string, opts: { targetId?: string } = {}): Promise<ViewerState> {
-    this.subscribers.set(connId, { inflight: 0, lastSeen: this.now() });
+    this.subscribers.set(connId, { inflight: 0, lastSeen: this.now(), sentAt: 0 });
     this.ensurePruneTimer();
     try {
       await this.ensureConnected();
@@ -136,6 +201,7 @@ export class BrowserViewer {
   }
 
   unsubscribe(connId: string): void {
+    releaseControlForConnection(connId);
     if (!this.subscribers.delete(connId)) return;
     if (this.subscribers.size === 0) void this.teardown();
   }
@@ -144,8 +210,10 @@ export class BrowserViewer {
   ack(connId: string): void {
     const sub = this.subscribers.get(connId);
     if (!sub) return;
+    const now = this.now();
+    if (sub.inflight > 0 && sub.sentAt > 0) this.noteAckRtt(now - sub.sentAt);
     sub.inflight = 0;
-    sub.lastSeen = this.now();
+    sub.lastSeen = now;
     this.flushPendingAck();
   }
 
@@ -166,6 +234,9 @@ export class BrowserViewer {
   }
 
   private async teardown(): Promise<void> {
+    this.stopFallback();
+    this.tier = 0;
+    this.ackRtt = 0;
     if (this.pruneTimer) clearInterval(this.pruneTimer);
     this.pruneTimer = null;
     if (this.stateTimer) clearTimeout(this.stateTimer);
@@ -187,6 +258,11 @@ export class BrowserViewer {
     if (sessionId) {
       await conn.send("Page.stopScreencast", {}, sessionId).catch(() => {});
       await conn.send("Emulation.clearDeviceMetricsOverride", {}, sessionId).catch(() => {});
+      if (this.relay) {
+        await conn
+          .send("Emulation.setFocusEmulationEnabled", { enabled: false }, sessionId)
+          .catch(() => {});
+      }
     }
     conn.close();
   }
@@ -254,6 +330,27 @@ export class BrowserViewer {
         this.emitStateSoon();
         return;
       }
+      case "Target.attachedToTarget": {
+        // The extension relay announces a newly debugged tab this way (it has
+        // no targetCreated for tabs that appear later).
+        if (!this.relay) return;
+        const info = evt.params.targetInfo as
+          | { targetId?: string; type?: string; title?: string; url?: string }
+          | undefined;
+        if (!info?.targetId || (info.type ?? "page") !== "page") return;
+        this.onCdpEvent(conn, {
+          method: "Target.targetInfoChanged",
+          params: { targetInfo: { ...info, type: "page" } },
+        });
+        return;
+      }
+      case "Target.detachedFromTarget": {
+        if (!this.relay) return;
+        const targetId = evt.params.targetId as string | undefined;
+        if (!targetId) return;
+        this.onCdpEvent(conn, { method: "Target.targetDestroyed", params: { targetId } });
+        return;
+      }
       case "Target.targetDestroyed": {
         const targetId = evt.params.targetId as string | undefined;
         if (!targetId) return;
@@ -297,10 +394,20 @@ export class BrowserViewer {
       if (targetId === this.activeTargetId && this.activeSessionId) return;
       if (!this.targets.has(targetId)) throw new Error("That tab is no longer open.");
       const previous = this.activeSessionId;
+      const relay = this.relay;
+      this.stopFallback();
       if (previous) {
         await conn.send("Page.stopScreencast", {}, previous).catch(() => {});
         await conn.send("Emulation.clearDeviceMetricsOverride", {}, previous).catch(() => {});
-        await conn.send("Target.detachFromTarget", { sessionId: previous }).catch(() => {});
+        if (relay) {
+          // The relay hands out the tab's own debugger session: detaching it
+          // would cut the agent off. Just undo what the viewer turned on.
+          await conn
+            .send("Emulation.setFocusEmulationEnabled", { enabled: false }, previous)
+            .catch(() => {});
+        } else {
+          await conn.send("Target.detachFromTarget", { sessionId: previous }).catch(() => {});
+        }
       }
       if (this.pendingAck) clearTimeout(this.pendingAck.timer);
       this.pendingAck = null;
@@ -316,7 +423,8 @@ export class BrowserViewer {
       await conn
         .send("Emulation.setFocusEmulationEnabled", { enabled: true }, sessionId)
         .catch(() => {});
-      await conn.send("Page.bringToFront", {}, sessionId).catch(() => {});
+      // Never raise a tab in the user's own Chrome: that steals their focus.
+      if (!relay) await conn.send("Page.bringToFront", {}, sessionId).catch(() => {});
       if (this.layout === "phone") {
         await conn
           .send("Emulation.setDeviceMetricsOverride", PHONE_METRICS, sessionId)
@@ -332,11 +440,85 @@ export class BrowserViewer {
 
   private async startScreencast(conn: CdpConnection, sessionId: string): Promise<void> {
     for (const sub of this.subscribers.values()) sub.inflight = 0;
+    const tier = QUALITY_TIERS[this.tier] ?? QUALITY_TIERS[0];
+    this.lastScreencastAt = 0;
     await conn.send(
       "Page.startScreencast",
-      { format: "jpeg", quality: 60, maxWidth: 1600, maxHeight: 1600, everyNthFrame: 1 },
+      { format: "jpeg", ...tier, everyNthFrame: 1 },
       sessionId,
     );
+    this.armFallback();
+  }
+
+  // ── background tabs: screenshot fallback ─────────────────────────────────
+
+  /**
+   * Chrome doesn't paint background tabs, so their screencast is silent. The
+   * agent works in background tabs of the user's own Chrome, so when no
+   * screencast frame has arrived for a while, send screenshots instead.
+   */
+  private armFallback(): void {
+    if (this.fallbackTimer) return;
+    const tick = () => {
+      this.fallbackTimer = setTimeout(tick, FALLBACK_INTERVAL_MS);
+      this.fallbackTimer.unref?.();
+      void this.fallbackFrame();
+    };
+    this.fallbackTimer = setTimeout(tick, STALE_FRAME_MS);
+    this.fallbackTimer.unref?.();
+  }
+
+  private stopFallback(): void {
+    if (this.fallbackTimer) clearTimeout(this.fallbackTimer);
+    this.fallbackTimer = null;
+  }
+
+  private async fallbackFrame(): Promise<void> {
+    const conn = this.conn;
+    const sessionId = this.activeSessionId;
+    if (!conn || conn.isClosed || !sessionId || this.subscribers.size === 0) {
+      this.stopFallback();
+      return;
+    }
+    // A managed tab whose screencast works only needs this until frames flow;
+    // a static page simply has nothing new to show.
+    if (this.lastScreencastAt > 0 && !this.relay) {
+      this.stopFallback();
+      return;
+    }
+    if (this.now() - this.lastScreencastAt < STALE_FRAME_MS || this.fallbackBusy) return;
+    if ([...this.subscribers.values()].every((s) => s.inflight >= MAX_INFLIGHT)) return;
+    this.fallbackBusy = true;
+    try {
+      const tier = QUALITY_TIERS[this.tier] ?? QUALITY_TIERS[0];
+      const shot = await conn.send<{ data?: string }>(
+        "Page.captureScreenshot",
+        { format: "jpeg", quality: tier.quality, optimizeForSpeed: true },
+        sessionId,
+      );
+      if (sessionId !== this.activeSessionId || typeof shot.data !== "string") return;
+      if (this.now() - this.lastScreencastAt < STALE_FRAME_MS) return;
+      this.broadcastFrame(shot.data);
+    } catch {
+      // tab busy / navigating: next tick
+    } finally {
+      this.fallbackBusy = false;
+    }
+  }
+
+  // ── adaptive quality ─────────────────────────────────────────────────────
+
+  private noteAckRtt(ms: number): void {
+    this.ackRtt = this.ackRtt === 0 ? ms : this.ackRtt * 0.7 + ms * 0.3;
+    const now = this.now();
+    if (now - this.tierChangedAt < TIER_HOLD_MS) return;
+    let next = this.tier;
+    if (this.ackRtt > SLOW_ACK_MS && this.tier < QUALITY_TIERS.length - 1) next += 1;
+    else if (this.ackRtt < FAST_ACK_MS && this.tier > 0) next -= 1;
+    if (next === this.tier) return;
+    this.tier = next;
+    this.tierChangedAt = now;
+    void this.restartScreencast().catch(() => {});
   }
 
   private async restartScreencast(): Promise<void> {
@@ -354,6 +536,7 @@ export class BrowserViewer {
     const ackId = evt.params.sessionId;
     const sessionId = evt.sessionId;
     if (typeof data !== "string" || typeof ackId !== "number" || !sessionId) return;
+    this.lastScreencastAt = this.now();
     const meta = (evt.params.metadata ?? {}) as { deviceWidth?: number; deviceHeight?: number };
     if (meta.deviceWidth && meta.deviceHeight) {
       const next = { width: Math.round(meta.deviceWidth), height: Math.round(meta.deviceHeight) };
@@ -362,22 +545,7 @@ export class BrowserViewer {
         this.emitStateSoon();
       }
     }
-    const ready = new Set<string>();
-    for (const [id, sub] of this.subscribers) {
-      if (sub.inflight < MAX_INFLIGHT) {
-        sub.inflight += 1;
-        ready.add(id);
-      }
-    }
-    if (ready.size > 0) {
-      this.deps.emit(ready, VIEWER_FRAME_EVENT, {
-        seq: ++this.frameSeq,
-        targetId: this.activeTargetId,
-        data,
-        width: this.viewport.width,
-        height: this.viewport.height,
-      });
-    }
+    this.broadcastFrame(data);
     // Chrome sends the next frame only after this one is acked: that is the
     // throttle. Ack on a ≥80 ms cadence while someone can take frames;
     // otherwise hold it until a subscriber acks (2 s fallback so a stalled
@@ -390,6 +558,27 @@ export class BrowserViewer {
     const timer = setTimeout(() => this.flushPendingAck(true), backlogged ? 2000 : wait);
     timer.unref?.();
     this.pendingAck = { sessionId, ackId, timer };
+  }
+
+  private broadcastFrame(data: string): void {
+    const ready = new Set<string>();
+    const now = this.now();
+    for (const [id, sub] of this.subscribers) {
+      if (sub.inflight < MAX_INFLIGHT) {
+        sub.inflight += 1;
+        sub.sentAt = now;
+        ready.add(id);
+      }
+    }
+    if (ready.size === 0) return;
+    this.deps.emit(ready, VIEWER_FRAME_EVENT, {
+      seq: ++this.frameSeq,
+      targetId: this.activeTargetId,
+      data,
+      width: this.viewport.width,
+      height: this.viewport.height,
+      ts: now,
+    });
   }
 
   private flushPendingAck(fromTimer = false): void {
@@ -437,6 +626,15 @@ export class BrowserViewer {
     const { conn, sessionId } = this.session(connId);
     const mapped = viewerInputToCdp(event, this.viewport);
     if (!mapped.ok) throw new Error(mapped.error);
+    // Clicking or typing in the panel = the user drives; the agent waits.
+    noteUserInput(this.profileName, connId, inputTakesControl(event));
+    // Input proves the client is alive and watching: treat it as an ack so a
+    // slow ack round-trip never holds back the frame showing this keystroke.
+    const sub = this.subscribers.get(connId);
+    if (sub && sub.inflight >= MAX_INFLIGHT) {
+      sub.inflight = MAX_INFLIGHT - 1;
+      this.flushPendingAck();
+    }
     for (const cmd of mapped.commands) await conn.send(cmd.method, cmd.params, sessionId);
   }
 

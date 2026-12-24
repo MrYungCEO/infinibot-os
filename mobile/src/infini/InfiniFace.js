@@ -47,7 +47,7 @@
  * onLongPress. Tactile squish and haptics either way. `perkKey` changing plays the wake-word "perk up".
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
   Easing,
@@ -198,8 +198,17 @@ export function InfiniFace({
   accessibilityLabel,
   accessibilityHint,
   testID = 'infini-face',
+  // Avatar use (chat, onboarding): no tap target / haptics, no 2x aura.
+  // Defaults keep the voice page exactly as it was.
+  interactive = true,
+  aura = true,
 }) {
   const motion = reducedMotion ? 0 : 1;
+  // Per-instance SVG ids: on web every face shares one document, and a
+  // url(#id) that resolves into another face's hidden (display:none) screen
+  // draws nothing — so chat avatars must not collide with the voice page.
+  const uid = useId().replace(/[^A-Za-z0-9_-]/g, '');
+  const I = (name) => `${name}-${uid}`;
   const w = useStateWeights(state, reducedMotion);
   // Start mid-cycle so the first blink isn't at a fixed moment after mount.
   const clock = useSharedValue(1.3);
@@ -344,58 +353,66 @@ export function InfiniFace({
     [],
   );
 
+  const Root = interactive ? Pressable : View;
+  const rootProps = interactive
+    ? {
+        onPressIn: onIn,
+        onPressOut: onOut,
+        onPress: () => {
+          haptic('light');
+          onPress?.();
+        },
+        onLongPress: () => {
+          haptic('medium');
+          if (onHoldStart) {
+            // Push-to-talk: stay pressed in while held; release ends the turn.
+            holding.current = true;
+            if (!reducedMotion) press.value = withSpring(1.25, { damping: 14, stiffness: 380 });
+            onHoldStart();
+            return;
+          }
+          if (!reducedMotion) press.value = withSequence(withTiming(1.6, { duration: 120 }), withSpring(0, { damping: 5, stiffness: 200 }));
+          onLongPress?.();
+        },
+        delayLongPress: onHoldStart ? holdDelay : 550,
+        accessibilityRole: 'button',
+        accessibilityHint,
+        accessibilityState: { busy: state === 'thinking' || state === 'connecting' },
+      }
+    : { accessibilityRole: 'image', pointerEvents: 'none' };
+
   return (
-    <Pressable
-      onPressIn={onIn}
-      onPressOut={onOut}
-      onPress={() => {
-        haptic('light');
-        onPress?.();
-      }}
-      onLongPress={() => {
-        haptic('medium');
-        if (onHoldStart) {
-          // Push-to-talk: stay pressed in while held; release ends the turn.
-          holding.current = true;
-          if (!reducedMotion) press.value = withSpring(1.25, { damping: 14, stiffness: 380 });
-          onHoldStart();
-          return;
-        }
-        if (!reducedMotion) press.value = withSequence(withTiming(1.6, { duration: 120 }), withSpring(0, { damping: 5, stiffness: 200 }));
-        onLongPress?.();
-      }}
-      delayLongPress={onHoldStart ? holdDelay : 550}
-      accessibilityRole="button"
+    <Root
+      {...rootProps}
       accessibilityLabel={accessibilityLabel || 'InfiniBot'}
-      accessibilityHint={accessibilityHint}
-      accessibilityState={{ busy: state === 'thinking' || state === 'connecting' }}
       testID={testID}
       style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}
     >
       {/* Aura: bloom, glow ring, ripples, thinking shimmer — twice the face box, never clipped. */}
+      {aura ? (
       <View pointerEvents="none" style={[auraBox, { left: (size - auraSize) / 2, top: (size - auraSize) / 2 }]}>
         <Animated.View style={[StyleSheet.absoluteFill, bloomStyle]}>
           <Svg width={auraSize} height={auraSize} viewBox="0 0 320 320">
             <Defs>
-              <RadialGradient id="ifBloom" cx="50%" cy="50%" r="50%">
+              <RadialGradient id={I('ifBloom')} cx="50%" cy="50%" r="50%">
                 <Stop offset="0.3" stopColor={FACE_COLORS.gold} stopOpacity="0.55" />
                 <Stop offset="0.55" stopColor={FACE_COLORS.goldMid} stopOpacity="0.2" />
                 <Stop offset="1" stopColor={FACE_COLORS.goldMid} stopOpacity="0" />
               </RadialGradient>
             </Defs>
-            <Circle cx={AC} cy={AC} r={74 * BLOOM_MAX} fill="url(#ifBloom)" />
+            <Circle cx={AC} cy={AC} r={74 * BLOOM_MAX} fill={`url(#${I('ifBloom')})`} />
           </Svg>
         </Animated.View>
         {showSad ? (
           <Animated.View style={[StyleSheet.absoluteFill, sadStyle]}>
             <Svg width={auraSize} height={auraSize} viewBox="0 0 320 320">
               <Defs>
-                <RadialGradient id="ifSad" cx="50%" cy="50%" r="50%">
+                <RadialGradient id={I('ifSad')} cx="50%" cy="50%" r="50%">
                   <Stop offset="0.3" stopColor={FACE_COLORS.sad} stopOpacity="0.45" />
                   <Stop offset="1" stopColor={FACE_COLORS.sad} stopOpacity="0" />
                 </RadialGradient>
               </Defs>
-              <Circle cx={AC} cy={AC} r={150} fill="url(#ifSad)" />
+              <Circle cx={AC} cy={AC} r={150} fill={`url(#${I('ifSad')})`} />
             </Svg>
           </Animated.View>
         ) : null}
@@ -403,12 +420,12 @@ export function InfiniFace({
           <Animated.View style={[StyleSheet.absoluteFill, cyanStyle]}>
             <Svg width={auraSize} height={auraSize} viewBox="0 0 320 320">
               <Defs>
-                <RadialGradient id="ifCyan" cx="50%" cy="50%" r="50%">
+                <RadialGradient id={I('ifCyan')} cx="50%" cy="50%" r="50%">
                   <Stop offset="0.35" stopColor="#6fd8ff" stopOpacity="0.28" />
                   <Stop offset="1" stopColor="#6fd8ff" stopOpacity="0" />
                 </RadialGradient>
               </Defs>
-              <Circle cx={AC} cy={AC} r={156} fill="url(#ifCyan)" />
+              <Circle cx={AC} cy={AC} r={156} fill={`url(#${I('ifCyan')})`} />
             </Svg>
           </Animated.View>
         ) : null}
@@ -423,94 +440,95 @@ export function InfiniFace({
           ))}
         </Svg>
       </View>
+      ) : null}
 
       {/* Thinking swirl: two comet arcs rotating on the native transform. */}
       <Animated.View pointerEvents="none" style={[{ position: 'absolute', width: size * swirl, height: size * swirl, left: (size - size * swirl) / 2, top: (size - size * swirl) / 2 }, swirlStyle]}>
         <Svg width="100%" height="100%" viewBox="0 0 208 208">
           <Defs>
-            <LinearGradient id="ifComet" x1="0" y1="0" x2="1" y2="1">
+            <LinearGradient id={I('ifComet')} x1="0" y1="0" x2="1" y2="1">
               <Stop offset="0" stopColor={FACE_COLORS.goldHi} stopOpacity="0" />
               <Stop offset="1" stopColor={FACE_COLORS.goldHi} stopOpacity="1" />
             </LinearGradient>
           </Defs>
-          <Path d="M104 6 A98 98 0 0 1 202 104" stroke="url(#ifComet)" strokeWidth={2.4} strokeLinecap="round" fill="none" />
-          <Path d="M104 202 A98 98 0 0 1 6 104" stroke="url(#ifComet)" strokeWidth={1.6} strokeLinecap="round" fill="none" opacity={0.6} />
+          <Path d="M104 6 A98 98 0 0 1 202 104" stroke={`url(#${I('ifComet')})`} strokeWidth={2.4} strokeLinecap="round" fill="none" />
+          <Path d="M104 202 A98 98 0 0 1 6 104" stroke={`url(#${I('ifComet')})`} strokeWidth={1.6} strokeLinecap="round" fill="none" opacity={0.6} />
         </Svg>
       </Animated.View>
 
       <Animated.View pointerEvents="none" style={[{ width: size, height: size }, orbStyle]} nativeID="infini-face-art" dataSet={{ faceState: muted ? 'muted' : state }}>
         <Svg width={size} height={size} viewBox={VB}>
           <Defs>
-            <RadialGradient id="ifBody" cx="36%" cy="28%" r="80%">
+            <RadialGradient id={I('ifBody')} cx="36%" cy="28%" r="80%">
               <Stop offset="0" stopColor="#fff6d6" />
               <Stop offset="0.16" stopColor={FACE_COLORS.goldHi} />
               <Stop offset="0.42" stopColor={FACE_COLORS.gold} />
               <Stop offset="0.76" stopColor={FACE_COLORS.goldMid} />
               <Stop offset="1" stopColor="#5e3a0c" />
             </RadialGradient>
-            <RadialGradient id="ifInner" cx="50%" cy="44%" r="54%">
+            <RadialGradient id={I('ifInner')} cx="50%" cy="44%" r="54%">
               <Stop offset="0.72" stopColor="#3a2204" stopOpacity="0" />
               <Stop offset="1" stopColor="#2a1702" stopOpacity="0.6" />
             </RadialGradient>
-            <LinearGradient id="ifRim" x1="0.15" y1="0.05" x2="0.85" y2="0.95">
+            <LinearGradient id={I('ifRim')} x1="0.15" y1="0.05" x2="0.85" y2="0.95">
               <Stop offset="0" stopColor="#fff8e1" stopOpacity="0.95" />
               <Stop offset="0.4" stopColor="#fff8e1" stopOpacity="0" />
               <Stop offset="0.75" stopColor="#8fe1ff" stopOpacity="0" />
               <Stop offset="1" stopColor="#8fe1ff" stopOpacity="0.55" />
             </LinearGradient>
-            <LinearGradient id="ifVisor" x1="0" y1="0" x2="0" y2="1">
+            <LinearGradient id={I('ifVisor')} x1="0" y1="0" x2="0" y2="1">
               <Stop offset="0" stopColor="#2a1f0e" />
               <Stop offset="0.5" stopColor={FACE_COLORS.visor} />
               <Stop offset="1" stopColor="#010101" />
             </LinearGradient>
-            <LinearGradient id="ifVisorEdge" x1="0" y1="0" x2="0" y2="1">
+            <LinearGradient id={I('ifVisorEdge')} x1="0" y1="0" x2="0" y2="1">
               <Stop offset="0" stopColor="#fbe6a2" stopOpacity="0.75" />
               <Stop offset="0.5" stopColor="#fbe6a2" stopOpacity="0.15" />
               <Stop offset="1" stopColor="#fbe6a2" stopOpacity="0.5" />
             </LinearGradient>
-            <RadialGradient id="ifEyeGlow" cx="50%" cy="55%" r="50%">
+            <RadialGradient id={I('ifEyeGlow')} cx="50%" cy="55%" r="50%">
               <Stop offset="0" stopColor={FACE_COLORS.feature} stopOpacity="0.22" />
               <Stop offset="1" stopColor={FACE_COLORS.feature} stopOpacity="0" />
             </RadialGradient>
-            <LinearGradient id="ifShine" x1="0" y1="0" x2="0" y2="1">
+            <LinearGradient id={I('ifShine')} x1="0" y1="0" x2="0" y2="1">
               <Stop offset="0" stopColor="#ffffff" stopOpacity="0.75" />
               <Stop offset="1" stopColor="#ffffff" stopOpacity="0" />
             </LinearGradient>
-            <ClipPath id="ifOrbClip">
+            <ClipPath id={I('ifOrbClip')}>
               <Circle cx="100" cy="100" r="72" />
             </ClipPath>
-            <LinearGradient id="ifStroke" x1="0" y1="0" x2="0" y2="1">
+            <LinearGradient id={I('ifStroke')} x1="0" y1="0" x2="0" y2="1">
               <Stop offset="0" stopColor={FACE_COLORS.featureHot} />
               <Stop offset="1" stopColor={FACE_COLORS.feature} />
             </LinearGradient>
           </Defs>
 
           {/* Orb: gold body, inner shadow, rim light */}
-          <APath animatedProps={bodyProps} fill="url(#ifBody)" />
-          <APath animatedProps={bodyProps} fill="url(#ifInner)" />
-          <G stroke={FACE_COLORS.goldDeep} strokeWidth={1.4} fill="none" opacity={0.36} clipPath="url(#ifOrbClip)">
+          <APath animatedProps={bodyProps} fill={`url(#${I('ifBody')})`} />
+          <APath animatedProps={bodyProps} fill={`url(#${I('ifInner')})`} />
+          <G stroke={FACE_COLORS.goldDeep} strokeWidth={1.4} fill="none" opacity={0.36} clipPath={`url(#${I('ifOrbClip')})`}>
             <Path d="M42 66 Q100 50 158 66" />
             <Path d="M100 27 L100 58" />
             <Path d="M66 34 Q74 52 72 62 M134 34 Q126 52 128 62" />
             <Path d="M44 150 Q100 168 156 150" />
             <Path d="M100 154 L100 174" />
           </G>
-          <APath animatedProps={bodyProps} fill="none" stroke="url(#ifRim)" strokeWidth={2.2} />
+          <APath animatedProps={bodyProps} fill="none" stroke={`url(#${I('ifRim')})`} strokeWidth={2.2} />
           {/* Specular highlights */}
-          <Ellipse cx="72" cy="50" rx="32" ry="16" fill="url(#ifShine)" transform="rotate(-26 72 50)" opacity={0.85} />
+          <Ellipse cx="72" cy="50" rx="32" ry="16" fill={`url(#${I('ifShine')})`} transform="rotate(-26 72 50)" opacity={0.85} />
           <Ellipse cx="60" cy="58" rx="6" ry="3.2" fill="#ffffff" opacity={0.85} transform="rotate(-30 60 58)" />
           <Ellipse cx="140" cy="160" rx="22" ry="6" fill="#fff1c4" opacity={0.14} transform="rotate(-24 140 160)" />
           <APath animatedProps={tintProps} fill={FACE_COLORS.sad} />
 
           {/* Visor */}
-          <Ellipse cx="100" cy="108" rx="60" ry="42" fill="url(#ifVisor)" stroke="url(#ifVisorEdge)" strokeWidth={1.4} />
-          <Ellipse cx="100" cy="100" rx="52" ry="30" fill="url(#ifEyeGlow)" />
+          <Ellipse cx="100" cy="108" rx="60" ry="42" fill={`url(#${I('ifVisor')})`} stroke={`url(#${I('ifVisorEdge')})`} strokeWidth={1.4} />
+          <Ellipse cx="100" cy="100" rx="52" ry="30" fill={`url(#${I('ifEyeGlow')})`} />
           <Path d="M52 96 Q100 70 148 96 Q100 80 52 96 Z" fill="#ffffff" opacity={0.07} />
 
           {/* ∞ eyes */}
           <G transform="translate(0 6)">
             <APath animatedProps={eyesProps} stroke={FACE_COLORS.feature} strokeWidth={10} strokeLinejoin="round" fill="none" opacity={0.16} />
-            <APath animatedProps={eyesProps} stroke="url(#ifStroke)" strokeWidth={4.4} strokeLinejoin="round" fill="none" />
+            <APath animatedProps={eyesProps} stroke={`url(#${I('ifStroke')})`} strokeWidth={4.4} strokeLinejoin="round" fill="none" />
           </G>
           <ACircle animatedProps={pupilLProps} fill={FACE_COLORS.featureHot} />
           <ACircle animatedProps={pupilRProps} fill={FACE_COLORS.featureHot} />
@@ -534,6 +552,6 @@ export function InfiniFace({
           )}
         </Svg>
       </Animated.View>
-    </Pressable>
+    </Root>
   );
 }

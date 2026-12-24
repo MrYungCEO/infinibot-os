@@ -3,11 +3,12 @@
 // screen renders a "Coming soon" affordance instead of erroring out.
 
 import React, { useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, RefreshControl, StyleSheet, Alert } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, RefreshControl, Alert } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, FONTS, SPACING } from '../constants/theme';
 import { GlassCard } from '../components/GlassCard';
 import { useCampaigns } from '../hooks/useCampaigns';
+import { themedStyles } from '../theme/themed-styles';
 
 function statusColor(status) {
   switch ((status || '').toLowerCase()) {
@@ -101,7 +102,7 @@ export function CampaignsScreen({ navigation, gateway }) {
           <Text style={styles.backText}>Back</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.createBtn} onPress={handleCreate} disabled={busy}>
-          <Ionicons name="add" size={16} color="#000" />
+          <Ionicons name="add" size={16} color={COLORS.onPrimary} />
           <Text style={styles.createBtnText}>New</Text>
         </TouchableOpacity>
       </View>
@@ -156,7 +157,7 @@ export function CampaignsScreen({ navigation, gateway }) {
 
 export default CampaignsScreen;
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: { flex: 1, padding: SPACING.lg, backgroundColor: 'transparent' },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
   backBtn: { flexDirection: 'row', alignItems: 'center' },
@@ -166,7 +167,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999,
     backgroundColor: COLORS.primary,
   },
-  createBtnText: { ...FONTS.small, color: '#000', fontWeight: '700' },
+  createBtnText: { ...FONTS.small, color: COLORS.onPrimary, fontWeight: '700' },
   heading: { ...FONTS.heading, color: COLORS.text, fontSize: 22, marginBottom: SPACING.md },
   scrollContent: { paddingBottom: 80 },
   card: { padding: SPACING.lg, marginBottom: SPACING.md },
@@ -187,4 +188,4 @@ const styles = StyleSheet.create({
   comingSoon: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: SPACING.xl },
   csTitle: { ...FONTS.heading, color: COLORS.text, fontSize: 22, textAlign: 'center' },
   csBody: { ...FONTS.small, color: COLORS.textSecondary, textAlign: 'center', lineHeight: 22, maxWidth: 360 },
-});
+}));

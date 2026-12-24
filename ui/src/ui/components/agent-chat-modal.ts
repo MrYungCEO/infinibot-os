@@ -5,8 +5,8 @@
  * NON-blocking: no scrim, the page underneath stays usable. The dock is
  * drag-resizable from its left edge (width remembered in localStorage),
  * collapsible to a rail, closes on Esc, and is a full-width sheet ≤600px
- * (see ./chat-sidebar-dock.ts). With the Robovoice plugin linked it also reads
- * replies aloud and has a talk button (./chat-speech.ts), billed per request.
+ * (see ./chat-sidebar-dock.ts). It also reads replies aloud and has a talk
+ * button (./chat-speech.ts), through this gateway's voice (Setup › Voice).
  *
  * The header carries a searchable, keyboard-navigable agent switcher fed by
  * agents.list (the same source as the webchat agent picker). Below it, the
@@ -41,7 +41,7 @@ import {
   formatModelFallbackNotice,
   parseModelFallbackNotice,
 } from "../chat-error-format";
-import { LitElement, css, html, nothing, type TemplateResult } from "lit";
+import { LitElement, css, html, nothing, unsafeCSS, type TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 
@@ -67,6 +67,7 @@ import {
 import { inferBasePathFromPathname } from "../navigation";
 import "./chat-session-switcher";
 import type { ChatSessionSwitcher } from "./chat-session-switcher";
+import { mergeHistoryPanels, type HistoryPanel } from "../chat-panels/panel-ref";
 import { toSanitizedMarkdownHtml } from "../markdown/render";
 import { extractText } from "../chat/message-extract";
 import { renderBrandAvatar } from "../chat/brand-avatar";
@@ -82,7 +83,13 @@ import {
   widthFromPointer,
 } from "./chat-sidebar-dock";
 import { ChatSpeechController, chatSpeechStyles } from "./chat-speech";
+import { isSubagentAnnounceMessage, parseSubagentAnnounces } from "../chat/subagent-announce-marker";
+import { noteChatMessageForQueue } from "../chat/completion-queue";
 import "./chat-call-button";
+// Inline chat cards (registered here too so the sidebar works on any page).
+import "../schedules/schedule-modal";
+import "../setup-offers/setup-offer-cards";
+import "../user-input/user-input-modal";
 import {
   AGENT_CHAT_EVENT,
   CMO_AGENT_ID,
@@ -119,6 +126,8 @@ import { describeToolActivity, formatElapsed, toolProgress } from "../chat/tool-
 import "../secure-mode/secure-toggle";
 import { isSecureSessionKey } from "../secure-mode/session-key";
 import { isGroupChatKey } from "../../../../src/shared/group-chat/keys.js";
+import { StickToBottom } from "../chat/stick-to-bottom";
+import { TOOL_STACK_CSS, renderToolStack, stackBlocks } from "../chat/tool-stack";
 import { SecureSurfaceLane, renderSecureSurfaceBadge, secureSurfaceStyles } from "../secure-mode/chat-surface";
 
 const AGENTS_TTL_MS = 60_000;
@@ -150,6 +159,17 @@ export class AgentChatModal extends LitElement {
   @property({ attribute: "session-suffix" }) sessionSuffix = QUICK_CHAT_SUFFIX;
 
   @state() private open = false;
+  /** "Jump to latest" pill (scrolled up while new content arrives). */
+  @state() private showJump = false;
+  /**
+   * Follows the newest only while the reader is at the bottom; never moves the
+   * log under a finger / fling (ui/src/ui/chat/stick-to-bottom.ts).
+   */
+  private stick = new StickToBottom({
+    onChange: (s) => {
+      if (s.showJump !== this.showJump) this.showJump = s.showJump;
+    },
+  });
   @state() private currentAgent = "";
   /** Selected chat session (session-bar mode); "" until resolved for the agent. */
   @state() private currentKey = "";
@@ -181,7 +201,7 @@ export class AgentChatModal extends LitElement {
   /** Composer Secure Mode toggle (shared store; per-surface session memory). */
   private readonly secureLane = new SecureSurfaceLane(this);
 
-  /** Robovoice read-aloud + talk (hidden unless the plugin is on and linked). */
+  /** Read-aloud + talk through this gateway's voice. */
   private readonly speech = new ChatSpeechController(this);
   /** Stable keys for message-level speech controls. */
   private itemKeys = new WeakMap<ChatItem, string>();
@@ -300,9 +320,12 @@ export class AgentChatModal extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.stick.detach();
     if (this.ownsGlobals) {
       document.documentElement.style.removeProperty("--ib-chat-dock-reserve");
       document.documentElement.toggleAttribute("data-chat-dock-open", false);
+      document.documentElement.toggleAttribute("data-chat-sheet-open", false);
+      document.documentElement.style.removeProperty("--ib-chat-sheet-head-h");
     }
     this.stopToolTicker();
     this.unsubModelSync?.();
@@ -328,6 +351,10 @@ export class AgentChatModal extends LitElement {
   }
 
   updated(changed: Map<string, unknown>): void {
+    // Bind the follow controller to the (possibly re-created) log; pin new content only at the bottom.
+    const log = this.renderRoot.querySelector<HTMLElement>(".log");
+    this.stick.attach(log, log);
+    this.stick.follow();
     if (changed.has("client")) {
       this.subscribe();
       if (this.integrated) void this.activate();
@@ -358,6 +385,7 @@ export class AgentChatModal extends LitElement {
     if (changed.has("open") || changed.has("dockWidth") || changed.has("dockCollapsed") || changed.has("isPhone")) {
       this.syncPageReserve();
     }
+    this.syncSheetHead();
     // Thread switches, reloads and tool events all land here: keep the
     // 1 s ticker running exactly while the open thread has a running tool.
     this.syncToolTicker();
@@ -379,6 +407,32 @@ export class AgentChatModal extends LitElement {
       root.style.removeProperty("--ib-chat-dock-reserve");
       root.toggleAttribute("data-chat-dock-open", false);
     }
+    // Phones: the dock is a full-width sheet, so toasts move to the bottom
+    // instead of covering its header (styles/shell-layers.css).
+    root.toggleAttribute("data-chat-sheet-open", this.open && this.isPhone && !this.dockCollapsed);
+  }
+
+  /**
+   * Phones: publish the sheet's header height (head + session/voice rows, i.e.
+   * everything above the message log) as --ib-chat-sheet-head-h so the
+   * notifications panel opens below it instead of over its controls.
+   */
+  private sheetHeadRaf = 0;
+  private syncSheetHead(): void {
+    if (!this.ownsGlobals || typeof document === "undefined") return;
+    const root = document.documentElement;
+    if (!(this.open && this.isPhone && !this.dockCollapsed)) {
+      root.style.removeProperty("--ib-chat-sheet-head-h");
+      return;
+    }
+    cancelAnimationFrame(this.sheetHeadRaf);
+    this.sheetHeadRaf = requestAnimationFrame(() => {
+      const dlg = this.renderRoot.querySelector(".dialog");
+      const log = this.renderRoot.querySelector(".log, .dock-group");
+      if (!dlg || !log) return;
+      const h = Math.round(log.getBoundingClientRect().top - dlg.getBoundingClientRect().top);
+      if (h > 0 && h < 400) root.style.setProperty("--ib-chat-sheet-head-h", `${h}px`);
+    });
   }
 
   firstUpdated(): void {
@@ -721,14 +775,14 @@ export class AgentChatModal extends LitElement {
   }
 
   /** Load the newest page of `key`'s history (once; retried after a failure). */
-  private async hydrate(key: string): Promise<void> {
+  private async hydrate(key: string, passive = false): Promise<void> {
     const t = this.threads.get(key);
     if (!this.client || t.hydrated || t.loading) return;
     this.threads.patch(key, { loading: true, loadError: null });
     this.bump();
     try {
       const page = await fetchHistoryPage(this.client, key, { limit: HISTORY_PAGE_SIZE });
-      const { visible, older } = splitHistoryWindow(historyToItems(page.messages, extractText));
+      const { visible, older } = splitHistoryWindow(historyToItems(mergeHistoryPanels(page.messages, page.panels), extractText));
       this.threads.hydrate(key, visible);
       this.threads.patch(key, {
         loading: false,
@@ -737,7 +791,11 @@ export class AgentChatModal extends LitElement {
         hasMoreRemote: page.hasMore,
       });
       this.bump();
-      if (key === this.sessionKey) this.scrollToBottom();
+      if (key === this.sessionKey) {
+        // A background re-read (turn finished elsewhere) mustn't yank a reader who scrolled up.
+        if (passive) this.followBottom();
+        else this.scrollToBottom();
+      }
     } catch (err) {
       const msg = String((err as Error)?.message ?? err);
       // A session that doesn't exist yet simply has no history.
@@ -761,7 +819,7 @@ export class AgentChatModal extends LitElement {
       this.bump();
       try {
         const page = await fetchHistoryPage(this.client, key, { beforeIndex: t.cursor, limit: HISTORY_PAGE_SIZE });
-        older = historyToItems(page.messages, extractText);
+        older = historyToItems(mergeHistoryPanels(page.messages, page.panels), extractText);
         this.threads.patch(key, { cursor: page.startIndex, hasMoreRemote: page.hasMore && page.messages.length > 0 });
       } catch (err) {
         this.threads.patch(key, { loadingOlder: false, error: `Couldn't load earlier messages: ${String((err as Error)?.message ?? err)}` });
@@ -791,7 +849,7 @@ export class AgentChatModal extends LitElement {
     const keepError = this.threads.get(key).error;
     this.threads.drop(key);
     if (keepError) this.threads.patch(key, { error: keepError });
-    void this.hydrate(key);
+    void this.hydrate(key, true);
   }
 
   private selectAgent(id: string): void {
@@ -994,7 +1052,7 @@ export class AgentChatModal extends LitElement {
         });
       }
       this.bump();
-      if (id === this.sessionKey) this.scrollToBottom();
+      if (id === this.sessionKey) this.followBottom();
       return;
     }
     if (evt.event === "agent") {
@@ -1034,6 +1092,12 @@ export class AgentChatModal extends LitElement {
           }
         }
         this.threads.patch(id, { items: startToolItem(items, { name, detail, callId, now: Date.now() }) });
+      } else if (phase === "end" && !data.error && data.result !== undefined) {
+        // MCP-invoked tools (CLI brains) end with the full result: same card path.
+        let next = finishToolItem(items, { name, callId, isError: false, now: Date.now() });
+        next = insertPanelsAfterTool(next, callId, panelItemsFromToolResult(data.result));
+        if (next === items) return;
+        this.threads.patch(id, { items: next });
       } else if (phase === "end" && data.error) {
         const settled = finishToolItem(items, { name, callId, isError: true, now: Date.now() });
         this.threads.patch(id, { items: [...settled, { role: "error", text: `${name}: ${String(data.error)}` }] });
@@ -1049,7 +1113,7 @@ export class AgentChatModal extends LitElement {
       }
       this.syncToolTicker();
       this.bump();
-      if (id === this.sessionKey) this.scrollToBottom();
+      if (id === this.sessionKey) this.followBottom();
     }
   }
 
@@ -1060,15 +1124,15 @@ export class AgentChatModal extends LitElement {
       const res = (await this.client.request("chat.history", {
         sessionKey: key,
         limit: 30,
-      })) as { messages?: Array<{ role?: string }> };
-      const panels = panelsForLastTurn(res?.messages);
+      })) as { messages?: Array<{ role?: string }>; panels?: HistoryPanel[] };
+      const panels = panelsForLastTurn(mergeHistoryPanels(res?.messages ?? [], res?.panels));
       if (!panels.length) return;
       const items = this.threads.get(key).items;
       const next = insertPanelsBeforeReply(items, panels);
       if (next === items) return;
       this.threads.patch(key, { items: next });
       this.bump();
-      if (key === this.sessionKey) this.scrollToBottom();
+      if (key === this.sessionKey) this.followBottom();
     } catch {
       /* history unavailable — the reply text still stands */
     }
@@ -1093,17 +1157,24 @@ export class AgentChatModal extends LitElement {
       this.threads.append(key, last);
       this.bump();
       this.announceReply(key);
-      if (key === this.sessionKey) this.scrollToBottom();
+      if (key === this.sessionKey) this.followBottom();
     } catch {
       useFallback();
     }
   }
 
+  /** The reader asked for the newest (opened a chat, sent): scroll down and follow again. */
   private scrollToBottom(): void {
     this.updateComplete.then(() => {
       const log = this.renderRoot.querySelector<HTMLElement>(".log");
-      if (log) log.scrollTop = log.scrollHeight;
+      this.stick.attach(log, log);
+      this.stick.stick();
     });
+  }
+
+  /** New content streamed in: stays put unless the reader is already at the bottom. */
+  private followBottom(): void {
+    this.updateComplete.then(() => this.stick.follow());
   }
 
   private focusComposer(): void {
@@ -1292,7 +1363,10 @@ export class AgentChatModal extends LitElement {
 
       <header class="head">
         <div class="ident">
-          <div class="badge">${renderBrandAvatar("logo-badge", "InfiniBot")}</div>
+          <div class="badge">${renderBrandAvatar("logo-badge", "InfiniBot", {
+            state: this.thread.sending ? "thinking" : "idle",
+            live: true,
+          })}</div>
           ${locked ? this.renderLockedWho() : this.renderSwitcher()}
           ${this.renderModelPicker()}
         </div>
@@ -1366,18 +1440,34 @@ export class AgentChatModal extends LitElement {
         ${this.thread.items.length === 0 && !this.thread.streamText && !this.thread.loading && !this.thread.loadError
           ? this.renderEmpty()
           : nothing}
-        ${this.thread.items.map((it) => this.renderItem(it))}
+        ${stackBlocks(this.thread.items, (it) => this.stackedTools(it)).map((s) => (s.kind === "stack" ? this.renderToolStack(s.id, s.tools) : this.renderItem(s.block)))}
         ${this.thread.streamText !== null ? this.renderStreaming() : nothing}
         ${this.thread.error ? html`<div class="bubble err">${this.thread.error}</div>` : nothing}
+        <!-- Inline chat cards for this session, same stores + dismiss state as /webchat. -->
+        <div class="inline-cards">
+          <ib-setup-offer-cards session-key=${this.sessionKey}></ib-setup-offer-cards>
+          <ib-user-input-chip session-key=${this.sessionKey}></ib-user-input-chip>
+          <ib-schedule-cards session-key=${this.sessionKey}></ib-schedule-cards>
+        </div>
       </div>
 
+      ${this.showJump
+        ? html`<div class="jump-wrap">
+            <button class="jump" type="button" aria-label="Jump to latest message" @click=${() => this.stick.jump()}>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+              <span>${this.thread.streamText !== null ? "New reply" : "Latest"}</span>
+            </button>
+          </div>`
+        : nothing}
       ${this.speech.renderTalkStatus()}
       ${this.renderSecureRow()}
       <div class="composer ${isSecureSessionKey(this.sessionKey) ? "composer--secure" : ""}">
+        ${this.speech.renderTranscribeToggle()}
         ${this.speech.renderTalkButton()}
         <chat-call-button .sessionKey=${this.sessionKey} ?disabled=${!this.client} source="chat-sidebar"></chat-call-button>
         <textarea
           rows="1"
+          data-ib-composer="agent-chat"
           data-learn-id="quick-chat-input"
           data-ib-target="control:chat/input"
           aria-label="Message ${this.agentTitle}"
@@ -1529,7 +1619,7 @@ export class AgentChatModal extends LitElement {
     const cmo = this.isCmo;
     return html`
       <div class="empty">
-        <div class="empty-icon" aria-hidden="true">${renderBrandAvatar("logo-badge empty-logo", "")}</div>
+        <div class="empty-icon" aria-hidden="true">${renderBrandAvatar("logo-badge empty-logo", "", { live: true })}</div>
         <div class="empty-title">${cmo ? "Your CMO is on the clock." : `Chat with ${this.agentTitle}`}</div>
         <div class="empty-sub">
           ${cmo
@@ -1545,8 +1635,55 @@ export class AgentChatModal extends LitElement {
     `;
   }
 
+  /** Open tool stacks, by the first call in them. */
+  private openStacks = new Set<string>();
+
+  /** Tool items fold into one line, except a picture or video being made: that card is the preview. */
+  private stackedTools(it: ChatItem) {
+    if (it.role === "tool_result") return [];
+    if (it.role !== "tool" || (it.status === "running" && describeToolActivity(it.name).media)) return null;
+    return [{
+      id: `${this.sessionKey}:${it.callId ?? this.thread.items.indexOf(it)}`,
+      name: !it.status ? this.toolLabel(it.name) : it.status === "done" ? describeToolActivity(it.name).doneLabel : describeToolActivity(it.name).label,
+      pending: it.status === "running",
+      isError: it.status === "error",
+      startedAt: it.startedAt,
+      endedAt: it.endedAt,
+      it,
+    }];
+  }
+
+  private renderToolStack(id: string, tools: NonNullable<ReturnType<AgentChatModal["stackedTools"]>>) {
+    return renderToolStack({
+      tools,
+      open: this.openStacks.has(id),
+      onToggle: (open) => {
+        if (open) {
+          this.openStacks.add(id);
+          this.stick.readerExpanded();
+        } else this.openStacks.delete(id);
+        this.bump();
+      },
+      body: () => tools.map((t) => {
+        const took = t.startedAt ? formatElapsed((t.endedAt ?? Date.now()) - t.startedAt) : "";
+        const state = t.pending ? "running" : t.isError ? "failed" : "done";
+        return html`<div class="tstk-row ${t.isError ? "tstk-row--fail" : ""}" title=${t.it.name}>
+          <span class="tstk-name">${t.name}${t.it.detail ? html` <span class="tstk-target">${t.it.detail}</span>` : nothing}</span>
+          <span class="tstk-state">${took ? `${state} · ${took}` : state}</span>
+        </div>`;
+      }),
+    });
+  }
+
   private renderItem(it: ChatItem) {
-    if (it.role === "user") return html`<div class="bubble user">${it.text}</div>`;
+    if (it.role === "user") {
+      // Sub-agent completion announce: model-facing only → completion queue.
+      if (isSubagentAnnounceMessage({ role: "user", content: it.text })) {
+        noteChatMessageForQueue(it, (m) => parseSubagentAnnounces({ role: "user", content: (m as { text: string }).text }));
+        return nothing;
+      }
+      return html`<div class="bubble user">${it.text}</div>`;
+    }
     if (it.role === "assistant")
       return html`${this.renderAssistant(it.text)}${this.speech.renderMessageActions(this.keyOf(it), it.text)}`;
     if (it.role === "error") return html`<div class="bubble err">${it.text}</div>`;
@@ -1755,12 +1892,14 @@ export class AgentChatModal extends LitElement {
        below the topbar (99999) and true modals. Closed = display:none. */
     :host {
       position: fixed;
-      top: var(--shell-topbar-height, 60px);
+      /* Under the top control bar (0 in Simple desktop, which has none):
+         --ib-top-inset / --z-dock come from styles/shell-layers.css. */
+      top: var(--ib-top-inset, var(--shell-topbar-height, 60px));
       right: 0;
       bottom: 0;
       width: var(--acs-width, 420px);
       max-width: 100vw;
-      z-index: 9500;
+      z-index: var(--z-dock, 9500);
       display: none;
       font-family: var(--g-font, "Inter", system-ui, sans-serif);
       color: var(--g-fg, #f5f5f4);
@@ -1959,7 +2098,8 @@ export class AgentChatModal extends LitElement {
       transform: none;
       width: 100%;
       height: 100%;
-      min-height: 420px;
+      /* Hosts with less room (the 3D mesh's phone sheet over a keyboard) lower it. */
+      min-height: var(--ib-chat-integrated-min-h, 420px);
       border-radius: 18px;
       animation: none;
       background:
@@ -2116,6 +2256,8 @@ export class AgentChatModal extends LitElement {
     }
 
     /* ── Log ──────────────────────────────────────────────────────────── */
+    .inline-cards { display: grid; gap: 6px; min-width: 0; max-width: 100%; }
+    .inline-cards > * { display: block; min-width: 0; }
     .log {
       position: relative;
       z-index: 1;
@@ -2129,8 +2271,31 @@ export class AgentChatModal extends LitElement {
       scrollbar-color: color-mix(in srgb, var(--g-primary, #fbbf24) 28%, transparent) transparent;
     }
 
+    .log {
+      overscroll-behavior-y: contain;
+      -webkit-overflow-scrolling: touch;
+    }
     .log::-webkit-scrollbar {
       width: 5px;
+    }
+    .jump-wrap { position: relative; height: 0; z-index: 3; }
+    .jump {
+      position: absolute;
+      left: 50%;
+      bottom: 10px;
+      transform: translateX(-50%);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 34px;
+      padding: 0 13px 0 10px;
+      border-radius: 999px;
+      border: 1px solid color-mix(in srgb, var(--g-primary, #fbbf24) 45%, transparent);
+      background: var(--glass-4, var(--bg-elevated, #151515));
+      color: var(--g-fg, var(--text, #fff));
+      font: 600 12px/1 inherit;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
+      cursor: pointer;
     }
 
     .log::-webkit-scrollbar-thumb {
@@ -3376,7 +3541,7 @@ export class AgentChatModal extends LitElement {
     .composer.composer--secure::before {
       background: linear-gradient(90deg, transparent, var(--ib-secure-ring, rgba(52, 211, 153, 0.5)), transparent);
     }
-  `, chatSpeechStyles, secureSurfaceStyles];
+  `, unsafeCSS(`${TOOL_STACK_CSS} .log .tstk { margin:0; flex:none; } .log .tstk-name { font-family:inherit; }`), chatSpeechStyles, secureSurfaceStyles];
 }
 
 declare global {

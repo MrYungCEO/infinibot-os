@@ -533,7 +533,11 @@ class ApiImporter {
           this.report.rootNodeIds.push(nodeId);
         }
       } catch (err) {
-        if (isCancelled(err)) {
+        // Cancelled, or Notion rejected the key itself (401): every other
+        // request would fail the same way, so stop and fail the whole run
+        // (the job reports NOTION_AUTH_FAILED → Reconnect) instead of
+        // "done with N page errors".
+        if (isCancelled(err) || (err instanceof NotionApiError && err.status === 401)) {
           this.annotateErrors();
           throw err;
         }

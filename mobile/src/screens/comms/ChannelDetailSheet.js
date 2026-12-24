@@ -5,7 +5,8 @@
  * enable/disable, disconnect (channels.logout) and the raw status JSON.
  */
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, Pressable, Switch } from 'react-native';
+import { View, Text, StyleSheet, Pressable } from 'react-native';
+import { Switch } from '../../ui-kit/Switch';
 import { Ionicons } from '@expo/vector-icons';
 
 import { BottomSheet, Button, Input, Chip, SectionTitle, Divider, useUIKit, SPACE, RADIUS, MONO_FAMILY } from '../../ui-kit';
@@ -30,6 +31,7 @@ import {
 } from './comms-model';
 import { TelegramSetup } from './TelegramSetup';
 import { WhatsAppLink } from './WhatsAppLink';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function ChannelDetailSheet({
   visible,
@@ -253,7 +255,7 @@ export function ChannelDetailSheet({
           <Text style={body}>Raw status snapshot</Text>
         </Pressable>
         {showRaw ? (
-          <View style={[st.raw, { borderColor: colors.border, backgroundColor: colors.surfaceDeep || colors.inputBg }]}>
+          <View style={[st.raw, { borderColor: colors.border, backgroundColor: colors.glassThin }]}>
             <Text selectable style={{ fontFamily: MONO_FAMILY, fontSize: 12, color: colors.textSecondary }}>
               {JSON.stringify({ status: raw ?? null, accounts }, null, 2)}
             </Text>
@@ -264,7 +266,7 @@ export function ChannelDetailSheet({
   );
 }
 
-const st = StyleSheet.create({
+const st = themedStyles(() => ({
   gap: { gap: SPACE.sm },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.sm },
@@ -275,6 +277,6 @@ const st = StyleSheet.create({
   callout: { padding: SPACE.md, borderRadius: RADIUS.md, borderWidth: 1 },
   disclosure: { flexDirection: 'row', alignItems: 'center', gap: SPACE.xs, minHeight: 44 },
   raw: { borderWidth: StyleSheet.hairlineWidth, borderRadius: RADIUS.sm, padding: SPACE.md },
-});
+}));
 
 export default ChannelDetailSheet;

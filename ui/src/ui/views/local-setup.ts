@@ -7,7 +7,7 @@
  * It is the hosted quickstart's console (onboarding/console-chrome.ts, the
  * `.sob-*` language) with the self-hosted steps: install mode (standalone or
  * satellite), bring-your-own model key (verified with the provider), optional
- * channels and Robovoice; or, as a satellite, find the master, pair with an
+ * channels and voice; or, as a satellite, find the master, pair with an
  * invite, test the link and choose what to share. No billing or plans.
  *
  * No emoji anywhere: providers and channels get two-letter text marks.
@@ -103,7 +103,8 @@ export type LocalSetupStatus = {
   providers: SetupProvider[];
   primaryModel: string | null;
   channels: SetupChannel[];
-  robovoice: { linked: boolean };
+  /** Voice has a working speech-to-text + text-to-speech (local engines or keys). */
+  voice?: { configured: boolean };
   satellite: {
     masterUrl: string | null;
     nodeName: string | null;
@@ -773,29 +774,28 @@ function renderChannels(props: LocalSetupProps, st: State): TemplateResult {
 }
 
 function renderVoice(_props: LocalSetupProps, st: State): TemplateResult {
-  const linked = st.status.robovoice.linked;
+  const configured = st.status.voice?.configured === true;
   return html`
     ${header(
       st,
       "voice",
       html`Voice <span class="sob-tag">Optional</span>`,
-      "Voice runs on Robovoice. Link this install to your Robovoice org and your agents answer calls with Robovoice characters. Skip it and connect any time.",
+      "Talk to your agents. Voice runs on this computer by default, or with your own OpenAI, Groq, Deepgram, ElevenLabs or Cartesia key. Skip it and set it up any time.",
     )}
-    ${linked
-      ? html`<div class="sob-unlock" data-testid="ls-voice-linked">
+    ${configured
+      ? html`<div class="sob-unlock" data-testid="ls-voice-ready">
           <span class="sob-unlock__icon">${lockIcon(true)}</span>
           <span class="sob-unlock__text">
-            <span class="sob-unlock__title"><strong>Robovoice</strong> is linked</span>
+            <span class="sob-unlock__title"><strong>Voice</strong> is set up</span>
             <span class="sob-unlock__meta">Voice is ready when the gateway starts</span>
           </span>
         </div>`
       : html`<div class="sob-hosted lsw-voice" data-testid="ls-voice">
-          <div class="sob-hosted__head">${icon("volumeUp")}<span>Connect Robovoice</span></div>
+          <div class="sob-hosted__head">${icon("volumeUp")}<span>Set up voice</span></div>
           <ol class="lsw-steps">
-            <li>Run <code>infinibot robovoice login</code> in a terminal and approve the device code, or</li>
-            <li>after setup, open the Voice page in InfiniBot and link Robovoice there.</li>
+            <li>After setup, open <b>Setup › Voice</b> in InfiniBot and press <b>Start</b> to run voice on this computer, or</li>
+            <li>paste a provider key there (keys are tested before they're saved).</li>
           </ol>
-          <p class="sob-hint"><code>infinibot robovoice status</code> shows the linked org, location and credits.</p>
         </div>`}
   `;
 }
@@ -1082,7 +1082,7 @@ function renderFinish(props: LocalSetupProps, st: State): TemplateResult {
           ${row("Shares", shared.join(", ") || "Nothing")} ${row("Models", "Supplied by the master")}`
         : html`${row("Models", connected.join(", ") || "—")}
           ${row("Default", html`<code>${st.status.primaryModel ?? "—"}</code>`)} ${row("Channels", channels.join(", ") || "None yet")}
-          ${row("Voice", st.status.robovoice.linked ? "Robovoice linked" : "Not linked (optional)")}`}
+          ${row("Voice", st.status.voice?.configured ? "Voice set up" : "Not set up yet (optional)")}`}
       ${row("Runs on", st.status.platform === "win32" ? "Windows" : st.status.platform === "darwin" ? "macOS" : st.status.platform === "linux" ? "Linux" : st.status.platform)}
     </dl>
     ${alert(st.finishError, "ls-finish-error")}
@@ -1159,9 +1159,13 @@ export function renderLocalSetup(props: LocalSetupProps): TemplateResult {
     hero: {
       eyebrow: sat ? "Satellite setup" : "Local setup",
       title: "Welcome to InfiniBot",
-      sub: sat
+      sub: html`${sat
         ? "Join the InfiniBot you already run. No model keys needed on this machine."
-        : "Five short steps. Only one model key is required.",
+        : "Five short steps. Only one model key is required."}
+        <span class="lsw-legal" data-testid="ls-legal">InfiniBot is licensed under
+          <a href="https://fsl.software/" target="_blank" rel="noopener">FSL-1.1-ALv2</a>. Hosted features (InfiniBot Cloud, courses, marketplace) are covered by the
+          <a href="https://cloud.infinibotos.com/terms" target="_blank" rel="noopener">Terms of Service</a> and
+          <a href="https://cloud.infinibotos.com/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</span>`,
     },
     barPath: sat ? "/ satellite-link" : "/ local-init",
     barStatus: html`<span class="sob-bar__link"><span class="sob-led is-on"></span>${sat ? "Satellite" : "Standalone"}</span>`,
@@ -1186,6 +1190,8 @@ export function resetLocalSetup(): void {
 function localSetupStyles(): TemplateResult {
   return html`<style>
     .lsw-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .lsw-legal { display: block; margin-top: 8px; font-size: 12px; line-height: 1.5; opacity: 0.72; }
+    .lsw-legal a { color: var(--sob-gold, #f4bd3b); }
     .lsw-share { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .lsw-check .sob-opt__radio { display: grid; place-items: center; border-radius: 6px; }
     .lsw-check .sob-opt__radio svg { width: 12px; height: 12px; }

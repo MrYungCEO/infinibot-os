@@ -1,4 +1,5 @@
 import { runGatewayUpdate } from "../infra/update-runner.js";
+import { manualBackupSteps } from "../infra/manual-backup.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -46,10 +47,24 @@ export async function maybeOfferUpdateBeforeDoctor(params: {
     });
     if (!shouldUpdate) return { updated: false };
     note("Running update (fetch/rebase/build/ui:build/doctor)…", "Update");
-    const result = await runGatewayUpdate({
-      cwd: params.root,
-      argv1: process.argv[1],
-    });
+    const root = params.root;
+    const update = (manualBackupConfirmed?: boolean) =>
+      runGatewayUpdate({ cwd: root, argv1: process.argv[1], manualBackupConfirmed });
+    let result = await update();
+    if (result.reason === "backup-failed") {
+      note(
+        [result.steps[0]?.stderrTail ?? "The backup failed.", "", ...manualBackupSteps()].join(
+          "\n",
+        ),
+        "Back up manually",
+      );
+      const copied = await params.confirm({
+        message: "Have you made a copy, and do you want to update now?",
+        initialValue: false,
+      });
+      if (!copied) return { updated: false };
+      result = await update(true);
+    }
     note(
       [
         `Status: ${result.status}`,

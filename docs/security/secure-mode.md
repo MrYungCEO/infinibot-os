@@ -169,7 +169,7 @@ Other egress paths closed for secure sessions:
 - per-run provider discovery (`models.json` refresh, which calls hosted
   catalogs such as ollama.com) — skipped for secure runs when `models.json`
   already exists
-- the Robovoice "Call" button — hidden in secure sessions (voice uses hosted
+- the chat "Call" button — hidden in secure sessions (voice may use hosted
   speech / LiveKit)
 
 The last six were found by the side-gateway e2e, which greps everything the

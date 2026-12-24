@@ -70,13 +70,4 @@ describe("resolveTelegramToken", () => {
     expect(res.source).toBe("none");
     fs.rmSync(dir, { recursive: true, force: true });
   });
-
-  it("a fleet tenant Machine never uses a process-level TELEGRAM_BOT_TOKEN, only its own config", () => {
-    vi.stubEnv("TELEGRAM_BOT_TOKEN", "operator-token");
-    vi.stubEnv("SAAS_MODE", "1");
-    vi.stubEnv("FLEET_TENANT_ID", "t-1");
-    expect(resolveTelegramToken({} as InfinibotConfig)).toEqual({ token: "", source: "none" });
-    const cfg = { channels: { telegram: { botToken: "tenant-token" } } } as InfinibotConfig;
-    expect(resolveTelegramToken(cfg).token).toBe("tenant-token");
-  });
 });

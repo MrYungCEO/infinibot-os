@@ -172,13 +172,13 @@ describe("shapeSystem", () => {
 });
 
 describe("callStatus", () => {
-  const base: HudCallInput = { phase: "idle", engine: "local", mode: null, agentName: "Infini", voiceRoute: "claude_code", muted: false, agentState: null, blockedReason: null, error: null };
+  const base: HudCallInput = { phase: "idle", mode: null, agentName: "Infini", voiceRoute: "claude_code", muted: false, agentState: null, blockedReason: null, error: null };
   it("labels engine, route and state", () => {
-    expect(callStatus(base)).toEqual({ label: "Ready", tone: "muted", engine: "Local voice", route: "Claude Code CLI" });
+    expect(callStatus(base)).toEqual({ label: "Ready", tone: "muted", engine: "InfiniBot voice", route: "Claude Code CLI" });
     expect(callStatus({ ...base, phase: "active", agentState: "thinking" }).label).toBe("Thinking");
     expect(callStatus({ ...base, phase: "active", muted: true, agentState: "speaking" }).label).toBe("Muted");
-    expect(callStatus({ ...base, engine: "robovoice", mode: "cloud", phase: "connecting" })).toMatchObject({ label: "Connecting", engine: "Robovoice cloud", route: "Robovoice agent" });
-    expect(callStatus({ ...base, blockedReason: "No credits" })).toMatchObject({ label: "Can't call", tone: "warn" });
+    expect(callStatus({ ...base, mode: "device", phase: "connecting", voiceRoute: "gateway_agent" })).toMatchObject({ label: "Connecting", route: "Gateway agent" });
+    expect(callStatus({ ...base, blockedReason: "Voice isn't set up" })).toMatchObject({ label: "Can't call", tone: "warn" });
     expect(callStatus({ ...base, phase: "failed" }).tone).toBe("bad");
   });
 });

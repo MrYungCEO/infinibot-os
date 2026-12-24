@@ -189,7 +189,7 @@ export function Chip({
     4.5,
   );
 
-  const padV = size === 'sm' ? 3 : 5;
+  const padV = onPress ? 8 : size === 'sm' ? 3 : 5;
   const padH = size === 'sm' ? SPACE.sm : SPACE.md;
 
   const body = (
@@ -231,7 +231,7 @@ export function Chip({
       onPress={onPress}
       hitSlop={HIT.slop}
       testID={testID}
-      style={({ pressed }) => (pressed ? { opacity: 0.7 } : null)}
+      style={({ pressed }) => [styles.press, pressed ? { opacity: 0.7 } : null]}
       {...a11yPress({ label: accessibilityLabel || label, selected, role: 'button' })}
     >
       {body}
@@ -313,6 +313,8 @@ export function PriorityChip({ priority, size = 'md', full = false, style, testI
 }
 
 const styles = StyleSheet.create({
+  // The pill keeps its look; the 44pt tap area is around it.
+  press: { minHeight: HIT.min, minWidth: HIT.min, justifyContent: 'center' },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',

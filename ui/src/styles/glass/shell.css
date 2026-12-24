@@ -96,13 +96,14 @@
   font-feature-settings: "cv11", "ss01", "ss03";
 }
 
-/* ── 3. Top bar — one frosted pane with a gold hairline ──────── */
+/* ── 3. Top bar — chrome material with a specular hairline ───── */
 :root .shell > .topbar {
-  background: var(--glass-sheen), var(--glass-2);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
+  background: var(--glass-chrome);
+  text-shadow: var(--glass-chrome-text-shadow);
+  backdrop-filter: var(--glass-chrome-blur);
+  -webkit-backdrop-filter: var(--glass-chrome-blur);
   border-bottom: 0;
-  box-shadow: var(--glass-specular), 0 10px 30px -18px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--glass-inner-highlight), 0 10px 30px -18px rgba(0, 0, 0, 0.5);
 }
 :root .shell > .topbar::after {
   content: "";
@@ -114,9 +115,9 @@
   pointer-events: none;
   background: linear-gradient(90deg,
     transparent 0%,
-    var(--glass-stroke-strong) 12%,
-    color-mix(in srgb, var(--glass-gold) 55%, transparent) 50%,
-    var(--glass-stroke-strong) 88%,
+    var(--glass-stroke) 12%,
+    var(--glass-stroke-strong) 50%,
+    var(--glass-stroke) 88%,
     transparent 100%);
 }
 :root[data-theme="light"] .shell > .topbar {
@@ -182,6 +183,13 @@
   border-color: var(--glass-stroke-gold);
   box-shadow: var(--glass-specular), 0 6px 18px -8px var(--glass-gold-a40);
 }
+/* Jet guide button: gold while Jet is out (the glass capsule rule above would mute it). */
+:root .shell > .topbar .topbar-glass-btn.jet-summon.active {
+  color: #f5d27e;
+  border-color: rgba(240, 199, 102, 0.6);
+  background: linear-gradient(135deg, rgba(240, 199, 102, 0.2), rgba(184, 134, 47, 0.1)), var(--glass-hover);
+  box-shadow: var(--glass-specular), 0 0 14px rgba(240, 199, 102, 0.25);
+}
 :root .shell > .topbar .pill:active,
 :root .shell > .topbar .topbar-glass-btn:active,
 :root .shell > .topbar .nav-collapse-toggle:active { transform: scale(0.96); }
@@ -193,9 +201,9 @@
   box-shadow: var(--glass-focus-ring);
 }
 :root .shell > .topbar .pill.active {
-  background: var(--glass-gold-fill) !important;
-  color: var(--glass-ink) !important;
-  border-color: color-mix(in srgb, var(--glass-gold) 70%, transparent);
+  background: var(--glass-selected) !important;
+  color: var(--glass-fg) !important;
+  border-color: var(--glass-stroke-strong);
 }
 /* Top-bar icons follow the theme ink (some carried hard-coded white). */
 :root .shell > .topbar .notif-bell__icon { color: inherit; stroke: currentColor; }
@@ -206,12 +214,13 @@
 
 /* ── 4. Sidebar — floating glass rail ────────────────────────── */
 :root .shell .nav.enhanced.infinibar {
-  background: var(--glass-sheen), var(--glass-tint), var(--glass-1);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
+  background: var(--glass-chrome);
+  text-shadow: var(--glass-chrome-text-shadow);
+  backdrop-filter: var(--glass-chrome-blur);
+  -webkit-backdrop-filter: var(--glass-chrome-blur);
   border-right: 0;
-  border-radius: var(--glass-radius-lg);
-  box-shadow: var(--glass-elev-2);
+  border-radius: 24px;
+  box-shadow: var(--glass-chrome-shadow);
 }
 /* Gradient hairline edge: gold at the top-left, fading to glass. */
 :root .shell .nav.enhanced.infinibar::before {
@@ -262,12 +271,12 @@
 :root .shell .nav.enhanced.infinibar .nav-launchpad-btn:active { transform: scale(0.98); }
 :root .shell .nav.enhanced.infinibar .nav-launchpad-btn__icon { color: var(--glass-gold); }
 
-/* Search — recessed well with a gold focus halo. */
+/* Search — a recessed pill well with a gold focus halo. */
 :root .shell .nav.enhanced.infinibar .nav-search {
-  border-radius: var(--glass-radius-sm);
-  background: color-mix(in srgb, var(--glass-base) 45%, transparent);
+  border-radius: var(--glass-radius-pill);
+  background: rgba(0, 0, 0, 0.18);
   border: 1px solid var(--glass-stroke);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.3);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
 }
 :root[data-theme="light"] .shell .nav.enhanced.infinibar .nav-search {
   background: rgba(255, 255, 255, 0.55);
@@ -310,7 +319,7 @@
 
 /* Rows */
 :root .shell .nav.enhanced.infinibar .nav-item {
-  font: 500 13px/1.2 var(--glass-font);
+  font: 500 13.5px/1.2 var(--glass-font);
   letter-spacing: -0.006em;
   color: var(--glass-fg-2);
   border-radius: var(--glass-radius-sm);
@@ -332,10 +341,9 @@
 :root .shell .nav.enhanced.infinibar .nav-item:hover {
   background: var(--glass-hover);
   color: var(--glass-fg);
-  box-shadow: inset 0 0 0 1px var(--glass-stroke);
 }
 :root .shell .nav.enhanced.infinibar .nav-item:hover .nav-item__icon {
-  color: var(--glass-gold);
+  color: var(--glass-fg);
   transform: scale(1.06);
 }
 :root .shell .nav.enhanced.infinibar .nav-item:active { transform: scale(0.985); }
@@ -344,39 +352,17 @@
   box-shadow: var(--glass-focus-ring);
 }
 
-/* Active row: glass "lozenge" + glowing indicator bar that springs in. */
+/* Active row: a lighter frosted pill (visionOS), the icon keeps the gold. */
 :root .shell .nav.enhanced.infinibar .nav-item.active {
   color: var(--glass-fg);
   border-left: 0;
   padding-left: 10px;
-  background:
-    linear-gradient(90deg, var(--glass-gold-a16), var(--glass-gold-a06) 55%, transparent),
-    var(--glass-hover);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--glass-gold) 22%, transparent),
-    var(--glass-specular),
-    0 6px 18px -10px var(--glass-gold-a40);
+  background: var(--glass-selected);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 8px -4px rgba(0, 0, 0, 0.3);
 }
-:root[data-theme="light"] .shell .nav.enhanced.infinibar .nav-item.active {
-  background: linear-gradient(90deg, var(--glass-gold-a24), var(--glass-gold-a06) 60%, rgba(255, 255, 255, 0.6));
-}
-:root .shell .nav.enhanced.infinibar:not(.nav--collapsed) .nav-item.active::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 22%;
-  bottom: 22%;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--glass-gold-fill);
-  box-shadow: 0 0 10px var(--glass-gold-a40), 0 0 2px var(--glass-gold);
-  transform-origin: center;
-  animation: glass-nav-indicator var(--glass-dur-slow) var(--glass-spring) both;
-  opacity: 1;
-}
+:root .shell .nav.enhanced.infinibar .nav-item.active:hover { background: var(--glass-selected-hover); }
 :root .shell .nav.enhanced.infinibar .nav-item.active .nav-item__icon {
-  color: var(--glass-gold);
-  filter: drop-shadow(0 0 6px var(--glass-gold-a40));
+  color: var(--glass-gold-hi);
 }
 @keyframes glass-nav-indicator {
   from { transform: scaleY(0.2); opacity: 0; }
@@ -415,7 +401,7 @@
   padding: 0;
 }
 :root .shell .nav.enhanced.infinibar.nav--collapsed .nav-item.active {
-  background: radial-gradient(circle at 50% 30%, var(--glass-gold-a24), transparent 75%), var(--glass-hover);
+  background: var(--glass-selected);
 }
 
 /* The favourites hint is prose — it can't fit a 60px rail. */

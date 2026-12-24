@@ -10,6 +10,7 @@
 import NAV_TARGETS from "./generated/nav-targets.json" with { type: "json" };
 import { assembleTargets } from "./assemble.js";
 import { CURATED_TARGETS } from "./curated.js";
+import { CORE_AI_TARGETS, CORE_STATE } from "../ui-actions/core.js";
 import {
   derivePluginTargets,
   deriveLearnTargets,
@@ -74,17 +75,25 @@ export function canonicalizeRoutes(targets: UiTarget[]): UiTarget[] {
 
 /** Pure: build the registry from explicit sources (tests, the JSON dump). */
 export function buildUiTargets(src: Omit<UiTargetSources, "cloud">): UiTarget[] {
-  return canonicalizeRoutes(
-    assembleTargets(
-      [
-        NAV,
-        src.plugins.flatMap((p) => derivePluginTargets(p)),
-        deriveSetupCheckTargets(src.setupChecks, pathForTab),
-        deriveLearnTargets(src.learnTracks),
-      ],
-      CURATED_TARGETS,
+  return withCoreState(
+    canonicalizeRoutes(
+      assembleTargets(
+        [
+          NAV,
+          CORE_AI_TARGETS,
+          src.plugins.flatMap((p) => derivePluginTargets(p)),
+          deriveSetupCheckTargets(src.setupChecks, pathForTab),
+          deriveLearnTargets(src.learnTracks),
+        ],
+        CURATED_TARGETS,
+      ),
     ),
   );
+}
+
+/** Attach the read RPCs that back core pages (ui_state). */
+function withCoreState(targets: UiTarget[]): UiTarget[] {
+  return targets.map((t) => (!t.state && CORE_STATE[t.id] ? { ...t, state: CORE_STATE[t.id] } : t));
 }
 
 export function envFromSources(src: UiTargetSources): UiTargetEnv {
@@ -203,18 +212,45 @@ function signature(src: UiTargetSources): string {
   ]);
 }
 
+/**
+ * Concrete instances of parameterised targets (`plugin:infinitrade/copier/source/<id>/settings`)
+ * created by ui_navigate after filling `{params}`. Kept 30 min so the
+ * navigate / highlight / guide calls that follow can address them by id.
+ */
+const concrete = new Map<string, { target: UiTarget; at: number }>();
+const CONCRETE_TTL_MS = 30 * 60_000;
+
+export function registerConcreteUiTarget(t: UiTarget): void {
+  concrete.set(t.id, { target: t, at: Date.now() });
+  if (concrete.size > 200) {
+    const oldest = [...concrete.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 50);
+    for (const [k] of oldest) concrete.delete(k);
+  }
+}
+
+function withConcrete(c: Cache): { targets: UiTarget[]; env: UiTargetEnv } {
+  if (concrete.size === 0) return c;
+  const now = Date.now();
+  const extra: UiTarget[] = [];
+  for (const [k, v] of concrete) {
+    if (now - v.at > CONCRETE_TTL_MS) concrete.delete(k);
+    else extra.push(v.target);
+  }
+  return extra.length ? { targets: [...c.targets, ...extra], env: c.env } : c;
+}
+
 export async function getUiTargetRegistry(
   opts: { force?: boolean } = {},
 ): Promise<{ targets: UiTarget[]; env: UiTargetEnv }> {
-  if (!opts.force && cache && Date.now() - cache.at < CACHE_MS) return cache;
+  if (!opts.force && cache && Date.now() - cache.at < CACHE_MS) return withConcrete(cache);
   const src = await liveSources();
   const sig = signature(src);
   if (!opts.force && cache && cache.sig === sig) {
     cache.at = Date.now();
-    return cache;
+    return withConcrete(cache);
   }
   cache = { at: Date.now(), sig, targets: buildUiTargets(src), env: envFromSources(src) };
-  return cache;
+  return withConcrete(cache);
 }
 
 // ── public API (gateway RPCs, ui_control, other modules) ────────────────────

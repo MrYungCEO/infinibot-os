@@ -1,7 +1,8 @@
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 const MILESTONE_DAYS = [3, 7, 14, 30, 60, 100];
 
@@ -54,7 +55,7 @@ export function StreakBadge({ streak = 0, label, size = 'md' }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   badge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -86,4 +87,4 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   pillText: { ...FONTS.tiny, fontWeight: '700', fontSize: 10 },
-});
+}));

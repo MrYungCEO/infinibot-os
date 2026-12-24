@@ -13,6 +13,11 @@
  *   opencode-json        opencode run --format json
  */
 
+import {
+  processGroupSpawnOptions,
+  terminateProcessGroup,
+  trackProcessGroup,
+} from "../../process/process-group.js";
 import { spawnCli } from "../../process/win-spawn.js";
 
 import type { CliStreamDialect } from "../../config/types.js";
@@ -33,6 +38,8 @@ export type CliFailureKind =
   | "command_too_long"
   /** Signed in, but the account's plan/tier doesn't include this CLI or model. */
   | "plan_required"
+  /** Stopped by the hosted Machine's memory guard / agents cgroup (src/agents/memory-guard.ts). */
+  | "memory_limit"
   | "unknown";
 
 export type CliStreamState = {
@@ -256,6 +263,9 @@ class GeminiParser implements CliStreamParser {
 
 // ── Grok Build ──────────────────────────────────────────────────────────────
 
+export const GROK_CANCELLED_TEXT =
+  "Grok Build stopped before answering: it cancelled a tool call that needed approval. Try again; if it keeps happening, update InfiniBot.";
+
 class GrokParser implements CliStreamParser {
   readonly state: CliStreamState = { text: "", tools: [] };
   private acc = new TextAccumulator();
@@ -274,6 +284,11 @@ class GrokParser implements CliStreamParser {
       if (name) this.state.tools.push(name);
     } else if (type === "end") {
       this.state.usage = toUsage(ev.usage) ?? this.state.usage;
+      // A tool call nobody approved ends the turn with stopReason "cancelled"
+      // and, often, no text: say so instead of a blank reply.
+      if (ev.stopReason === "cancelled" && !this.acc.text && !this.state.error) {
+        this.state.error = GROK_CANCELLED_TEXT;
+      }
     } else if (type === "error") {
       this.state.error = str(ev.message) ?? "Grok Build reported an error";
     } else if (type === "max_turns_reached") {
@@ -403,6 +418,40 @@ export function isUntrustedDirMessage(message: string): boolean {
   return message === UNTRUSTED_DIR_TEXT;
 }
 
+/**
+ * A CLI run stopped because the Machine ran out of memory for agents. Not a
+ * FailoverError on purpose: another model on the same Machine would hit the
+ * same wall, so the turn fails at once with the plain message.
+ */
+export class CliMemoryLimitError extends Error {
+  readonly code = "memory_limit";
+  constructor(
+    message: string,
+    readonly provider?: string,
+  ) {
+    super(message);
+    this.name = "CliMemoryLimitError";
+  }
+}
+
+export function isCliMemoryLimitError(err: unknown): err is CliMemoryLimitError {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 4 && cur; depth++) {
+    if (cur instanceof CliMemoryLimitError) return true;
+    if ((cur as { code?: unknown })?.code === "memory_limit") return true;
+    cur = cur instanceof Error ? (cur as { cause?: unknown }).cause : undefined;
+  }
+  return false;
+}
+
+/** A CLI process that died from SIGKILL (directly, or exit 137 through a wrapper). */
+export function diedFromSigkill(res: {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+}): boolean {
+  return res.signal === "SIGKILL" || res.code === 137;
+}
+
 /** One-line, user-facing explanation for a failed CLI turn. */
 export function describeCliFailure(params: {
   kind: CliFailureKind;
@@ -410,6 +459,8 @@ export function describeCliFailure(params: {
   command: string;
   detail?: string;
   resetsAt?: number;
+  /** memory_limit: the Machine's RAM in MB (shown as "2 GB"). */
+  totalMb?: number | null;
 }): string {
   const { label, command } = params;
   const detail = pickDetailLine(params.detail);
@@ -438,6 +489,10 @@ export function describeCliFailure(params: {
       return `${label} couldn't be started on this computer. Reinstall it from Setup › Coders (or update InfiniBot), then try again.`;
     case "command_too_long":
       return `${label} couldn't be started: this chat's instructions were too long for your computer's command line. Update InfiniBot to the latest version (it sends long instructions through a file), then try again.`;
+    case "memory_limit": {
+      const gb = params.totalMb ? Math.max(1, Math.round(params.totalMb / 1024)) : null;
+      return `This task needed more memory than your plan has${gb ? ` (${gb} GB)` : ""}, so it was stopped to keep your workspace running. Try a smaller task, or upgrade for more memory.`;
+    }
     case "plan_required":
       return `${label} is signed in, but your plan doesn't include this. Sign in with an account whose plan does, or pick another AI account.${detail ? ` (${detail})` : ""}`;
     default:
@@ -475,6 +530,8 @@ export function pickDetailLine(detail: string | undefined): string | undefined {
 // ── process ─────────────────────────────────────────────────────────────────
 
 export type CliProcessResult = {
+  /** The CLI's pid (undefined when it never started). */
+  pid?: number;
   code: number | null;
   signal: NodeJS.Signals | null;
   stderr: string;
@@ -513,6 +570,9 @@ export function runCliProcess(params: {
         cwd: params.cwd,
         env: params.env,
         stdio: ["pipe", "pipe", "pipe"],
+        // Own process group: timeout/abort/exit kill the whole CLI tree
+        // (wrappers, MCP servers), not just the direct child.
+        ...processGroupSpawnOptions(),
       });
     } catch (err) {
       // Some spawn failures throw synchronously (Windows ENAMETOOLONG, EINVAL):
@@ -528,13 +588,10 @@ export function runCliProcess(params: {
       });
       return;
     }
-    const kill = () => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      child.kill("SIGTERM");
-      setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-      }, KILL_GRACE_MS).unref?.();
-    };
+    const untrack = trackProcessGroup(child.pid);
+    const kill = () => terminateProcessGroup(child, { graceMs: KILL_GRACE_MS });
+    // Leader exited: reap anything it left in its group (orphaned MCP bridges).
+    child.on("exit", () => terminateProcessGroup(child, { graceMs: KILL_GRACE_MS }));
     const timer = setTimeout(() => {
       timedOut = true;
       kill();
@@ -550,6 +607,7 @@ export function runCliProcess(params: {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      untrack();
       params.signal?.removeEventListener("abort", onAbort);
       if (buffered.trim()) {
         try {
@@ -559,6 +617,7 @@ export function runCliProcess(params: {
         }
       }
       resolve({
+        pid: child.pid,
         code,
         signal: sig,
         stderr,

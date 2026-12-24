@@ -9,7 +9,7 @@ import { isOwnSessionKey } from "./authz.js";
 import type { ClientAccess } from "./runtime.js";
 
 const ALWAYS = new Set(["tick", "shutdown", "access.changed"]);
-const SESSION_SCOPED = new Set(["chat", "agent", "chat.tool_status", "tool_status"]);
+const SESSION_SCOPED = new Set(["chat", "chat.voice", "agent", "chat.tool_status", "tool_status"]);
 
 export function userMayReceiveEvent(
   access: ClientAccess,

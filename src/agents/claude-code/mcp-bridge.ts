@@ -21,6 +21,7 @@ import {
 } from "../../mcp/local-discovery.js";
 import { INFINIBOT_MCP_ENTRY_KEY, buildInfinibotEntry } from "../../mcp/claude-code-register.js";
 import { loadConfig } from "../../config/config.js";
+import { resolveSelfGatewayCredentials } from "../../mcp/self-gateway-auth.js";
 import { resolveGatewayPort } from "../../config/paths.js";
 import type { CLIAgentConfig, AgentConfig } from "../types/agent-types.js";
 
@@ -123,11 +124,8 @@ function buildInfinibotSelfMcpEntry(agentId: string): MCPServerConfig | null {
     const cfg = loadConfig();
     const port = resolveGatewayPort(cfg);
     const gatewayUrl = `ws://127.0.0.1:${port}`;
-    const auth = (cfg as any)?.gateway?.auth ?? {};
-    const password =
-      typeof auth.password === "string" && auth.password.trim() ? auth.password.trim() : undefined;
-    const token =
-      typeof auth.token === "string" && auth.token.trim() ? auth.token.trim() : undefined;
+    // Config first, then the env token the gateway accepts (Cloud Machines).
+    const { token, password } = resolveSelfGatewayCredentials(cfg);
 
     const entry = buildInfinibotEntry({
       gatewayUrl,

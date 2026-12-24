@@ -40,4 +40,9 @@ export type ToolCard = {
   name: string;
   args?: unknown;
   text?: string;
+  /** Tool call id: ties a result to its call. */
+  id?: string;
+  isError?: boolean;
+  /** Called, no result yet. */
+  pending?: boolean;
 };

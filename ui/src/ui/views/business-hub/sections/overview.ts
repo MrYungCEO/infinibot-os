@@ -91,6 +91,7 @@ export function renderOverview(h: BusinessHubApp): TemplateResult {
       })}
     </div>
 
+
     <div class="grid cols-2" style="margin-bottom:16px">
       <section class="glass card">
         <div class="card-head"><h2>Revenue</h2><span class="meta">${rev ? `${money(rev.grossCents)} gross · ${money(rev.feeCents)} fees` : "No revenue account yet"}</span></div>

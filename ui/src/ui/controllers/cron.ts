@@ -88,7 +88,10 @@ export interface CronJob {
   updatedAt?: string;
   lastRunAt?: string | null;
   lastRunStatus?: "success" | "failure" | null;
+  lastError?: string;
   nextRunAt?: string | null;
+  /** "workflow:<id>" for jobs that run a saved workflow (src/schedules/draft.ts). */
+  description?: string;
 }
 
 export interface CronRun {
@@ -364,6 +367,124 @@ export function serializeDraft(d: CronJobDraft): Omit<CronJob, "jobId" | "create
   return out;
 }
 
+// ── Wire format (src/cron/types.ts) ↔ UI model ───────────────────────────
+//
+// The gateway speaks {id, schedule:{atMs|everyMs|expr}, isolation, state:{…Ms}}
+// and `cron.update` takes {jobId, patch}. The UI model above keeps ISO strings
+// and flat fields; these two pure functions are the only translation point.
+
+type WireRecord = Record<string, unknown>;
+
+function iso(ms: unknown): string | null {
+  return typeof ms === "number" && Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+/** Gateway cron job (or an already-UI-shaped job) → UI CronJob. Pure. */
+export function fromWireJob(raw: unknown): CronJob | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as WireRecord;
+  const jobId = typeof r.id === "string" ? r.id : typeof r.jobId === "string" ? r.jobId : "";
+  if (!jobId) return null;
+  const s = (r.schedule ?? {}) as WireRecord;
+  let schedule: CronSchedule;
+  if (s.kind === "at") {
+    const when = typeof s.atMs === "number" ? iso(s.atMs) : typeof s.when === "string" ? s.when : null;
+    schedule = { kind: "at", when: when ?? new Date(0).toISOString() };
+  } else if (s.kind === "every") {
+    const ms = typeof s.everyMs === "number" ? s.everyMs : typeof s.intervalMs === "number" ? s.intervalMs : 0;
+    schedule = { kind: "every", intervalMs: ms };
+  } else {
+    schedule = { kind: "cron", expr: typeof s.expr === "string" ? s.expr : "", ...(typeof s.tz === "string" && s.tz ? { tz: s.tz } : {}) };
+  }
+  const p = (r.payload ?? {}) as WireRecord;
+  const isolation = (r.isolation ?? {}) as WireRecord;
+  const payload: CronPayload =
+    p.kind === "systemEvent"
+      ? { kind: "systemEvent", text: typeof p.text === "string" ? p.text : "" }
+      : {
+          ...(p as unknown as AgentTurnPayload),
+          kind: "agentTurn",
+          message: typeof p.message === "string" ? p.message : "",
+          ...(typeof isolation.postToMainPrefix === "string" ? { postToMainPrefix: isolation.postToMainPrefix } : {}),
+          ...(isolation.postToMainMode === "full" || isolation.postToMainMode === "summary" ? { postToMainMode: isolation.postToMainMode } : {}),
+          ...(typeof isolation.postToMainMaxChars === "number" ? { postToMainMaxChars: isolation.postToMainMaxChars } : {}),
+        };
+  const st = (r.state ?? {}) as WireRecord;
+  const lastStatus = st.lastStatus ?? r.lastRunStatus;
+  return {
+    jobId,
+    name: typeof r.name === "string" ? r.name : "",
+    enabled: r.enabled !== false,
+    schedule,
+    sessionTarget: r.sessionTarget === "main" ? "main" : "isolated",
+    payload,
+    wakeMode: r.wakeMode === "now" ? "now" : "next-heartbeat",
+    deleteAfterRun: r.deleteAfterRun === true,
+    agentId: typeof r.agentId === "string" ? r.agentId : null,
+    ...(typeof r.description === "string" && r.description ? { description: r.description } : {}),
+    createdAt: iso(r.createdAtMs) ?? (typeof r.createdAt === "string" ? r.createdAt : undefined),
+    updatedAt: iso(r.updatedAtMs) ?? (typeof r.updatedAt === "string" ? r.updatedAt : undefined),
+    lastRunAt: iso(st.lastRunAtMs) ?? (typeof r.lastRunAt === "string" ? r.lastRunAt : null),
+    lastRunStatus:
+      lastStatus === "ok" || lastStatus === "success" ? "success" : lastStatus === "error" || lastStatus === "failure" ? "failure" : null,
+    ...(typeof st.lastError === "string" && st.lastError ? { lastError: st.lastError } : {}),
+    nextRunAt: iso(st.nextRunAtMs) ?? (typeof r.nextRunAt === "string" ? r.nextRunAt : null),
+  };
+}
+
+/** Gateway run-log entry ({ts, status:"ok"|"error"|"skipped", runAtMs, durationMs, summary}) → CronRun. Pure. */
+export function fromWireRun(raw: unknown): CronRun | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as WireRecord;
+  if (typeof r.startedAt === "string" && typeof r.status === "string") return r as unknown as CronRun;
+  const started = typeof r.runAtMs === "number" ? r.runAtMs : typeof r.ts === "number" ? r.ts : null;
+  if (started === null) return null;
+  const status: CronRun["status"] = r.status === "ok" ? "success" : r.status === "error" ? "failure" : "cancelled";
+  const finished = typeof r.durationMs === "number" ? started + r.durationMs : typeof r.ts === "number" ? r.ts : undefined;
+  return {
+    runId: `${String(r.jobId ?? "job")}:${started}`,
+    jobId: String(r.jobId ?? ""),
+    startedAt: new Date(started).toISOString(),
+    ...(finished !== undefined ? { finishedAt: new Date(finished).toISOString() } : {}),
+    status,
+    ...(typeof r.error === "string" && r.error ? { error: r.error } : r.status === "skipped" ? { error: "skipped" } : {}),
+    ...(typeof r.summary === "string" && r.summary ? { output: r.summary } : {}),
+  };
+}
+
+/** serializeDraft output → gateway cron.add params / cron.update patch. Pure. */
+export function toWireJob(job: ReturnType<typeof serializeDraft>): Record<string, unknown> {
+  const s = job.schedule;
+  const schedule =
+    s.kind === "at"
+      ? { kind: "at", atMs: Date.parse(s.when) }
+      : s.kind === "every"
+        ? { kind: "every", everyMs: s.intervalMs }
+        : { kind: "cron", expr: s.expr, ...(s.tz ? { tz: s.tz } : {}) };
+  let payload: Record<string, unknown>;
+  const isolation: Record<string, unknown> = {};
+  if (job.payload.kind === "systemEvent") {
+    payload = { kind: "systemEvent", text: job.payload.text };
+  } else {
+    const { postToMainPrefix, postToMainMode, postToMainMaxChars, ...rest } = job.payload;
+    payload = { ...rest };
+    if (postToMainPrefix) isolation.postToMainPrefix = postToMainPrefix;
+    if (postToMainMode) isolation.postToMainMode = postToMainMode;
+    if (postToMainMaxChars) isolation.postToMainMaxChars = postToMainMaxChars;
+  }
+  return {
+    name: job.name,
+    enabled: job.enabled,
+    schedule,
+    sessionTarget: job.sessionTarget,
+    wakeMode: job.wakeMode ?? "next-heartbeat",
+    payload,
+    ...(job.deleteAfterRun ? { deleteAfterRun: true } : {}),
+    ...(job.agentId ? { agentId: job.agentId } : {}),
+    ...(Object.keys(isolation).length ? { isolation } : {}),
+  };
+}
+
 // ── Gateway calls ─────────────────────────────────────────────────────────
 
 export async function loadCronJobs(
@@ -378,7 +499,8 @@ export async function loadCronJobs(
     const res = (await client.request("cron.list", { includeDisabled: true })) as
       | { jobs: CronJob[] }
       | CronJob[];
-    cs.jobs = Array.isArray(res) ? res : (res.jobs ?? []);
+    const raw = Array.isArray(res) ? res : (res.jobs ?? []);
+    cs.jobs = (raw as unknown[]).map(fromWireJob).filter((j): j is CronJob => j !== null);
   } catch (e) {
     cs.error = e instanceof Error ? e.message : String(e);
   } finally {
@@ -404,8 +526,9 @@ export async function saveCronJob(
   state.requestUpdate?.();
   try {
     const payload = serializeDraft(cs.draft);
-    const method = payload.jobId ? "cron.update" : "cron.add";
-    await client.request(method, payload);
+    const wire = toWireJob(payload);
+    if (payload.jobId) await client.request("cron.update", { jobId: payload.jobId, patch: wire });
+    else await client.request("cron.add", wire);
     cs.editorOpen = false;
     cs.draft = null;
     await loadCronJobs(state, client);
@@ -444,7 +567,7 @@ export async function toggleCronJob(
   try {
     await client.request("cron.update", {
       jobId: job.jobId,
-      enabled: !job.enabled,
+      patch: { enabled: !job.enabled },
     });
     await loadCronJobs(state, client);
   } catch (e) {
@@ -479,9 +602,13 @@ export async function loadCronRuns(
   const cs = ensureCronState(state);
   try {
     const res = (await client.request("cron.runs", { jobId, limit })) as
-      | { runs: CronRun[] }
-      | CronRun[];
-    cs.runs[jobId] = Array.isArray(res) ? res : (res.runs ?? []);
+      | { entries?: unknown[]; runs?: unknown[] }
+      | unknown[];
+    const raw = Array.isArray(res) ? res : (res.entries ?? res.runs ?? []);
+    cs.runs[jobId] = raw
+      .map(fromWireRun)
+      .filter((r): r is CronRun => r !== null)
+      .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
     state.requestUpdate?.();
   } catch (e) {
     cs.error = e instanceof Error ? e.message : String(e);
@@ -540,7 +667,7 @@ export function describeSchedule(s: CronSchedule): string {
     }
   }
   if (s.kind === "every") {
-    const m = Math.round(s.intervalMs / 60000);
+    const m = Math.max(1, Math.round((s.intervalMs || 0) / 60000));
     if (m < 60) return `Every ${m}m`;
     if (m < 60 * 24) return `Every ${Math.round(m / 60)}h`;
     return `Every ${Math.round(m / (60 * 24))}d`;

@@ -1,35 +1,26 @@
 /**
- * Speech for the chat sidebar (<agent-chat-modal>) and chat mic. Local voice
- * (the default) reads aloud with this gateway's local TTS (/api/voice/tts →
- * Kokoro) and transcribes with local Whisper (/api/voice/stt) — free, no
- * account. With cloud voice (Robovoice) selected it is Robovoice speech:
+ * Speech for the chat sidebar (<agent-chat-modal>) and chat mic: read-aloud
+ * with this gateway's text-to-speech (/api/voice/tts) and talk with its
+ * speech-to-text (/api/voice/stt). Which engine does each step — local on
+ * this machine, or a provider key set in Setup › Voice — is the gateway's
+ * choice; nothing here needs an account.
  *
- *   • speech strip under the header — read-aloud toggle, voice/model picker,
- *     wallet + this session's speech spend; "Connect Robovoice" hint when the
- *     plugin is off or unlinked, "Wallet empty — top up" (controls disabled) at $0
- *   • per-message Read / Stop with the credit estimate and the live charge
+ *   • speech strip under the header — read-aloud toggle and the voice
+ *   • per-message Read / Stop
  *   • talk button in the composer: click to toggle, hold to push-to-talk;
  *     recording → processing → transcript in the composer (or auto-send)
- *
- * Every synthesis / transcription is one robovoice.speech.tts / .stt request,
- * which Robovoice charges to the linked org wallet as its own ledger line.
- * The catalog (providers, models, voices, prices) is robovoice.speech.catalog —
- * the org's real account; there are no built-in choices.
  */
 
 import { css, html, nothing, svg as svgPart, type ReactiveController, type ReactiveControllerHost, type TemplateResult } from "lit";
-import { clipToWav } from "../lib/to-wav.js";
+import { SttSession, type SttSessionState } from "../lib/stt/stt-service.js";
+import "./stt-settings.js";
+import { loadBrowserTts, speakInBrowser } from "../lib/browser-tts.js";
+import { renderSttMeter, sttStatusStyles } from "../lib/stt/stt-status.js";
 
 import type { GatewayBrowserClient } from "../gateway";
-import { PLUGIN_HOST_EVENT, isTabAvailable } from "../plugin-host";
 import { gatewayHttpBase } from "../gateway-http-auth";
-import { VOICE_PROVIDER_EVENT, isCloudVoiceActive, switchToLocalVoice } from "../controllers/voice-provider";
+import { voiceErrorText, voiceFetch } from "../voice-http";
 import {
-  WALLET_EMPTY_TEXT,
-  estimateSttCredits,
-  estimateTtsCredits,
-  formatCredits,
-  isWalletEmptyError,
   loadSpeechPrefs,
   reconcilePrefs,
   saveSpeechPrefs,
@@ -39,12 +30,10 @@ import {
   sttReady,
   ttsReady,
   type SpeechCatalog,
-  type SpeechCharge,
   type SpeechGate,
   type SpeechPrefs,
-  type SpeechUnavailable,
-  type SpeechWallet,
   LOCAL_SPEECH_CATALOG,
+  SPEECH_PREFS_EVENT,
 } from "./chat-speech-state";
 
 type Host = ReactiveControllerHost &
@@ -55,63 +44,28 @@ type Host = ReactiveControllerHost &
   };
 
 type TalkState = "idle" | "recording" | "processing" | "error";
-type Catalog = SpeechCatalog & { topUpUrl?: string };
+type Catalog = SpeechCatalog;
 
-const CATALOG_TTL_MS = 60_000;
 /** Held longer than this = push-to-talk (release stops); shorter = toggle. */
 const PUSH_TO_TALK_MS = 450;
 /**
  * ui-targets id of the Talk control. The button below carries it as a literal;
  * a surface that renders a stand-in for the same control in another gate state
- * (e.g. the "Connect Robovoice" chip) binds this constant instead, so the id
+ * binds this constant instead, so the id
  * keeps exactly one literal site in the markup (see src/ui-targets tests).
  */
 export const TALK_TARGET_ID = "control:chat/talk";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-function b64ToBlob(b64: string, mime: string): Blob {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Blob([bytes], { type: mime });
-}
-
-function blobToB64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
-    r.onerror = () => reject(r.error ?? new Error("could not read the recording"));
-    r.readAsDataURL(blob);
-  });
-}
-
-function pickRecorderMime(): string {
-  const MR = (globalThis as { MediaRecorder?: typeof MediaRecorder }).MediaRecorder;
-  for (const m of ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"]) {
-    try {
-      if (MR?.isTypeSupported?.(m)) return m;
-    } catch {
-      /* keep looking */
-    }
-  }
-  return "";
-}
-
 export class ChatSpeechController implements ReactiveController {
   prefs: SpeechPrefs = loadSpeechPrefs(globalThis.localStorage);
-  private catalog: Catalog | SpeechUnavailable | null = null;
-  private rpcError: string | null = null;
+  private catalog: Catalog | null = null;
   private loaded = false;
-  private loadedAt = 0;
-  private loading: Promise<void> | null = null;
-  private wallet: SpeechWallet | null = null;
   private settingsOpen = false;
 
-  /** Credits charged per message key, and in total this session. */
-  private charged = new Map<string, number>();
-  private sessionCredits = 0;
-  private sessionRequests = 0;
+  /** Messages read aloud at least once (Read → Replay). */
+  private played = new Set<string>();
   private speechError: string | null = null;
 
   // playback
@@ -124,146 +78,95 @@ export class ChatSpeechController implements ReactiveController {
   // talk
   talk: TalkState = "idle";
   private talkError: string | null = null;
-  private recorder: MediaRecorder | null = null;
-  private stream: MediaStream | null = null;
-  private chunks: Blob[] = [];
-  private recStartedAt = 0;
-  private recTimer: ReturnType<typeof setInterval> | null = null;
+  private talkHelp: string | null = null;
+  /** The shared speech-to-text service (same engines + states as every other mic). */
+  private stt: SttSession | null = null;
   private pressAt = 0;
-  private lastTalkCharge: number | null = null;
+  private lastTalkDone = false;
+  private lastEngine: string | null = null;
 
   constructor(private readonly host: Host) {
     host.addController(this);
   }
 
-  private onPluginHost = () => {
-    this.loadedAt = 0;
-    void this.refresh();
-  };
-
   hostConnected(): void {
-    window.addEventListener(PLUGIN_HOST_EVENT, this.onPluginHost);
-    window.addEventListener(VOICE_PROVIDER_EVENT, this.onPluginHost);
+    globalThis.addEventListener?.(SPEECH_PREFS_EVENT, this.onPrefsChanged);
+    void this.refresh();
   }
 
   hostDisconnected(): void {
-    window.removeEventListener(PLUGIN_HOST_EVENT, this.onPluginHost);
-    window.removeEventListener(VOICE_PROVIDER_EVENT, this.onPluginHost);
+    globalThis.removeEventListener?.(SPEECH_PREFS_EVENT, this.onPrefsChanged);
     this.stop();
     this.cancelRecording();
+    this.stt?.dispose();
+    this.stt = null;
   }
+
+  /** Another composer saved prefs (e.g. flipped Transcribe): pick them up. */
+  private onPrefsChanged = (e: Event) => {
+    if ((e as CustomEvent).detail === this) return;
+    this.prefs = loadSpeechPrefs(globalThis.localStorage);
+    if (!this.prefs.transcribe && this.talk === "recording") this.cancelRecording();
+    this.update();
+  };
 
   private update() {
     this.host.requestUpdate();
   }
 
-  private get pluginEnabled(): boolean {
-    return isTabAvailable("robovoice");
-  }
-
-  /** Local voice (default): this gateway's own STT/TTS. Cloud voice: Robovoice speech. */
-  get local(): boolean {
-    return !isCloudVoiceActive();
-  }
-
   get gate(): SpeechGate {
-    return speechGate({
-      pluginEnabled: this.local || this.pluginEnabled,
-      loaded: this.loaded,
-      catalog: this.catalog,
-      rpcError: this.rpcError,
-      wallet: this.wallet,
-    });
+    return speechGate({ loaded: this.loaded, catalog: this.catalog });
   }
 
   private get cat(): Catalog | null {
     const g = this.gate;
-    return g.kind === "ready" || g.kind === "empty" ? (g.catalog as Catalog) : null;
+    return g.kind === "ready" ? g.catalog : null;
   }
 
-  /** Load (or refresh) the org's speech catalog; cheap to call on every open. */
-  refresh(force = false): Promise<void> {
-    if (this.local) {
-      this.catalog = LOCAL_SPEECH_CATALOG;
-      this.wallet = LOCAL_SPEECH_CATALOG.wallet;
-      this.rpcError = null;
-      this.loaded = true;
-      this.loadedAt = Date.now();
-      // One local voice and one local STT model: pick them (no setup step).
-      const next = reconcilePrefs(
-        {
-          ...this.prefs,
-          ttsProvider: "local",
-          ttsVoice: "configured",
-          ttsModel: null,
-          sttProvider: "local",
-          sttModel: "whisper",
-        },
-        LOCAL_SPEECH_CATALOG,
-      );
-      next.readAloud = this.prefs.readAloud;
-      if (JSON.stringify(next) !== JSON.stringify(this.prefs)) this.setPrefs(next);
-      else this.update();
-      return Promise.resolve();
-    }
-    if (this.catalog === LOCAL_SPEECH_CATALOG) {
-      // Back on cloud voice: drop the local catalog, read Robovoice's.
-      this.catalog = null;
-      this.wallet = null;
-      this.loaded = false;
-    }
-    if (!this.pluginEnabled) {
-      this.loaded = true;
-      this.update();
-      return Promise.resolve();
-    }
-    if (!force && this.loaded && Date.now() - this.loadedAt < CATALOG_TTL_MS) return Promise.resolve();
-    const client = this.host.client;
-    if (!client) return Promise.resolve();
-    this.loading ??= client
-      .request<Catalog | SpeechUnavailable>("robovoice.speech.catalog", {})
-      .then((c) => {
-        this.catalog = c;
-        this.rpcError = null;
-        if (c.available) {
-          this.wallet = c.wallet;
-          const next = reconcilePrefs(this.prefs, c);
-          if (JSON.stringify(next) !== JSON.stringify(this.prefs)) this.setPrefs(next);
-        }
-      })
-      .catch((e) => {
-        this.catalog = null;
-        this.rpcError = errText(e);
-      })
-      .finally(() => {
-        this.loaded = true;
-        this.loadedAt = Date.now();
-        this.loading = null;
-        this.update();
-      });
-    return this.loading;
+  /** The gateway's speech (one configured voice, one speech-to-text): pick them, no setup step. */
+  refresh(_force = false): Promise<void> {
+    this.catalog = LOCAL_SPEECH_CATALOG;
+    this.loaded = true;
+    const next = reconcilePrefs(
+      {
+        ...this.prefs,
+        ttsProvider: "local",
+        ttsVoice: "configured",
+        ttsModel: null,
+        sttProvider: "local",
+        sttModel: "whisper",
+      },
+      LOCAL_SPEECH_CATALOG,
+    );
+    next.readAloud = this.prefs.readAloud;
+    if (JSON.stringify(next) !== JSON.stringify(this.prefs)) this.setPrefs(next);
+    else this.update();
+    return Promise.resolve();
   }
 
   private setPrefs(p: SpeechPrefs) {
     this.prefs = p;
     saveSpeechPrefs(globalThis.localStorage, p);
+    try {
+      globalThis.dispatchEvent?.(new CustomEvent(SPEECH_PREFS_EVENT, { detail: this }));
+    } catch {
+      /* no window (tests) */
+    }
     this.update();
   }
 
-  private noteCharge(key: string | null, c: SpeechCharge) {
-    this.wallet = c.wallet;
-    this.sessionRequests++;
-    this.sessionCredits += c.credits;
-    if (key) this.charged.set(key, (this.charged.get(key) ?? 0) + c.credits);
+  /** Composer Transcribe toggle (persisted, shared by every composer). */
+  get transcribeOn(): boolean {
+    return this.prefs.transcribe === true;
   }
 
-  private noteError(e: unknown): string {
-    if (isWalletEmptyError(e)) {
-      const w = this.wallet;
-      this.wallet = { availableCredits: 0, balanceCredits: w?.balanceCredits ?? 0, enforcement: "enforce", empty: true };
-      return WALLET_EMPTY_TEXT;
+  setTranscribe(on: boolean): void {
+    if (!on && (this.talk === "recording" || this.talk === "processing")) this.cancelRecording();
+    if (!on && this.talk === "error") {
+      this.talk = "idle";
+      this.talkError = null;
     }
-    return errText(e);
+    this.setPrefs({ ...this.prefs, transcribe: on });
   }
 
   // --- read-aloud ----------------------------------------------------------------
@@ -274,49 +177,59 @@ export class ChatSpeechController implements ReactiveController {
     void this.speak(key, text);
   }
 
-  estimateFor(text: string): number | null {
-    if (this.local) return null;
-    const c = this.cat;
-    if (!c || !ttsReady(this.prefs, c) || !this.prefs.ttsProvider) return null;
-    const spoken = speechText(text);
-    return estimateTtsCredits(c, this.prefs.ttsProvider, this.prefs.ttsModel, spoken.length);
-  }
-
   async speak(key: string, text: string): Promise<void> {
     const c = this.cat;
     const client = this.host.client;
     if (!c || !client || this.gate.kind !== "ready" || !ttsReady(this.prefs, c)) return;
     this.stop();
     const token = ++this.playToken;
-    const chunks = speechChunks(speechText(text), c.pricing.limits.ttsMaxChars || 2000);
+    const chunks = speechChunks(speechText(text), c.limits.ttsMaxChars || 2000);
     if (!chunks.length) return;
     this.pendingKey = key;
     this.speechError = null;
     this.update();
-    type TtsOut = { audioBase64?: string; blob?: Blob; mime: string; charge: SpeechCharge | null };
-    const synth = (chunk: string): Promise<TtsOut> =>
-      this.local
-        ? synthLocal(chunk).then((blob) => ({ blob, mime: blob.type || "audio/mpeg", charge: null }))
-        : client.request<TtsOut>("robovoice.speech.tts", {
-            provider: this.prefs.ttsProvider,
-            model: this.prefs.ttsModel ?? undefined,
-            voice: this.prefs.ttsVoice,
-            text: chunk,
-          });
+    // "Browser voice" chosen as the default on this device: speak locally, no server call.
+    const browserVoice = loadBrowserTts();
+    if (browserVoice.enabled) {
+      const sig = { cancelled: false };
+      this.cancelBrowserSpeech = () => {
+        sig.cancelled = true;
+        globalThis.speechSynthesis?.cancel();
+      };
+      this.played.add(key);
+      this.pendingKey = null;
+      this.playingKey = key;
+      this.update();
+      try {
+        for (const chunk of chunks) {
+          if (token !== this.playToken) return;
+          await speakInBrowser(chunk, browserVoice.voice, sig);
+        }
+      } catch (e) {
+        if (token === this.playToken) this.speechError = errText(e);
+      } finally {
+        if (token === this.playToken) {
+          this.playingKey = null;
+          this.update();
+        }
+      }
+      return;
+    }
+    const synth = (chunk: string): Promise<Blob> => synthSpeech(chunk);
     try {
       // Synthesize one piece ahead of playback so long replies don't pause.
-      let next: Promise<TtsOut> | null = synth(chunks[0]);
+      let next: Promise<Blob> | null = synth(chunks[0]);
+      this.played.add(key);
       for (let i = 0; i < chunks.length && next; i++) {
-        const out: TtsOut = await next;
+        const clip: Blob = await next;
         if (token !== this.playToken) return;
-        if (out.charge) this.noteCharge(key, out.charge);
-        next = i + 1 < chunks.length && !out.charge?.wallet.empty ? synth(chunks[i + 1]) : null;
+        next = i + 1 < chunks.length ? synth(chunks[i + 1]) : null;
         next?.catch(() => undefined);
-        await this.play(token, key, out.blob ?? b64ToBlob(out.audioBase64 ?? "", out.mime));
+        await this.play(token, key, clip);
         if (token !== this.playToken) return;
       }
     } catch (e) {
-      if (token === this.playToken) this.speechError = this.noteError(e);
+      if (token === this.playToken) this.speechError = errText(e);
     } finally {
       if (token === this.playToken) {
         this.playingKey = null;
@@ -353,8 +266,12 @@ export class ChatSpeechController implements ReactiveController {
     this.audioUrl = null;
   }
 
+  private cancelBrowserSpeech: (() => void) | null = null;
+
   stop(): void {
     this.playToken++;
+    this.cancelBrowserSpeech?.();
+    this.cancelBrowserSpeech = null;
     this.releaseAudio();
     const had = this.playingKey || this.pendingKey;
     this.playingKey = null;
@@ -366,8 +283,8 @@ export class ChatSpeechController implements ReactiveController {
 
   get talkBlockedReason(): string | null {
     const g = this.gate;
-    if (g.kind === "empty") return WALLET_EMPTY_TEXT;
-    if (g.kind !== "ready") return this.local ? "Local speech isn't ready" : "Connect Robovoice to talk";
+    if (g.kind !== "ready") return "Speech isn't ready";
+    if (!this.prefs.transcribe) return "Transcribe is off — turn it on to talk";
     if (!sttReady(this.prefs, this.cat)) return "Pick a speech-to-text model";
     return null;
   }
@@ -377,126 +294,66 @@ export class ChatSpeechController implements ReactiveController {
     return this.startRecording();
   }
 
+  private session(): SttSession {
+    this.stt ??= new SttSession((st) => this.onStt(st));
+    return this.stt;
+  }
+
+  /** Mirror the shared session into this controller's talk state. */
+  private onStt(st: SttSessionState) {
+    const next: TalkState =
+      st.phase === "recording" || st.phase === "requesting"
+        ? "recording"
+        : st.phase === "transcribing"
+          ? "processing"
+          : st.phase === "error"
+            ? "error"
+            : "idle";
+    this.talk = next;
+    this.talkError = st.error?.message ?? null;
+    this.talkHelp = st.error?.help ?? null;
+    const maxSec = this.cat?.limits.sttMaxSeconds || 0;
+    if (st.phase === "recording" && maxSec && st.seconds >= maxSec) this.stopRecording();
+    this.update();
+  }
+
+  get sttState(): SttSessionState | null {
+    return this.stt?.state ?? null;
+  }
+
   private async startRecording(): Promise<void> {
     if (this.talk === "recording" || this.talk === "processing") return;
+    // Pressing the mic is the consent: switch Transcribe on instead of a dead button.
+    if (!this.prefs.transcribe && this.gate.kind === "ready") this.setPrefs({ ...this.prefs, transcribe: true });
     const blocked = this.talkBlockedReason;
     if (blocked) {
       if (blocked.startsWith("Pick")) this.openSettings();
       return;
     }
     this.talkError = null;
-    this.lastTalkCharge = null;
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      this.fail("Microphone recording isn't available here (needs HTTPS or localhost).");
-      return;
-    }
-    try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (e) {
-      this.fail(/denied|NotAllowed/i.test(errText(e)) ? "Microphone permission was denied." : `Microphone unavailable: ${errText(e)}`);
-      return;
-    }
-    const mime = pickRecorderMime();
-    this.chunks = [];
-    this.recorder = mime ? new MediaRecorder(this.stream, { mimeType: mime }) : new MediaRecorder(this.stream);
-    this.recorder.ondataavailable = (ev) => {
-      if (ev.data?.size) this.chunks.push(ev.data);
-    };
-    this.recorder.onstop = () => void this.transcribe();
-    this.recorder.start(250);
-    this.recStartedAt = performance.now();
-    this.talk = "recording";
-    const maxSec = this.cat?.pricing.limits.sttMaxSeconds || 0;
-    this.recTimer = setInterval(() => {
-      if (maxSec && this.recordSeconds >= maxSec) this.stopRecording();
-      this.update();
-    }, 250);
-    this.update();
+    this.lastTalkDone = false;
+    await this.session().start();
   }
 
   get recordSeconds(): number {
-    return this.talk === "recording" ? (performance.now() - this.recStartedAt) / 1000 : 0;
+    return this.talk === "recording" ? (this.stt?.state.seconds ?? 0) : 0;
   }
 
-  private recordedMs = 0;
-
   stopRecording(): void {
-    if (this.talk !== "recording" || !this.recorder) return;
-    this.recordedMs = performance.now() - this.recStartedAt;
-    if (this.recTimer) clearInterval(this.recTimer);
-    this.recTimer = null;
-    this.talk = "processing";
-    this.update();
-    this.recorder.stop();
-    this.stream?.getTracks().forEach((t) => t.stop());
-    this.stream = null;
+    if (this.talk !== "recording" || !this.stt) return;
+    const s = this.stt;
+    void s.stop().then((text) => {
+      if (!text) return;
+      this.lastTalkDone = true;
+      this.lastEngine = s.state.engineLabel;
+      this.update();
+      this.host.applyTranscript(text, this.prefs.autoSend);
+    });
   }
 
   cancelRecording(): void {
-    if (this.recTimer) clearInterval(this.recTimer);
-    this.recTimer = null;
-    if (this.recorder) {
-      this.recorder.onstop = null;
-      if (this.recorder.state !== "inactive") this.recorder.stop();
-    }
-    this.recorder = null;
-    this.stream?.getTracks().forEach((t) => t.stop());
-    this.stream = null;
+    this.stt?.cancel();
     if (this.talk === "recording" || this.talk === "processing") this.talk = "idle";
-  }
-
-  private fail(msg: string) {
-    this.talk = "error";
-    this.talkError = msg;
-    this.update();
-  }
-
-  private async transcribe(): Promise<void> {
-    const client = this.host.client;
-    const mime = this.recorder?.mimeType || "audio/webm";
-    this.recorder = null;
-    const blob = new Blob(this.chunks, { type: mime });
-    this.chunks = [];
-    if (!client || !blob.size || this.recordedMs < 300) {
-      this.fail(!blob.size || this.recordedMs < 300 ? "Too short — hold the mic a little longer." : "Not connected.");
-      return;
-    }
-    if (this.local) {
-      try {
-        const text = (await transcribeLocalSpeech(blob, mime)).trim();
-        if (!text) {
-          this.fail("Didn't catch any words.");
-          return;
-        }
-        this.talk = "idle";
-        this.update();
-        this.host.applyTranscript(text, this.prefs.autoSend);
-      } catch (e) {
-        this.fail(errText(e));
-      }
-      return;
-    }
-    try {
-      const out = await client.request<{ text: string; charge: SpeechCharge }>("robovoice.speech.stt", {
-        provider: this.prefs.sttProvider,
-        model: this.prefs.sttModel,
-        audioBase64: await blobToB64(blob),
-        mime: mime.split(";")[0],
-        durationMs: Math.round(this.recordedMs),
-      });
-      this.noteCharge(null, out.charge);
-      this.lastTalkCharge = out.charge.credits;
-      const text = out.text.trim();
-      if (!text) {
-        this.fail("Didn't catch any words.");
-        return;
-      }
-      this.talk = "idle";
-      this.update();
-      this.host.applyTranscript(text, this.prefs.autoSend);
-    } catch (e) {
-      this.fail(this.noteError(e));
-    }
   }
 
   private onTalkDown = (e: PointerEvent) => {
@@ -536,22 +393,11 @@ export class ChatSpeechController implements ReactiveController {
     this.update();
   }
 
-  /** Open the Robovoice page (or Plugins when the plugin is off). */
-  /** Cloud voice busy: back to local voice in one click. */
-  async switchLocal(): Promise<void> {
-    try {
-      await switchToLocalVoice(this.host.client ?? null);
-      this.speechError = null;
-      this.talk = "idle";
-    } catch (err) {
-      this.speechError = err instanceof Error ? err.message : String(err);
-    }
-    this.host.requestUpdate();
-  }
-
-  goConnect() {
+  /** Where speech is set up: Setup › Voice (local engines or provider keys). */
+  goSetup() {
     const app = document.querySelector("infinibot-app") as unknown as { setTab?: (t: string) => void } | null;
-    app?.setTab?.(this.pluginEnabled ? "robovoice" : "plugins");
+    app?.setTab?.("setup");
+    window.dispatchEvent(new CustomEvent("infinibot:setup-section", { detail: { section: "voice" } }));
   }
 
   // --- render --------------------------------------------------------------------
@@ -559,47 +405,26 @@ export class ChatSpeechController implements ReactiveController {
   renderStrip(): TemplateResult | typeof nothing {
     const g = this.gate;
     if (g.kind === "hidden") return nothing;
-    if (g.kind === "connect") {
-      return html`<div class="sp-strip sp-hint" data-speech-state="connect">
-        ${micIcon(12)}
-        <span>Read-aloud &amp; talk need Robovoice.</span>
-        <button class="sp-link" @click=${() => this.goConnect()}>Connect Robovoice</button>
-      </div>`;
-    }
-    if (g.kind === "error") {
-      return html`<div class="sp-strip sp-hint sp-err" data-speech-state="error" title=${g.message}>
-        <span class="sp-ell">Robovoice speech unavailable: ${g.message}</span>
-        <button class="sp-link" @click=${() => void this.refresh(true)}>Retry</button>
-      </div>`;
-    }
-    const c = g.catalog as Catalog;
-    const empty = g.kind === "empty";
+    const c = g.catalog;
     const ready = ttsReady(this.prefs, c);
     const voice = ready ? c.tts.find((t) => t.id === this.prefs.ttsProvider)?.voices.find((v) => v.id === this.prefs.ttsVoice) : null;
     return html`<div class="sp-wrap">
-      <div class="sp-strip" data-speech-state=${empty ? "wallet-empty" : "ready"}>
+      <div class="sp-strip" data-speech-state="ready">
         <button
-          class="sp-toggle ${this.prefs.readAloud && !empty ? "on" : ""}"
+          class="sp-toggle ${this.prefs.readAloud ? "on" : ""}"
           role="switch"
-          aria-checked=${this.prefs.readAloud && !empty ? "true" : "false"}
-          ?disabled=${empty}
-          title=${empty ? WALLET_EMPTY_TEXT : ready ? (this.local ? "Read replies aloud (local voice)" : "Read replies aloud (Robovoice)") : "Pick a voice first"}
+          aria-checked=${this.prefs.readAloud ? "true" : "false"}
+          title=${ready ? "Read replies aloud" : "Pick a voice first"}
           data-ib-target="control:chat/read-aloud"
           @click=${() => (ready ? this.setPrefs({ ...this.prefs, readAloud: !this.prefs.readAloud }) : this.openSettings())}
         >
-          ${speakerIcon(this.prefs.readAloud && !empty)}<span>Read aloud</span>
+          ${speakerIcon(this.prefs.readAloud)}<span>Read aloud</span>
         </button>
         <button class="sp-voice" aria-haspopup="dialog" aria-expanded=${this.settingsOpen ? "true" : "false"}
-          title=${this.local ? "Local voice & speech-to-text" : "Robovoice voice & speech-to-text"} @click=${() => (this.settingsOpen ? this.closeSettings() : this.openSettings())}>
+          title="Voice & speech-to-text" @click=${() => (this.settingsOpen ? this.closeSettings() : this.openSettings())}>
           <span class="sp-ell">${voice ? voice.name : "Pick a voice"}</span>${chevIcon()}
         </button>
         <span class="sp-spacer"></span>
-        ${this.local
-          ? nothing
-          : empty
-          ? html`<a class="sp-empty" href="#" data-testid="speech-switch-local"
-              @click=${(e: Event) => (e.preventDefault(), void this.switchLocal())}>${WALLET_EMPTY_TEXT}</a>`
-          : html`<span class="sp-wallet" title="Cloud voice (Robovoice) is free">Cloud voice · free</span>`}
       </div>
       ${this.speechError ? html`<div class="sp-note sp-err" role="status">${this.speechError}</div>` : nothing}
       ${this.settingsOpen ? this.renderSettings(c) : nothing}
@@ -609,7 +434,6 @@ export class ChatSpeechController implements ReactiveController {
   private renderSettings(c: Catalog): TemplateResult {
     const p = this.prefs;
     const tts = c.tts.find((t) => t.id === p.ttsProvider);
-    const stt = c.stt.find((t) => t.id === p.sttProvider);
     const sel = (
       label: string,
       value: string | null,
@@ -625,10 +449,9 @@ export class ChatSpeechController implements ReactiveController {
         )}
       </select>
     </label>`;
-    const local = this.local;
-    return html`<div class="sp-pop" role="dialog" aria-label=${local ? "Local speech settings" : "Robovoice speech settings"}>
+    return html`<div class="sp-pop" role="dialog" aria-label="Speech settings">
       <div class="sp-pop-head">
-        <strong>${local ? "Local speech" : "Robovoice speech"}</strong>
+        <strong>Speech</strong>
         <button class="sp-x" aria-label="Close speech settings" @click=${() => this.closeSettings()}>✕</button>
       </div>
       <div class="sp-sec">Read aloud (text-to-speech)</div>
@@ -640,23 +463,19 @@ export class ChatSpeechController implements ReactiveController {
               : nothing}
             ${tts ? sel("Voice", p.ttsVoice, tts.voices, (v) => this.setPrefs({ ...p, ttsVoice: v }), "tts-voice") : nothing}
 `
-        : html`<div class="sp-none">No text-to-speech provider on this Robovoice org.</div>`}
+        : html`<div class="sp-none">No text-to-speech is set up.</div>`}
       ${c.ttsUnavailable.length
         ? html`<div class="sp-unavail">${c.ttsUnavailable.map((u) => html`<span>${u.label}: ${u.reason}</span>`)}</div>`
         : nothing}
       <div class="sp-sec">Talk (speech-to-text)</div>
-      ${c.stt.length
-        ? html`${sel("Provider", p.sttProvider, c.stt, (v) => this.setPrefs({ ...p, sttProvider: v, sttModel: null }), "stt-provider")}
-            ${stt ? sel("Model", p.sttModel, stt.models, (v) => this.setPrefs({ ...p, sttModel: v }), "stt-model") : nothing}
-            <label class="sp-check">
-              <input type="checkbox" .checked=${p.autoSend} @change=${(e: Event) =>
-                this.setPrefs({ ...p, autoSend: (e.target as HTMLInputElement).checked })} />
-              Send the transcript automatically
-            </label>`
-        : html`<div class="sp-none">No speech-to-text provider on this Robovoice org.</div>`}
-      <div class="sp-foot">${local
-        ? "Runs on this machine (local Kokoro and Whisper through this gateway). Switch to cloud voice on the Voice page's Settings tab."
-        : "Runs on Robovoice's cloud — free. Switch back to local voice on the Voice page's Settings tab."}</div>
+      <ib-stt-settings compact .client=${this.host.client}></ib-stt-settings>
+      <label class="sp-check">
+        <input type="checkbox" .checked=${p.autoSend} @change=${(e: Event) =>
+          this.setPrefs({ ...p, autoSend: (e.target as HTMLInputElement).checked })} />
+        Send the transcript automatically
+      </label>
+      <div class="sp-foot">Voices and provider keys:
+        <button class="sp-link" @click=${() => this.goSetup()}>Change in Setup › Voice</button></div>
     </div>`;
   }
 
@@ -673,48 +492,43 @@ export class ChatSpeechController implements ReactiveController {
   /** Read / Stop control under an assistant message. */
   renderMessageActions(key: string, text: string): TemplateResult | typeof nothing {
     const g = this.gate;
-    if (g.kind !== "ready" && g.kind !== "empty") return nothing;
+    if (g.kind !== "ready") return nothing;
     const playing = this.playingKey === key;
     const pending = this.pendingKey === key;
-    const spent = this.charged.get(key);
-    const est = this.estimateFor(text);
-    const empty = g.kind === "empty";
-    const canRead = !empty && ttsReady(this.prefs, g.catalog);
+    const canRead = ttsReady(this.prefs, g.catalog);
     return html`<div class="sp-msg" data-speech-msg=${key}>
       ${playing || pending
         ? html`<button class="sp-mbtn active" @click=${() => this.stop()} title="Stop reading" aria-label="Stop reading">
             ${pending ? html`<span class="sp-spin" aria-hidden="true"></span>` : stopIcon()}<span>${pending ? "Preparing…" : "Stop"}</span>
           </button>`
         : html`<button class="sp-mbtn" ?disabled=${!canRead}
-            title=${empty ? WALLET_EMPTY_TEXT : canRead ? "Read this reply aloud" : "Pick a voice in the speech settings"}
+            title=${canRead ? "Read this reply aloud" : "Pick a voice in the speech settings"}
             aria-label="Read this reply aloud" @click=${() => void this.speak(key, text)}>
-            ${playIcon()}<span>${spent ? "Replay" : "Read"}</span>
+            ${playIcon()}<span>${this.played.has(key) ? "Replay" : "Read"}</span>
           </button>`}
     </div>`;
   }
 
   renderTalkButton(): TemplateResult | typeof nothing {
     const g = this.gate;
-    if (g.kind !== "ready" && g.kind !== "empty") return nothing;
+    if (g.kind !== "ready") return nothing;
     const blocked = this.talkBlockedReason;
     const rec = this.talk === "recording";
     const busy = this.talk === "processing";
+    const off = !this.prefs.transcribe;
     const title = rec
       ? "Recording — click (or release) to stop"
       : busy
         ? "Transcribing…"
-        : blocked ??
-          (this.local
-            ? "Talk (local speech-to-text) — click to toggle, hold to push-to-talk"
-            : "Talk (cloud voice · Robovoice, free) — click to toggle, hold to push-to-talk");
+        : blocked ?? "Talk (speech-to-text) — click to toggle, hold to push-to-talk";
     return html`<button
-      class="talk ${this.talk}"
-      data-talk-state=${blocked && !rec && !busy ? (g.kind === "empty" ? "wallet-empty" : "blocked") : this.talk}
+      class="talk ${this.talk} ${off && !rec && !busy ? "off" : ""}"
+      data-talk-state=${off && !rec && !busy ? "off" : blocked && !rec && !busy ? "blocked" : this.talk}
       data-ib-target="control:chat/talk"
       aria-label=${rec ? "Stop recording" : "Talk"}
       aria-pressed=${rec ? "true" : "false"}
       title=${title}
-      ?disabled=${busy || g.kind === "empty"}
+      ?disabled=${busy}
       @pointerdown=${this.onTalkDown}
       @pointerup=${this.onTalkUp}
       @pointerleave=${this.onTalkUp}
@@ -725,66 +539,60 @@ export class ChatSpeechController implements ReactiveController {
     </button>`;
   }
 
-  /** Recording / processing / error line above the composer. */
+  /**
+   * "Transcribe" pill next to the mic. Off: the mic records nothing and sends
+   * no audio. On: click-to-toggle / hold-to-talk writes into the composer.
+   */
+  renderTranscribeToggle(): TemplateResult {
+    const on = this.transcribeOn;
+    return html`<button
+      type="button"
+      class="sp-transcribe ${on ? "on" : ""}"
+      data-transcribe=${on ? "on" : "off"}
+      aria-pressed=${on ? "true" : "false"}
+      title=${on ? "Transcribe is on — the mic writes what you say into the message box" : "Transcribe is off — the mic won't record"}
+      @click=${() => this.setTranscribe(!on)}
+    ><span class="sp-transcribe-dot" aria-hidden="true"></span>Transcribe</button>`;
+  }
+
+  /** Recording / processing / error line above the composer (shared look: lib/stt/stt-status.ts). */
   renderTalkStatus(): TemplateResult | typeof nothing {
-    const c = this.cat;
-    if (this.talk === "recording" && c) {
-      const sec = this.recordSeconds;
-      return html`<div class="talk-status rec" role="status">
-        <span class="talk-dot" aria-hidden="true"></span>
-        Recording ${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}
-        <button class="sp-link" @click=${() => {
-          this.cancelRecording();
-          this.update();
-        }}>Cancel</button>
-      </div>`;
-    }
-    if (this.talk === "processing")
-      return html`<div class="talk-status busy" role="status"><span class="sp-spin" aria-hidden="true"></span>${this.local ? "Transcribing…" : "Transcribing with Robovoice…"}</div>`;
+    const st = this.stt?.state;
     if (this.talk === "error" && this.talkError)
       return html`<div class="talk-status err" role="alert">
-        ${this.talkError}
-        ${this.talkError === WALLET_EMPTY_TEXT
-          ? html`<button class="sp-link" data-testid="speech-switch-local-talk" @click=${() => void this.switchLocal()}>Switch to local voice</button>`
-          : nothing}
+        <span>${this.talkError}${this.talkHelp ? html` <span class="talk-help">${this.talkHelp}</span>` : nothing}</span>
         <button class="sp-link" @click=${() => {
+          this.stt?.dismissError();
           this.talk = "idle";
           this.talkError = null;
           this.update();
         }}>Dismiss</button>
       </div>`;
-    if (this.lastTalkCharge !== null && this.talk === "idle")
-      return html`<div class="talk-status done" role="status">Transcribed</div>`;
+    if (st && (this.talk === "recording" || this.talk === "processing"))
+      return html`<div class="talk-status ${this.talk === "recording" ? "rec" : "busy"}" role="status">
+        ${renderSttMeter(st, () => {
+          this.cancelRecording();
+          this.update();
+        })}
+      </div>`;
+    if (this.lastTalkDone && this.talk === "idle")
+      return html`<div class="talk-status done" role="status">Transcribed${this.lastEngine ? ` · ${this.lastEngine}` : ""}</div>`;
     return nothing;
   }
 }
 
-/** Local TTS: this gateway's /api/voice/tts (Kokoro, or Speaches' Kokoro). */
-async function synthLocal(text: string): Promise<Blob> {
-  const res = await fetch(`${gatewayHttpBase()}/api/voice/tts`, {
+/** Text-to-speech through this gateway's /api/voice/tts (local engine or provider key). */
+async function synthSpeech(text: string): Promise<Blob> {
+  const res = await voiceFetch(`${gatewayHttpBase()}/api/voice/tts`, () => ({
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ input: text, response_format: "mp3" }),
-  });
+  }));
   if (!res.ok) {
-    const data = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(data?.error ? `Local text-to-speech: ${data.error}` : `Local text-to-speech failed (HTTP ${res.status})`);
+    const data = (await res.json().catch(() => null)) as unknown;
+    throw new Error(`Text-to-speech: ${voiceErrorText(data, `failed (HTTP ${res.status})`)}`);
   }
   return res.blob();
-}
-
-/** Local STT: this gateway's /api/voice/stt (Whisper in the Speaches container). */
-async function transcribeLocalSpeech(recorded: Blob, mime: string): Promise<string> {
-  // WAV works with every local engine (the built-in one needs no ffmpeg).
-  const audio = await clipToWav(recorded);
-  const form = new FormData();
-  const ext = audio.type.includes("wav") ? "wav" : /ogg/.test(mime) ? "ogg" : /mp4/.test(mime) ? "m4a" : "webm";
-  form.append("file", audio, `talk.${ext}`);
-  form.append("response_format", "json");
-  const res = await fetch(`${gatewayHttpBase()}/api/voice/stt`, { method: "POST", body: form });
-  const data = (await res.json().catch(() => null)) as { text?: string; error?: string } | null;
-  if (!res.ok) throw new Error(data?.error ? `Local speech-to-text: ${data.error}` : `Local speech-to-text failed (HTTP ${res.status})`);
-  return typeof data?.text === "string" ? data.text : "";
 }
 
 const svg = (w: number, body: ReturnType<typeof svgPart>) => html`<svg width=${w} height=${w} viewBox="0 0 16 16" fill="none" stroke="currentColor"
@@ -810,7 +618,7 @@ function chevIcon() {
   return svg(10, svgPart`<path d="M4 6l4 4 4-4"></path>`);
 }
 
-export const chatSpeechStyles = css`
+export const chatSpeechStyles = [sttStatusStyles, css`
   .sp-wrap {
     position: relative;
     z-index: 2;
@@ -878,26 +686,6 @@ export const chatSpeechStyles = css`
   .sp-mbtn:disabled {
     opacity: 0.45;
     cursor: not-allowed;
-  }
-  .sp-wallet {
-    font-family: "JetBrains Mono", "Fira Code", monospace;
-    font-size: 11px;
-    white-space: nowrap;
-    color: color-mix(in srgb, var(--g-fg, #f5f5f4) 75%, transparent);
-  }
-  .sp-wallet small {
-    color: var(--g-primary, #fbbf24);
-  }
-  .sp-empty {
-    font-weight: 700;
-    font-size: 11px;
-    white-space: nowrap;
-    color: #fecaca;
-    background: rgba(239, 68, 68, 0.16);
-    box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.4);
-    border-radius: 999px;
-    padding: 3px 9px;
-    text-decoration: none;
   }
   .sp-note {
     padding: 4px 14px;
@@ -1009,11 +797,6 @@ export const chatSpeechStyles = css`
     font-family: "JetBrains Mono", "Fira Code", monospace;
     font-size: 10px;
   }
-  .sp-charged {
-    font-family: "JetBrains Mono", "Fira Code", monospace;
-    font-size: 10.5px;
-    color: var(--g-primary, #fbbf24);
-  }
   .sp-spin {
     width: 12px;
     height: 12px;
@@ -1059,6 +842,60 @@ export const chatSpeechStyles = css`
   }
   .talk[data-talk-state="blocked"] {
     opacity: 0.6;
+  }
+  .talk.off {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  .sp-transcribe {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 0 10px;
+    flex-shrink: 0;
+    white-space: nowrap;
+    border-radius: 8px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    color: color-mix(in srgb, var(--g-fg, #f5f5f4) 60%, transparent);
+    background: color-mix(in srgb, var(--g-fg, #f5f5f4) 5%, transparent);
+    border: 1px solid color-mix(in srgb, var(--g-fg, #f5f5f4) 14%, transparent);
+    transition: color 0.2s ease, background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+  .sp-transcribe:hover {
+    color: var(--g-primary, #fbbf24);
+    border-color: color-mix(in srgb, var(--g-primary, #fbbf24) 45%, transparent);
+  }
+  .sp-transcribe.on {
+    color: var(--g-primary, #fbbf24);
+    background: color-mix(in srgb, var(--g-primary, #fbbf24) 16%, transparent);
+    border-color: var(--g-primary, #fbbf24);
+    box-shadow: 0 0 14px color-mix(in srgb, var(--g-primary, #fbbf24) 35%, transparent);
+  }
+  .sp-transcribe:focus-visible {
+    outline: 2px solid var(--g-primary, #fbbf24);
+    outline-offset: 2px;
+  }
+  .sp-transcribe-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.5;
+  }
+  .sp-transcribe.on .sp-transcribe-dot {
+    opacity: 1;
+    box-shadow: 0 0 6px var(--g-primary, #fbbf24);
+  }
+  @media (pointer: coarse) {
+    .sp-transcribe {
+      min-height: 44px;
+      padding: 0 12px;
+    }
   }
   @keyframes talk-pulse {
     50% {
@@ -1107,4 +944,4 @@ export const chatSpeechStyles = css`
       animation: none !important;
     }
   }
-`;
+`];

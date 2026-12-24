@@ -895,27 +895,42 @@
   .kb-g1 .gallery-view-toggle, .kb-g1 .board-tab-switcher {
     max-width: 100%; overflow-x: auto; scrollbar-width: none; flex-wrap: nowrap;
   }
+  /* Compact phone toolbar: search + chip row up front, the rest behind "View, sort & sync". */
+  .kb-g1 .gallery-toolbar { gap: 8px; }
+  .kb-g1 .gallery-toolbar .gallery-search { order: -2; }
+  .kb-g1 .gallery-toolbar .gallery-more-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px; order: 99; width: 100%; min-height: 40px;
+    border-radius: 12px; border: 1px solid var(--kb-line, rgba(255,255,255,.08)); background: transparent; color: var(--kb-fg-2, #d6d0c2);
+    font: 600 13px/1 var(--kb-font, inherit); cursor: pointer;
+  }
+  .kb-g1 .gallery-toolbar .gallery-more-btn svg { width: 15px; height: 15px; }
+  .kb-g1 .gallery-toolbar:not(.gallery-toolbar--more-open) :is(.gallery-view-toggle, .biz-filter, .gallery-subproj-btn, .gallery-sort, .gallery-actions) { display: none !important; }
+  /* One swipeable chip row instead of a tall 2-column block (first card stays near the fold). */
   .kb-g1 .gallery-filter-group {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    display: flex;
+    flex-wrap: nowrap;
     width: 100%;
     max-width: 100%;
-    overflow: visible;
+    overflow-x: auto;
+    scrollbar-width: none;
     border-radius: 14px;
-    gap: 3px;
+    gap: 4px;
     padding: 4px;
+    -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent);
+    mask-image: linear-gradient(90deg, #000 88%, transparent);
   }
   .kb-g1 .gallery-filter-group::-webkit-scrollbar, .kb-g1 .board-tab-switcher::-webkit-scrollbar { display: none; }
   .kb-g1 .gallery-filter-group .gallery-filter-btn {
-    min-width: 0;
-    width: 100%;
-    justify-content: flex-start;
+    flex: none;
+    min-height: 40px;
+    padding: 0 14px;
+    justify-content: center;
     border-radius: 10px;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .kb-g1 .board-tab-btn { flex: none; }
-  .kb-g1 .gallery-search, .kb-g1 .gt-search { min-width: 0; width: 100%; flex: 1 1 100%; }
+  .kb-g1 .gallery-search, .kb-g1 .gt-search { min-width: 0; width: 100%; flex: 1 1 100%; min-height: 42px; }
+  .kb-g1 .gallery-sort { min-height: 42px; }
   .kb-g1 .gallery-actions, .kb-g1 .gt-toolbar-right { flex-wrap: wrap; width: 100%; }
   .kb-g1 .gt-toolbar-left { flex-direction: row; flex-wrap: wrap; }
   .kb-g1 .gt-board, .kb-g1 .pk-board, .kb-g1 .kanban-board { padding: 2px 0 14px; }

@@ -26,6 +26,7 @@ import {
   remoteDemoState,
   type RemoteStatus,
   type VerifyResult,
+  interpretVerify,
 } from "../onboarding/remote-access-model.js";
 
 type Requester = { request: (method: string, params?: unknown) => Promise<unknown> };
@@ -62,7 +63,23 @@ export class RemoteAccessSetup extends LitElement {
     super.connectedCallback();
     if (this.demo) {
       this.status = demoStatus(this.demo);
-      if (this.demo === "ready") this.verify = { ok: true, url: linkFor(this.status)!, ms: 412, checks: [] };
+      if (this.demo === "ready") {
+        const url = linkFor(this.status)!;
+        // ?remoteDemoPhone=missing = what a packaged install without the
+        // phone bundle used to report (old gateway shape: ok:false on 503).
+        const noPhone = new URLSearchParams(window.location.search).get("remoteDemoPhone") === "missing";
+        this.verify = noPhone
+          ? {
+              ok: false,
+              url,
+              ms: 412,
+              checks: [
+                { path: "/api/access/status", ok: true, status: 200, detail: "answered" },
+                { path: "/mobile-web/", ok: false, status: 503, detail: "unexpected reply (503)" },
+              ],
+            }
+          : { ok: true, url, ms: 412, checks: [] };
+      }
       return;
     }
     if (this.client) void this.load();
@@ -174,7 +191,7 @@ export class RemoteAccessSetup extends LitElement {
       this.verify = { ok: false, url, ms: 0, checks: [{ path: "/", ok: false, status: null, detail: errText(err) }] };
     } finally {
       this.busy = null;
-      this.emit(url, Boolean(this.verify?.ok));
+      this.emit(url, this.verify ? interpretVerify(this.verify).ok : false);
     }
   }
 
@@ -305,6 +322,7 @@ export class RemoteAccessSetup extends LitElement {
   private renderReady(s: RemoteStatus): TemplateResult {
     const url = linkFor(s)!;
     const v = this.verify;
+    const vr = v ? interpretVerify(v) : null;
     const checking = this.busy === "verify" || (!v && this.verifiedFor === url);
     let qr = "";
     if (this.showQr) {
@@ -316,19 +334,22 @@ export class RemoteAccessSetup extends LitElement {
     }
     const others = otherMappings(s);
     return html`<div class="act" data-testid="ra-ready">
-      <div class="link ${v?.ok ? "is-ok" : v ? "is-bad" : ""}">
-        <span class="link__icon">${v?.ok ? icon("checkCircle") : v ? icon("alert") : icon("link")}</span>
+      <div class="link ${vr?.ok ? "is-ok" : v ? "is-bad" : ""}">
+        <span class="link__icon">${vr?.ok ? icon("checkCircle") : v ? icon("alert") : icon("link")}</span>
         <code class="link__url" data-testid="ra-url">${url}</code>
       </div>
-      <p class="verify ${v?.ok ? "ok" : v ? "bad" : ""}" data-testid="ra-verify" data-ok=${v ? String(v.ok) : "pending"}>
+      <p class="verify ${vr?.ok ? "ok" : v ? "bad" : ""}" data-testid="ra-verify" data-ok=${vr ? String(vr.ok) : "pending"}>
         ${checking
           ? html`<span class="spin"></span>Checking the link answers…`
-          : v?.ok
-            ? html`It works. InfiniBot answered over Tailscale in ${v.ms} ms.`
-            : v
-              ? html`The link didn't answer yet: ${v.checks.filter((c) => !c.ok).map((c) => `${c.path} ${c.detail}`).join("; ")}. Wait a few seconds and check again.`
+          : vr?.ok
+            ? html`It works. InfiniBot answered over Tailscale in ${v!.ms} ms.`
+            : vr
+              ? html`The link didn't answer yet: ${vr.failures.join("; ") || "no reply"}. Wait a few seconds and check again.`
               : nothing}
       </p>
+      ${!checking && vr?.phoneAppMissing
+        ? html`<p class="verify warn" data-testid="ra-phone-warn">${icon("smartphone")}<span>The phone web app isn't included in this install${vr.phoneDetail ? ` (/mobile-web/ ${vr.phoneDetail})` : ""}, so a phone shows the desktop view. Pairing and connected apps still work. Update InfiniBot to get the phone app.</span></p>`
+        : nothing}
       <div class="row">
         <button class="btn" data-testid="ra-copy" @click=${() => void this.copy(url)}>${icon("copy")} ${this.copied ? "Copied" : "Copy"}</button>
         <button class="btn" data-testid="ra-qr" @click=${() => (this.showQr = !this.showQr)}>${icon("smartphone")} ${this.showQr ? "Hide QR" : "QR code"}</button>
@@ -414,6 +435,8 @@ export class RemoteAccessSetup extends LitElement {
     .verify { font-size: 13px; color: rgba(255, 255, 255, 0.6); display: flex; gap: 8px; align-items: center; }
     .verify.ok { color: #4ade80; }
     .verify.bad { color: #fca5a5; }
+    .verify.warn { color: #fcd34d; align-items: flex-start; }
+    .verify.warn svg { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 1px; }
     .qr { width: 196px; height: 196px; background: #fff; padding: 8px; border-radius: 12px; image-rendering: pixelated; }
     .others { color: rgba(255, 255, 255, 0.55); font-size: 13px; }
     .others ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }

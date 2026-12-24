@@ -7,29 +7,28 @@ const nav = () => {
 };
 
 describe('web-link: chat links open native screens when one exists', () => {
-  test('core pages with native screens', () => {
-    expect(nativeEntryForWebPath('/reviews', { plugins: PLUGINS })).toMatchObject({ screen: 'OversightScreen' });
+  test('core pages open natively', () => {
     expect(nativeEntryForWebPath('/workspace', { plugins: PLUGINS })).toMatchObject({ screen: 'WorkspaceScreen' });
-    expect(nativeEntryForWebPath('/grid', { plugins: PLUGINS })).toMatchObject({ screen: 'GridScreen' });
+    expect(nativeEntryForWebPath('/files', { plugins: PLUGINS })).toMatchObject({ screen: 'FilesScreen' });
+    expect(nativeEntryForWebPath('/inbox', { plugins: PLUGINS })).toMatchObject({ screen: 'InboxScreen' });
+    expect(nativeEntryForWebPath('/reviews?run=r7', { plugins: PLUGINS })).toMatchObject({ tab: 'Agents', params: { tab: 'reviews', runId: 'r7' } });
   });
 
-  test('plugin pages with native screens', () => {
-    expect(nativeEntryForWebPath('/agency-daily', { plugins: PLUGINS })).toMatchObject({ screen: 'AgencyDailyScreen' });
+  test('every other page opens in the in-app browser, on exactly that address', () => {
+    for (const path of ['/grid', '/agency-daily?x=1', '/never-native-xyz']) {
+      expect(nativeEntryForWebPath(path, { plugins: PLUGINS })).toBeNull();
+      const n = nav();
+      expect(openWebPath(n, path, 'X', { plugins: PLUGINS })).toBe(true);
+      expect(n.calls[0][0]).toBe('WebSurfaceModal');
+      expect(n.calls[0][1]).toMatchObject({ path, title: 'X' });
+    }
   });
 
-  test('pages without a native screen fall back to the web host', () => {
-    expect(nativeEntryForWebPath('/inbox-never-native-xyz', { plugins: PLUGINS })).toBeNull();
+  test('a core path navigates to its native page, not the browser', () => {
     const n = nav();
-    openWebPath(n, '/inbox-never-native-xyz', 'X', { plugins: PLUGINS });
-    expect(n.calls[0][0]).toBe('WebSurfaceModal');
-    expect(n.calls[0][1]).toMatchObject({ path: '/inbox-never-native-xyz', embed: true });
-  });
-
-  test('a native path navigates to its modal, not the web host', () => {
-    const n = nav();
-    expect(openWebPath(n, '/reviews?run=r7', 'Reviews', { plugins: PLUGINS })).toBe(true);
-    expect(n.calls[0][0]).toBe('OversightModal');
-    expect(n.calls[0][1]).toMatchObject({ runId: 'r7' });
+    expect(openWebPath(n, '/inbox?view=replies', 'Inbox', { plugins: PLUGINS })).toBe(true);
+    expect(n.calls[0][0]).toBe('InboxModal');
+    expect(n.calls[0][1]).toMatchObject({ view: 'replies' });
   });
 
   test('non-paths are ignored', () => {

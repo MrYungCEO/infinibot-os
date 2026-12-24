@@ -18,16 +18,18 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
-  StyleSheet,
   TextInput,
   TouchableOpacity,
-  Modal,
+
   ScrollView,
   ActivityIndicator,
 } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONT_FAMILY } from '../constants/theme';
 import { toVisual, normalize } from './priorities-tree';
+import { themedStyles } from '../theme/themed-styles';
+import { ModalGlass } from '../ui-kit/Glass';
 
 function isoToday() {
   const d = new Date();
@@ -366,7 +368,7 @@ export function TodaysPriorities({ gateway }) {
                   style={[styles.check, node.completed && styles.checkOn]}
                   onPress={() => toggle(node)}
                 >
-                  {node.completed ? <Ionicons name="checkmark" size={13} color="#0a0a0e" /> : null}
+                  {node.completed ? <Ionicons name="checkmark" size={13} color={COLORS.onPrimary} /> : null}
                 </TouchableOpacity>
                 <View style={styles.rowMain}>
                   <Text style={[styles.rowTitle, node.completed && styles.doneTxt]} numberOfLines={2}>
@@ -431,6 +433,7 @@ export function TodaysPriorities({ gateway }) {
       <Modal visible={picker !== 'none'} transparent animationType="fade" onRequestClose={() => setPicker('none')}>
         <View style={styles.backdrop}>
           <View style={styles.modal}>
+            <ModalGlass radius={16} />
             <View style={styles.modalHead}>
               <View style={styles.tabs}>
                 <TouchableOpacity
@@ -529,20 +532,19 @@ export function TodaysPriorities({ gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   card: {
     marginTop: 16,
     marginBottom: 16,
     borderRadius: 16,
     padding: 14,
-    backgroundColor: 'rgba(15,15,15,0.6)',
+    backgroundColor: COLORS.glassPanel,
     borderWidth: 1,
     borderColor: 'rgba(251,191,36,0.22)',
     shadowColor: COLORS.primary,
     shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0.15,
     shadowRadius: 20,
-    elevation: 8,
   },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
@@ -562,7 +564,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1,
     borderColor: 'rgba(251,191,36,0.18)',
-    backgroundColor: 'rgba(255,255,255,0.04)',
+    backgroundColor: COLORS.glassThin,
   },
   dayBtn: {
     paddingHorizontal: 10,
@@ -577,7 +579,7 @@ const styles = StyleSheet.create({
   linkRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
   input: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.28)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
     borderColor: 'rgba(251,191,36,0.16)',
     borderRadius: 8,
@@ -597,11 +599,11 @@ const styles = StyleSheet.create({
   },
   btnTxt: { fontFamily: FONT_FAMILY.semiBold, fontSize: 12, color: COLORS.primary },
   addBtn: { backgroundColor: COLORS.primary, borderRadius: 8, paddingHorizontal: 16, paddingVertical: 9 },
-  addBtnTxt: { fontFamily: FONT_FAMILY.bold, fontSize: 13, color: '#0a0a0e' },
+  addBtnTxt: { fontFamily: FONT_FAMILY.bold, fontSize: 13, color: COLORS.onPrimary },
   ghostBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.04)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 7,
@@ -639,7 +641,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 8,
     padding: 10,
     marginBottom: 4,
@@ -649,10 +651,10 @@ const styles = StyleSheet.create({
   // Modal
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', paddingHorizontal: 20 },
   modal: {
-    backgroundColor: '#111116',
+    backgroundColor: 'transparent',
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: 'rgba(251,191,36,0.3)',
+    borderColor: 'transparent',
     padding: 16,
   },
   modalHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
@@ -662,8 +664,8 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
-    backgroundColor: 'rgba(255,255,255,0.04)',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.glassThin,
   },
   tabActive: { backgroundColor: 'rgba(251,191,36,0.16)', borderColor: 'rgba(251,191,36,0.35)' },
   tabTxt: { fontFamily: FONT_FAMILY.medium, fontSize: 12, color: COLORS.textMuted },
@@ -672,9 +674,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.03)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.07)',
+    borderColor: COLORS.border,
     borderRadius: 8,
     padding: 10,
     marginBottom: 4,
@@ -700,7 +702,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginTop: 12,
   },
-  primaryBtnTxt: { fontFamily: FONT_FAMILY.bold, fontSize: 13.5, color: '#0a0a0e' },
-});
+  primaryBtnTxt: { fontFamily: FONT_FAMILY.bold, fontSize: 13.5, color: COLORS.onPrimary },
+}));
 
 export default TodaysPriorities;

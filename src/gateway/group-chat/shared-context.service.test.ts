@@ -40,15 +40,35 @@ function setup(runTurn: AgentTurnRunner) {
     store,
     runTurn,
     emit: () => {},
-    probeRepo: (dir) => ({ path: dir, exists: true, isGitRepo: true, branch: "main", head: "abc1234", remotes: [] }),
-    profileMembers: (ms) => ms.map((m) => ({ ...m, role: m.id === "qa" ? "test runner" : "dev", canExec: true, canWrite: m.id !== "qa" })),
+    probeRepo: (dir) => ({
+      path: dir,
+      exists: true,
+      isGitRepo: true,
+      branch: "main",
+      head: "abc1234",
+      remotes: [],
+    }),
+    profileMembers: (ms) =>
+      ms.map((m) => ({
+        ...m,
+        role: m.id === "qa" ? "test runner" : "dev",
+        canExec: true,
+        canWrite: m.id !== "qa",
+      })),
     ownerInfo: () => ({ name: "Ra", timeZone: "UTC" }),
   });
   return { svc, transcripts, groups };
 }
 
 const PUSH_FAILED: ToolActivity[] = [
-  { tool: "exec", summary: 'git commit -m "add"', ok: true, exitCode: 0, commit: "1a2b3c4", cwd: "/repo" },
+  {
+    tool: "exec",
+    summary: 'git commit -m "add"',
+    ok: true,
+    exitCode: 0,
+    commit: "1a2b3c4",
+    cwd: "/repo",
+  },
   {
     tool: "exec",
     summary: "git push origin main",
@@ -62,9 +82,15 @@ const PUSH_FAILED: ToolActivity[] = [
 
 describe("group chat shared context", () => {
   it("binds a repo at create/update and gives every member turn the same cwd + context block", async () => {
-    const calls: Array<{ agentId: string; cwd?: string; systemPrompt?: string; message: string }> = [];
+    const calls: Array<{ agentId: string; cwd?: string; systemPrompt?: string; message: string }> =
+      [];
     const { svc, groups } = setup(async (p) => {
-      calls.push({ agentId: p.agentId, cwd: p.cwd, systemPrompt: p.systemPrompt, message: p.message });
+      calls.push({
+        agentId: p.agentId,
+        cwd: p.cwd,
+        systemPrompt: p.systemPrompt,
+        message: p.message,
+      });
       return { text: "NO_REPLY" };
     });
     const g = await svc.createGroup({
@@ -97,7 +123,11 @@ describe("group chat shared context", () => {
 
     // Patch: clear the purpose only; then unbind entirely.
     await svc.updateGroup(g.key, { binding: { purpose: null } });
-    expect(groups.get(g.key)!.meta.binding).toEqual({ workdir: "/repo", projectName: "Sum", projectId: "p1" });
+    expect(groups.get(g.key)!.meta.binding).toEqual({
+      workdir: "/repo",
+      projectName: "Sum",
+      projectId: "p1",
+    });
     await svc.updateGroup(g.key, { binding: null });
     expect(groups.get(g.key)!.meta.binding).toBeUndefined();
     calls.length = 0;
@@ -113,10 +143,15 @@ describe("group chat shared context", () => {
       (prompts[p.agentId] ??= []).push(p.message);
       if (p.agentId === "coder")
         return { text: "Added sum() and pushed it to origin main.", activity: PUSH_FAILED };
-      if (p.agentId === "main") return { text: "I've created a Kanban task for this and it's done." };
+      if (p.agentId === "main")
+        return { text: "I've created a Kanban task for this and it's done." };
       return { text: "NO_REPLY" };
     });
-    const g = await svc.createGroup({ ownerAgentId: "main", members: ["coder", "main", "qa"], binding: { workdir: "/repo" } });
+    const g = await svc.createGroup({
+      ownerAgentId: "main",
+      members: ["coder", "main", "qa"],
+      binding: { workdir: "/repo" },
+    });
     await svc.postUserMessage(g.key, "ship it");
     await svc.idle(g.key);
 
@@ -130,8 +165,11 @@ describe("group chat shared context", () => {
     expect(main.groupChat!.activity).toBeUndefined();
     expect(main.groupChat!.unverified!.map((f) => f.kind)).toEqual(["task"]);
 
-    // QA's prompt carries the ledger, not just the claim.
-    const qa = prompts.qa[0];
+    // QA's next prompt carries the ledger, not just the claim. (Members of one wave
+    // run in parallel, so a same-wave reply reaches QA on its following turn.)
+    await svc.postUserMessage(g.key, "status?");
+    await svc.idle(g.key);
+    const qa = prompts.qa[1];
     expect(qa).toContain("DEV (@coder): Added sum() and pushed it to origin main.");
     expect(qa).toContain("PUSH FAILED");
     expect(qa).toContain("fatal: 'origin' does not appear to be a git repository");
@@ -143,7 +181,11 @@ describe("group chat shared context", () => {
     const g = await svc.createGroup({ ownerAgentId: "main", members: ["coder"] });
     await svc.postUserMessage(g.key, "x");
     await svc.idle(g.key);
-    svc.recordMemberRunResult(g.key, "coder", "Run update (r1): finished. Verification: UNVERIFIED");
+    svc.recordMemberRunResult(
+      g.key,
+      "coder",
+      "Run update (r1): finished. Verification: UNVERIFIED",
+    );
     const status = transcripts.get(g.key)!.filter((m) => m.groupChat?.kind === "status");
     expect(status).toHaveLength(2);
     expect(status[0].groupChat!.activity).toEqual(PUSH_FAILED);

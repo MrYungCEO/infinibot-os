@@ -5,6 +5,9 @@
  * No emojis — all glyphs come from the SVG icon set.
  */
 
+import { renderEmptyStateLessons } from "../learn-content/free-nudge-view";
+import { knownEntitlements } from "../learn-content/shared";
+import { navigateTo } from "../../learn/guided/engine";
 import { html, nothing, type TemplateResult } from "lit";
 import type { GatewayBrowserClient } from "../gateway";
 import type { AppViewState } from "../app-view-state";
@@ -51,6 +54,24 @@ import {
   type DeliveryChannel,
 } from "../controllers/cron";
 import type { WorkflowItem } from "../controllers/workflows";
+import {
+  countBySource,
+  ensureSchedulesState,
+  filterSchedules,
+  formatAt,
+  groupRecurring,
+  loadSchedules,
+  occurrencesInRange,
+  relTime,
+  removeSchedule,
+  runSchedule,
+  SOURCE_LABEL,
+  toggleHistory,
+  toggleSchedule,
+  type ScheduleEntry,
+  type ScheduleSource,
+} from "../controllers/schedules";
+import { proposeEditFromPage, proposeNewFromPage } from "../schedules/store";
 import { gatewayOrigin } from "../gateway-endpoint";
 import { wgAurora, wgEmpty, wgHero } from "./work-glass";
 import "./work-glass/schedule.css";
@@ -112,6 +133,34 @@ function localDateInput(d: Date): string {
 function localDateTimeInput(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// ── InfiniBot schedules on the calendar ──────────────────────
+
+const OVERLAY_CAL = "infinibot-schedule";
+let overlayEvents: CalendarEvent[] = [];
+let overlayClick: ((e: CalendarEvent) => void) | null = null;
+
+function withOverlay(events: CalendarEvent[]): CalendarEvent[] {
+  return overlayEvents.length ? [...events, ...overlayEvents] : events;
+}
+
+/** Upcoming runs (next ~6 weeks) of every enabled schedule as calendar chips. */
+function buildOverlay(entries: ScheduleEntry[]): CalendarEvent[] {
+  const from = Date.now() - 86_400_000;
+  const to = Date.now() + 42 * 86_400_000;
+  // Sub-hourly cadences (heartbeats, 5-minute jobs) would bury the calendar; they live in the lists.
+  return occurrencesInRange(entries.filter((e) => e.bucket !== "hourly"), from, to)
+    .slice(0, 400)
+    .map(({ entry, at }) => ({
+      id: `${entry.id}@${at}`,
+      calendarId: OVERLAY_CAL,
+      summary: `⏱ ${entry.name}`,
+      description: `${entry.cadenceLabel} · ${SOURCE_LABEL[entry.source]}`,
+      colorId: "5",
+      start: { dateTime: new Date(at).toISOString() },
+      end: { dateTime: new Date(at + 15 * 60_000).toISOString() },
+    })) as CalendarEvent[];
 }
 
 // ── State accessors ──────────────────────────────────────────
@@ -208,6 +257,11 @@ function openEditor(
   view: ScheduleViewState,
   source: { isNew: true; date?: Date } | { isNew: false; event: CalendarEvent },
 ) {
+  // InfiniBot schedule runs on the calendar open the schedule, not the event editor.
+  if (!source.isNew && source.event.calendarId === OVERLAY_CAL) {
+    overlayClick?.(source.event);
+    return;
+  }
   if (source.isNew) {
     const d = source.date ?? new Date();
     const start = new Date(d);
@@ -924,7 +978,7 @@ function renderMonth(view: ScheduleViewState, state: AppViewState): TemplateResu
           const inMonth = d.getMonth() === monthStart.getMonth();
           const isToday = isSameDay(d, today);
           const isSelected = isSameDay(d, cal.selectedDate);
-          const dayEvents = eventsOnDate(cal.events, d);
+          const dayEvents = eventsOnDate(withOverlay(cal.events), d);
           return html`
             <div
               class="sch-cell ${isSelected ? "is-selected" : ""} ${inMonth ? "" : "is-out"} ${isToday ? "is-today" : ""}"
@@ -975,7 +1029,7 @@ function renderWeek(view: ScheduleViewState, state: AppViewState): TemplateResul
       ${days.map((d) => {
         const isToday = isSameDay(d, today);
         const isSelected = isSameDay(d, cal.selectedDate);
-        const dayEvents = eventsOnDate(cal.events, d);
+        const dayEvents = eventsOnDate(withOverlay(cal.events), d);
         return html`
           <div
             class="sch-cell sch-week__col ${isSelected ? "is-selected" : ""} ${isToday ? "is-today" : ""}"
@@ -1020,7 +1074,7 @@ const HOUR_PX = 52;
 function renderDay(view: ScheduleViewState, state: AppViewState): TemplateResult {
   const cal = view.cal;
   const d = startOfDay(cal.selectedDate);
-  const events = eventsOnDate(cal.events, d).sort((a, b) =>
+  const events = eventsOnDate(withOverlay(cal.events), d).sort((a, b) =>
     eventStartDate(a).getTime() - eventStartDate(b).getTime(),
   );
   const allDay = events.filter((e) => isAllDayEvent(e));
@@ -1084,7 +1138,7 @@ function renderDay(view: ScheduleViewState, state: AppViewState): TemplateResult
 function renderAgenda(view: ScheduleViewState, state: AppViewState): TemplateResult {
   const cal = view.cal;
   const today = startOfDay(new Date());
-  const upcoming = cal.events
+  const upcoming = withOverlay(cal.events)
     .filter((e) => eventEndDate(e).getTime() >= today.getTime())
     .sort((a, b) => eventStartDate(a).getTime() - eventStartDate(b).getTime())
     .slice(0, 100);
@@ -1292,6 +1346,8 @@ function renderEditor(view: ScheduleViewState, state: AppViewState, client: Gate
 // ── Main render ──────────────────────────────────────────────
 
 let initialLoaded = false;
+let urlTabRead = false;
+let schedulesRequested = false;
 
 export function renderSchedule(state: AppViewState, client: GatewayBrowserClient): TemplateResult {
   const view = ensureScheduleState(state);
@@ -1324,6 +1380,32 @@ export function renderSchedule(state: AppViewState, client: GatewayBrowserClient
     });
   }
 
+  // ?tab=all|recurring|cron|workflows deep link (chat cards link here).
+  if (!urlTabRead) {
+    urlTabRead = true;
+    try {
+      const t = new URL(window.location.href).searchParams.get("tab");
+      if (t === "all" || t === "recurring" || t === "cron" || t === "workflows" || t === "calendar") state.scheduleTab = t;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // Every schedule InfiniBot runs (also drawn on the calendar).
+  const ss = ensureSchedulesState(state);
+  if (ss.loadedAt === null && !ss.loading && ss.supported !== false && !schedulesRequested) {
+    schedulesRequested = true;
+    void loadSchedules(state, client);
+  }
+  overlayEvents = buildOverlay(ss.entries);
+  overlayClick = (ev) => {
+    const id = ev.id.split("@")[0] ?? "";
+    state.scheduleTab = "all";
+    ss.filter = { source: "", query: "" };
+    ss.expanded = id;
+    state.requestUpdate?.();
+  };
+
   // Read sub-tab from app state (defaults to calendar).
   const tab = state.scheduleTab ?? "calendar";
 
@@ -1350,7 +1432,9 @@ export function renderSchedule(state: AppViewState, client: GatewayBrowserClient
             : cal.view === "day" ? renderDay(view, state)
             : renderAgenda(view, state)}
         </div>
-      ` : tab === "cron" ? renderCronPanel(state, client)
+      ` : tab === "all" ? renderAllSchedulesPanel(state, client)
+        : tab === "recurring" ? renderRecurringPanel(state, client)
+        : tab === "cron" ? renderCronPanel(state, client)
         : renderWorkflowsSchedulePanel(state, client)}
 
       <!-- Bottom: connection status (always visible) when connected -->
@@ -1381,7 +1465,7 @@ export function renderSchedule(state: AppViewState, client: GatewayBrowserClient
 
 function renderScheduleTabs(state: AppViewState): TemplateResult {
   const current = state.scheduleTab ?? "calendar";
-  const tab = (id: "calendar" | "cron" | "workflows", label: string, ic: string) => html`
+  const tab = (id: "calendar" | "all" | "recurring" | "cron" | "workflows", label: string, ic: string) => html`
     <button class="sch-tabs__btn ${current === id ? "is-active" : ""}" aria-current=${current === id ? "page" : "false"}
       @click=${() => { state.scheduleTab = id; state.requestUpdate?.(); }}
     >${icon(ic as any)} ${label}</button>
@@ -1389,6 +1473,8 @@ function renderScheduleTabs(state: AppViewState): TemplateResult {
   return html`
     <nav class="wg-surface sch-tabs" aria-label="Schedule sections">
       ${tab("calendar", "Calendar", "calendar")}
+      ${tab("all", "All schedules", "activity")}
+      ${tab("recurring", "Recurring", "refresh")}
       ${tab("cron", "Cron jobs", "clock")}
       ${tab("workflows", "Workflows", "play")}
     </nav>
@@ -1436,6 +1522,7 @@ function renderCronPanel(state: AppViewState, client: GatewayBrowserClient): Tem
             action: html`<button class="g-btn g-btn--primary g-btn--sm" @click=${() => openCronEditorForCreate(state)}>${icon("plus")} New cron job</button>`,
           })}
         </div>
+        ${renderEmptyStateLessons("agents", knownEntitlements(), (r) => navigateTo(r))}
       ` : nothing}
 
       <!-- Jobs list -->
@@ -1839,15 +1926,20 @@ function renderWorkflowsSchedulePanel(
     scheduledByName.set(key, arr);
   }
 
+  // Precise links from the unified list (description tag / "Workflow id:" prompt).
+  const ss = ensureSchedulesState(state);
+  const byWorkflow = new Map<string, ScheduleEntry[]>();
+  for (const e of ss.entries) {
+    if (!e.workflowId) continue;
+    const k = e.workflowId.toLowerCase();
+    byWorkflow.set(k, [...(byWorkflow.get(k) ?? []), e]);
+  }
+
   const scheduleWorkflow = (wf: WorkflowItem) => {
-    openCronEditorForCreate(state);
-    patchDraft(state, {
+    void proposeNewFromPage({
       name: `Workflow: ${wf.name}`,
-      sessionTarget: "isolated",
-      payloadKind: "agentTurn",
-      agentMessage: `Run the workflow named "${wf.name}" using the workflows tool. Workflow id: ${wf.id}.`,
-      scheduleKind: "cron",
-      cronExpr: "0 9 * * *",
+      cadence: { kind: "cron", expr: "0 9 * * 1" },
+      target: { kind: "workflow", workflowId: wf.id, workflowName: wf.name },
     });
   };
 
@@ -1879,7 +1971,9 @@ function renderWorkflowsSchedulePanel(
 
       <div class="sch-stack sch-stack--tight">
         ${workflowsListCache.map((wf) => {
-          const linked = scheduledByName.get(wf.name.toLowerCase()) ?? scheduledByName.get(wf.id.toLowerCase()) ?? [];
+          const linkedEntries = byWorkflow.get(wf.id.toLowerCase()) ?? [];
+          const legacy = (scheduledByName.get(wf.name.toLowerCase()) ?? scheduledByName.get(wf.id.toLowerCase()) ?? [])
+            .filter((j) => !linkedEntries.some((e) => e.sourceId === j.jobId));
           return html`
             <div class="wg-card sch-job">
               <div class="sch-job__row">
@@ -1887,9 +1981,20 @@ function renderWorkflowsSchedulePanel(
                 <div class="sch-job__main">
                   <div class="sch-job__name">${wf.name}</div>
                   ${wf.description ? html`<div class="sch-job__desc">${wf.description}</div>` : nothing}
-                  ${linked.length > 0 ? html`
+                  ${linkedEntries.length > 0 ? html`
                     <div class="sch-linked">
-                      ${linked.map((job) => html`
+                      ${linkedEntries.map((e) => html`
+                        <div class="sch-linked__row">
+                          <i class="sch-led ${e.enabled ? "is-on" : ""}"></i>
+                          <span>${e.cadenceLabel}${e.enabled && e.nextRunAtMs ? ` · next ${relTime(e.nextRunAtMs)}` : e.enabled ? "" : " · paused"}</span>
+                          ${e.source === "cron" ? html`<button class="g-btn g-btn--sm sch-linked__edit" @click=${() => void proposeEditFromPage(e.id)}>Edit</button>` : nothing}
+                        </div>
+                      `)}
+                    </div>
+                  ` : nothing}
+                  ${legacy.length > 0 ? html`
+                    <div class="sch-linked">
+                      ${legacy.map((job) => html`
                         <div class="sch-linked__row">
                           <i class="sch-led ${job.enabled ? "is-on" : ""}"></i>
                           <span>${describeSchedule(job.schedule)}</span>
@@ -1905,6 +2010,169 @@ function renderWorkflowsSchedulePanel(
           `;
         })}
       </div>
+    </div>
+  `;
+}
+
+// ── All schedules + Recurring (every source, src/schedules/aggregate.ts) ─────
+
+function scheduleStatusTone(e: ScheduleEntry): string {
+  if (!e.enabled) return "";
+  if (e.lastStatus === "error") return "sch-pill--warn";
+  if (e.lastStatus === "running") return "sch-pill--gold";
+  return "sch-pill--ok";
+}
+
+function renderScheduleHistory(state: AppViewState, e: ScheduleEntry): TemplateResult {
+  const ss = ensureSchedulesState(state);
+  const h = ss.history[e.id];
+  if (h === "loading") return html`<div class="sch-history sch-history--empty">Loading runs…</div>`;
+  if (!h || h.length === 0) {
+    return html`<div class="sch-history sch-history--empty">${e.actions.includes("history") ? "No runs recorded yet." : "This source doesn't keep a run history here."}${e.manageHref ? html` <a href=${e.manageHref}>Open it</a>` : nothing}</div>`;
+  }
+  return html`
+    <div class="sch-history">
+      <div class="sch-label">Recent runs</div>
+      <div class="sch-history__list">
+        ${h.slice(0, 15).map((r) => html`
+          <div class="sch-history__row">
+            <span class="sch-run" data-status=${r.status === "ok" ? "success" : r.status === "error" ? "failure" : r.status}>${r.status}</span>
+            <span class="sch-history__at">${formatAt(r.at, e.tz)}${r.durationMs ? ` · ${Math.max(1, Math.round(r.durationMs / 1000))}s` : ""}</span>
+            ${r.error ? html`<span class="sch-history__err">— ${r.error}</span>` : r.summary ? html`<span class="sch-history__at">— ${r.summary}</span>` : nothing}
+          </div>
+        `)}
+      </div>
+    </div>
+  `;
+}
+
+function renderScheduleRow(state: AppViewState, client: GatewayBrowserClient, e: ScheduleEntry): TemplateResult {
+  const ss = ensureSchedulesState(state);
+  const busy = ss.busyId === e.id;
+  const expanded = ss.expanded === e.id;
+  const can = (a: ScheduleEntry["actions"][number]) => e.actions.includes(a);
+  const now = Date.now();
+  return html`
+    <div class="wg-card sch-job ${e.enabled ? "" : "is-off"}" data-schedule-id=${e.id}>
+      <div class="sch-job__row">
+        ${can("toggle") ? html`
+          <button class="sch-switch ${e.enabled ? "is-on" : ""}" role="switch" aria-checked=${e.enabled} ?disabled=${busy}
+            @click=${() => void toggleSchedule(state, client, e)}
+            title=${e.enabled ? "Pause" : "Resume"} aria-label="${e.enabled ? "Pause" : "Resume"} ${e.name}">
+            <span class="sch-switch__knob"></span>
+          </button>
+        ` : html`<span class="sch-tile sch-tile--sm" title=${SOURCE_LABEL[e.source]}>${icon(e.source === "content-posting" ? "send" : e.source === "heartbeat" || e.source === "goal" || e.source === "queue" ? "activity" : "clock")}</span>`}
+        <div class="sch-job__main">
+          <div class="sch-job__title-row">
+            <span class="sch-job__name">${e.name}</span>
+            <span class="sch-pill sch-pill--gold">${SOURCE_LABEL[e.source]}</span>
+            ${e.workflowId ? html`<span class="sch-pill">${icon("play")} ${e.workflowId}</span>` : nothing}
+            ${e.category ? html`<span class="sch-pill">${e.category}</span>` : nothing}
+            ${!e.enabled ? html`<span class="sch-pill">Paused</span>` : nothing}
+          </div>
+          <div class="sch-job__sched">${icon("clock")} ${e.cadenceLabel} <span class="sch-status__text">· ${e.tz}</span></div>
+          <div class="sch-job__payload">${e.target}</div>
+          <div class="sch-job__runs">
+            ${e.enabled && e.nextRunAtMs ? html`Next: <b title=${formatAt(e.nextRunAtMs, e.tz)}>${formatAt(e.nextRunAtMs, e.tz)}</b> (${relTime(e.nextRunAtMs, now)})` : e.enabled ? html`Next: —` : html`Paused`}
+            ${e.lastRunAtMs ? html` · Last: <span class="sch-run" data-status=${e.lastStatus === "ok" ? "success" : e.lastStatus === "error" ? "failure" : (e.lastStatus ?? "")}>${e.lastStatus ?? "ran"}</span> ${relTime(e.lastRunAtMs, now)}` : nothing}
+            ${e.owner ? html` · Owner: ${e.owner}` : nothing}
+          </div>
+          ${e.lastError ? html`<div class="sch-alert" role="alert">${e.lastError}</div>` : nothing}
+        </div>
+        <div class="sch-job__actions">
+          ${can("run") ? html`<button class="g-btn g-btn--icon g-btn--sm sch-btn-gold" ?disabled=${busy} @click=${() => void runSchedule(state, client, e)} title="Run now" aria-label="Run ${e.name} now">${icon("play")}</button>` : nothing}
+          <button class="g-btn g-btn--icon g-btn--sm ${expanded ? "is-active" : ""}" @click=${() => void toggleHistory(state, client, e)} title="Run history" aria-label="Run history" aria-expanded=${expanded}>${icon("activity")}</button>
+          ${can("edit") && e.source === "cron" ? html`<button class="g-btn g-btn--icon g-btn--sm" @click=${() => void proposeEditFromPage(e.id)} title="Edit" aria-label="Edit ${e.name}">${icon("edit")}</button>`
+            : e.manageHref ? html`<a class="g-btn g-btn--icon g-btn--sm" href=${e.manageHref} title="Manage" aria-label="Manage ${e.name}">${icon("edit")}</a>` : nothing}
+          ${can("delete") ? html`<button class="g-btn g-btn--icon g-btn--sm sch-btn-danger" ?disabled=${busy} @click=${() => { if (confirm(`Delete "${e.name}"?`)) void removeSchedule(state, client, e); }} title="Delete" aria-label="Delete ${e.name}">${icon("trash")}</button>` : nothing}
+        </div>
+      </div>
+      ${expanded ? renderScheduleHistory(state, e) : nothing}
+    </div>
+  `;
+}
+
+function renderSchedulesToolbar(state: AppViewState, client: GatewayBrowserClient, entries: ScheduleEntry[]): TemplateResult {
+  const ss = ensureSchedulesState(state);
+  const enabled = entries.filter((e) => e.enabled).length;
+  const counts = countBySource(ss.entries);
+  return html`
+    <div class="sch-toolbar">
+      <button class="g-btn g-btn--primary" @click=${() => void proposeNewFromPage()}>${icon("plus")} New schedule</button>
+      <button class="g-btn" @click=${() => void loadSchedules(state, client)}>${icon(ss.loading ? "loader" : "refresh")} ${ss.loading ? "Loading…" : "Refresh"}</button>
+      <input class="g-input sch-search" type="search" placeholder="Search schedules" .value=${ss.filter.query} aria-label="Search schedules"
+        @input=${(ev: Event) => { ss.filter = { ...ss.filter, query: (ev.target as HTMLInputElement).value }; state.requestUpdate?.(); }} />
+      <span class="sch-toolbar__stats">
+        <span class="sch-pill">${entries.length} schedule${entries.length === 1 ? "" : "s"}</span>
+        <span class="sch-pill sch-pill--ok"><i class="sch-led"></i>${enabled} active</span>
+        <span class="sch-pill" title="Times are shown in this timezone">${ss.ownerTz}</span>
+      </span>
+    </div>
+    ${counts.length > 1 ? html`
+      <div class="sch-presets" role="group" aria-label="Filter by source">
+        <button class="sch-preset ${!ss.filter.source ? "is-active" : ""}" aria-pressed=${!ss.filter.source} @click=${() => { ss.filter = { ...ss.filter, source: "" }; state.requestUpdate?.(); }}>All · ${ss.entries.length}</button>
+        ${counts.map((c) => html`<button class="sch-preset ${ss.filter.source === c.source ? "is-active" : ""}" aria-pressed=${ss.filter.source === c.source}
+          @click=${() => { ss.filter = { ...ss.filter, source: c.source as ScheduleSource }; state.requestUpdate?.(); }}>${SOURCE_LABEL[c.source]} · ${c.count}</button>`)}
+      </div>
+    ` : nothing}
+    ${ss.error ? html`<div class="sch-alert" role="alert">${ss.error}</div>` : nothing}
+    ${ss.sources.filter((s) => s.error).map((s) => html`<div class="sch-alert" role="status">${SOURCE_LABEL[s.source]} couldn't be read: ${s.error}</div>`)}
+    ${ss.supported === false ? html`<div class="sch-alert" role="status">This gateway doesn't support the unified schedule list yet — update it to see every schedule here.</div>` : nothing}
+  `;
+}
+
+function renderAllSchedulesPanel(state: AppViewState, client: GatewayBrowserClient): TemplateResult {
+  const ss = ensureSchedulesState(state);
+  const entries = filterSchedules(ss.entries, ss.filter);
+  return html`
+    <div class="sch-stack" data-panel="all-schedules">
+      ${renderSchedulesToolbar(state, client, entries)}
+      ${ss.loading && ss.entries.length === 0 ? html`<div class="wg-card sch-job sch-job--skel"><div class="wg-skel" style="height:13px;width:40%"></div></div>` : nothing}
+      ${!ss.loading && entries.length === 0 ? html`
+        <div class="wg-surface sch-frame">
+          ${wgEmpty({
+            icon: icon("clock"),
+            title: ss.entries.length ? "No schedules match" : "Nothing scheduled yet",
+            body: "Cron jobs, scheduled workflows, agent tasks, Daily Review, reminders, posting and heartbeats all show up here. Ask any agent to schedule something, or create one.",
+            action: html`<button class="g-btn g-btn--primary g-btn--sm" @click=${() => void proposeNewFromPage()}>${icon("plus")} New schedule</button>`,
+          })}
+        </div>
+      ` : nothing}
+      <div class="sch-stack sch-stack--tight">
+        ${entries.map((e) => renderScheduleRow(state, client, e))}
+      </div>
+    </div>
+  `;
+}
+
+function renderRecurringPanel(state: AppViewState, client: GatewayBrowserClient): TemplateResult {
+  const ss = ensureSchedulesState(state);
+  const entries = filterSchedules(ss.entries, ss.filter);
+  const groups = groupRecurring(entries);
+  return html`
+    <div class="sch-stack" data-panel="recurring">
+      ${renderSchedulesToolbar(state, client, entries.filter((e) => e.bucket !== "once"))}
+      ${groups.length === 0 && !ss.loading ? html`
+        <div class="wg-surface sch-frame">
+          ${wgEmpty({
+            icon: icon("refresh"),
+            title: "No recurring schedules",
+            body: "Daily, weekly and monthly workflows and agent runs appear here, grouped by how often they run.",
+            action: html`<button class="g-btn g-btn--primary g-btn--sm" @click=${() => void proposeNewFromPage()}>${icon("plus")} New schedule</button>`,
+          })}
+        </div>
+      ` : nothing}
+      ${groups.map((g) => html`
+        <section class="sch-recurring" data-bucket=${g.bucket} aria-label=${g.label}>
+          <div class="sch-section__head">
+            <span class="wg-eyebrow">${g.label}</span>
+            <span class="sch-pill">${g.entries.length}</span>
+          </div>
+          <div class="sch-stack sch-stack--tight">
+            ${g.entries.map((e) => renderScheduleRow(state, client, e))}
+          </div>
+        </section>
+      `)}
     </div>
   `;
 }

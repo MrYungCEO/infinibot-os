@@ -6,6 +6,9 @@
  * Styles: ./workflows-glass.css (page-scoped under `.wfg`).
  */
 
+import { renderEmptyStateLessons } from "../learn-content/free-nudge-view";
+import { knownEntitlements } from "../learn-content/shared";
+import { navigateTo } from "../../learn/guided/engine";
 import { html, nothing, svg } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type { GatewayBrowserClient } from "../gateway";
@@ -14,6 +17,10 @@ import { toSanitizedMarkdownHtml } from "../markdown";
 import "../components/doc-agent-panel.js";
 import "../components/import-upload.js";
 import "./workflows-glass.css";
+import "../features/flow_builder/flow-builder.js";
+import { createGatewayFlowHost } from "../features/flow_builder/gateway-host";
+import type { FlowDoc } from "../../../../src/shared/flows/host.js";
+import { primaryTriggerBadge, renderTriggersSection } from "./workflow-triggers";
 import {
   type WfFilter,
   STATUS_LABEL,
@@ -100,10 +107,18 @@ function icon(name: IconName) {
 // ── View-local UI state (filters are client-side; search hits the gateway) ──
 
 
-const ui: { filter: WfFilter; openingId: string | null } = {
+const ui: { filter: WfFilter; openingId: string | null; newFlow: boolean; flowIds: Set<string> } = {
   filter: "all",
   openingId: null,
+  /** Drawer shows an empty <ib-flow-builder> (not yet saved). */
+  newFlow: false,
+  /** Ids saved from the flow builder this session (in case the list predates `kind: "flow"`). */
+  flowIds: new Set(),
 };
+
+function isFlow(wf: { id: string; kind?: string } | null | undefined): boolean {
+  return !!wf && (wf.kind === "flow" || ui.flowIds.has(wf.id));
+}
 
 // ── Polling ──────────────────────────────────────────────────
 
@@ -141,6 +156,11 @@ function bindShortcuts() {
 // ── Derived data helpers ─────────────────────────────────────
 
 function triggerIcon(wf: WorkflowItem): { name: IconName; label: string } {
+  const t = primaryTriggerBadge(wf.triggers);
+  if (t && wf.kind !== "continuous") {
+    const map: Record<string, IconName> = { link: "link", clock: "clock", refresh: "refresh", zap: "bolt", play: "play" };
+    return { name: map[t.icon] ?? "bolt", label: t.label };
+  }
   return wf.kind === "continuous"
     ? { name: "loop", label: "Continuous loop" }
     : { name: "bolt", label: "Manual trigger" };
@@ -157,7 +177,7 @@ export function renderWorkflows(state: AppViewState, client: GatewayBrowserClien
   }
   ensureDaemonPolling(state, client);
   bindShortcuts();
-  const drawerOpen = !!(ws.selected || ws.isCreating);
+  const drawerOpen = !!(ws.selected || ws.isCreating || ui.newFlow);
 
   return html`
     <div class="wfg">
@@ -176,7 +196,7 @@ export function renderWorkflows(state: AppViewState, client: GatewayBrowserClien
       ${drawerOpen ? renderDrawer(ws, state, client) : nothing}
       ${renderRunDialog(ws, state, client)}
     </div>
-    ${ws.selected
+    ${ws.selected && !isFlow(ws.selected)
       ? html`<doc-agent-panel
           .client=${client}
           docType="workflow"
@@ -237,8 +257,21 @@ function renderHero(ws: WorkflowsState, state: AppViewState, client: GatewayBrow
           }}
         ></import-upload>
         <button
+          class="wfg-btn wfg-btn--lg"
+          title="Build a flow from steps on a canvas"
+          @click=${() => {
+            if (ws.dirty && (ws.selected || ws.isCreating) && !confirm("Discard unsaved changes?")) return;
+            ws.selected = null;
+            ws.isCreating = false;
+            ws.dirty = false;
+            ui.newFlow = true;
+            state.requestUpdate?.();
+          }}
+        >${icon("flow")} New flow</button>
+        <button
           class="wfg-btn wfg-btn--primary wfg-btn--lg"
           @click=${() => {
+            ui.newFlow = false;
             startCreateWorkflow(state);
             state.requestUpdate?.();
           }}
@@ -387,6 +420,7 @@ function renderGallery(ws: WorkflowsState, state: AppViewState, client: GatewayB
               }}>${icon("plus")} Create your first workflow</button>`}
         </div>
       </div>
+      ${ws.searchQuery ? nothing : renderEmptyStateLessons("agents", knownEntitlements(), (r) => navigateTo(r))}
     `;
   }
   const list = applyFilter(ws, ws.workflows);
@@ -475,7 +509,7 @@ function renderCard(
         <div class="wfg-card__title">
           <h3 class="wfg-card__name" title=${wf.name}>${wf.name}</h3>
           <div class="wfg-card__meta">
-            ${wf.kind === "continuous" ? html`<span>Loop</span>` : html`<span>One-shot</span>`}
+            ${wf.kind === "continuous" ? html`<span>Loop</span>` : isFlow(wf) ? html`<span>Flow</span>` : html`<span>One-shot</span>`}
             <span aria-hidden="true">·</span>
             <span>${(wf.bodyLength / 1000).toFixed(1)}k chars</span>
             ${wf.notionPageId
@@ -635,10 +669,73 @@ function closeDrawer(ws: WorkflowsState, state: AppViewState) {
   ws.selected = null;
   ws.isCreating = false;
   ws.dirty = false;
+  ui.newFlow = false;
   state.requestUpdate?.();
 }
 
+/** Drawer for `kind: "flow"` workflows: the node-based <ib-flow-builder>, full width. */
+function renderFlowDrawer(ws: WorkflowsState, state: AppViewState, client: GatewayBrowserClient) {
+  const sel = ws.selected;
+  const host = createGatewayFlowHost(client);
+  const onSaved = async (e: CustomEvent<{ flow: FlowDoc }>) => {
+    const flow = e.detail.flow;
+    ui.flowIds.add(flow.id);
+    await loadWorkflows(state, client);
+    if (ui.newFlow || ws.selected?.id !== flow.id) {
+      await loadWorkflow(state, client, flow.id);
+      ui.newFlow = false;
+    }
+    state.requestUpdate?.();
+  };
+  const remove = async () => {
+    if (!sel || !confirm(`Delete flow "${sel.name}"?`)) return;
+    try {
+      await host.deleteFlow(sel.id);
+      ui.flowIds.delete(sel.id);
+      closeDrawer(ws, state);
+      await loadWorkflows(state, client);
+    } catch (err) {
+      ws.error = err instanceof Error ? err.message : String(err);
+    }
+    state.requestUpdate?.();
+  };
+  return html`
+    <div class="wfg-scrim" @click=${() => closeDrawer(ws, state)}></div>
+    <section
+      class="wfg-drawer wfg-drawer--flow"
+      role="dialog"
+      aria-label=${sel ? `Edit flow ${sel.name}` : "New flow"}
+      @keydown=${(e: KeyboardEvent) => {
+        if (e.key === "Escape" && e.target === e.currentTarget) closeDrawer(ws, state);
+      }}
+    >
+      <div class="wfg-drawer__glow" aria-hidden="true"></div>
+      <div class="wfg-drawer__head">
+        <div class="wfg-drawer__titles">
+          <span class="wfg-eyebrow"><i class="wfg-eyebrow__dot"></i>${sel ? "Flow" : "New flow"}</span>
+          <h2 class="wfg-drawer__name">${sel?.name ?? "Build a flow"}</h2>
+        </div>
+        ${sel
+          ? html`<button class="wfg-btn wfg-btn--ghost wfg-btn--icon" aria-label="Delete flow" title="Delete flow"
+              @click=${() => void remove()}>${icon("trash")}</button>`
+          : nothing}
+        <button class="wfg-btn wfg-btn--ghost wfg-btn--icon" aria-label="Close flow builder" title="Close"
+          @click=${() => closeDrawer(ws, state)}>${icon("close")}</button>
+      </div>
+      <div class="wfg-drawer__scroll">
+        ${ws.error ? html`<div class="wfg-empty-note">${ws.error}</div>` : nothing}
+        <ib-flow-builder
+          .host=${host}
+          .flowId=${sel?.id}
+          @flow-saved=${(e: CustomEvent<{ flow: FlowDoc }>) => void onSaved(e)}
+        ></ib-flow-builder>
+      </div>
+    </section>
+  `;
+}
+
 function renderDrawer(ws: WorkflowsState, state: AppViewState, client: GatewayBrowserClient) {
+  if (ui.newFlow || isFlow(ws.selected)) return renderFlowDrawer(ws, state, client);
   const isNew = ws.isCreating;
   const sel = ws.selected;
   const status = sel ? statusOf(ws, sel) : null;
@@ -681,6 +778,7 @@ function renderDrawer(ws: WorkflowsState, state: AppViewState, client: GatewayBr
         <div class="wfg-editor">
           ${ws.editing ? renderRawEditor(ws, state, client) : renderMarkdownPreview(ws, state)}
         </div>
+        ${sel ? renderTriggersSection(state, client, sel.id) : nothing}
         ${sel
           ? html`<div class="wfg-drawer__section">
               <h3 class="wfg-section-head">Run history <span class="wfg-section-head__n">${runs.length}</span></h3>

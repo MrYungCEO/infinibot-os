@@ -11,9 +11,23 @@
  *   2. The `notion` block in infinibot.json (apiKey, syncMode, projectsDbId,
  *      tasksDbId, parentPageId, integrationName)
  *   3. The legacy `NOTION_API_KEY` env var (treated as `mirror` mode)
+ *
+ * The API key itself has ONE resolver, `resolveNotionApiKey()` — see its doc
+ * comment for the precedence (it differs between SaaS and self-hosted).
  */
+import fs from "node:fs";
 import type { DatabasesStore } from "./store.js";
+import {
+  getAgentSecret,
+  listAgentSecretRefsForKey,
+  setAgentSecret,
+} from "../agents/agent-secret-store.js";
+import { resolveAuthStorePath } from "../agents/auth-profiles/paths.js";
 import { loadConfig as loadAppConfig } from "../config/io.js";
+import { resolveSharedDir, resolveStateDir } from "../config/paths.js";
+import { isSaasMode } from "../saas/config.js";
+import { isFleetTenantMachineEnv } from "../saas/fleet-config-guard.js";
+import { isSaasTenantScope } from "../saas/tenant-config.js";
 
 export type NotionSyncMode =
   /** No Notion sync at all. Local SQLite is the only source. */
@@ -131,6 +145,10 @@ export function getNotionConfig(): NotionConfig {
     ...fromConfigFile,
     ...runtimeOverride,
   };
+  // The key always comes from the one resolver (SaaS never sees the process
+  // env key; a freshly saved key beats a stale env var on self-hosted).
+  const resolvedKey = resolveNotionApiKey();
+  merged.apiKey = resolvedKey?.key ?? null;
   // Bindings need a deeper merge — spread above replaces the whole map.
   merged.bindings = {
     ...fromConfigFile.bindings,
@@ -139,8 +157,12 @@ export function getNotionConfig(): NotionConfig {
 
   // Env-only fallback: if a key is present but no explicit syncMode was set,
   // treat the env var as a mirror request — preserves old user setups.
+  // (A SaaS key saved only through the setup card / API Keys page never
+  // reached the env before, so it doesn't switch background sync on either.)
+  const mirrorCapable =
+    !!resolvedKey && (!["vault", "auth-profile"].includes(resolvedKey.source) || !isSaasMode());
   if (
-    merged.apiKey &&
+    mirrorCapable &&
     merged.syncMode === "off" &&
     !fromConfigFile.syncMode &&
     runtimeOverride?.syncMode === undefined
@@ -182,34 +204,145 @@ function sanitizeApiKey(raw: string | null | undefined): string | null {
 }
 
 export function getNotionApiKeyOrNull(): string | null {
-  const cfg = getNotionConfig();
   if (!isNotionEnabled()) return null;
-  return sanitizeApiKey(cfg.apiKey);
+  return resolveNotionApiKey()?.key ?? null;
+}
+
+/** Where a resolved Notion key came from (never the value itself). */
+export type NotionKeySource = "wizard" | "vault" | "config" | "auth-profile" | "env";
+
+export interface ResolvedNotionKey {
+  key: string;
+  source: NotionKeySource;
+}
+
+/** Name of the named secret the setup card / request_secret stores the key under. */
+export const NOTION_VAULT_SECRET_NAME = "notion-api-key";
+
+export interface ResolveNotionKeyDeps {
+  env?: NodeJS.ProcessEnv;
+  /** Override SaaS detection (tests). Default: SAAS_MODE. */
+  saas?: boolean;
+  /** Override "member scope on a shared multi-tenant gateway" detection (tests). */
+  sharedTenantScope?: boolean;
+  stateDir?: string;
+  readConfigKey?: () => string | null | undefined;
+  readAuthProfileKey?: () => string | null | undefined;
 }
 
 /**
- * Like `getNotionApiKeyOrNull` but does not require background sync to be
- * enabled — returns the key as long as one is configured. Import is an
- * explicit, scoped operation the user is initiating right now; gating it
- * on `syncMode !== "off"` meant `business.notion.databases` (raw env-var
- * read) showed the user their databases while `notion.import.listDatabases`
- * claimed Notion was "not configured" — same key, different gates.
+ * Vault dirs to search: the request's own state dir first, then — only where
+ * the shared root belongs to the same person (self-hosted, or a fleet tenant
+ * Machine, i.e. not a member on a shared gateway) — the root. On a tenant
+ * Machine an agent's setup card runs outside the member's request scope, so
+ * its key lands in the root vault (`/data/agent-secrets.json`) while member
+ * RPCs read `/data/users/<ns>`.
+ */
+function vaultDirs(sharedTenantScope: boolean): string[] {
+  const dirs = [resolveStateDir()];
+  if (!sharedTenantScope) dirs.push(resolveSharedDir());
+  return [...new Set(dirs)];
+}
+
+function readVaultNotionKey(dirs: Array<string | undefined>): string | null {
+  for (const stateDir of dirs) {
+    try {
+      for (const ref of listAgentSecretRefsForKey(NOTION_VAULT_SECRET_NAME, { stateDir })) {
+        const v = sanitizeApiKey(getAgentSecret(ref, { stateDir }));
+        if (v) return v;
+      }
+    } catch {
+      /* unreadable store = no vault key here */
+    }
+  }
+  return null;
+}
+
+function readAuthProfileNotionKey(): string | null {
+  try {
+    const raw = JSON.parse(fs.readFileSync(resolveAuthStorePath(), "utf8")) as {
+      profiles?: Record<string, { provider?: string; type?: string; key?: string; token?: string }>;
+    };
+    const profiles = Object.entries(raw?.profiles ?? {}).filter(
+      ([, p]) => p?.provider === "notion",
+    );
+    profiles.sort(([a], [b]) => (a === "notion:default" ? -1 : b === "notion:default" ? 1 : 0));
+    for (const [, p] of profiles) {
+      const v = sanitizeApiKey(p.type === "token" ? p.token : p.key);
+      if (v) return v;
+    }
+  } catch {
+    /* no auth store */
+  }
+  return null;
+}
+
+function readConfigFileNotionKey(): string | null {
+  try {
+    const block = (loadAppConfig() ?? {}).notion as { apiKey?: unknown } | undefined;
+    return typeof block?.apiKey === "string" ? block.apiKey : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * THE Notion API key resolver. Every Notion code path (badge/setup-card check,
+ * business.notion.*, notion.db.*, the importers, documents.*, kanban/task
+ * sync, bidirectional sync, the proxy) goes through this.
  *
- * Env var wins over the file-stored key here: `business.notion.databases`
- * reads `process.env.NOTION_API_KEY` directly with no merge, so the user's
- * Notion picker on the Business page is always using the env-var
- * integration. If the file-stored key (set during initial wizard setup)
- * points at a different integration with less DB access, the import flows
- * would show 0 databases while the business picker showed plenty — same
- * Notion workspace, two integrations, two views of "your" databases.
- * Aligning the import path with the env var fixes that asymmetry; the
- * file-stored key falls back through when no env var is set.
+ * Saved keys are the user's: the vault entry the setup card / request_secret
+ * writes (`vault://agents/<id>/notion-api-key`, `main` first) wins over the
+ * wizard's `notion.apiKey` in infinibot.json, because the card is the
+ * "Reconnect" path — it only writes the vault, so a stale config key must not
+ * shadow it. (`writeNotionConfig` updates an existing vault entry when the
+ * wizard saves a new key, so the two never disagree the other way round.)
+ *
+ *   SaaS (SAAS_MODE=1) — NEVER the process env: on a shared gateway that is
+ *   the operator's key, on a tenant Machine it is a boot-time copy that goes
+ *   stale on reconnect.
+ *     wizard override → vault (the member's dir, then — on a fleet tenant
+ *     Machine only — the Machine's root) → infinibot.json notion.apiKey → API Keys page
+ *     (auth profile `notion:*`) → none.
+ *     On a shared multi-tenant gateway (member scope, no FLEET_TENANT_ID) the
+ *     process-wide override and the shared infinibot.json are the operator's
+ *     too, so a member gets only their own vault / auth profile.
+ *
+ *   Self-hosted / desktop / npm:
+ *     wizard override → vault → infinibot.json → auth profile → NOTION_API_KEY.
+ *     The env var is last so an old exported key can't override a key the
+ *     user just saved.
+ */
+export function resolveNotionApiKey(deps: ResolveNotionKeyDeps = {}): ResolvedNotionKey | null {
+  const env = deps.env ?? process.env;
+  const saas = deps.saas ?? isSaasMode();
+  const sharedTenantScope =
+    deps.sharedTenantScope ?? (saas && isSaasTenantScope() && !isFleetTenantMachineEnv(env));
+  const pick = (raw: string | null | undefined, source: NotionKeySource) => {
+    const key = sanitizeApiKey(raw);
+    return key ? { key, source } : null;
+  };
+  return (
+    (sharedTenantScope ? null : pick(runtimeOverride?.apiKey, "wizard")) ??
+    pick(
+      readVaultNotionKey(deps.stateDir ? [deps.stateDir] : vaultDirs(sharedTenantScope)),
+      "vault",
+    ) ??
+    (sharedTenantScope
+      ? null
+      : pick((deps.readConfigKey ?? readConfigFileNotionKey)(), "config")) ??
+    pick((deps.readAuthProfileKey ?? readAuthProfileNotionKey)(), "auth-profile") ??
+    (saas ? null : pick(env.NOTION_API_KEY, "env"))
+  );
+}
+
+/**
+ * The key for explicit, user-initiated work (import, database lists). Unlike
+ * `getNotionApiKeyOrNull` it does not require background sync to be on.
+ * Precedence: `resolveNotionApiKey()`.
  */
 export function getNotionApiKeyForImport(): string | null {
-  const envKey = sanitizeApiKey(process.env.NOTION_API_KEY);
-  if (envKey) return envKey;
-  const cfg = getNotionConfig();
-  return sanitizeApiKey(cfg.apiKey);
+  return resolveNotionApiKey()?.key ?? null;
 }
 
 /**
@@ -243,6 +376,18 @@ export async function writeNotionConfig(patch: Partial<NotionConfig>): Promise<N
       ? { ...(parsed as Record<string, unknown>) }
       : {};
   const existingNotion = (current.notion as Partial<NotionConfig>) ?? {};
+  // A newly saved wizard key replaces any vault copy (the vault wins in
+  // resolveNotionApiKey, so an old vault key would otherwise shadow it).
+  const newKey = sanitizeApiKey(patch.apiKey ?? null);
+  if (newKey) {
+    try {
+      for (const ref of listAgentSecretRefsForKey(NOTION_VAULT_SECRET_NAME)) {
+        setAgentSecret(ref, newKey);
+      }
+    } catch {
+      /* best effort: the config write below still lands */
+    }
+  }
   const next: Partial<NotionConfig> = {
     ...existingNotion,
     ...patch,

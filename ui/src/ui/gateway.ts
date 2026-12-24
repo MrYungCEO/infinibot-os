@@ -98,6 +98,7 @@ export class GatewayBrowserClient {
   private handshakeDone = false;
   private backoffMs = 800;
   private reconnectAttempt = 0;
+  private reconnectTimer: number | null = null;
   private eventSubscribers = new Set<(evt: GatewayEventFrame) => void>();
   /** Hosted wake-mode workspace asleep: no reconnect until it is woken (cloud/gateway-sleep.ts). */
   private parked = false;
@@ -194,6 +195,22 @@ export class GatewayBrowserClient {
     return this.ws?.readyState === WebSocket.OPEN;
   }
 
+  /**
+   * Reconnect now, skipping the backoff (a hosted workspace restart / upgrade
+   * just finished: cloud/machine-ops.ts). No-op while a socket is open or opening.
+   */
+  reconnectNow() {
+    if (this.closed) return;
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.parked = false;
+    this.backoffMs = 800;
+    this.connect();
+  }
+
   private connect() {
     if (this.closed) return;
     if (isGatewaySleeping()) {
@@ -236,7 +253,10 @@ export class GatewayBrowserClient {
     const delay = this.backoffMs;
     this.backoffMs = Math.min(this.backoffMs * 1.7, 15_000);
     this.opts.onReconnecting?.({ attempt: this.reconnectAttempt, delayMs: delay });
-    window.setTimeout(() => this.connect(), delay);
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, delay);
   }
 
   private flushPending(err: Error) {
@@ -468,7 +488,15 @@ export class GatewayBrowserClient {
       if (!pending) return;
       this.pending.delete(res.id);
       if (res.ok) pending.resolve(res.payload);
-      else pending.reject(new Error(res.error?.message ?? "request failed"));
+      else
+        pending.reject(
+          // Keep the server's machine-readable code/details (e.g. a plugin
+          // update error's next step) on the Error for callers that use them.
+          Object.assign(new Error(res.error?.message ?? "request failed"), {
+            code: res.error?.code,
+            details: res.error?.details,
+          }),
+        );
       return;
     }
   }

@@ -5,7 +5,7 @@
  * Send via email.send (auto-closes on success like the web).
  */
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, Text, KeyboardAvoidingView, Platform } from 'react-native';
 
 import { useUIKit, SPACE, BottomSheet, Button, Field, Chip } from '../../ui-kit';
 import {
@@ -15,6 +15,7 @@ import {
   buildSendParams,
   errMessage,
 } from './inbox-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function ComposeSheet({ visible, onClose, gateway, initial }) {
   const { colors, type } = useUIKit();
@@ -124,9 +125,9 @@ export function ComposeSheet({ visible, onClose, gateway, initial }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   footer: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
-});
+}));
 
 export default ComposeSheet;

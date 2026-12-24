@@ -13,11 +13,14 @@
  * (src/ui-targets/ui-targets.test.ts enforces it).
  */
 
+import { GUIDE_TARGETS } from "../guides/targets.js";
 import { pluginDetailRoute, pluginOpenReveal } from "./derive.js";
 import type { UiTarget } from "./types.js";
 import { targetAttrSelector as ib } from "./types.js";
 
-type Curated = UiTarget | (Partial<UiTarget> & { id: string; extends: true });
+type Curated =
+  | (UiTarget & { requires?: string })
+  | (Partial<UiTarget> & { id: string; extends: true; requires?: string });
 
 const c = (t: Omit<UiTarget, "source">): UiTarget => ({ ...t, source: "curated" });
 const ext = (t: Partial<UiTarget> & { id: string }): Curated => ({ ...t, extends: true });
@@ -67,6 +70,37 @@ const SETUP_SECTIONS: Array<{
     title: "Advanced wizard",
     description: "The advanced setup wizard: federation, coding agents and Notion.",
     keywords: ["advanced wizard", "advanced setup", "federation", "notion setup"],
+  },
+  {
+    id: "remote",
+    title: "Remote access",
+    description: "Reach this InfiniBot from anywhere: Tailscale private link and phone access.",
+    keywords: [
+      "remote access",
+      "tailscale",
+      "access from anywhere",
+      "phone access",
+      "private link",
+    ],
+    cloud: false,
+  },
+  {
+    id: "kinglyvault",
+    title: "Connect KinglyVault",
+    description: "Link your KinglyVault account so purchases and member perks unlock here.",
+    keywords: ["kinglyvault", "connect kinglyvault", "link kinglyvault", "kv account"],
+  },
+  {
+    id: "desktop-orb",
+    title: "Desktop orb",
+    description: "Hotkey orb, lasso and screen context.",
+    keywords: ["desktop orb", "orb", "floating orb", "voice orb"],
+  },
+  {
+    id: "backups",
+    title: "Backups",
+    description: "Snapshot before every update, restore in one click.",
+    keywords: ["backup", "backups", "restore", "export state"],
   },
   {
     id: "install",
@@ -133,6 +167,57 @@ const setupSectionTargets: Curated[] = [
     keywords: ["components", "optional packs", "voice pack", "local llm pack"],
     aliases: ["section:setup/components"],
     selectors: [ib("section:setup/components")],
+    availability: { cloud: false },
+  }),
+];
+
+// ── Tailscale dashboard link (Setup › Remote access + Settings › Access) ────
+// <ib-tailscale-dashboard-link>, backed by network.tailscale.dashboardLink.
+
+const TAILSCALE_LINK_KEYWORDS = [
+  "tailscale dashboard link",
+  "tailscale link",
+  "magicdns",
+  "magic dns",
+  "ts.net",
+  "tailnet",
+  "tailnet link",
+  "dashboard url",
+  "dashboard link",
+  "open dashboard on phone",
+  "open dashboard from another computer",
+  "remote dashboard",
+  "tailscale serve",
+  "100.x",
+  "copy link with access",
+];
+
+const tailscaleLinkTargets: Curated[] = [
+  c({
+    id: "control:setup/tailscale-dashboard-link",
+    kind: "control",
+    title: "Setup › Remote access › Tailscale dashboard link",
+    description:
+      "The MagicDNS (https://<machine>.<tailnet>.ts.net) link of this dashboard: copy, open, QR for phones, live Tailscale status and one-click HTTPS (tailscale serve).",
+    keywords: TAILSCALE_LINK_KEYWORDS,
+    route: "/setup",
+    reveal: [{ kind: "event", name: "infinibot:setup-section", detail: { section: "remote" } }],
+    selectors: [ib("control:setup/tailscale-dashboard-link")],
+    parent: "section:setup/remote",
+    tab: "setup",
+    availability: { cloud: false },
+  }),
+  c({
+    id: "control:access/tailscale-dashboard-link",
+    kind: "control",
+    title: "Settings › Access › Tailscale dashboard link",
+    description:
+      "The same Tailscale MagicDNS dashboard link card on the Team & Access settings page (admins).",
+    keywords: TAILSCALE_LINK_KEYWORDS,
+    route: "/access",
+    selectors: [ib("control:access/tailscale-dashboard-link")],
+    parent: "page:access",
+    tab: "access",
     availability: { cloud: false },
   }),
 ];
@@ -463,7 +548,7 @@ const topbarTargets: Curated[] = [
     kind: "control",
     title: "Chat sidebar › Read aloud",
     description:
-      "Read agent replies aloud with your Robovoice voice (needs the Robovoice plugin linked; billed per reply).",
+      "Read agent replies aloud with your chosen voice (local engine or a cloud voice on your own key, set in Setup › Voice).",
     keywords: ["read aloud", "text to speech", "tts", "speak replies", "voice replies"],
     reveal: chatOpen,
     selectors: ['[data-ib-target="control:chat/read-aloud"]'],
@@ -474,7 +559,7 @@ const topbarTargets: Curated[] = [
     kind: "control",
     title: "Chat sidebar › Talk",
     description:
-      "Dictate a message with Robovoice speech-to-text — click to start/stop, or hold to talk (billed per second).",
+      "Dictate a message with speech-to-text (local or your own provider key) — click to start/stop, or hold to talk.",
     keywords: ["talk", "dictate", "microphone", "speech to text", "stt", "voice input"],
     reveal: chatOpen,
     selectors: ['[data-ib-target="control:chat/talk"]'],
@@ -833,6 +918,29 @@ const meshTargets: Curated[] = [
     tab: "mesh",
   }),
   c({
+    id: "control:mesh/customize-characters",
+    kind: "control",
+    title: "Agent Mesh › Characters",
+    description: "Customize the 3D characters that represent your CLI agents (3D view only).",
+    keywords: ["customize characters", "agent characters", "cli agent characters", "3d characters"],
+    route: "/mesh",
+    selectors: [ib("control:mesh/customize-characters")],
+    parent: "page:mesh",
+    tab: "mesh",
+  }),
+  c({
+    id: "control:mesh/customize",
+    kind: "control",
+    title: "Agent Mesh › Customize",
+    description:
+      "Customize the map: theme, backdrop, agent images, rooms and decorations (2D map).",
+    keywords: ["customize map", "mesh theme", "map backdrop", "agent images", "decorations"],
+    route: "/mesh",
+    selectors: [ib("control:mesh/customize")],
+    parent: "page:mesh",
+    tab: "mesh",
+  }),
+  c({
     id: "control:mesh/stats",
     kind: "control",
     title: "Agent Mesh › Live metrics",
@@ -882,6 +990,178 @@ const meshTargets: Curated[] = [
     keywords: ["graph back", "exit focus"],
     route: "/memory?view=graph",
     selectors: ['[data-ib-target="control:knowledge-graph/back"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/add-node",
+    kind: "control",
+    title: "Knowledge graph › Add node",
+    description:
+      "Create a note, project, task, person, decision, issue, opportunity or client node (optionally linked to the selected node).",
+    keywords: ["add node", "new node", "create node", "add to graph"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/add-node"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/find-path",
+    kind: "control",
+    title: "Knowledge graph › Find path",
+    description: "Show how two nodes connect: animates the shortest chain of links between them.",
+    keywords: ["find path", "how does it connect", "connection between", "path between"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/find-path"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/path",
+    kind: "control",
+    title: "Knowledge graph › Path banner",
+    description: "The highlighted path in words — click a hop to fly to it.",
+    keywords: ["path banner", "highlighted path"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/path"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/minimap",
+    kind: "control",
+    title: "Knowledge graph › Minimap",
+    description: "Overview of the whole graph; click to fly there.",
+    keywords: ["minimap", "overview map"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/minimap"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/undo",
+    kind: "control",
+    title: "Knowledge graph › Undo",
+    description: "Undo the last graph change (also Ctrl+Z).",
+    keywords: ["undo graph", "undo last change"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/undo"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/hops",
+    kind: "control",
+    title: "Knowledge graph › Glow neighbourhood",
+    description: "Glow the selected node and everything within 1, 2 or 3 hops; the rest dims.",
+    keywords: ["neighbourhood", "n-hop", "glow connections", "highlight neighbours"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/hops"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/path-from",
+    kind: "control",
+    title: "Knowledge graph › Path to…",
+    description: "From the selected node, pick another to animate the path between them.",
+    keywords: ["path to"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/path-from"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/link-from",
+    kind: "control",
+    title: "Knowledge graph › Link…",
+    description: "Link the selected node to another with a relation label.",
+    keywords: ["link with label", "relation label"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/link-from"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/edit",
+    kind: "control",
+    title: "Knowledge graph › Edit node",
+    description: "Edit the selected node's title, type, tags and notes.",
+    keywords: ["edit node", "rename node", "change type"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/edit"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/merge",
+    kind: "control",
+    title: "Knowledge graph › Merge duplicates",
+    description: "Merge the selected same-type nodes into one (links and tags move to the keeper).",
+    keywords: ["merge duplicates", "dedupe nodes"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/merge"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/node-title",
+    kind: "control",
+    title: "Knowledge graph › Node title field",
+    keywords: ["node title"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/node-title"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/node-save",
+    kind: "control",
+    title: "Knowledge graph › Save node",
+    keywords: ["save node"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/node-save"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/link-label",
+    kind: "control",
+    title: "Knowledge graph › Link relation label",
+    keywords: ["link label"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/link-label"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/link-save",
+    kind: "control",
+    title: "Knowledge graph › Create link",
+    keywords: ["create link"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/link-save"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "control:knowledge-graph/delete-confirm",
+    kind: "control",
+    title: "Knowledge graph › Confirm delete",
+    keywords: ["confirm delete node"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="control:knowledge-graph/delete-confirm"]'],
+    parent: "page:memory/graph",
+    tab: "knowledge-graph",
+  }),
+  c({
+    id: "modal:knowledge-graph/manage",
+    kind: "modal",
+    title: "Knowledge graph › Node / link editor",
+    description: "The add / edit node, link, path, merge and delete dialog.",
+    keywords: ["node editor", "link editor"],
+    route: "/memory?view=graph",
+    selectors: ['[data-ib-target="modal:knowledge-graph/manage"]'],
     parent: "page:memory/graph",
     tab: "knowledge-graph",
   }),
@@ -1094,7 +1374,7 @@ const pluginsPageTargets: Curated[] = [
     // Plugins was a Setup sub-tab until 2026-10-16; keep the old id resolvable.
     aliases: ["page:setup/plugins"],
     description:
-      "Install, turn on/off and configure plugins (Solatrix, Infinitrade, Robovoice, Business & Agency…).",
+      "Install, turn on/off and configure plugins (Solatrix, Infinitrade, FlyPic, Business & Agency…).",
     keywords: [
       "plugins",
       "plugin marketplace",
@@ -1109,6 +1389,7 @@ const pluginsPageTargets: Curated[] = [
 
 export const CURATED_TARGETS: Curated[] = [
   ...setupSectionTargets,
+  ...tailscaleLinkTargets,
   ...coderTargets,
   ...apiKeyTargets,
   ...channelTargets,
@@ -1117,4 +1398,6 @@ export const CURATED_TARGETS: Curated[] = [
   ...solatrixTargets,
   ...meshTargets,
   ...pluginsPageTargets,
+  // Places guided walkthroughs spotlight (src/guides/targets.ts).
+  ...GUIDE_TARGETS,
 ];

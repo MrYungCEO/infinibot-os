@@ -314,6 +314,8 @@ export interface DiscordChannel {
   position: number;
   topic?: string;
   permissions?: ChannelPermission[];
+  /** Raw permission overwrites from the REST API (type 0 = role, 1 = member). */
+  overwrites?: Array<{ id: string; type: number; allow: string; deny: string }>;
 }
 
 export interface DiscordRole {

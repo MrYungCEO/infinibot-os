@@ -9,6 +9,100 @@ import {
   ToolsMediaSchema,
 } from "./zod-schema.core.js";
 
+const VoicePersonaTtsBindingSchema = z
+  .object({
+    engine: z.union([
+      z.literal("auto"),
+      z.literal("chatterbox"),
+      z.literal("kokoro"),
+      z.literal("openai"),
+      z.literal("elevenlabs"),
+      z.literal("deepgram"),
+      z.literal("cartesia"),
+    ]),
+    voice: z.string().max(80).optional(),
+    speed: z.number().min(0.5).max(2).optional(),
+  })
+  .strict();
+
+const VoicePersonaTtsSchema = VoicePersonaTtsBindingSchema.extend({
+  fallback: VoicePersonaTtsBindingSchema.optional(),
+}).strict();
+
+export const VoicePersonaSchema = z
+  .object({
+    id: z.string().min(1).max(40),
+    name: z.string().min(1).max(60),
+    presetId: z.string().max(40).optional(),
+    card: z.string().max(900),
+    icon: z.string().max(40).optional(),
+    prompt: z.string().max(4000).optional(),
+    speakingStyle: z.string().max(300).optional(),
+    speechSpeed: z.number().min(0.5).max(2).optional(),
+    /** "loud" = the Energy: loud tone preset (max energy, loudest TTS settings). */
+    delivery: z.union([z.literal("normal"), z.literal("loud")]).optional(),
+    style: z
+      .object({
+        casual: z.number().min(0).max(100),
+        humor: z.number().min(0).max(100),
+        chatty: z.number().min(0).max(100),
+        slang: z.number().min(0).max(100),
+        pacing: z.union([z.literal("slow"), z.literal("steady"), z.literal("quick")]),
+        sentenceLength: z.union([z.literal("short"), z.literal("medium")]),
+        warmth: z.number().min(0).max(100).optional(),
+        energy: z.number().min(0).max(100).optional(),
+      })
+      .strict(),
+    rules: z.array(z.string().max(240)).max(12),
+    catchphrases: z.array(z.string().max(80)).max(12),
+    avoid: z.array(z.string().max(60)).max(12),
+    /** Words / phrases the character may use (the user's own list). */
+    vocabulary: z.array(z.string().max(60)).max(40).optional(),
+    /** Local style rewriter (18+ / private personas only). */
+    rewriter: z
+      .object({
+        mode: z.union([z.literal("off"), z.literal("local"), z.literal("brain")]),
+        runtime: z.string().max(60).optional(),
+        model: z.string().max(160).optional(),
+        strength: z.number().min(0).max(100),
+        budgetMs: z.number().int().min(50).max(5000),
+        device: z.union([z.literal("gpu"), z.literal("cpu")]).optional(),
+      })
+      .strict()
+      .optional(),
+    greeting: z.string().max(200).optional(),
+    signOff: z.string().max(200).optional(),
+    language: z.string().max(40).optional(),
+    accent: z.string().max(40).optional(),
+    tone: z.union([
+      z.literal("neutral"),
+      z.literal("street"),
+      z.literal("formal"),
+      z.literal("hype"),
+      z.literal("dry"),
+      z.literal("warm"),
+      z.literal("calm"),
+      z.literal("funny"),
+      z.literal("exec"),
+    ]),
+    /** "user" (default) = the user's own voice; "custom" = this persona's `tts`. */
+    voiceMode: z.union([z.literal("user"), z.literal("custom")]).optional(),
+    tts: VoicePersonaTtsSchema.optional(),
+    /** A voice that suits the character; never applied on its own. */
+    suggestedTts: VoicePersonaTtsSchema.optional(),
+  })
+  .strict();
+
+/** Voice page persona library (`voice.personaLibrary`). */
+export const VoicePersonaLibrarySchema = z
+  .object({
+    custom: z.array(VoicePersonaSchema).max(48).optional(),
+    overrides: z.record(z.string().max(40), VoicePersonaSchema).optional(),
+    defaultPersonaId: z.string().max(40).optional(),
+    channelDefaults: z.record(z.string().max(40), z.string().max(40)).optional(),
+  })
+  .strict();
+
 export const HeartbeatSchema = z
   .object({
     every: z.string().optional(),
@@ -226,7 +320,13 @@ export const ToolsWebSchema = z
   .optional();
 
 export const ToolProfileSchema = z
-  .union([z.literal("minimal"), z.literal("coding"), z.literal("messaging"), z.literal("full")])
+  .union([
+    z.literal("minimal"),
+    z.literal("coding"),
+    z.literal("messaging"),
+    z.literal("full"),
+    z.literal("owner"),
+  ])
   .optional();
 
 export const ToolPolicyWithProfileSchema = z
@@ -308,6 +408,14 @@ export const AgentToolsSchema = z
     sandbox: z
       .object({
         tools: ToolPolicySchema,
+      })
+      .strict()
+      .optional(),
+    // Orchestration by default (src/agents/orchestration-access.ts).
+    orchestration: z
+      .object({
+        enabled: z.boolean().optional(),
+        sharedRooms: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -450,6 +558,45 @@ export const AgentEntrySchema = z
     heartbeat: HeartbeatSchema,
     identity: IdentitySchema,
     groupChat: GroupChatSchema,
+    // Agents page card + organisation (ui/src/ui/views/agent-editor.ts).
+    department: z.string().max(60).optional(),
+    role: z.string().max(80).optional(),
+    archived: z.boolean().optional(),
+    // "off" = this agent never reads/writes the shared memory tools.
+    memoryScope: z.union([z.literal("shared"), z.literal("off")]).optional(),
+    // "ask-risky" = restarts, config writes, deletes and bulk sends ask the
+    // owner first (src/agents/owner-access.ts gates), for any profile.
+    approvals: z
+      .object({ mode: z.union([z.literal("default"), z.literal("ask-risky")]).optional() })
+      .strict()
+      .optional(),
+    limits: z
+      .object({
+        // Default timeout for coder runs this agent starts.
+        timeoutMinutes: z.number().int().positive().max(240).optional(),
+        // Advisory daily spend target shown on the agents page.
+        dailyBudgetUsd: z.number().nonnegative().optional(),
+      })
+      .strict()
+      .optional(),
+    voice: z
+      .object({
+        provider: z.string().optional(),
+        voiceId: z.string().optional(),
+        // Voice Personas (src/gateway/voice/persona): the agent's speaking
+        // characters on calls, a quick-switch set + the active one.
+        personas: z.array(VoicePersonaSchema).max(16).optional(),
+        activePersonaId: z.string().max(40).optional(),
+        personaEnabled: z.boolean().optional(),
+        personaInChat: z.boolean().optional(),
+        personaRewrite: z
+          .union([z.literal("off"), z.literal("filter"), z.literal("llm")])
+          .optional(),
+      })
+      .strict()
+      .optional(),
+    // Default orchestration grant recorded once (migrateOrchestrationDefaults).
+    _orchestration: z.string().optional(),
     // Reference to the encrypted per-agent Telegram bot token (vault://… form).
     // The plaintext is never stored in config.
     telegramBotTokenRef: z.string().optional(),
@@ -468,6 +615,8 @@ export const AgentEntrySchema = z
     subagents: z
       .object({
         allowAgents: z.array(z.string()).optional(),
+        maxDepth: z.number().int().positive().max(10).optional(),
+        maxChildren: z.number().int().positive().max(100).optional(),
         model: z
           .union([
             z.string(),
@@ -536,6 +685,8 @@ export const AgentEntrySchema = z
     _seedTools: z.array(z.string()).optional(),
     // Owning plugin of a plugin-contributed roster agent (plugins/agent-contributions.ts).
     _plugin: z.string().optional(),
+    // Owner full-access default applied once (standard-roster applyOwnerAccessDefault).
+    _ownerAccess: z.string().optional(),
   })
   .strict();
 

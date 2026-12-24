@@ -13,13 +13,13 @@ describe("paid plugin card state", () => {
   it("a locked paid plugin shows Buy and never Enable", () => {
     expect(accessBlock(locked)).toMatchObject({ kind: "paid", label: "Locked" });
     expect(cardStatus(locked).kind).toBe("paid");
-    expect(primaryAction(locked)).toEqual({ kind: "buy", label: "Buy · $19" });
+    expect(primaryAction(locked)).toEqual({ kind: "buy", label: "Upgrade to Pro" });
     expect(accessBadge(locked)).toEqual({ kind: "paid", label: "$19" });
   });
   it("droid-swarm is a paid plugin with Buy, never a Desktop lock", () => {
     const d = { ...locked, id: "droid-swarm", access: { ...locked.access!, price: { priceCents: 4900, currency: "USD", label: "$49" } } } as PluginSummary;
     expect(cardStatus(d).kind).toBe("paid");
-    expect(primaryAction(d)).toEqual({ kind: "buy", label: "Buy · $49" });
+    expect(primaryAction(d)).toEqual({ kind: "buy", label: "Upgrade to Pro" });
     expect(accessBadge(d)).toEqual({ kind: "paid", label: "$49" });
   });
   it("the owner grant shows as Owner", () => {
@@ -31,7 +31,7 @@ describe("paid plugin card state", () => {
     const owned = { ...locked, access: { ...locked.access!, status: "unlocked", loadable: true, source: "plan:ceo" } } as PluginSummary;
     expect(accessBlock(owned)).toBeNull();
     expect(primaryAction(owned).kind).toBe("enable");
-    expect(accessBadge(owned)).toEqual({ kind: "owned", label: "Included with your CEO plan" });
+    expect(accessBadge(owned)).toEqual({ kind: "owned", label: "Included in your Pro plan" });
   });
   it("a paid plugin the hosted cloud plan governs (status free) has no KinglyVault badge or gate", () => {
     const hosted = { ...locked, access: { ...locked.access!, status: "free", loadable: true } } as PluginSummary;
@@ -67,7 +67,7 @@ describe("onboarding reads the gateway's compat gate fields", () => {
 describe("price tag: exactly one of Free / Included / Owned / Buy", () => {
   const unlocked = (source: string) => ({ ...locked, access: { ...locked.access!, status: "unlocked", loadable: true, source } }) as PluginSummary;
   it("not owned → Buy with the price; owned purchase → Owned", () => {
-    expect(priceTag(locked)).toMatchObject({ kind: "buy", label: "Buy $19" });
+    expect(priceTag(locked)).toMatchObject({ kind: "buy", label: "Pro" });
     expect(priceTag(unlocked("purchase"))).toMatchObject({ kind: "owned", label: "Owned" });
     expect(priceTag(unlocked("sandbox"))).toMatchObject({ kind: "owned" });
   });
@@ -75,7 +75,7 @@ describe("price tag: exactly one of Free / Included / Owned / Buy", () => {
     for (const src of ["plan:ceo", "plan:vip", "admin", "admin:owner"]) {
       const t = priceTag(unlocked(src));
       expect(t?.kind).toBe("included");
-      expect(t?.label).toBe(src === "plan:ceo" ? "Included with your CEO plan" : "Included");
+      expect(t?.label).toBe(src === "plan:ceo" ? "Included in your Pro plan" : "Pro · Included");
     }
   });
   it("free plugins say Free; a cloud plan that includes a paid plugin says Included", () => {

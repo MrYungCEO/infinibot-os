@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, TextInput, StyleSheet, TouchableOpacity, Linking } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, Linking } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING } from '../../constants/theme';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function UrlEditor({
   value,
@@ -162,12 +163,12 @@ export function UrlEditor({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {},
   inputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.surface,
+    backgroundColor: COLORS.glassThin,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: COLORS.border,
@@ -176,7 +177,7 @@ const styles = StyleSheet.create({
   },
   inputWrapFocused: {
     borderColor: COLORS.primary,
-    backgroundColor: COLORS.background,
+    backgroundColor: COLORS.inputBg,
   },
   inputWrapError: {
     borderColor: COLORS.error,
@@ -220,4 +221,4 @@ const styles = StyleSheet.create({
     color: COLORS.primary,
     fontWeight: '500',
   },
-});
+}));

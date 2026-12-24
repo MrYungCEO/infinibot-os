@@ -76,7 +76,10 @@ describe("browser + AI apps areas", () => {
     expect(stepFromParam("browser")).toBe("browser");
     expect(stepFromParam("chrome")).toBe("browser");
     expect(stepFromParam("mcp")).toBe("aiapps");
-    expect(stepFromParam("kv")).toBe("kinglyvault");
+    // The retired "Your account" step: old links land on the plan.
+    expect(stepFromParam("kv")).toBe("recommend");
+    expect(stepFromParam("kinglyvault")).toBe("recommend");
+    expect(SETUP_AREAS.some((a) => (a.id as string) === "kinglyvault")).toBe(false);
     expect(paramForStep("aiapps")).toBe("mcp");
   });
 
@@ -99,17 +102,15 @@ describe("summarizeSetup", () => {
         brain: { primary: "ollama/llama3.2", account: null },
         channels: { telegram: { configured: true }, discord: { configured: false } },
         channelLabels: { telegram: "Telegram" },
-        voice: { backend: "auto", ttsReachable: true },
+        voice: { ttsReachable: true },
         phone: { url: "https://box.tail1.ts.net:8454", tailscale: true },
         browser: { paired: true, connected: true, name: "Main" },
         aiapps: { added: ["Claude Code", "Cursor"] },
-        kinglyvault: { connected: true, account: "o****@gmail.com" },
         secure: { enabled: true, available: true },
         plugins: { enabled: ["flypic", "discipline"], names: { flypic: "FlyPic", discipline: "Discipline" } },
       }),
     );
     expect(Object.keys(rows)).toEqual(SETUP_AREAS.map((a) => a.id));
-    expect(rows.kinglyvault!.value).toBe("Connected as o****@gmail.com");
     expect(rows.usecases!.value).toMatch(/Content/i);
     expect(rows.model!.value).toBe("ollama/llama3.2");
     expect(rows.channels!.value).toBe("This app + Telegram");
@@ -122,10 +123,10 @@ describe("summarizeSetup", () => {
     expect(Object.values(rows).every((r) => r.state === "ok")).toBe(true);
   });
 
-  it("prefers the connected subscription account for the brain and names cloud voice", () => {
-    const rows = byId(summarizeSetup({ brain: { primary: "x/y", account: "ChatGPT account" }, voice: { backend: "robovoice" } }));
+  it("prefers the connected subscription account for the brain and names key-based voice", () => {
+    const rows = byId(summarizeSetup({ brain: { primary: "x/y", account: "ChatGPT account" }, voice: { cloud: true, ttsReachable: true } }));
     expect(rows.model!.value).toBe("Your ChatGPT account");
-    expect(rows.voice!.value).toBe("Cloud voice (Robovoice)");
+    expect(rows.voice!.value).toBe("Voice running (your API key)");
   });
 
   it("says 'couldn't read' instead of guessing when an RPC failed", () => {

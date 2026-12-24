@@ -15,6 +15,7 @@ import {
 } from "./auth-profiles.js";
 import { normalizeProviderId } from "./model-selection.js";
 import { isSaasTenantScope } from "../saas/tenant-config.js";
+import { apiKeySetupHint } from "./provider-error-messages.js";
 
 export { ensureAuthProfileStore, resolveAuthProfileOrder } from "./auth-profiles.js";
 
@@ -252,11 +253,21 @@ export async function resolveApiKeyForProvider(params: {
 
   const authStorePath = resolveAuthStorePathForDisplay(params.agentDir);
   const resolvedAgentDir = path.dirname(authStorePath);
+  // First sentence keeps the stable prefix other code matches on; the second
+  // tells the member (or the connected agent relaying it) exactly where to fix
+  // it. Paths stay at the end for operators reading logs; a SaaS member never
+  // sees the host path.
   throw new Error(
     [
       `No API key found for provider "${provider}".`,
-      `Auth store: ${authStorePath} (agentDir: ${resolvedAgentDir}).`,
-      `Configure auth for this agent (${formatCliCommand("infinibot agents add <id>")}) or copy auth-profiles.json from the main agentDir.`,
+      apiKeySetupHint(`${provider} API key`),
+      // For a connected agent / orchestrator relaying this: the secure in-chat ask.
+      `An agent can also ask for it securely with request_secret {"provider":"${provider}"}.`,
+      ...(tenantScoped
+        ? []
+        : [
+            `(Auth store: ${authStorePath}, agentDir: ${resolvedAgentDir}. CLI: ${formatCliCommand("infinibot agents add <id>")}.)`,
+          ]),
     ].join(" "),
   );
 }

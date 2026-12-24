@@ -1,3 +1,4 @@
+import { confirmManualBackup, readManualBackupOffer } from "../lib/manual-backup";
 import type { GatewayBrowserClient } from "../gateway";
 import type {
   ConfigSchemaResponse,
@@ -160,9 +161,18 @@ export async function runUpdate(state: ConfigState) {
   state.updateRunning = true;
   state.lastError = null;
   try {
-    await state.client.request("update.run", {
-      sessionKey: state.applySessionKey,
-    });
+    const run = (manualBackupToken?: string) =>
+      state.client!.request<{ result?: { reason?: string } }>("update.run", {
+        sessionKey: state.applySessionKey,
+        ...(manualBackupToken ? { manualBackupToken } : {}),
+      });
+    let res = await run();
+    const offer = readManualBackupOffer(res);
+    if (offer && confirmManualBackup(offer)) res = await run(offer.token);
+    if (res?.result?.reason === "backup-failed") {
+      state.lastError =
+        "Your data couldn't be backed up, so the update was stopped. Nothing was changed.";
+    }
   } catch (err) {
     state.lastError = String(err);
   } finally {

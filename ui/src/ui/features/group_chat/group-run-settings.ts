@@ -158,8 +158,8 @@ export class GroupRunSettingsSheet extends LitElement {
     .rs-list { display: flex; flex-direction: column; gap: 6px; }
     .rs-row { position: relative; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--g-border, var(--border)); background: var(--g-surface, var(--card)); }
     .rs-row--group { border-color: color-mix(in srgb, var(--g-primary, var(--accent)) 40%, var(--g-border, var(--border))); }
-    .rs-av { width: 34px; height: 34px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: #fff; background: hsl(var(--h, 210) 55% 42%); object-fit: cover; }
-    .rs-av--group { background: color-mix(in srgb, var(--g-primary, var(--accent)) 22%, transparent); color: var(--g-primary, var(--accent)); }
+    .rs-av { width: 34px; height: 34px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; box-sizing: border-box; color: #d4af37; background: radial-gradient(circle at 30% 25%, rgba(212, 175, 55, 0.16), transparent 62%), #0b0b0e; box-shadow: inset 0 0 0 1px rgba(212, 175, 55, 0.55); object-fit: cover; }
+    .rs-av--group { background: #0b0b0e; color: #d4af37; }
     .rs-av--group svg { width: 16px; height: 16px; }
     .rs-row-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
     .rs-name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

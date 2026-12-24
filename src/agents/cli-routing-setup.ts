@@ -17,8 +17,10 @@ import {
   getCliProviderInfo,
   resolveCliRoutingAvailability,
   resolveCliRoutingModel,
+  resolveCliRoutingOrder,
 } from "./cli-routing.js";
 import { describeAgentTurnFailure } from "./turn-failure.js";
+import { cliProviderToCoderBackend, type BrainChoiceKind } from "./brain-choice.js";
 
 export type CliRoutingSetParams = {
   enabled?: unknown;
@@ -99,6 +101,57 @@ export function applyCliRoutingSet(
     }
     next.agents = { ...next.agents, list };
   }
+  return next;
+}
+
+export type BrainChoiceInput = {
+  kind: BrainChoiceKind;
+  /** Subscription: cliRouting provider id ("codex-cli"). */
+  provider?: string;
+  /** Local / API key: the saved model ref. */
+  model?: string;
+};
+
+/**
+ * Record the onboarding brain choice and make every default follow it
+ * (raw file config in, next config out; see brain-choice.ts):
+ *
+ *   subscription → onboarding.brain, cliRouting on with that CLI first, and
+ *                  coder.backend = its coder unless the user set coder.backend
+ *                  explicitly in Setup › Coders (backendSetBy "user")
+ *   local/apikey → onboarding.brain and cliRouting off, so chat uses the saved
+ *                  model instead of a previously connected CLI
+ */
+export function applyBrainChoice(
+  config: InfinibotConfig,
+  choice: BrainChoiceInput,
+  now: number = Date.now(),
+): InfinibotConfig {
+  const record: { kind: BrainChoiceKind; provider?: string; model?: string; at: number } = {
+    kind: choice.kind,
+    at: now,
+  };
+  let next: InfinibotConfig;
+  if (choice.kind === "subscription") {
+    const id = String(choice.provider ?? "")
+      .trim()
+      .toLowerCase();
+    if (!id) throw new Error("provider is required for a subscription brain");
+    record.provider = id;
+    const order = resolveCliRoutingOrder(config).filter((p) => p !== id);
+    next = applyCliRoutingSet(config, { enabled: true, providers: [id, ...order] });
+    const coderId = cliProviderToCoderBackend(id);
+    const coder = { ...(next as { coder?: Record<string, unknown> }).coder };
+    if (coderId && coder.backendSetBy !== "user") {
+      coder.backend = coderId;
+      coder.backendSetBy = "onboarding";
+      (next as { coder?: Record<string, unknown> }).coder = coder;
+    }
+  } else {
+    if (choice.model?.trim()) record.model = choice.model.trim();
+    next = { ...config, cliRoutingEnabled: false };
+  }
+  next.onboarding = { ...next.onboarding, brain: record };
   return next;
 }
 

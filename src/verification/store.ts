@@ -20,8 +20,10 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { resolveStateDir } from "../config/paths.js";
@@ -89,6 +91,12 @@ export interface CompletionReview {
   screenshots: string[];
   llm: LlmReview | null;
   changedFiles: string[];
+  /** Real count when `changedFiles` was capped for storage (see MAX_STORED_CHANGED_FILES). */
+  changedFilesTotal?: number;
+  /** Real count when `visualFiles` was capped for storage. */
+  visualFilesTotal?: number;
+  /** Real count when `evidence` was capped for storage. */
+  evidenceTotal?: number;
   commits: string[];
   reviewedAt: number;
   /** Non-blocking notes (checks the gateway could not re-run for environmental reasons). */
@@ -149,6 +157,26 @@ export interface CompletionEvent {
 const MAX_RECORDS = 2000;
 const MAX_EVENTS_IN_MEMORY = 5000;
 
+/**
+ * Storage caps for the per-record lists. A review in a worktree full of
+ * untracked build backups (dist.pre-*) used to store ~78k changed paths per
+ * record: records.json reached 192 MB, every update re-stringified all of it
+ * synchronously (1–2 s event-loop stall, +400 MB heap), and verification.list
+ * answered with up to 165 MB — the live gateway's recurring heap-limit crash.
+ * The pipeline still sees the full lists while it reviews; only what is kept
+ * in memory / on disk / on the wire is capped, with the real counts alongside.
+ */
+export const MAX_STORED_CHANGED_FILES = 200;
+export const MAX_STORED_VISUAL_FILES = 100;
+export const MAX_STORED_EVIDENCE = 120;
+const MAX_STORED_LIST_STRINGS = 100;
+/** Coalesce bursts of record updates into one write. */
+// records.json holds up to MAX_RECORDS full records (~40 MB on a busy
+// install): one JSON.stringify of it blocks the event loop ~0.2-0.7 s. At 1 s
+// a busy minute meant a stall every second; 5 s caps it at one per 5 s. Waiters
+// read the in-memory map; shutdown/exit still flush synchronously.
+const PERSIST_DEBOUNCE_MS = 5000;
+
 let records: Map<string, CompletionRecord> | null = null;
 let events: CompletionEvent[] = [];
 let seq = 0;
@@ -176,13 +204,22 @@ function eventsPath(): string {
 function ensureLoaded(): Map<string, CompletionRecord> {
   const dir = verificationDir();
   if (records && loadedDir === dir) return records;
+  // Switching state dirs (tests): write the old dir's pending changes first.
+  if (records) flushVerificationStore();
   records = new Map();
   events = [];
   seq = 0;
   loadedDir = dir;
   try {
     const raw = JSON.parse(readFileSync(recordsPath(), "utf8")) as { records?: CompletionRecord[] };
-    for (const r of raw.records ?? []) if (r?.runId) records.set(r.runId, r);
+    let compacted = 0;
+    for (const r of raw.records ?? []) {
+      if (!r?.runId) continue;
+      if (compactRecord(r)) compacted += 1;
+      records.set(r.runId, r);
+    }
+    // Rewrite an oversized legacy file once so the next boot parses the small one.
+    if (compacted > 0) schedulePersist();
   } catch {
     /* fresh */
   }
@@ -205,10 +242,109 @@ function ensureLoaded(): Map<string, CompletionRecord> {
   return records;
 }
 
+function capList<T>(list: T[] | undefined, max: number): { list: T[]; total: number } | null {
+  if (!Array.isArray(list) || list.length <= max) return null;
+  return { list: list.slice(0, max), total: list.length };
+}
+
+/**
+ * Cap the unbounded per-record lists in place. Returns true when anything was
+ * trimmed. Idempotent: the `*Total` fields keep the original counts.
+ */
+export function compactRecord(rec: CompletionRecord): boolean {
+  let changed = false;
+  const review = rec.review;
+  if (review) {
+    const cf = capList(review.changedFiles, MAX_STORED_CHANGED_FILES);
+    if (cf) {
+      review.changedFiles = cf.list;
+      review.changedFilesTotal = Math.max(review.changedFilesTotal ?? 0, cf.total);
+      changed = true;
+    }
+    const vf = capList(review.visualFiles, MAX_STORED_VISUAL_FILES);
+    if (vf) {
+      review.visualFiles = vf.list;
+      review.visualFilesTotal = Math.max(review.visualFilesTotal ?? 0, vf.total);
+      changed = true;
+    }
+    const ev = capList(review.evidence, MAX_STORED_EVIDENCE);
+    if (ev) {
+      review.evidence = ev.list;
+      review.evidenceTotal = Math.max(review.evidenceTotal ?? 0, ev.total);
+      changed = true;
+    }
+    for (const key of ["screenshots", "commits", "warnings", "reasons"] as const) {
+      const c = capList(review[key], MAX_STORED_LIST_STRINGS);
+      if (c) {
+        review[key] = c.list;
+        changed = true;
+      }
+    }
+  }
+  for (const key of ["agentWorkdirs", "visualDirs"] as const) {
+    const c = capList(rec[key], MAX_STORED_LIST_STRINGS);
+    if (c) {
+      rec[key] = c.list;
+      changed = true;
+    }
+  }
+  for (const a of rec.attempts ?? []) {
+    const w = capList(a.workdirs, MAX_STORED_LIST_STRINGS);
+    if (w) {
+      a.workdirs = w.list;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let exitHookInstalled = false;
+
+function schedulePersist(): void {
+  if (!exitHookInstalled) {
+    exitHookInstalled = true;
+    // Last-chance synchronous flush (graceful shutdown / process.exit).
+    process.once("exit", () => flushVerificationStore());
+  }
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    writeRecordsNow({ async: true });
+  }, PERSIST_DEBOUNCE_MS);
+  persistTimer.unref?.();
+}
+
+/** Write any pending record changes to disk now (shutdown, tests). */
+export function flushVerificationStore(): void {
+  if (!persistTimer && asyncWritesInFlight === 0) return;
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = null;
+  // Also covers an async write that has not landed yet (it is superseded).
+  writeRecordsNow();
+}
+
 function persist(): void {
-  const map = ensureLoaded();
+  ensureLoaded();
+  schedulePersist();
+}
+
+/** Bumped per write; an async write only lands if nothing newer was written meanwhile. */
+let writeGeneration = 0;
+let asyncWritesInFlight = 0;
+
+/**
+ * Serialize synchronously (consistent snapshot), then write. The debounced
+ * path writes asynchronously so a slow disk never stalls the event loop; the
+ * flush path (shutdown, exit, tests) writes synchronously.
+ */
+function writeRecordsNow(opts?: { async?: boolean }): void {
+  if (!records) return;
+  const map = records;
+  const dir = loadedDir ?? verificationDir();
+  const gen = ++writeGeneration;
   try {
-    mkdirSync(verificationDir(), { recursive: true });
+    mkdirSync(dir, { recursive: true });
     let list = [...map.values()].sort((a, b) => a.startedAt - b.startedAt);
     if (list.length > MAX_RECORDS) {
       // Drop the oldest terminal records first.
@@ -218,9 +354,33 @@ function persist(): void {
       for (const r of drop) map.delete(r.runId);
       list = [...map.values()];
     }
-    const tmp = `${recordsPath()}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ version: 1, records: list }, null, 1));
-    renameSync(tmp, recordsPath());
+    const file = path.join(dir, "records.json");
+    const body = JSON.stringify({ version: 1, records: list });
+    if (opts?.async) {
+      const tmp = `${file}.${process.pid}.${gen}.tmp`;
+      asyncWritesInFlight += 1;
+      void writeFile(tmp, body)
+        .finally(() => {
+          asyncWritesInFlight -= 1;
+        })
+        .then(() => {
+          // Rename is synchronous and checked in the same tick, so a newer
+          // write (sync flush or a later async one) is never replaced by an older one.
+          if (gen === writeGeneration) renameSync(tmp, file);
+          else rmSync(tmp, { force: true });
+        })
+        .catch(() => {
+          try {
+            rmSync(tmp, { force: true });
+          } catch {
+            /* ignore */
+          }
+        });
+      return;
+    }
+    const tmp = `${file}.tmp`;
+    writeFileSync(tmp, body);
+    renameSync(tmp, file);
   } catch {
     /* best effort — in-memory state still serves waiters */
   }
@@ -252,6 +412,36 @@ export function listRecords(filter?: {
   if (filter?.states?.length) list = list.filter((r) => filter.states!.includes(r.state));
   list.sort((a, b) => b.updatedAt - a.updatedAt);
   return list.slice(0, filter?.limit ?? 100);
+}
+
+const LIST_FILES = 50;
+const LIST_PROMPT_CHARS = 600;
+
+/**
+ * Wire projection for list responses (verification.list polls every few
+ * seconds from several clients): the same record shape with the file lists
+ * and continuation prompts shortened. `verification.get` still returns the
+ * stored record.
+ */
+export function summarizeRecordForList(rec: CompletionRecord): CompletionRecord {
+  const review = rec.review
+    ? {
+        ...rec.review,
+        changedFiles: rec.review.changedFiles.slice(0, LIST_FILES),
+        changedFilesTotal: rec.review.changedFilesTotal ?? rec.review.changedFiles.length,
+        visualFiles: rec.review.visualFiles.slice(0, LIST_FILES),
+        visualFilesTotal: rec.review.visualFilesTotal ?? rec.review.visualFiles.length,
+      }
+    : null;
+  return {
+    ...rec,
+    review,
+    attempts: rec.attempts.map((a) =>
+      a.prompt && a.prompt.length > LIST_PROMPT_CHARS
+        ? { ...a, prompt: `${a.prompt.slice(0, LIST_PROMPT_CHARS)}…` }
+        : a,
+    ),
+  };
 }
 
 export function createRecord(init: {
@@ -322,6 +512,7 @@ export function updateRecord(
   const rec = ensureLoaded().get(runId);
   if (!rec) return undefined;
   patch(rec);
+  compactRecord(rec);
   rec.updatedAt = Date.now();
   persist();
   bus.emit("record", rec);
@@ -537,6 +728,8 @@ export async function waitForRuns(params: {
 }
 
 export function resetVerificationStoreForTests(): void {
+  // A real restart flushes on exit; mirror that so reload tests see the writes.
+  flushVerificationStore();
   records = null;
   events = [];
   seq = 0;

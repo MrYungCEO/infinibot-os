@@ -13,7 +13,7 @@
  * onSelect(null). Imperative handle: fit(), zoomBy(f), centerOn(nodeId).
  */
 import React, { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { View } from 'react-native';
 import Svg, { Circle, G, Path, Rect, Text as SvgText } from 'react-native-svg';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
@@ -33,6 +33,7 @@ import {
   truncate,
   zoomAt,
 } from './topology-model';
+import { themedStyles } from '../../../theme/themed-styles';
 
 export function toneOf(colors, tone) {
   switch (tone) {
@@ -301,9 +302,9 @@ export const TopologyMap = forwardRef(function TopologyMap(
   );
 });
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   fill: { flex: 1 },
   clip: { overflow: 'hidden' },
-});
+}));
 
 export default TopologyMap;

@@ -10,7 +10,7 @@
  *   web.search               — current trends/headlines/facts (research-service)
  *   web.fetch                — read a source URL as text
  *   transcripts.search       — search the transcribed-exemplar corpus
- *   knowledge.query          — query the user's knowledge graph (best-effort)
+ *   knowledge.query          — query the user's knowledge graph (entities + their links)
  *   notes.search             — pull saved hooks/angles/proof points
  *   script.draft             — record a full draft; runtime lints + returns critique
  *   script.revise            — record a revised draft; runtime re-lints
@@ -324,20 +324,55 @@ export const SCRIPT_AGENT_TOOLS: Record<string, ToolDef> = {
     schema: {
       name: "knowledge_query",
       description:
-        "Query the user's knowledge graph for entities, facts, or relationships relevant to the angle. Best-effort: returns nothing if no graph is configured.",
+        "Query the user's knowledge graph (projects, clients, notes, people, decisions, topics…) for entities and how they connect, relevant to the angle.",
       input_schema: {
         type: "object",
         properties: { query: { type: "string", description: "What to look up." } },
         required: ["query"],
       },
     },
-    // No standalone knowledge-graph data store exists server-side (the graph is a
-    // UI projection). Return a graceful empty result so the agent doesn't stall.
-    execute: async () => ({
-      summary: "no knowledge graph",
-      content:
-        "No server-side knowledge graph is available in this build. Use web.search / notes.search / transcripts.search instead.",
-    }),
+    // The real graph: the same aggregated snapshot the Knowledge Graph page and
+    // the `kg.*` RPCs read (projects, clients, notes, people, decisions, …).
+    execute: async (args, state) => {
+      const query = String(args.query || "").trim();
+      if (!query) return { summary: "no query", content: "Pass a query (a name or topic)." };
+      try {
+        const { buildSnapshot, DEFAULT_KINDS } =
+          await import("../../gateway/server-methods/graph-global.js");
+        const { searchNodes, describeNode } = await import("../../knowledge-graph/graph-query.js");
+        const snap = await buildSnapshot({
+          kinds: new Set([...DEFAULT_KINDS, "topic", "idea"]),
+          maxRowsPerDatabase: 0,
+          stateDir: state.stateDir,
+        });
+        const words = query.split(/\s+/).filter((w) => w.length > 2);
+        let hits = searchNodes(snap.nodes, query, { limit: 6 });
+        // Long angles rarely match a label whole — fall back to their keywords.
+        if (!hits.length && words.length > 1) {
+          const seen = new Set<string>();
+          hits = words
+            .flatMap((w) => searchNodes(snap.nodes, w, { limit: 3 }))
+            .filter((h) => !seen.has(h.node.id) && (seen.add(h.node.id), true))
+            .sort((a, b) => b.score - a.score)
+            .slice(0, 6);
+        }
+        if (!hits.length)
+          return {
+            summary: "0 graph matches",
+            content: `Nothing in the knowledge graph (${snap.nodes.length} nodes) matches "${query}".`,
+          };
+        const byId = new Map(snap.nodes.map((n) => [n.id, n] as const));
+        const body = hits
+          .map((h) => clip(describeNode(h.node, snap.edges, byId, 8), 700))
+          .join("\n\n");
+        return { summary: `${hits.length} graph match(es)`, content: body };
+      } catch (err) {
+        return {
+          summary: "knowledge graph unavailable",
+          content: `The knowledge graph could not be read (${err instanceof Error ? err.message : String(err)}). Use notes.search / web.search instead.`,
+        };
+      }
+    },
   },
 
   "notes.search": {

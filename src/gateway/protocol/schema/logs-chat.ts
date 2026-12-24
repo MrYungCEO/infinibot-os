@@ -36,6 +36,12 @@ export const ChatHistoryParamsSchema = Type.Object(
      * are stable because transcripts are append-only.
      */
     beforeIndex: Type.Optional(Type.Integer({ minimum: 0 })),
+    /**
+     * Display page: tool results keep a text preview (`__truncated` marks the
+     * cut; the full message is `beforeIndex: index + 1, limit: 1`) and drop
+     * `details`. Omitted/false returns messages verbatim.
+     */
+    compact: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );
@@ -53,6 +59,14 @@ export const ChatSendParamsSchema = Type.Object(
     node: Type.Optional(Type.String()),
     /** Passive mode: append to transcript but don't trigger agent response (for video frames) */
     passive: Type.Optional(Type.Boolean()),
+    /** While the session is busy: queue (default) | steer | interrupt. */
+    delivery: Type.Optional(
+      Type.Union([Type.Literal("queue"), Type.Literal("steer"), Type.Literal("interrupt")]),
+    ),
+    /** Surface that sent the message (webchat, mobile, voice …). */
+    source: Type.Optional(Type.String()),
+    /** Workspace folder on the device that runs this turn (remote workspaces). */
+    workspaceCwd: Type.Optional(Type.String()),
   },
   { additionalProperties: false },
 );

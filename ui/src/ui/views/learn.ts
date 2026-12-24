@@ -46,6 +46,8 @@ import { planFor, useCaseById, useCaseTrackBoost } from "../onboarding/use-cases
 import { createPath, currentPath, pathProgress, setPathAuto, startPath, walkthroughProgressMap } from "../../learn/guided/learning-path";
 import { currentRoute, navigateTo, startTrack, startWalkthrough } from "../../learn/guided/engine";
 import { loadStore as loadMissionStore } from "../controllers/learn-missions";
+import { jetLesson } from "../jet/index";
+import { lessonContextFrom } from "../jet/jet-lesson";
 import { renderLearnClassic } from "./learn-classic";
 import { ensureHomeGlassStyles } from "./home-glass";
 
@@ -499,6 +501,10 @@ function renderTrackPage(t: PublicLearnTrack): TemplateResult {
           <button class="lv2-btn primary" data-learn-id="learn-track-start" @click=${() => void startTrack(t.id)}>
             ${s.completed ? "Replay" : s.percent > 0 ? "Continue" : "Start track"}
           </button>
+          ${t.walkthroughs.length
+            ? html`<button class="lv2-btn lv2-jet" data-learn-id="learn-track-jet" title="Jet guides you through the next lesson in the real app"
+                @click=${() => doWithJet(t, t.walkthroughs.find((w) => walkthroughProgress(t.id, w.id)?.status !== "completed") ?? t.walkthroughs[0]!)}>${JET_MARK}Do it with InfiniBot</button>`
+            : nothing}
         </div>
       </header>
 
@@ -552,6 +558,18 @@ function renderTrackPage(t: PublicLearnTrack): TemplateResult {
   `;
 }
 
+/**
+ * "Do it with InfiniBot": summon Jet with this lesson's full context (course,
+ * lesson, current step, goal, progress) — Jet flies through the steps that
+ * point at UI and can perform the lesson's project via ui_find / ui_do.
+ */
+function doWithJet(t: PublicLearnTrack, w: LearnWalkthrough): void {
+  const ctx = lessonContextFrom(t, w.id, walkthroughProgress(t.id, w.id), { source: "learn" });
+  if (ctx) void jetLesson(ctx);
+}
+
+const JET_MARK = html`<svg class="lv2-jet-ic" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="10" rx="5"/><path d="M12 4.5V2.5"/><path d="M9.5 9.5h.01M14.5 9.5h.01"/><path d="M8.5 17.5c0 1.6.6 2.8 1 3.5.4-.7 1-1.9 1-3.5"/><path d="M13.5 17.5c0 1.6.6 2.8 1 3.5.4-.7 1-1.9 1-3.5"/></svg>`;
+
 function walkthroughRow(t: PublicLearnTrack, w: LearnWalkthrough, i: number) {
   const p = walkthroughProgress(t.id, w.id);
   const done = p?.status === "completed";
@@ -579,6 +597,12 @@ function walkthroughRow(t: PublicLearnTrack, w: LearnWalkthrough, i: number) {
         data-learn-id=${`learn-start-${t.id}-${w.id}`}
         @click=${() => void startWalkthrough(t.id, w.id, started && p?.stepId ? { stepId: p.stepId } : {})}
       >${done ? "Replay" : started ? "Resume" : "Start"}</button>
+      <button
+        class="lv2-btn lv2-jet"
+        data-learn-id=${`learn-jet-${t.id}-${w.id}`}
+        title="Jet flies you through this lesson in the real app, or does it with you"
+        @click=${() => doWithJet(t, w)}
+      >${JET_MARK}Do it with InfiniBot</button>
       ${done || started ? html`<button class="lv2-btn ghost" title="Reset progress" aria-label=${`Reset ${w.title}`} @click=${() => void resetWalkthrough(t.id, w.id)}>Reset</button>` : nothing}
     </div>
   </li>`;
@@ -810,6 +834,9 @@ const LEARN_V2_CSS = `
 .lv2-skel { min-height: 150px; }
 .lv2-skel div { height: 12px; border-radius: 6px; background: color-mix(in srgb, var(--g-fg, #fff) 8%, transparent); }
 .lv2-skel div:nth-child(1) { width: 40%; } .lv2-skel div:nth-child(2) { width: 85%; } .lv2-skel div:nth-child(3) { width: 60%; }
+.lv2-jet { display: inline-flex; align-items: center; gap: 6px; color: #f5d27e; border-color: color-mix(in srgb, #f0c766 45%, transparent); background: linear-gradient(180deg, rgba(240,199,102,.12), rgba(240,199,102,.04)); }
+.lv2-jet:hover { border-color: #f0c766; box-shadow: 0 0 16px rgba(240,199,102,.2); }
+.lv2-jet .lv2-jet-ic { flex: none; }
 .lv2-missions { margin-top: 18px; padding: 16px 18px; border-radius: 18px; border: 1px solid color-mix(in srgb, var(--lv2-accent) 40%, transparent); background: color-mix(in srgb, var(--lv2-accent) 7%, transparent); }
 .lv2-missions-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .lv2-missions-head h2 { font-size: 16px; }
@@ -833,7 +860,7 @@ const LEARN_V2_CSS = `
 .lv2-track-title { flex: 1; min-width: 240px; }
 .lv2-track-title h1 { font-size: clamp(22px, 2.2vw, 30px); margin-top: 8px; }
 .lv2-track-title p { margin: 6px 0 0; color: var(--g-fg-muted, var(--g-fg-dim, #bdb6a4)); font-size: 14px; }
-.lv2-track-cta { display: flex; align-items: center; gap: 12px; }
+.lv2-track-cta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .lv2-disclaimer { margin-top: 14px; padding: 12px 16px; border-radius: 14px; font-size: 13px; line-height: 1.5; border: 1px solid color-mix(in srgb, var(--g-warning, #f59e0b) 55%, transparent); background: color-mix(in srgb, var(--g-warning, #f59e0b) 10%, transparent); }
 .lv2-track-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 18px; margin-top: 18px; }
 .lv2-overview { padding: 18px 20px; border-radius: 18px; border: 1px solid var(--g-border, #2d2a24); background: color-mix(in srgb, var(--g-surface, #16140f) 80%, transparent); }
@@ -860,7 +887,7 @@ const LEARN_V2_CSS = `
 .lv2-wt-main p { margin: 3px 0 6px; font-size: 13px; color: var(--g-fg-muted, var(--g-fg-dim, #bdb6a4)); line-height: 1.45; }
 .lv2-wt-meta { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--g-fg-dim, #a59e8c); }
 .lv2-safe { color: var(--g-success, #4ade80); } .lv2-warn { color: var(--g-warning, #f59e0b); } .lv2-bonus { color: var(--lv2-accent); font-weight: 600; }
-.lv2-wt-actions { display: flex; gap: 6px; flex: none; }
+.lv2-wt-actions { display: flex; gap: 6px; flex: none; flex-wrap: wrap; }
 .lv2-q-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
 .lv2-q fieldset { border: 1px solid var(--g-border, #2d2a24); border-radius: 16px; padding: 14px 16px; margin: 0; }
 .lv2-q.ok fieldset { border-color: var(--g-success, #22c55e); } .lv2-q.bad fieldset { border-color: var(--g-danger, #ef4444); }

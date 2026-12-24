@@ -9,7 +9,8 @@
  * InboxScreen so the Replies tab badge can count urgent items.
  */
 import React from 'react';
-import { View, Text, ScrollView, Pressable, RefreshControl, StyleSheet, Switch } from 'react-native';
+import { View, Text, ScrollView, Pressable, RefreshControl } from 'react-native';
+import { Switch } from '../../ui-kit/Switch';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useUIKit, SPACE, RADIUS, HIT, Card, Chip, Button, EmptyState, SkeletonRow, toneColor } from '../../ui-kit';
@@ -24,6 +25,7 @@ import {
   timeAgo,
   fmtLongDate,
 } from './inbox-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function RepliesView({ state, setState, onRefresh, onAskAgent }) {
   const { colors, type } = useUIKit();
@@ -192,13 +194,13 @@ export function RepliesView({ state, setState, onRefresh, onAskAgent }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   wrap: { padding: SPACE.lg, gap: SPACE.md, paddingBottom: SPACE.xxl * 2 },
   headRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   toggleRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: HIT.min, marginTop: SPACE.xs },
   chipRow: { flexDirection: 'row', flexWrap: 'nowrap', gap: SPACE.sm, paddingVertical: SPACE.xs },
   row: { flexDirection: 'row', gap: SPACE.md, padding: SPACE.md, borderRadius: RADIUS.md, borderWidth: 1 },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, marginTop: SPACE.xs, flexWrap: 'wrap' },
-});
+}));
 
 export default RepliesView;

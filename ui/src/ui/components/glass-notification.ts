@@ -74,6 +74,13 @@ export class GlassNotification extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this._stopInterval();
+    if (this._pauseCap) clearTimeout(this._pauseCap);
+    // Removed while hover-paused (re-render / route change): its controller
+    // timer was cleared on pause — restart it so it can't linger forever.
+    if (this._paused && !this._exiting && this.notification.duration > 0) {
+      this._paused = false;
+      resumeNotificationTimer(this.notifState, this.notification.id, Math.max(this._remaining, 1500));
+    }
   }
 
   private _startInterval() {
@@ -92,16 +99,32 @@ export class GlassNotification extends LitElement {
     }
   }
 
+  /** Hover-pause cap: a toast that pops up under a resting cursor (or whose
+   *  mouseleave never fires after a re-render) must still go away. */
+  private _pauseCap: ReturnType<typeof setTimeout> | null = null;
+
+  /** Short status toasts ("Connected", quick confirmations) never pause. */
+  private get _pausable(): boolean {
+    const n = this.notification;
+    return n.duration > 3000 && !n.noPause;
+  }
+
   private _onMouseEnter() {
-    if (this.notification.duration === 0 || this._exiting) return;
+    if (this.notification.duration === 0 || this._exiting || !this._pausable) return;
     const remaining = pauseNotificationTimer(this.notification.id);
     this._remaining = remaining;
     this._stopInterval();
     this._paused = true;
+    if (this._pauseCap) clearTimeout(this._pauseCap);
+    this._pauseCap = setTimeout(() => this._onMouseLeave(), 10_000);
   }
 
   private _onMouseLeave() {
-    if (this.notification.duration === 0 || this._exiting) return;
+    if (this._pauseCap) {
+      clearTimeout(this._pauseCap);
+      this._pauseCap = null;
+    }
+    if (!this._paused || this.notification.duration === 0 || this._exiting) return;
     this._paused = false;
     resumeNotificationTimer(this.notifState, this.notification.id, this._remaining);
     this._startInterval();

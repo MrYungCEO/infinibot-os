@@ -12,7 +12,6 @@ import {
   saveAudioPrefs,
   splitDevices,
 } from "./audio-output.js";
-import { RobovoiceCallSession, type JoinedRoom, type RoomHandlers } from "./call-session.js";
 import { IDLE_CALL, callReducer, type CallState } from "./console-state.js";
 
 function memoryStore() {
@@ -152,32 +151,4 @@ describe("call state: audio in, output route, silent replies", () => {
     expect(callReducer(callReducer(s, { type: "ended" }), { type: "start", agentId: "main" })).toMatchObject({ silentReplies: 0, ttsFault: null, audioIn: false, output: null });
   });
 
-  it("the session speaks a silent reply with the fallback voice and records whether it could", async () => {
-    let handlers: RoomHandlers | null = null;
-    const spoken: string[] = [];
-    const states: CallState[] = [];
-    const routed: Array<[string, number]> = [];
-    const joined: JoinedRoom = {
-      leave: async () => undefined,
-      setMuted: async () => undefined,
-      setOutput: async (id, v) => void routed.push([id, v]),
-    };
-    const session = new RobovoiceCallSession({
-      rpc: async <T>(method: string) => (method === "robovoice.call.start" ? ({ mode: "cloud", room: "robopark-1", started_at: new Date().toISOString() } as T) : ({ room: "robopark-1", live: true, participants: 2 } as T)),
-      fetchConnection: async () => ({ serverUrl: "wss://x", participantToken: "t", roomName: "robopark-1" }),
-      joinRoom: async (_c, h) => ((handlers = h), joined),
-      onChange: (s) => states.push(s),
-      speakFallback: (text) => (spoken.push(text), true),
-      setTimer: () => 0,
-      clearTimer: () => undefined,
-    });
-    await session.begin("main");
-    handlers!.onSilentReply?.({ text: "I am here.", at: 1 });
-    expect(spoken).toEqual(["I am here."]);
-    expect(session.state).toMatchObject({ silentReplies: 1, ttsFault: { text: "I am here.", fallback: true } });
-    handlers!.onAudioIn?.();
-    expect(session.state).toMatchObject({ audioIn: true, ttsFault: null });
-    await session.setOutput("s2", 0.5);
-    expect(routed).toEqual([["s2", 0.5]]);
-  });
 });

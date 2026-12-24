@@ -3,13 +3,15 @@
  * certificate viewer (react-native-svg SvgXml) + share/download.
  */
 import React, { useMemo, useState } from 'react';
-import { View, Text, StyleSheet, Platform, Share, useWindowDimensions } from 'react-native';
+import { View, Text, Platform, Share } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 import Svg, { Circle, Text as SvgText, SvgXml } from 'react-native-svg';
 import Markdown from 'react-native-markdown-display';
 import { Ionicons } from '@expo/vector-icons';
 import { useUIKit, SPACE, RADIUS, BottomSheet, Button, EmptyState } from '../../ui-kit';
 import { withAlpha } from '../../theme/color-utils';
 import { monogramText, pluginAccent, prepareCertSvg, certFileName, TIER_TITLE } from './learn-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 let Sharing = null;
 try {
@@ -193,7 +195,7 @@ async function shareSvg(svg, name) {
  */
 export function CertificateSheet({ cert, onClose }) {
   const { colors, type } = useUIKit();
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const [err, setErr] = useState(null);
   const xml = useMemo(() => (cert ? prepareCertSvg(cert.svg) : null), [cert]);
   const w = Math.min(width - SPACE.lg * 2, 860);
@@ -236,7 +238,7 @@ export function CertificateSheet({ cert, onClose }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   mono: { alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   flash: {
     flexDirection: 'row',
@@ -247,4 +249,4 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     marginBottom: SPACE.md,
   },
-});
+}));

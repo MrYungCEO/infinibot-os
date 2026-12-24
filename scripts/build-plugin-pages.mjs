@@ -212,6 +212,7 @@ const FOOTER = `<footer class="footer">
       <div><h3>Learn</h3><ul><li><a href="/docs/">Documentation</a></li><li><a href="/docs/plugins/">Plugin docs</a></li><li><a href="${CEO_URL}" rel="noopener">CEO plan on KinglyVault</a></li><li><a href="/#kv-contact">Contact</a></li></ul></div>
     </div>
     <div class="footer__bottom">
+      <nav class="footer__legal" aria-label="Legal" style="display:flex;flex-wrap:wrap;gap:6px 16px;width:100%;margin-bottom:6px"><a href="https://cloud.infinibotos.com/terms">Terms of Service</a><a href="https://cloud.infinibotos.com/privacy">Privacy Policy</a><a href="https://cloud.infinibotos.com/acceptable-use">Acceptable Use</a><a href="https://cloud.infinibotos.com/ai-terms">AI &amp; Agent Terms</a><a href="https://cloud.infinibotos.com/cookies">Cookies</a><a href="https://cloud.infinibotos.com/refunds">Refunds</a><a href="https://cloud.infinibotos.com/legal">Legal center</a></nav>
       <span>© 2026 Kingly Intelligence Systems, LLC. InfiniBot is source-available under FSL-1.1-ALv2; each release becomes Apache-2.0 two years after it ships. Building a hosted, resale, white-label or OEM product on it? See <a href="https://cloud.infinibotos.com/licenses/">commercial licenses</a>.</span>
       <span>Trading plugins show analysis, not financial advice. OmniClinic supports research, not diagnosis.</span>
     </div>

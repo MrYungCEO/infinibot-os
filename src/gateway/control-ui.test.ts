@@ -5,7 +5,7 @@ import {
   normalizeControlUiBasePath,
   resolveAssistantAvatarUrl,
 } from "./control-ui-shared.js";
-import { renderControlUiNotBuiltPage } from "./control-ui.js";
+import { controlUiCacheControl, renderControlUiNotBuiltPage } from "./control-ui.js";
 
 describe("missing Control UI assets", () => {
   it("renders an actionable build page", () => {
@@ -100,5 +100,29 @@ describe("resolveAssistantAvatarUrl", () => {
         basePath: "/ui",
       }),
     ).toBe("PS");
+  });
+});
+
+describe("controlUiCacheControl", () => {
+  it("makes content-hashed Vite assets immutable", () => {
+    expect(controlUiCacheControl("assets/index-CxHt84ND.js")).toBe(
+      "public, max-age=31536000, immutable",
+    );
+    expect(controlUiCacheControl("assets/main-FkpZOdre.css")).toBe(
+      "public, max-age=31536000, immutable",
+    );
+    expect(controlUiCacheControl("assets/agent-mesh-page-B_x9-a1Q.js")).toBe(
+      "public, max-age=31536000, immutable",
+    );
+  });
+  it("keeps index.html and unhashed files revalidating", () => {
+    expect(controlUiCacheControl("index.html")).toBe("no-cache");
+    expect(controlUiCacheControl("favicon.svg")).toBe("no-cache");
+    expect(controlUiCacheControl("assets/logo.png")).toBe("no-cache");
+    // ui/public/assets/** is copied verbatim (no hash) into sub-folders.
+    expect(
+      controlUiCacheControl("assets/agency-world/backgrounds/modern-office-upscaled.png"),
+    ).toBe("no-cache");
+    expect(controlUiCacheControl("")).toBe("no-cache");
   });
 });

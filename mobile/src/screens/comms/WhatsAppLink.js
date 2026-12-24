@@ -12,12 +12,13 @@
  * The QR is the gateway's own PNG data URL rendered with <Image>; no QR lib.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, Image, StyleSheet } from 'react-native';
+import { View, Text, Image } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 
 import { Button, Input, SegmentedControl, useUIKit, SPACE, RADIUS, MONO_FAMILY } from '../../ui-kit';
 import { withAlpha } from '../../theme/color-utils';
 import { WA_LOGIN_TTL_MS, waLoginExpired, formatPairingCode, normalizePhone, phoneLooksValid } from './comms-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 export function WhatsAppLink({ gateway, onChanged }) {
   const { colors, type } = useUIKit();
@@ -225,7 +226,7 @@ export function WhatsAppLink({ gateway, onChanged }) {
   );
 }
 
-const st = StyleSheet.create({
+const st = themedStyles(() => ({
   gap: { gap: SPACE.sm },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   qrWrap: { alignItems: 'center', gap: SPACE.sm },
@@ -233,6 +234,6 @@ const st = StyleSheet.create({
   codeBox: { alignItems: 'center', gap: SPACE.xs, padding: SPACE.md, borderRadius: RADIUS.md, borderWidth: 1 },
   code: { fontFamily: MONO_FAMILY, fontSize: 28, letterSpacing: 4, fontWeight: '700' },
   callout: { padding: SPACE.md, borderRadius: RADIUS.md, borderWidth: 1 },
-});
+}));
 
 export default WhatsAppLink;

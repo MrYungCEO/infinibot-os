@@ -206,7 +206,7 @@ function createGlowScene(opts) {
     triangles: renderer.info.render.triangles
   });
   const dispose = () => {
-    controls.dispose();
+    if (container) controls.dispose();
     composer == null ? void 0 : composer.dispose();
     bloomPass == null ? void 0 : bloomPass.dispose();
     target == null ? void 0 : target.dispose();
@@ -3237,6 +3237,8 @@ var KnowledgeGraph3DStage = class {
     this.brainDense = false;
     /** Left screen inset (px) covered by an overlay panel: the view centre shifts right so framed content isn't hidden under it. */
     this.safeInset = 0;
+    /** Bottom screen inset (px) covered by a phone bottom sheet: the view centre shifts up. */
+    this.safeInsetBottom = 0;
     this.frame = (now) => {
       var _a, _b;
       if (!this.running || this.disposed) return;
@@ -3894,6 +3896,25 @@ var KnowledgeGraph3DStage = class {
     this.labelFrame = 0;
     this.requestRender();
   }
+  /**
+   * Filter fade-in: these nodes start invisible and ease up to their focus
+   * emphasis with the regular emphasis animation (instant under reduced motion).
+   */
+  fadeIn(ids) {
+    const layer = this.nodesLayer;
+    if (!layer || this.reducedMotion) return;
+    let any = false;
+    for (const id of ids) {
+      const i = this.indexOf(id);
+      if (i < 0) continue;
+      this.emphasisCur[i] = 0;
+      layer.setEmphasis(i, 0);
+      any = true;
+    }
+    if (!any) return;
+    layer.commitEmphasis();
+    this.applyFocus();
+  }
   /** Re-evaluate emphasis for every node (selection, hover, insight, search changed). */
   setFocus(focusId) {
     this.focusId = focusId;
@@ -4131,17 +4152,29 @@ var KnowledgeGraph3DStage = class {
     this.projDirty = true;
     this.requestRender();
   }
+  setSafeInsetBottom(px) {
+    const v = Math.max(0, Math.round(px));
+    if (v === this.safeInsetBottom) return;
+    this.safeInsetBottom = v;
+    this.applyViewOffset();
+    this.projDirty = true;
+    this.requestRender();
+  }
   applyViewOffset() {
     const cam = this.gs.camera;
     const { w, h } = this.gs.size;
-    if (this.safeInset > 0 && w > this.safeInset * 2) cam.setViewOffset(w, h, -this.safeInset / 2, 0, w, h);
+    const dx = this.safeInset > 0 && w > this.safeInset * 2 ? -this.safeInset / 2 : 0;
+    const dy = this.safeInsetBottom > 0 && h > this.safeInsetBottom * 1.6 ? this.safeInsetBottom / 2 : 0;
+    if (dx || dy) cam.setViewOffset(w, h, dx, dy, w, h);
     else cam.clearViewOffset();
     cam.updateProjectionMatrix();
   }
   /** Fill factor shrunk to the part of the screen not under the inset panel. */
   insetFill(fill) {
-    const w = this.gs.size.w;
-    return this.safeInset > 0 && w > this.safeInset * 2 ? fill * (1 - this.safeInset / w) : fill;
+    const { w, h } = this.gs.size;
+    let f = this.safeInset > 0 && w > this.safeInset * 2 ? fill * (1 - this.safeInset / w) : fill;
+    if (this.safeInsetBottom > 0 && h > this.safeInsetBottom * 1.6) f = Math.min(f, fill * (1 - this.safeInsetBottom / h));
+    return f;
   }
   resize() {
     var _a, _b;

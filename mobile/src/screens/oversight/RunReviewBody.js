@@ -22,6 +22,7 @@ import {
   forwardActionPlan,
 } from './oversight-model';
 import { Section, KV, Callout, ConfirmModal } from './ui';
+import { themedStyles } from '../../theme/themed-styles';
 
 function makeMd(colors, type, alpha) {
   return {
@@ -225,12 +226,12 @@ export function RunReviewCard(props) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   banner: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, borderWidth: 1, borderRadius: RADIUS.md, paddingHorizontal: SPACE.md, minHeight: 44, flexWrap: 'wrap' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.xs + 2 },
   file: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingVertical: SPACE.xs + 2, borderBottomWidth: StyleSheet.hairlineWidth },
   kind: { width: 22, height: 22, borderRadius: 5, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, marginTop: SPACE.sm },
-});
+}));
 
 export default RunReviewBody;

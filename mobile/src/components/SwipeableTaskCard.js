@@ -1,5 +1,5 @@
 import React, { useRef, useCallback } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Vibration } from 'react-native';
+import { View, Text, TouchableOpacity, Vibration } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import Swipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
 import { SwipeReveal } from './SwipeReveal';
@@ -7,6 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { GlassCard } from './GlassCard';
 import { NotionCheckbox } from './NotionCheckbox';
 import { COLORS, FONTS, SPACING } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
 
 const COLUMNS = [
   { key: 'backlog', label: 'Backlog', color: COLORS.textMuted, icon: 'file-tray-outline' },
@@ -282,7 +283,7 @@ export function SwipeableTaskCard({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   taskCard: {
     padding: SPACING.md,
     marginBottom: SPACING.sm,
@@ -398,7 +399,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   tagMore: {
-    backgroundColor: COLORS.surfaceLight,
+    backgroundColor: COLORS.glassThin,
   },
   tagText: {
     ...FONTS.tiny,
@@ -449,6 +450,6 @@ const styles = StyleSheet.create({
     height: 6,
     borderRadius: 3,
   },
-});
+}));
 
 export default SwipeableTaskCard;

@@ -141,7 +141,14 @@ export function createInboxState(forceView?: InboxView): InboxState {
     replyState: createReplyInboxState(),
     insightsState: createInsightsState(),
     unreadByAccount: {},
-    showAccountsManager: false,
+    // ?add=gmail (chat "Connect Gmail" card): open the account manager on the Gmail form.
+    showAccountsManager: (() => {
+      try {
+        return new URLSearchParams(window.location.search).get("add") === "gmail";
+      } catch {
+        return false;
+      }
+    })(),
   };
 }
 

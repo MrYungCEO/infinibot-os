@@ -13,6 +13,8 @@
  * headless Chrome without the gateway.
  */
 import type { BrowserContext, Frame, Locator, Page } from "playwright-core";
+import { clickAnyTab } from "../background-click.js";
+import { captureBackgroundSafeScreenshot } from "../page-screenshot.js";
 
 export const AGENT_BROWSER_ACTIONS = [
   "open",
@@ -88,6 +90,11 @@ export type AgentBrowserDeps = {
   onTabOwned?: (page: Page, targetId: string) => Promise<void>;
   /** Extension relay can resolve an already-attached target without opening a second CDP session. */
   resolveTargetId?: (page: Page) => Promise<string | null>;
+  /**
+   * The person's own Chrome (extension relay): screenshot background tabs
+   * without bringing them to the front (that steals their focus).
+   */
+  backgroundTabs?: boolean;
   /** Read for `screenshot` when the caller wants a file instead of bytes. */
   sessionKey?: string;
   now?: () => number;
@@ -310,7 +317,12 @@ export class AgentBrowserSession {
       const res = await this.dispatch(action, params, context);
       if (params.screenshot && !res.image && res.ok) {
         const page = await this.activePage(context, { create: false });
-        if (page) res.image = await captureScreenshot(page, { type: "png", timeout: 15_000 });
+        if (page)
+          res.image = await captureScreenshot(page, {
+            type: "png",
+            timeout: 15_000,
+            backgroundTabs: this.deps.backgroundTabs,
+          });
       }
       return res;
     } catch (err) {
@@ -380,7 +392,8 @@ export class AgentBrowserSession {
         const page = await this.requirePage(context);
         const target = await this.resolveTarget(page, p, { allowText: true });
         const popup = context.waitForEvent("page", { timeout: 2500 }).catch(() => null);
-        if (action === "click") await target.locator.click({ timeout: ACTION_TIMEOUT_MS });
+        if (action === "click")
+          await clickAnyTab(page, target.locator, { timeout: ACTION_TIMEOUT_MS });
         else if (action === "check") await target.locator.check({ timeout: ACTION_TIMEOUT_MS });
         else await target.locator.uncheck({ timeout: ACTION_TIMEOUT_MS });
         const opened = await raceNewPage(popup, 800);
@@ -421,7 +434,7 @@ export class AgentBrowserSession {
         } catch (err) {
           // contenteditable / custom inputs: click and type instead.
           if (!/not an <input>|fill|editable/i.test(String(err))) throw err;
-          await target.locator.click({ timeout: ACTION_TIMEOUT_MS });
+          await clickAnyTab(page, target.locator, { timeout: ACTION_TIMEOUT_MS });
           await page.keyboard.type(value, { delay: 10 });
         }
         let note = `Typed "${clip(value, 80)}" into ${target.label}.`;
@@ -550,6 +563,7 @@ export class AgentBrowserSession {
             type: "png",
             fullPage: Boolean(p.fullPage),
             timeout: 15_000,
+            backgroundTabs: this.deps.backgroundTabs,
           });
         }
         const head = await this.header(page, context);
@@ -824,13 +838,20 @@ export class AgentBrowserSession {
 /**
  * Headless Chrome does not paint background tabs, so a screenshot of one
  * waits forever: bring the tab to the front first (the live panel follows it).
+ * In the person's own Chrome (relay) capture over CDP instead, so the tab
+ * they are looking at keeps the focus.
  */
 async function captureScreenshot(
   page: Page,
-  opts: { type: "png"; fullPage?: boolean; timeout: number },
+  opts: { type: "png"; fullPage?: boolean; timeout: number; backgroundTabs?: boolean },
 ): Promise<Buffer> {
-  await page.bringToFront().catch(() => {});
-  return await page.screenshot(opts);
+  const { buffer } = await captureBackgroundSafeScreenshot(page, {
+    type: opts.type,
+    fullPage: opts.fullPage,
+    timeoutMs: Math.max(2_000, Math.floor(opts.timeout / 2)),
+    preferFront: !opts.backgroundTabs,
+  });
+  return buffer;
 }
 
 const MAX_AGENT_TABS = 6;

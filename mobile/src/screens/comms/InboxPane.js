@@ -29,6 +29,7 @@ import {
   isCommsChannelConfigured,
   isUnknownMethod,
 } from './comms-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 function ChannelBadge({ channel, size = 22 }) {
   const m = commsChannelMeta(channel);
@@ -371,7 +372,7 @@ export function InboxPane({ gateway, initialThreadId, initialChannelFilter = 'al
             placeholder={`Reply to ${thread.clientName ?? thread.peerHandle}…`}
             placeholderTextColor={colors.textMuted}
             multiline
-            style={[st.input, type.body, { color: colors.text, borderColor: colors.border, backgroundColor: colors.inputBg || colors.surface }]}
+            style={[st.input, type.body, { color: colors.text, borderColor: colors.border, backgroundColor: colors.glassThin }]}
             accessibilityLabel="Reply text"
           />
           <IconButton icon="send" variant="solid" tone="primary" loading={sending} disabled={!canSend} onPress={send} accessibilityLabel="Send reply" />
@@ -395,7 +396,7 @@ export function InboxPane({ gateway, initialThreadId, initialChannelFilter = 'al
   return selectedKey ? conversation : listPane;
 }
 
-const st = StyleSheet.create({
+const st = themedStyles(() => ({
   badge: { borderRadius: 6, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm },
   chipsRow: { gap: SPACE.sm, paddingVertical: 2 },
@@ -408,6 +409,6 @@ const st = StyleSheet.create({
   composer: { borderTopWidth: StyleSheet.hairlineWidth, padding: SPACE.md, gap: SPACE.sm },
   composeRow: { flexDirection: 'row', alignItems: 'flex-end', gap: SPACE.sm },
   input: { flex: 1, minHeight: 44, maxHeight: 140, borderWidth: 1, borderRadius: RADIUS.md, paddingHorizontal: SPACE.md, paddingVertical: SPACE.sm },
-});
+}));
 
 export default InboxPane;

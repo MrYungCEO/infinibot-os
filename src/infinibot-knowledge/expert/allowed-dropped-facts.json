@@ -1,0 +1,4 @@
+{
+  "note": "Facts this branch leaves out on purpose because it lacks the feature they describe. The open-source build does not ship the paid first-party plugins (Infinitrade, ...), so their curated facts are dropped here. Keep empty on the live line.",
+  "ids": []
+}

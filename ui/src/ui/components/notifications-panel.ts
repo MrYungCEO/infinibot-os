@@ -91,9 +91,10 @@ export class NotificationsPanel extends LitElement {
     if (!this.notifState?.notificationHistoryOpen) return;
     const target = e.target as Node;
     if (this.contains(target)) return;
-    // Allow the bell button to toggle itself via its own click handler
-    const bell = document.querySelector(".notif-bell");
-    if (bell && bell.contains(target)) return;
+    // Allow any bell (topbar, Simple sidebar, phone More sheet — some live in
+    // shadow roots, so walk the composed path) to toggle via its own click.
+    const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+    if (path.some((el) => el instanceof Element && el.classList.contains("notif-bell"))) return;
     toggleNotificationHistory(this.notifState);
   };
 
@@ -110,6 +111,8 @@ export class NotificationsPanel extends LitElement {
   }
 
   updated(changed: Map<string, unknown>) {
+    // Floating layers step aside while the panel is open (shell-layers.css).
+    if (changed.has("open")) document.documentElement.toggleAttribute("data-notif-panel-open", this.open);
     // Late-arriving gateway client (connects after first mount) — rebind.
     if (changed.has("client") && this.client) {
       this._unbindBacklog?.();
@@ -122,6 +125,7 @@ export class NotificationsPanel extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    document.documentElement.toggleAttribute("data-notif-panel-open", false);
     document.removeEventListener("keydown", this._onKeyDown);
     document.removeEventListener("mousedown", this._onDocMouseDown);
     this._unbindBacklog?.();

@@ -5,13 +5,13 @@ import {
   TextInput,
   TouchableOpacity,
   ScrollView,
-  StyleSheet,
-  Modal,
+
   Image,
   Alert,
   ActivityIndicator,
   Dimensions,
 } from 'react-native';
+import { Modal } from '../lib/layout/use-layout';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
@@ -22,6 +22,8 @@ import { COLORS } from '../constants/theme';
 import { GlassCard } from '../components/GlassCard';
 import { VideoStreamView } from '../components/VideoStreamView';
 import { useVideoStream } from '../hooks/useVideoStream';
+import { themedStyles } from '../theme/themed-styles';
+import { ModalGlass } from '../ui-kit/Glass';
 
 const REPLICATE_API_BASE = 'https://api.replicate.com/v1';
 
@@ -760,7 +762,7 @@ Script:`;
                     ) : (
                       <Ionicons name="send" size={16} color="#fff" />
                     )}
-                    <Text style={[styles.btnSmallText, { color: '#fff' }]}>Send</Text>
+                    <Text style={[styles.btnSmallText, { color: COLORS.text }]}>Send</Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -857,6 +859,7 @@ function CharacterModal({ visible, character, onSave, onClose }) {
     <Modal visible={visible} animationType="slide" transparent>
       <View style={styles.modalOverlay}>
         <View style={styles.modalContent}>
+          <ModalGlass radius={16} />
           <Text style={styles.modalTitle}>
             {character ? 'Edit Character' : 'New Character'}
           </Text>
@@ -949,10 +952,9 @@ function sleep(ms) {
 }
 
 // Styles
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
-    backgroundColor: COLORS.background,
   },
   scrollView: {
     flex: 1,
@@ -962,7 +964,7 @@ const styles = StyleSheet.create({
   // Tab Bar
   tabBar: {
     flexDirection: 'row',
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 12,
     padding: 4,
     marginBottom: 16,
@@ -1022,7 +1024,7 @@ const styles = StyleSheet.create({
     minHeight: 400,
     borderRadius: 12,
     overflow: 'hidden',
-    backgroundColor: 'rgba(0,0,0,0.3)',
+    backgroundColor: COLORS.glassThin,
   },
   connectionBadge: {
     flexDirection: 'row',
@@ -1030,7 +1032,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 12,
   },
   connectionBadgeActive: {
@@ -1070,7 +1072,7 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   input: {
-    backgroundColor: 'rgba(0,0,0,0.3)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
     borderColor: COLORS.border,
     borderRadius: 8,
@@ -1089,7 +1091,7 @@ const styles = StyleSheet.create({
   
   // Picker
   pickerContainer: {
-    backgroundColor: 'rgba(0,0,0,0.3)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
     borderColor: COLORS.border,
     borderRadius: 8,
@@ -1114,7 +1116,7 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingVertical: 10,
     paddingHorizontal: 12,
-    backgroundColor: 'rgba(0,0,0,0.3)',
+    backgroundColor: COLORS.glassThin,
     borderWidth: 1,
     borderColor: COLORS.border,
     borderRadius: 8,
@@ -1173,7 +1175,7 @@ const styles = StyleSheet.create({
   btnSmall: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: COLORS.glassThin,
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 6,
@@ -1212,7 +1214,7 @@ const styles = StyleSheet.create({
   characterPreview: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(0,0,0,0.3)',
+    backgroundColor: COLORS.glassThin,
     padding: 12,
     borderRadius: 8,
     marginTop: 8,
@@ -1265,7 +1267,7 @@ const styles = StyleSheet.create({
     width: 28,
     height: 28,
     borderRadius: 14,
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: COLORS.glassThin,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 4,
@@ -1291,7 +1293,7 @@ const styles = StyleSheet.create({
   },
   progressBar: {
     height: 4,
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 2,
     overflow: 'hidden',
   },
@@ -1304,7 +1306,7 @@ const styles = StyleSheet.create({
   outputSection: {
     marginTop: 16,
     padding: 12,
-    backgroundColor: 'rgba(0,0,0,0.3)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 8,
   },
   videoPlayer: {
@@ -1369,7 +1371,7 @@ const styles = StyleSheet.create({
     padding: 20,
   },
   modalContent: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: 'transparent',
     borderRadius: 16,
     padding: 20,
     width: '100%',
@@ -1393,4 +1395,4 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: COLORS.border,
   },
-});
+}));

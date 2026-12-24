@@ -1,43 +1,26 @@
 /**
- * TTS Controller — speak agent replies.
- *
- * Local voice (the default): this gateway's /api/voice/tts (local Kokoro, or
- * the Speaches container's Kokoro) — free, no account.
- * Cloud voice (Robovoice selected): every synthesis is one
- * robovoice.speech.tts request (free — measured for fair use only); when
- * Robovoice is off, unlinked or busy, speaking fails with a
- * TtsUnavailableError whose message says what to do (busy → switch to local voice).
- *
- * The provider / model / voice picks are the chat sidebar's speech prefs
- * (components/chat-speech-state.ts), so a voice chosen in one place is used
- * everywhere. The choices come from robovoice.speech.catalog — the org's real
- * account; nothing here names a provider or voice of its own.
+ * TTS Controller — speak agent replies through this gateway's
+ * /api/voice/tts, on whatever Setup › Voice picked (a local engine or the
+ * user's own provider key). When speech isn't set up, speaking fails with a
+ * TtsUnavailableError whose message says what to do.
  *
  * Sessions are keyed by an opaque key (default: messageId) so multiple
  * panels in the same tab can play concurrently and each can be paused/
  * resumed independently.
  */
 
-import { getGatewayClient } from "../gateway-client";
-import { isTabAvailable } from "../plugin-host";
 import { gatewayHttpBase } from "../gateway-http-auth";
-import { isCloudVoiceActive } from "./voice-provider";
 import {
-  WALLET_EMPTY_TEXT,
-  isWalletEmptyError,
   loadSpeechPrefs,
   saveSpeechPrefs,
   speechChunks,
-  speechGate,
   LOCAL_SPEECH_CATALOG,
   speechText,
-  ttsReady,
   type SpeechCatalog,
   type SpeechPrefs,
-  type SpeechUnavailable,
 } from "../components/chat-speech-state";
 
-/** The Robovoice TTS picks (shared with the chat sidebar). */
+/** The TTS picks (shared with the chat sidebar). */
 export type TTSSettings = Pick<SpeechPrefs, "ttsProvider" | "ttsModel" | "ttsVoice">;
 
 export type TTSState = 'loading' | 'playing' | 'paused' | 'stopped';
@@ -46,14 +29,14 @@ export type TTSState = 'loading' | 'playing' | 'paused' | 'stopped';
 export class TtsUnavailableError extends Error {
   constructor(
     message: string,
-    readonly reason: "connect" | "wallet-empty" | "pick-voice" | "error",
+    readonly reason: "setup" | "pick-voice" | "error",
   ) {
     super(message);
     this.name = "TtsUnavailableError";
   }
 }
 
-type Catalog = SpeechCatalog & { topUpUrl?: string };
+type Catalog = SpeechCatalog;
 
 interface PlaybackSession {
   key: string;
@@ -62,16 +45,22 @@ interface PlaybackSession {
   state: TTSState;
 }
 
-const CATALOG_TTL_MS = 60_000;
-let catalogCache: { at: number; value: Catalog } | null = null;
-
 const sessions = new Map<string, PlaybackSession>();
 
 type PlaybackCallback = (key: string | null, state: TTSState) => void;
 const playbackCallbacks: Set<PlaybackCallback> = new Set();
 
+/** Window event other surfaces (the Infini face) follow: `{ playing }` = any reply is being spoken. */
+export const TTS_PLAYBACK_EVENT = "infinibot:tts-playback";
+
 function notifyPlaybackChange(key: string | null, state: TTSState) {
   playbackCallbacks.forEach(cb => cb(key, state));
+  try {
+    if (typeof window !== "undefined")
+      window.dispatchEvent(new CustomEvent(TTS_PLAYBACK_EVENT, { detail: { key, state, playing: isTTSPlaying() } }));
+  } catch {
+    /* non-DOM test env */
+  }
 }
 
 function setState(session: PlaybackSession, state: TTSState) {
@@ -93,14 +82,7 @@ function disposeAudio(session: PlaybackSession) {
   }
 }
 
-function b64ToBlob(b64: string, mime: string): Blob {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Blob([bytes], { type: mime });
-}
-
-// --- settings (the shared Robovoice speech prefs) -----------------------------------
+// --- settings (the shared speech prefs) -----------------------------------------
 
 export function loadTTSSettings(): TTSSettings {
   return getTTSSettings();
@@ -117,31 +99,9 @@ export function saveTTSSettings(settings: Partial<TTSSettings>): TTSSettings {
   return { ttsProvider: p.ttsProvider, ttsModel: p.ttsModel, ttsVoice: p.ttsVoice };
 }
 
-/**
- * The org's Robovoice speech catalog (cached for a minute). Throws a
- * TtsUnavailableError when the plugin is off, unlinked or unreachable.
- */
-export async function getTTSCatalog(force = false): Promise<Catalog> {
-  // Local voice (the default): one local voice, nothing metered.
-  if (!isCloudVoiceActive()) return LOCAL_SPEECH_CATALOG;
-  if (!force && catalogCache && Date.now() - catalogCache.at < CATALOG_TTL_MS) return catalogCache.value;
-  const pluginEnabled = isTabAvailable("robovoice");
-  const client = getGatewayClient();
-  if (!pluginEnabled) throw new TtsUnavailableError("Connect Robovoice to read replies aloud", "connect");
-  if (!client) throw new TtsUnavailableError("Not connected to the gateway", "error");
-  let catalog: Catalog | SpeechUnavailable | null = null;
-  let rpcError: string | null = null;
-  try {
-    catalog = await client.request<Catalog | SpeechUnavailable>("robovoice.speech.catalog", {});
-  } catch (e) {
-    rpcError = e instanceof Error ? e.message : String(e);
-  }
-  const gate = speechGate({ pluginEnabled, loaded: true, catalog, rpcError });
-  if (gate.kind === "connect") throw new TtsUnavailableError("Connect Robovoice to read replies aloud", "connect");
-  if (gate.kind === "error") throw new TtsUnavailableError(`Robovoice speech unavailable: ${gate.message}`, "error");
-  if (gate.kind === "hidden") throw new TtsUnavailableError("Robovoice speech unavailable", "error");
-  catalogCache = { at: Date.now(), value: gate.catalog as Catalog };
-  return catalogCache.value;
+/** The gateway's speech catalog (one configured voice). */
+export async function getTTSCatalog(_force = false): Promise<Catalog> {
+  return LOCAL_SPEECH_CATALOG;
 }
 
 export function onPlaybackChange(callback: PlaybackCallback): () => void {
@@ -218,7 +178,7 @@ function playChunk(session: PlaybackSession, clip: Blob, onStart: () => void): P
 }
 
 /**
- * Speak text through Robovoice. Resolves once playback has started (so
+ * Speak text through the gateway. Resolves once playback has started (so
  * callers can offer pause right away) and rejects if it can't start; the
  * rest of a long reply keeps playing in the background. The session key
  * defaults to messageId — pass the same key later to pause/resume/stop.
@@ -258,58 +218,28 @@ export function speakText(text: string, messageId?: string): Promise<void> {
   };
 
   void (async () => {
-    if (!isCloudVoiceActive()) {
-      // Local voice: this gateway's own TTS, one sentence-sized piece ahead of playback.
-      const synthLocal = async (chunk: string): Promise<Blob> => {
-        const res = await fetch(`${gatewayHttpBase()}/api/voice/tts`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ input: chunk, response_format: "mp3" }),
-        });
-        if (!res.ok) {
-          const data = (await res.json().catch(() => null)) as { error?: string } | null;
-          throw new TtsUnavailableError(`Local text-to-speech: ${data?.error ?? `HTTP ${res.status}`}`, "error");
-        }
-        return res.blob();
-      };
-      const chunks = speechChunks(clean, 1500);
-      let nextLocal: Promise<Blob> | null = synthLocal(chunks[0]);
-      for (let i = 0; i < chunks.length && nextLocal; i++) {
-        const clip: Blob = await nextLocal;
-        if (!live()) return;
-        nextLocal = i + 1 < chunks.length ? synthLocal(chunks[i + 1]) : null;
-        nextLocal?.catch(() => undefined);
-        await playChunk(session, clip, onStart);
-        if (!live()) return;
-      }
-      return;
-    }
-    const catalog = await getTTSCatalog();
-    if (catalog.wallet.empty) throw new TtsUnavailableError(WALLET_EMPTY_TEXT, "wallet-empty");
-    const prefs = loadSpeechPrefs(globalThis.localStorage);
-    if (!ttsReady(prefs, catalog)) {
-      throw new TtsUnavailableError("Pick a Robovoice voice in the chat speech settings", "pick-voice");
-    }
-    const client = getGatewayClient();
-    if (!client) throw new TtsUnavailableError("Not connected to the gateway", "error");
-
-    type TtsOut = { audioBase64: string; mime: string; charge?: { wallet?: { empty?: boolean } } };
-    const synth = (chunk: string) =>
-      client.request<TtsOut>("robovoice.speech.tts", {
-        provider: prefs.ttsProvider,
-        model: prefs.ttsModel ?? undefined,
-        voice: prefs.ttsVoice,
-        text: chunk,
+    // One sentence-sized piece synthesized ahead of playback so long replies don't pause.
+    const synth = async (chunk: string): Promise<Blob> => {
+      const res = await fetch(`${gatewayHttpBase()}/api/voice/tts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: chunk, response_format: "mp3" }),
       });
-    const chunks = speechChunks(clean, catalog.pricing.limits.ttsMaxChars || 2000);
-    // Synthesize one piece ahead of playback so long replies don't pause.
-    let next: Promise<TtsOut> | null = synth(chunks[0]);
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        const msg = data?.error ?? `HTTP ${res.status}`;
+        throw new TtsUnavailableError(`Text-to-speech: ${msg}`, res.status === 503 || /not (set up|configured)|api key/i.test(msg) ? "setup" : "error");
+      }
+      return res.blob();
+    };
+    const chunks = speechChunks(clean, LOCAL_SPEECH_CATALOG.limits.ttsMaxChars);
+    let next: Promise<Blob> | null = synth(chunks[0]);
     for (let i = 0; i < chunks.length && next; i++) {
-      const out: TtsOut = await next;
+      const clip: Blob = await next;
       if (!live()) return;
-      next = i + 1 < chunks.length && !out.charge?.wallet?.empty ? synth(chunks[i + 1]) : null;
+      next = i + 1 < chunks.length ? synth(chunks[i + 1]) : null;
       next?.catch(() => undefined);
-      await playChunk(session, b64ToBlob(out.audioBase64, out.mime), onStart);
+      await playChunk(session, clip, onStart);
       if (!live()) return;
     }
   })()
@@ -319,8 +249,7 @@ export function speakText(text: string, messageId?: string): Promise<void> {
     })
     .catch((e) => {
       finish();
-      if (isWalletEmptyError(e)) catalogCache = null;
-      const err = isWalletEmptyError(e) ? new TtsUnavailableError(WALLET_EMPTY_TEXT, "wallet-empty") : e;
+      const err = e;
       if (started) console.warn('[TTS] read-aloud stopped:', err);
       else {
         started = true;

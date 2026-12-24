@@ -19,7 +19,8 @@
  * (also accepts { path: '/learn/<trackId>?walkthrough=<id>' }).
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Linking, useWindowDimensions } from 'react-native';
+import { View, Linking } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 import { SPACE, Screen, AppHeader, Tabs, Card, SkeletonRow, Divider, EmptyState } from '../../ui-kit';
 import {
   normalizeCatalog, availableTracks, buildCatalogView, heroStats, missionItems, applyLocalEvent, mergeProgress,
@@ -41,7 +42,7 @@ const PAGE_TABS = [
 ];
 
 export function LearnScreen({ navigation, route, gateway }) {
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const reqRef = useRef(gateway?.sendReq);
   reqRef.current = gateway?.sendReq;
   // gateway.sendReq may be a new function every render; route calls through a
@@ -134,7 +135,7 @@ export function LearnScreen({ navigation, route, gateway }) {
 
   // ── navigation helpers ────────────────────────────────────────────────
   const openWeb = useCallback(
-    (path, title) => navigation?.navigate?.('WebSurfaceModal', { path, title: title || 'Learn', embed: false }),
+    (path, title) => navigation?.navigate?.('WebSurfaceModal', { path, title: title || 'Learn' }),
     [navigation],
   );
   const openTrack = useCallback((t) => {
@@ -328,7 +329,6 @@ export function LearnScreen({ navigation, route, gateway }) {
 
   return (
     <Screen
-      opaque
       edges={['bottom', 'left', 'right']}
       header={header}
       refreshing={loading && Boolean(catalog)}

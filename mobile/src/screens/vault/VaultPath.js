@@ -5,7 +5,7 @@
  * (vault.learningPath.get) for the current member.
  */
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
+import { View, Text, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Card, SectionTitle, Button, Field, Chip, ProgressBar, EmptyState, useUIKit, SPACE, RADIUS, MONO_FAMILY } from '../../ui-kit';
 import {
@@ -24,9 +24,10 @@ import {
   errorText,
 } from './vault-model';
 import { OptionChips } from './vault-ui';
+import { themedStyles } from '../../theme/themed-styles';
 
 const HERO = [
-  { icon: 'ribbon-outline', title: 'Your kingdom awaits', text: 'Welcome to the Kingly Vault. Craft a personalised learning path forged from your ambitions, drawn from the curated courses.' },
+  { icon: 'ribbon-outline', title: 'Your kingdom awaits', text: 'Welcome to InfiniBot Courses. Craft a personalised learning path forged from your ambitions, drawn from the curated courses.' },
   { icon: 'compass-outline', title: 'What interests you?', text: 'Select the areas that spark your curiosity. You can pick several.' },
   { icon: 'locate-outline', title: 'What are your goals?', text: 'What do you hope to achieve on your journey?' },
   { icon: 'bulb-outline', title: 'Your current level', text: 'Where would you place yourself today?' },
@@ -247,12 +248,12 @@ function Stat({ label, value }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   center: { alignItems: 'center', gap: SPACE.sm, paddingVertical: SPACE.sm },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.sm },
   actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: SPACE.sm, flexWrap: 'wrap' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.xs },
   stat: { flex: 1, alignItems: 'center', borderWidth: 1, borderRadius: RADIUS.sm, paddingVertical: SPACE.sm },
-});
+}));
 
 export default VaultPath;

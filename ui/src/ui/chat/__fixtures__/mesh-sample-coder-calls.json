@@ -1,0 +1,50 @@
+[
+ {
+  "name": "mcp__infinibot__claude_coder",
+  "input": "{\"backend\": \"claude-code\", \"label\": \"Sample task 1\", \"workdir\": \"/tmp/project\", \"task\": \"Do the sample task.\"}",
+  "output": "{\n  \"status\": \"accepted\",\n  \"mode\": \"detach\",\n  \"runId\": \"coder-plain-sample-1\",\n  \"childSessionKey\": \"agent:main:subagent:00000000-0000-4000-8000-000000000001\",\n  \"pid\": 1001,\n  \"startedAt\": 1795900000001,\n  \"mcpServers\": [\n    \"infinibot\"\n  ],\n  \"hint\": \"Await completion with subagents_wait({runIds:[runId]}) (or subagents_events with a cursor). The run is verified on exit; relay work as done only when the verdict is VERIFIED.\"\n}",
+  "status": "done"
+ },
+ {
+  "name": "mcp__infinibot__claude_coder",
+  "input": "{\"backend\": \"claude-code\", \"label\": \"Sample task 2\", \"workdir\": \"/tmp/project\", \"task\": \"Do the sample task.\"}",
+  "output": "{\n  \"status\": \"accepted\",\n  \"mode\": \"detach\",\n  \"runId\": \"coder-plain-sample-2\",\n  \"childSessionKey\": \"agent:main:subagent:00000000-0000-4000-8000-000000000002\",\n  \"pid\": 1002,\n  \"startedAt\": 1795900000002,\n  \"mcpServers\": [\n    \"infinibot\"\n  ],\n  \"hint\": \"Await completion with subagents_wait({runIds:[runId]}) (or subagents_events with a cursor). The run is verified on exit; relay work as done only when the verdict is VERIFIED.\"\n}",
+  "status": "done"
+ },
+ {
+  "name": "mcp__infinibot__infinibot_claude_coder",
+  "input": "{\"backend\": \"claude-code\", \"label\": \"Sample task 3\", \"workdir\": \"/tmp/project\", \"task\": \"Do the sample task.\"}",
+  "output": "{\n  \"success\": true,\n  \"result\": {\n    \"content\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"{\\n  \\\"status\\\": \\\"accepted\\\",\\n  \\\"mode\\\": \\\"detach\\\",\\n  \\\"runId\\\": \\\"coder-wrapped-sample-3\\\",\\n  \\\"childSessionKey\\\": \\\"agent:main:subagent:00000000-0000-4000-8000-000000000003\\\",\\n  \\\"pid\\\": 1003,\\n  \\\"startedAt\\\": 1795900000003,\\n  \\\"mcpServers\\\": [\\n    \\\"infinibot\\\"\\n  ],\\n  \\\"hint\\\": \\\"Await completion with subagents_wait({runIds:[runId]}) (or subagents_events with a cursor). The run is verified on exit; relay work as done only when the verdict is VERIFIED.\\\"\\n}\"\n      }\n    ],\n    \"isError\": false\n  },\n  \"sourceNodeId\": \"local\"\n}",
+  "status": "done"
+ },
+ {
+  "name": "mcp__infinibot__infinibot_claude_coder",
+  "input": "{\"backend\": \"claude-code\", \"label\": \"Sample task 4\", \"workdir\": \"/tmp/project\", \"task\": \"Do the sample task.\"}",
+  "output": "{\n  \"success\": true,\n  \"result\": {\n    \"content\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"{\\n  \\\"status\\\": \\\"accepted\\\",\\n  \\\"mode\\\": \\\"detach\\\",\\n  \\\"runId\\\": \\\"coder-wrapped-sample-4\\\",\\n  \\\"childSessionKey\\\": \\\"agent:main:subagent:00000000-0000-4000-8000-000000000004\\\",\\n  \\\"pid\\\": 1004,\\n  \\\"startedAt\\\": 1795900000004,\\n  \\\"mcpServers\\\": [\\n    \\\"infinibot\\\"\\n  ],\\n  \\\"hint\\\": \\\"Await completion with subagents_wait({runIds:[runId]}) (or subagents_events with a cursor). The run is verified on exit; relay work as done only when the verdict is VERIFIED.\\\"\\n}\"\n      }\n    ],\n    \"isError\": false\n  },\n  \"sourceNodeId\": \"local\"\n}",
+  "status": "done"
+ },
+ {
+  "name": "mcp__infinibot__infinibot_claude_coder",
+  "input": "{\"backend\": \"claude-code\", \"label\": \"Sample task 5\", \"workdir\": \"/tmp/project\", \"task\": \"Do the sample task.\"}",
+  "output": "The user doesn't want to proceed with this tool use. The tool use was rejected.",
+  "status": "error"
+ },
+ {
+  "name": "mcp__infinibot__infinibot_claude_coder",
+  "input": "{\"backend\": \"claude-code\", \"label\": \"Sample task 6\", \"workdir\": \"/tmp/project\", \"task\": \"Do the sample task.\"}",
+  "output": "{\n  \"success\": true,\n  \"result\": {\n    \"content\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"{\\n  \\\"status\\\": \\\"accepted\\\",\\n  \\\"mode\\\": \\\"detach\\\",\\n  \\\"runId\\\": \\\"coder-wrapped-sample-6\\\",\\n  \\\"childSessionKey\\\": \\\"agent:main:subagent:00000000-0000-4000-8000-000000000006\\\",\\n  \\\"pid\\\": 1006,\\n  \\\"startedAt\\\": 1795900000006,\\n  \\\"mcpServers\\\": [\\n    \\\"infinibot\\\"\\n  ],\\n  \\\"hint\\\": \\\"Await completion with subagents_wait({runIds:[runId]}) (or subagents_events with a cursor). The run is verified on exit; relay work as done only when the verdict is VERIFIED.\\\"\\n}\"\n      }\n    ],\n    \"isError\": false\n  },\n  \"sourceNodeId\": \"local\"\n}",
+  "status": "done"
+ },
+ {
+  "name": "mcp__infinibot__infinibot_claude_coder",
+  "input": "{\"backend\": \"claude-code\", \"label\": \"Sample task 7\", \"workdir\": \"/tmp/project\", \"task\": \"Do the sample task.\"}",
+  "output": "{\n  \"success\": true,\n  \"result\": {\n    \"content\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"{\\n  \\\"status\\\": \\\"accepted\\\",\\n  \\\"mode\\\": \\\"detach\\\",\\n  \\\"runId\\\": \\\"coder-wrapped-sample-7\\\",\\n  \\\"childSessionKey\\\": \\\"agent:main:subagent:00000000-0000-4000-8000-000000000007\\\",\\n  \\\"pid\\\": 1007,\\n  \\\"startedAt\\\": 1795900000007,\\n  \\\"mcpServers\\\": [\\n    \\\"infinibot\\\"\\n  ],\\n  \\\"hint\\\": \\\"Await completion with subagents_wait({runIds:[runId]}) (or subagents_events with a cursor). The run is verified on exit; relay work as done only when the verdict is VERIFIED.\\\"\\n}\"\n      }\n    ],\n    \"isError\": false\n  },\n  \"sourceNodeId\": \"local\"\n}",
+  "status": "done"
+ },
+ {
+  "name": "mcp__infinibot__infinibot_claude_coder",
+  "input": "{\"backend\": \"claude-code\", \"label\": \"Sample task 8\", \"workdir\": \"/tmp/project\", \"task\": \"Do the sample task.\"}",
+  "output": "{\n  \"success\": true,\n  \"result\": {\n    \"content\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"{\\n  \\\"status\\\": \\\"accepted\\\",\\n  \\\"mode\\\": \\\"detach\\\",\\n  \\\"runId\\\": \\\"coder-wrapped-sample-8\\\",\\n  \\\"childSessionKey\\\": \\\"agent:main:subagent:00000000-0000-4000-8000-000000000008\\\",\\n  \\\"pid\\\": 1008,\\n  \\\"startedAt\\\": 1795900000008,\\n  \\\"mcpServers\\\": [\\n    \\\"infinibot\\\"\\n  ],\\n  \\\"hint\\\": \\\"Await completion with subagents_wait({runIds:[runId]}) (or subagents_events with a cursor). The run is verified on exit; relay work as done only when the verdict is VERIFIED.\\\"\\n}\"\n      }\n    ],\n    \"isError\": false\n  },\n  \"sourceNodeId\": \"local\"\n}",
+  "status": "done"
+ }
+]

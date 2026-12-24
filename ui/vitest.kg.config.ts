@@ -17,6 +17,8 @@ export default defineConfig({
       "src/ui/components/knowledge-graph-map2d.test.ts",
       "src/ui/components/knowledge-graph-repos.test.ts",
       "src/ui/components/knowledge-graph-project-scope.test.ts",
+      "src/ui/components/knowledge-graph-manage.test.ts",
+      "src/ui/components/knowledge-graph-control.test.ts",
       "src/ui/lib/glow3d/brain-cortex.render-order.test.ts",
     ],
     testTimeout: 60_000,

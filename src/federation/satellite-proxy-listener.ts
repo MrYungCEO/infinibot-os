@@ -34,6 +34,8 @@ export interface AttachGatewayProxyListenerOptions {
    * to spin up a real WebSocket.
    */
   callGateway?: CallGatewayFn;
+  /** Write storage calls to the local audit log (default true; tests pass false). */
+  audit?: boolean;
 }
 
 export function attachGatewayProxyRequestListener(
@@ -66,19 +68,57 @@ export function attachGatewayProxyRequestListener(
       });
       return;
     }
+    const isStorage = method.startsWith("git.") || method.startsWith("files.");
+    const audit = async (ok: boolean, error?: string) => {
+      if (!isStorage || options.audit === false) return;
+      try {
+        const { appendStorageAudit } =
+          await import("../gateway/server-methods/federation-storage.js");
+        appendStorageAudit({
+          ts: Date.now(),
+          peerId: "local",
+          method,
+          path: String(proxyParams.path ?? proxyParams.cwd ?? proxyParams.oldPath ?? ""),
+          ok,
+          error,
+          actor: "master (federation)",
+        });
+      } catch {
+        /* audit is best effort */
+      }
+    };
     try {
       const callGateway = options.callGateway ?? (await import("../gateway/call.js")).callGateway;
+      // Git over the federation only inside folders this device shares
+      // (its files root + the roots its owner added). No full-disk access.
+      if (method.startsWith("git.")) {
+        const cwd = typeof proxyParams.cwd === "string" ? proxyParams.cwd : "";
+        const rootsRes = (await callGateway({
+          method: "files.roots.list",
+          params: {},
+          timeoutMs: 15_000,
+        })) as { roots?: Array<{ path: string }>; mainRoot?: { path?: string } };
+        const { isInsideRoots } = await import("../gateway/server-methods/federation-storage.js");
+        if (!cwd || !isInsideRoots(cwd, rootsRes?.roots ?? [], rootsRes?.mainRoot?.path)) {
+          const error = "That repo is not inside a folder this device shares.";
+          await audit(false, error);
+          satellite.sendGatewayProxyResult(correlationId, { success: false, error });
+          return;
+        }
+      }
       const payload = await callGateway({
         method,
         params: proxyParams,
         timeoutMs: 30_000,
       });
+      await audit(true);
       satellite.sendGatewayProxyResult(correlationId, {
         success: true,
         payload,
       });
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
+      await audit(false, error);
       satellite.sendGatewayProxyResult(correlationId, {
         success: false,
         error,

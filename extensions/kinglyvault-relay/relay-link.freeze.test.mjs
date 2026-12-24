@@ -77,7 +77,7 @@ test('standalone `run`: the default 90 s watchdog fires, reports, recovers', { t
   let out = '';
   const started = Date.now();
   const child = spawn(process.execPath, [path.join(here, 'relay-client.mjs'), 'run'], {
-    env: { PATH: process.env.PATH, HOME: process.env.INFINIBOT_STATE_DIR, INFINIBOT_STATE_DIR: process.env.INFINIBOT_STATE_DIR, INFINIBOT_ROOT: makeStubRoot(), KV_RELAY_SKIP_CLAUDE_MCP: '1' },
+    env: { PATH: process.env.PATH, HOME: process.env.INFINIBOT_STATE_DIR, INFINIBOT_STATE_DIR: process.env.INFINIBOT_STATE_DIR, INFINIBOT_ROOT: makeStubRoot(), KV_RELAY_SKIP_CLAUDE_MCP: '1', KV_RELAY_NO_FAST_EMPTY_BACKOFF: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.on('data', (d) => (out += d));

@@ -27,38 +27,39 @@
  * `onLocaleChange(cb)`; `setCurrentLocale` fires it on every change.
  */
 
-export type AppLocale = "en" | "es" | "fr" | "de" | "th" | "zh" | "ja";
+import {
+  UI_LOCALES,
+  UI_LOCALE_LABELS,
+  detectBrowserLocale,
+  isUiLocaleSetting,
+  resolveLocaleSetting,
+  type UiLocale,
+  type UiLocaleSetting,
+} from "./i18n/locales.js";
+import { registerCatalogSource, setUiLocale, translateText } from "./i18n/runtime.js";
 
-export const APP_LOCALES: AppLocale[] = ["en", "es", "fr", "de", "th", "zh", "ja"];
+/**
+ * Full-app translation: `t()` below is the key-based layer; everything else
+ * (every page, modal, toast, plugin page) is translated by the DOM runtime in
+ * ./i18n/runtime.ts from the static catalog (ui/public/i18n/<locale>.json).
+ * Both read the SAME catalog: this table is registered into it, and `t()`
+ * falls back to the catalog for its English source text.
+ */
+export type AppLocale = UiLocale;
+/** The stored preference: a locale or "auto" (follow the browser / OS). */
+export type AppLocaleSetting = UiLocaleSetting;
 
-export const LOCALE_LABELS: Record<AppLocale, { native: string; short: string; flag: string }> = {
-  en: { native: "English", short: "EN", flag: "🇺🇸" },
-  es: { native: "Español", short: "ES", flag: "🇪🇸" },
-  fr: { native: "Français", short: "FR", flag: "🇫🇷" },
-  de: { native: "Deutsch", short: "DE", flag: "🇩🇪" },
-  th: { native: "ไทย", short: "TH", flag: "🇹🇭" },
-  zh: { native: "中文", short: "ZH", flag: "🇨🇳" },
-  ja: { native: "日本語", short: "JA", flag: "🇯🇵" },
-};
+export const APP_LOCALES: AppLocale[] = [...UI_LOCALES];
 
-export function isAppLocale(value: unknown): value is AppLocale {
-  return typeof value === "string" && (APP_LOCALES as string[]).includes(value);
+export const LOCALE_LABELS: Record<AppLocale, { native: string; short: string; english: string }> = UI_LOCALE_LABELS;
+
+export function isAppLocale(value: unknown): value is AppLocaleSetting {
+  return isUiLocaleSetting(value);
 }
 
-/** Detect a sensible default from `navigator.language`. */
+/** Detect a sensible default from `navigator.languages`. */
 export function detectLocale(): AppLocale {
-  try {
-    const raw = (navigator?.language || "en").toLowerCase();
-    if (raw.startsWith("es")) return "es";
-    if (raw.startsWith("fr")) return "fr";
-    if (raw.startsWith("de")) return "de";
-    if (raw.startsWith("th")) return "th";
-    if (raw.startsWith("zh")) return "zh";
-    if (raw.startsWith("ja")) return "ja";
-  } catch {
-    /* ignore */
-  }
-  return "en";
+  return detectBrowserLocale();
 }
 
 type StringTable = Partial<Record<AppLocale, string>>;
@@ -768,7 +769,12 @@ export function t(
   fallback?: string,
 ): string {
   const row = STRINGS[key];
-  const raw = row?.[currentLocale] ?? row?.en ?? fallback ?? key;
+  const english = row?.en ?? fallback;
+  const raw =
+    row?.[currentLocale] ??
+    (english != null && currentLocale !== "en" ? translateText(english, currentLocale) : null) ??
+    english ??
+    key;
   if (!params) return raw;
   return raw.replace(/\{(\w+)\}/g, (whole, name: string) =>
     name in params ? String(params[name]) : whole,
@@ -798,9 +804,30 @@ export function getCurrentLocale(): AppLocale {
   return currentLocale;
 }
 
-export function setCurrentLocale(next: AppLocale): void {
+let currentSetting: AppLocaleSetting = "auto";
+
+export function getCurrentLocaleSetting(): AppLocaleSetting {
+  return currentSetting;
+}
+
+/**
+ * Apply a locale preference ("auto" or a locale) to the whole app: t() reads
+ * the resolved locale, and the DOM runtime re-translates every rendered page
+ * in place (no reload). Listeners fire again once the catalog has loaded so
+ * Lit views re-render their t() strings from the full catalog.
+ */
+export function setCurrentLocale(nextSetting: AppLocaleSetting): void {
+  currentSetting = nextSetting;
+  const next = resolveLocaleSetting(nextSetting);
+  void setUiLocale(nextSetting).then((loc) => {
+    if (loc === currentLocale && loc !== "en") notifyLocale(loc);
+  });
   if (next === currentLocale) return;
   currentLocale = next;
+  notifyLocale(next);
+}
+
+function notifyLocale(next: AppLocale): void {
   for (const cb of localeChangeListeners) {
     try {
       cb(next);
@@ -818,3 +845,14 @@ export function onLocaleChange(cb: (locale: AppLocale) => void): () => void {
   localeChangeListeners.add(cb);
   return () => localeChangeListeners.delete(cb);
 }
+
+// One system: the key table feeds the full-app catalog (English → locale).
+registerCatalogSource((locale) => {
+  const out: Array<[string, string]> = [];
+  for (const row of Object.values(STRINGS)) {
+    const en = row.en;
+    const tr = row[locale];
+    if (en && tr && tr !== en) out.push([en, tr]);
+  }
+  return out;
+});

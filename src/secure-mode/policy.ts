@@ -73,6 +73,8 @@ const NEVER_ALLOW = new Set([
   "mesh",
   "ssh_devices",
   "tailscale_control",
+  // Sends/exports the whole instance off the secure lane.
+  "instance_transfer",
   "gateway",
   "android_ops",
   "image",

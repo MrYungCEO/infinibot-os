@@ -221,7 +221,7 @@ describe("planDistrict", () => {
     const fp: Array<[string, "S" | "M" | "L", "north" | "east" | "south" | "west"]> = [
       ["business-agency", "L", "south"], ["canvas-library", "M", "north"], ["content-studio", "M", "east"], ["discipline", "S", "north"],
       ["flypic", "M", "west"], ["infinicode", "M", "east"], ["infinitrade", "L", "south"], ["omniclinic", "L", "west"],
-      ["products", "M", "west"], ["robovoice", "M", "east"], ["solatrix", "M", "south"], ["whiteboard", "S", "north"],
+      ["products", "M", "west"], ["droid-swarm", "M", "east"], ["solatrix", "M", "south"], ["whiteboard", "S", "north"],
     ];
     const list = fp.map(([id, size, placement]) => roomSpecFromPlugin(plugin(id, {}, { size, placement }))!);
     const plan = planDistrict(list);

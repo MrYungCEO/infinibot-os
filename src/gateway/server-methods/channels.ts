@@ -1,3 +1,4 @@
+import { getTelegramPollHealthSnapshot } from "../../telegram/reliability.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import {
   type ChannelId,
@@ -188,6 +189,19 @@ const _rawChannelsHandlers: GatewayRequestHandlers = {
         if (snapshot.lastOutboundAt == null) {
           snapshot.lastOutboundAt = activity.outboundAt;
         }
+        if (channelId === "telegram") {
+          // Polling health (last getUpdates success, stalled lanes, unanswered
+          // updates) so a wedged bot is visible, not silent.
+          const health = getTelegramPollHealthSnapshot(accountId);
+          if (health) {
+            (snapshot as Record<string, unknown>).health = health;
+            if (health.stalled && !snapshot.lastError) {
+              snapshot.lastError = `Polling stalled: no successful getUpdates since ${
+                health.lastPollOkAt ? new Date(health.lastPollOkAt).toISOString() : "start"
+              } (auto-restarts: ${health.stallRestarts})`;
+            }
+          }
+        }
         accounts.push(snapshot);
       }
       const defaultAccount =
@@ -329,7 +343,6 @@ const _rawChannelsHandlers: GatewayRequestHandlers = {
 //   - channels.logout: NOT wrapped; it mutates per-node runtime via
 //     context.stopChannel and credentials are cleared by the master only when
 //     a master-side logout call originates there.
-export const channelsHandlers: GatewayRequestHandlers = proxyMethodsToMaster(
-  _rawChannelsHandlers,
-  ["channels.status"],
-);
+export const channelsHandlers: GatewayRequestHandlers = proxyMethodsToMaster(_rawChannelsHandlers, [
+  "channels.status",
+]);

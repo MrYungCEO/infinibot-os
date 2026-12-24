@@ -12,24 +12,23 @@
  *   2. Channel               — Telegram / Discord / WhatsApp / web-only
  *   3. Optional integrations — Notion API token, Brave Search, coding backend
  *   4. Voice                 — local voice (default, nothing to do); optionally
- *                              link Cloud voice (Robovoice), which is free
+ *                              cloud voices on your own API keys (Setup › Voice)
  *   5. Federation (advanced) — solo (default) / satellite / master
  *   6. Review + test         — show summary, ping the model, optionally ping channel
  */
 
+import "../components/upsell-visual";
 import { html, nothing, type TemplateResult } from "lit";
 import type { GatewayBrowserClient } from "../gateway";
 import type { AppViewState } from "../app-view-state";
 import { icon } from "../icons";
 import { loadSettings } from "../storage";
-import { isTabAvailable } from "../plugin-host.js";
-import "../components/robovoice-link.js";
 import "../components/telegram-setup";
 import { channelLockReason, channelUpgradeCta, isChannelExcluded } from "../cloud/plan-channels";
 import { openUpgrade } from "../cloud/upgrade";
 import { OLLAMA_CLOUD_DEFAULT_MODEL_ID } from "../../../../src/agents/provider-model-defaults.js";
 
-import { BRAND_DEFAULT_LOGO } from "./branding-modal";
+import { renderInfiniFace } from "../chat/brand-avatar";
 import "../components/provider-logo.js";
 import { g8GlassStyles } from "./glass-g8.js";
 import {
@@ -674,9 +673,8 @@ async function commitAndAdvance(
       });
       wizardState.persistedSteps[STEP_INTEGRATIONS] = true;
     } else if (wizardState.step === STEP_VOICE) {
-      // Voice step — local voice is the default and needs nothing saved here.
-      // Optional Cloud voice (Robovoice) linking happens inside the step
-      // (<robovoice-link>, device-code sign-in writes the plugin's own state).
+      // Voice step — local voice is the default and needs nothing saved here;
+      // cloud voice keys are set in Setup › Voice.
       wizardState.persistedSteps[STEP_VOICE] = true;
     } else if (wizardState.step === STEP_FEDERATION) {
       // Advanced: stamp the federation role into config when the user chose
@@ -808,7 +806,7 @@ function renderHeader(s: SetupWizardState, host: AppViewState): TemplateResult {
     <div class="sw-header">
       <div class="sw-brand">
         <div class="sw-logo">
-          <img src=${BRAND_DEFAULT_LOGO} alt="InfiniBot" />
+          ${renderInfiniFace("sw-face", { label: "InfiniBot", live: true })}
         </div>
         <div class="sw-brand__text">
           <div class="sw-eyebrow">SETUP · ${s.completed ? "COMPLETE" : `STEP ${s.step} OF 6`}</div>
@@ -1411,6 +1409,7 @@ function renderStepChannel(s: SetupWizardState, host: AppViewState): TemplateRes
           title=${channelLockReason(c.id)}
           @click=${() => void openUpgrade("pro", { source: `setup-wizard:${c.id}` })}
         >
+          <ib-upsell-visual key="feature:channels" size="thumb" caption="off" style="display:block;margin:0 0 8px"></ib-upsell-visual>
           <div class="sw-channel__label">${c.label}</div>
           <div class="sw-channel__sub">Not on the Free plan. ${channelUpgradeCta(c.id)}.</div>
         </button>
@@ -1511,7 +1510,7 @@ function renderStepIntegrations(
     ${renderIdentityImportBlock(host, client)}
 
     <div class="sw-callout">
-      <strong>Calendar &amp; GitHub use OAuth.</strong> Open the Schedule tab to connect Google Calendar / Calendly, and the Workspace tab to wire up GitHub repos. Both happen after setup.
+      <strong>Calendar &amp; GitHub use OAuth.</strong> Open the Schedule tab to connect Google Calendar / Calendly, and the App Builder tab to wire up GitHub repos. Both happen after setup.
     </div>
 
     ${renderCoderBackendPicker(s, host)}
@@ -1781,19 +1780,15 @@ function renderIdentityImportBlock(
 }
 
 function renderStepVoice(_s: SetupWizardState, host: AppViewState): TemplateResult {
-  const on = isTabAvailable("robovoice");
   return html`
     <h2 class="sw-step-title">Voice.</h2>
     <p class="sw-step-sub">
       Local voice is on by default: it runs on this computer, private, no account needed.
       Talk to any agent, or straight to a CLI agent, from the Voice page. If this computer can't
-      run voice, you can pick Cloud voice (Robovoice) instead. It's optional and free. Link it
-      below, then choose Cloud voice in the Voice page's Settings.
+      run voice, add your own OpenAI, Groq, Deepgram, ElevenLabs or Cartesia key in Setup › Voice.
     </p>
-    <div class="sw-callout" data-testid="sw-voice-robovoice">
-      ${on
-        ? html`<robovoice-link variant="compact"></robovoice-link>`
-        : html`Cloud voice (Robovoice) is off. You can turn it on from the Voice page if you ever want it.`}
+    <div class="sw-callout" data-testid="sw-voice-keys">
+      Cloud voices are optional and run on your own provider keys, stored on this install.
     </div>
     <div style="margin-top:12px;">
       <button class="sw-btn sw-btn--ghost" type="button" @click=${() => host.setTab?.("voice" as never)}>Open the Voice page</button>
@@ -1973,6 +1968,7 @@ export function wizardStyles(): TemplateResult {
           0 0 22px color-mix(in srgb, var(--sw-primary) 30%, transparent),
           inset 0 1px 0 rgba(255,255,255,.12);
       }
+      .sw-logo .sw-face { width: 46px; height: 46px; }
       .sw-logo img {
         width: 38px; height: 38px;
         object-fit: contain;
@@ -2331,6 +2327,7 @@ export function wizardStyles(): TemplateResult {
         .sw-header { flex-wrap: wrap; }
         .sw-logo { width: 46px; height: 46px; }
         .sw-logo img { width: 30px; height: 30px; }
+        .sw-logo .sw-face { width: 38px; height: 38px; }
       }
     </style>
   `;

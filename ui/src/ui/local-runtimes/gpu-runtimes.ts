@@ -9,15 +9,19 @@
 import { LitElement, css, html, nothing, svg } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import {
+  forceLocalRuntime,
   formatMb,
+  formatTps,
   getLocalRuntimesState,
   onLocalRuntimes,
+  refreshLocalModels,
   refreshLocalRuntimes,
   startLocalRuntime,
   stopLocalRuntime,
   type LocalRuntimesState,
   type RuntimeStatus,
 } from "./store";
+import { openLocalModelSettings } from "./model-settings";
 import { isCloudBuild } from "../cloud/cloud-env";
 
 const chip = svg`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2.5v2.5M15 2.5v2.5M9 19v2.5M15 19v2.5M2.5 9h2.5M2.5 15h2.5M19 9h2.5M19 15h2.5"/></svg>`;
@@ -53,6 +57,7 @@ export class GpuRuntimes extends LitElement {
     super.connectedCallback();
     this.off = onLocalRuntimes((s) => (this.s = s));
     void refreshLocalRuntimes();
+    void refreshLocalModels();
     this.tick = setInterval(() => {
       if (this.s.status?.swap) this.now = Date.now();
     }, 1000);
@@ -62,6 +67,15 @@ export class GpuRuntimes extends LitElement {
     super.disconnectedCallback();
     this.off?.();
     if (this.tick) clearInterval(this.tick);
+  }
+
+  protected updated(): void {
+    // Keep the engine that owns the GPU in view when the tab row scrolls sideways.
+    const on = this.renderRoot.querySelector<HTMLElement>(".eng-opt--on");
+    const row = on?.parentElement;
+    if (on && row && row.scrollWidth > row.clientWidth) {
+      row.scrollLeft = Math.max(0, on.offsetLeft - (row.clientWidth - on.offsetWidth) / 2);
+    }
   }
 
   private renderRuntime(r: RuntimeStatus) {
@@ -109,6 +123,54 @@ export class GpuRuntimes extends LitElement {
     </div>`;
   }
 
+  /** Pick which engine owns the GPU. Swaps stop the other engine first. */
+  private renderEngineSwitch(runtimes: RuntimeStatus[]) {
+    if (runtimes.length < 2) return nothing;
+    const swap = this.s.status?.swap;
+    const owner = runtimes.find((r) => r.holdsGpu);
+    return html`<div class="eng" role="radiogroup" aria-label="GPU engine">
+      ${runtimes.map((r) => {
+        const on = owner?.id === r.id;
+        const target = swap?.runtimeId === r.id || this.s.pending === r.id;
+        return html`<button
+          role="radio"
+          aria-checked=${on ? "true" : "false"}
+          class="eng-opt ${on ? "eng-opt--on" : ""}"
+          data-engine=${r.id}
+          ?disabled=${!!swap || !!this.s.pending || on}
+          title=${on ? `${r.label} holds the GPU` : `Stop the other engine and start ${r.label}`}
+          @click=${() => void startLocalRuntime(r.id)}
+        >
+          ${target ? html`<span class="btn-ico">${ring}</span>` : nothing}<span class="eng-name">${r.label}</span>
+        </button>`;
+      })}
+    </div>`;
+  }
+
+  private renderModels() {
+    const { models } = this.s;
+    if (!models.length) return nothing;
+    return html`<div class="models">
+      <div class="log-head">Models</div>
+      ${models.map(
+        (m) => html`<div class="mdl" data-local-model=${m.model}>
+          <div class="mdl-main">
+            <div class="mdl-name" title=${m.model}>${shortModel(m.model)}</div>
+            <div class="rt-detail">
+              ${m.runtimeLabel}${m.speed?.tokensPerSec !== undefined
+                ? html` · ${formatTps(m.speed.tokensPerSec)}
+                    <span class="mdl-src">${m.speed.source}</span>`
+                : " · no runs yet"}
+            </div>
+          </div>
+          <button class="btn btn--ghost" aria-label="Settings for ${shortModel(m.model)}" @click=${() => openLocalModelSettings(m)}>
+            Settings
+          </button>
+        </div>`,
+      )}
+    </div>`;
+  }
+
   render() {
     // InfiniBot Cloud tenants have no local GPU.
     if (isCloudBuild()) return nothing;
@@ -152,8 +214,20 @@ export class GpuRuntimes extends LitElement {
             <span class="swap-time">${elapsed}s</span>
           </div>`
         : nothing}
+      ${this.renderEngineSwitch(status.runtimes)}
       <div class="list">${status.runtimes.map((r) => this.renderRuntime(r))}</div>
-      ${error ? html`<div class="err">${error}</div>` : nothing}
+      ${error ? html`<div class="err" role="alert">${error}</div>` : nothing}
+      ${this.s.forceOffer
+        ? html`<button class="btn btn--danger" @click=${() => void forceLocalRuntime()}>
+            End those runs and continue
+          </button>`
+        : nothing}
+      ${!this.compact
+        ? status.runtimes
+            .filter((r) => r.stopHint)
+            .map((r) => html`<div class="note">${r.stopHint}</div>`)
+        : nothing}
+      ${!this.compact ? this.renderModels() : nothing}
       ${!this.compact && status.log.length
         ? html`<div class="log">
             <div class="log-head">Recent swaps</div>
@@ -253,7 +327,25 @@ export class GpuRuntimes extends LitElement {
     .swap-bar { height: 3px; border-radius: 99px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
     .swap-bar span { display: block; height: 100%; background: var(--g-gold); border-radius: inherit; transition: width 1s linear; }
     .swap-time { font-size: 11px; color: var(--g-muted); font-variant-numeric: tabular-nums; }
-    .err { font-size: 11.5px; color: var(--g-err); }
+    .err { font-size: 11.5px; color: var(--g-err); overflow-wrap: anywhere; }
+    .note { font-size: 11.5px; color: var(--g-muted); }
+    .btn--danger { align-self: flex-start; color: var(--g-err); border-color: rgba(255, 122, 122, 0.45); background: rgba(255, 122, 122, 0.08); }
+    .eng { display: flex; gap: 3px; padding: 3px; border-radius: 10px; border: 1px solid var(--g-line); overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; scroll-snap-type: x proximity; }
+    /* Tabs keep their full readable name and scroll sideways; they never shrink to 2 letters. */
+    .eng-opt {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 0 8px;
+      font: inherit; font-size: 12px; font-weight: 600; color: var(--g-muted); background: none; border: 0; border-radius: 7px; cursor: pointer;
+      flex: 1 0 auto; scroll-snap-align: start; white-space: nowrap;
+    }
+    .eng-name { white-space: nowrap; }
+    .eng-opt:hover:not([disabled]) { color: var(--g-text); background: rgba(127, 127, 127, 0.12); }
+    .eng-opt--on { color: var(--g-gold); background: rgba(216, 180, 90, 0.14); }
+    .eng-opt[disabled] { cursor: default; }
+    .models { border-top: 1px solid var(--g-line); padding-top: 8px; display: flex; flex-direction: column; gap: 2px; }
+    .mdl { display: flex; align-items: center; gap: 10px; padding: 5px 0; min-width: 0; }
+    .mdl-main { flex: 1; min-width: 0; }
+    .mdl-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mdl-src { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; }
     .log { border-top: 1px solid var(--g-line); padding-top: 8px; display: flex; flex-direction: column; gap: 4px; }
     .log-head { font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--g-muted); }
     .log-row { display: flex; gap: 10px; font-size: 11.5px; }

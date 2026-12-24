@@ -59,28 +59,38 @@ services:
   # Speaches - Speech-to-Text (Faster-Whisper)
   # ===========================================================================
   speaches:
-    image: ghcr.io/speaches-ai/speaches:latest-cuda-12.6.3
+    # CPU ON PURPOSE (2026-11-04): speech-to-text runs on the CPU so the RTX
+    # 5090 stays free for llama.cpp. The CUDA image + large-v3-turbo held
+    # ~6.8 GB VRAM. On the i9 at int8 / 16 threads faster-whisper-small does a
+    # 4 s clip in ~1.25 s; large-v3-turbo on CPU took 5-15 s, so don't put it
+    # back here. GPU rollback: ~/models/stt/rollback-cpu-stt.sh.
+    image: ghcr.io/speaches-ai/speaches:latest-cpu
     container_name: infinibot-speaches
     ports:
       - "8002:8000"
     volumes:
+      # Models live in the HF cache inside this named volume
+      # (hub/models--<org>--<name>/...). See ~/models/stt/README.md for how to
+      # copy weights in from a drive. No GPU reservation on purpose.
       - infinibot-speaches-cache:/home/ubuntu/.cache/huggingface
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
     restart: unless-stopped
     networks:
-      - infinibot-voice
+      infinibot-voice:
+        aliases:
+          - speaches
     environment:
-      # large-v3-turbo: ~8x faster than large-v3, marginally less accurate,
-      # noticeably better than medium on short utterances (wake-words,
-      # commands). Override here if you need a smaller model for low-VRAM
-      # GPUs — medium is the safe fallback.
-      - WHISPER_MODEL=deepdml/faster-whisper-large-v3-turbo-ct2
+      # Speaches picks the model per request (InfiniBot sends it; see
+      # src/media/speaches-stt-model.ts and voice.json stt.localModel).
+      # WHISPER_MODEL is kept as a label for humans/scripts. Default:
+      # Systran/faster-whisper-small. More accurate override (slower, ~5 s on
+      # CPU): Systran/faster-distil-whisper-large-v3.
+      - WHISPER_MODEL=Systran/faster-whisper-small
+      - WHISPER__COMPUTE_TYPE=int8
+      - WHISPER__CPU_THREADS=16
+      # Unload an idle model after 5 min to give the RAM back.
+      - WHISPER__TTL=300
+      - DO_NOT_TRACK=1
+      - HF_HUB_DISABLE_TELEMETRY=1
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 10s
@@ -93,8 +103,10 @@ services:
   # WHISPER_MODEL on startup, so on a fresh install the voice agent's first
   # STT call gets HTTP 404 "Model not installed locally" and the LiveKit
   # agent session bails out as unrecoverable. This one-shot container hits
-  # POST /v1/models/Systran/faster-whisper-medium once after Speaches becomes
-  # healthy, then exits. The model persists in the speaches-cache volume.
+  # POST /v1/models/Systran/faster-whisper-small once after Speaches becomes
+  # healthy, then exits. The model persists in the speaches-cache volume (if it
+  # is already there — e.g. copied in per ~/models/stt/README.md — the POST is
+  # a no-op).
   # ===========================================================================
   speaches-init:
     image: curlimages/curl:8.10.1
@@ -105,8 +117,8 @@ services:
     networks:
       - infinibot-voice
     command: >-
-      sh -c "echo 'Bootstrapping Whisper model (large-v3-turbo)...' &&
-             curl -fsS -X POST http://infinibot-speaches:8000/v1/models/deepdml/faster-whisper-large-v3-turbo-ct2 &&
+      sh -c "echo 'Bootstrapping Whisper model (faster-whisper-small, CPU)...' &&
+             curl -fsS -X POST http://infinibot-speaches:8000/v1/models/Systran/faster-whisper-small &&
              echo 'Model ready.'"
     restart: "no"
 

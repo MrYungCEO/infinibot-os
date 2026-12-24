@@ -8,7 +8,7 @@
  * or "Open" for the full interactive graph.
  */
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import Svg, { Circle, G, Path, Text as SvgText } from 'react-native-svg';
 
 import { Chip, SPACE, useUIKit } from '../../../ui-kit';
@@ -17,6 +17,7 @@ import { useKnowledgeGraph } from '../../../hooks/useKnowledgeGraph';
 import { KIND_LABEL, buildGraphView, colorFor, fitCamera, visualKind } from '../../../lib/kg-model';
 import { navigateToScreen } from '../../../navigation/screen-registry';
 import { PanelEmpty, PanelError, PanelLoading, PanelOpen } from '../panel-kit';
+import { themedStyles } from '../../../theme/themed-styles';
 
 export function KnowledgeGraphPanel({ gateway, navigation, refreshSignal }) {
   const { colors, type } = useUIKit();
@@ -111,9 +112,9 @@ export function KnowledgeGraphPanel({ gateway, navigation, refreshSignal }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
   chipBar: { flexGrow: 0 },
   chips: { gap: SPACE.xs, paddingHorizontal: SPACE.sm, paddingVertical: SPACE.xs, alignItems: 'center' },
   map: { flex: 1, overflow: 'hidden' },
-});
+}));

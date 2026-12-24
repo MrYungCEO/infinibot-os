@@ -2023,7 +2023,7 @@ export async function togglePageFullscreen(state: AppViewState): Promise<void> {
  * On page refresh, the PTY processes are still running on the server.
  * We re-create the UI sessions for any that are still alive.
  */
-async function restoreLiveTerminals(state: AppViewState): Promise<void> {
+export async function restoreLiveTerminals(state: AppViewState): Promise<void> {
   const ts = state.terminalsState;
   if (!ts || !state.client) return;
 
@@ -2081,6 +2081,10 @@ async function restoreLiveTerminals(state: AppViewState): Promise<void> {
     cwd: string;
     reattach: { method: string; params: Record<string, unknown> };
   };
+  // Subagent runs show as read-only live tiles (controllers/live-sessions.ts).
+  // As xterm tiles they would resize the run's pane and could type into it.
+  const live = state.client.supports?.("terminal.live.list") === true;
+  const isRun = (id: unknown) => live && /^spawn[-_]/.test(String(id ?? ""));
   const reattachable: Array<{ e: ReattachEntry; nodeId: string; nodeName?: string }> = [];
   try {
     const localRes = await state.client.request<{ entries?: ReattachEntry[] }>(
@@ -2113,7 +2117,7 @@ async function restoreLiveTerminals(state: AppViewState): Promise<void> {
   const existingIds = new Set(ts.sessions.map((s) => terminalKey(s.id, s.nodeId)));
   for (const { lt, nodeId, nodeName } of collected) {
     const key = terminalKey(lt.id, nodeId);
-    if (!lt.id || existingIds.has(key)) continue;
+    if (!lt.id || existingIds.has(key) || isRun(lt.id)) continue;
 
     let cli: CliType = "shell";
     if (lt.isClaudeMode || lt.cliType === "claude") cli = "claude";
@@ -2177,7 +2181,7 @@ async function restoreLiveTerminals(state: AppViewState): Promise<void> {
       continue;
     }
     const key = terminalKey(e.id, nodeId);
-    if (!e.id || existingIds.has(key)) continue;
+    if (!e.id || existingIds.has(key) || isRun(e.id)) continue;
     // Map backend → the view's CLI badge when it's a known agent CLI.
     let cli: CliType = kindToCli[e.kind];
     if (e.backend === "opencode") cli = "opencode";
@@ -3264,6 +3268,8 @@ export function startTerminalPolling(_state: AppViewState): void {
 }
 
 export function stopTerminalPolling(_state: AppViewState): void {
+  // The live session list stops with the page (dynamic: that module imports this one).
+  void import("./terminals-live-sync").then((m) => m.unwatchLiveSessions());
   // No-op: event listeners are cleaned up in cleanupTerminals
 }
 

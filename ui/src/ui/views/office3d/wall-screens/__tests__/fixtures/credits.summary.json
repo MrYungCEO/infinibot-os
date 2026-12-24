@@ -1,0 +1,48 @@
+{
+ "totalRequests": 1130,
+ "totalCostUsd": 0,
+ "byProvider": [
+  {
+   "provider": "anthropic",
+   "requests": 7,
+   "tokensIn": 7,
+   "tokensOut": 7,
+   "costUsd": 0
+  },
+  {
+   "provider": "llamacpp-local",
+   "requests": 7,
+   "tokensIn": 7,
+   "tokensOut": 7,
+   "costUsd": 0
+  },
+  {
+   "provider": "ollama",
+   "requests": 7,
+   "tokensIn": 7,
+   "tokensOut": 7,
+   "costUsd": 0
+  },
+  {
+   "provider": "ollama-cloud",
+   "requests": 7,
+   "tokensIn": 7,
+   "tokensOut": 7,
+   "costUsd": 0
+  },
+  {
+   "provider": "openai",
+   "requests": 1,
+   "tokensIn": 7,
+   "tokensOut": 7,
+   "costUsd": 0
+  },
+  {
+   "provider": "xai",
+   "requests": 7,
+   "tokensIn": 7,
+   "tokensOut": 7,
+   "costUsd": 0
+  }
+ ]
+}

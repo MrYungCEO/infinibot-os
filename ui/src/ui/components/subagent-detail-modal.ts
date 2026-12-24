@@ -1030,9 +1030,12 @@ function _conditionalScrollToBottom(): void {
 
 function _scrollToBottom(): void {
   requestAnimationFrame(() => {
-    if (_transcriptEl) {
-      _transcriptEl.scrollTop = _transcriptEl.scrollHeight;
-    }
+    const el = _transcriptEl;
+    if (!el || !_modal?.live?.stickToBottom) return;
+    el.scrollTop = el.scrollHeight;
+    // Our own pin is not the reader scrolling (see the @scroll handler).
+    el.dataset.lastTop = String(el.scrollTop);
+    el.dataset.lastHeight = String(el.scrollHeight);
   });
 }
 
@@ -1136,6 +1139,7 @@ function setActiveTab(tab: TabId, requestUpdate: () => void): void {
   _modal.activeTab = tab;
   requestUpdate();
   if (tab === "live" || tab === "history") {
+    _modal.live.stickToBottom = true; // opening a tab starts at the newest
     requestAnimationFrame(() => _scrollToBottom());
   }
   if (tab === "history" && _client) {
@@ -2378,6 +2382,7 @@ function renderLiveSessionTab(
     live.busy = true;
     live.composeText = "";
     live.transcript.push({ role: "user", text: msg, ts: Date.now() });
+    live.stickToBottom = true; // sending = the reader wants the newest
     _scrollToBottom();
     requestUpdate();
     try {
@@ -2464,7 +2469,17 @@ function renderLiveSessionTab(
       class="sadm-transcript"
       @scroll=${(e: Event) => {
         const el = e.target as HTMLElement;
-        const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+        // Same rule as the shared StickToBottom controller: any upward scroll
+        // by the reader unsticks at once (a 60 px "still at bottom" band used
+        // to yank small scroll-ups back down on the next streamed line);
+        // only reaching the bottom again re-sticks.
+        const prevTop = Number(el.dataset.lastTop ?? el.scrollTop);
+        const shrunk = el.scrollHeight < Number(el.dataset.lastHeight ?? el.scrollHeight) - 0.5;
+        el.dataset.lastTop = String(el.scrollTop);
+        el.dataset.lastHeight = String(el.scrollHeight);
+        const fromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+        const movedUp = el.scrollTop < prevTop - 0.5 && !shrunk && fromBottom > 1;
+        const atBottom = movedUp ? false : fromBottom < 24 ? true : live.stickToBottom && fromBottom < 60;
         if (live.stickToBottom !== atBottom) {
           live.stickToBottom = atBottom;
           live.showJumpToLive = !atBottom;

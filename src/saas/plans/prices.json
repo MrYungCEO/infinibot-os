@@ -1,0 +1,20 @@
+{
+  "plans": {
+    "starter": {
+      "name": "Starter",
+      "priceUsdMonth": 0
+    },
+    "cloud": {
+      "name": "Cloud",
+      "priceUsdMonth": 0
+    },
+    "pro": {
+      "name": "Pro",
+      "priceUsdMonth": 0
+    },
+    "agency": {
+      "name": "Agency",
+      "priceUsdMonth": 0
+    }
+  }
+}

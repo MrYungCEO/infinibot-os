@@ -9,6 +9,7 @@ import { customElement, property } from "lit/decorators.js";
 import { Renderer, Program, Mesh, Color, Triangle } from "ogl";
 import { createCanvasPause, type CanvasPause } from "../lib/canvas-pause";
 import { isLowPower } from "../perf.js";
+import { onGpuModeChange } from "../perf/gpu-mode.js";
 
 /** True when WebGL is being emulated in software rather than run on a GPU. */
 function isSoftwareRenderer(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
@@ -326,8 +327,15 @@ export class TerminalBackground extends LitElement {
   private pauseCtrl: CanvasPause | null = null;
   private visibilityWatcher: MutationObserver | null = null;
 
+  private gpuModeOff: (() => void) | null = null;
+
   connectedCallback() {
     super.connectedCallback();
+    // GPU mode: low/none release the WebGL context; full brings it back.
+    this.gpuModeOff ??= onGpuModeChange(() => {
+      if (isLowPower()) this.cleanup();
+      else void this.updateComplete.then(() => this.scheduleInit());
+    });
     // Low-power devices: skip the WebGL shader loop entirely (it runs every
     // frame and is a major lag source on older / ~8 GB / integrated-GPU
     // machines). The CSS background remains as a static fallback.
@@ -407,6 +415,8 @@ export class TerminalBackground extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.gpuModeOff?.();
+    this.gpuModeOff = null;
     this.cleanup();
   }
 

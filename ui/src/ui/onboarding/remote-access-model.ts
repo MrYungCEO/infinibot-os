@@ -45,8 +45,36 @@ export type VerifyResult = {
   ok: boolean;
   url: string;
   ms: number;
-  checks: Array<{ path: string; ok: boolean; status: number | null; detail: string }>;
+  checks: Array<{ path: string; ok: boolean; status: number | null; detail: string; required?: boolean }>;
+  phoneApp?: { ok: boolean; detail: string };
+  warnings?: string[];
 };
+
+export const PHONE_WEB_PATH = "/mobile-web/";
+
+/**
+ * Read a verify reply. The link works when the InfiniBot API answers; the
+ * phone web app (/mobile-web/) is a separate, non-blocking warning. Older
+ * gateways put /mobile-web/ in the pass/fail result, so it is re-derived
+ * from the checks here too.
+ */
+export function interpretVerify(v: VerifyResult): {
+  ok: boolean;
+  failures: string[];
+  phoneAppMissing: boolean;
+  phoneDetail: string;
+} {
+  const phone = v.checks.find((c) => c.path === PHONE_WEB_PATH);
+  const required = v.checks.filter((c) => c.path !== PHONE_WEB_PATH && c.required !== false);
+  const ok = v.ok || (required.length > 0 && required.every((c) => c.ok));
+  const phoneOk = v.phoneApp ? v.phoneApp.ok : phone ? phone.ok : true;
+  return {
+    ok,
+    failures: required.filter((c) => !c.ok).map((c) => `${c.path} ${c.detail}`),
+    phoneAppMissing: ok && !phoneOk,
+    phoneDetail: v.phoneApp?.detail ?? phone?.detail ?? "",
+  };
+}
 
 export const REMOTE_LINK_EVENT = "remote-link";
 

@@ -454,6 +454,12 @@ export const MANIFEST_FIELD_GROUPS: ManifestFieldGroup[] = [
         "Preferred side of the plugin district.",
       ),
       f(
+        "contributes.ui",
+        "object",
+        "AI-first registry: `targets[]` (addressable tabs / panels / per-item places, UiTarget shape) and `actions[]` (settings + primary buttons → `rpc` or `tool`, params schema, risk). Linted on load; see docs/gateway/ai-first.md.",
+        { opaque: true },
+      ),
+      f(
         "contributes.learn",
         "object \\| path",
         "Guided Learn tracks, inline or a `.json` file inside the plugin (see LEARN.md).",
@@ -571,6 +577,7 @@ export const CONTRIBUTES_KEYS: Record<keyof PluginContributes, true> = {
   learn: true,
   setupChecks: true,
   mapRoom: true,
+  ui: true,
 };
 
 export const PERMISSION_KEYS: Record<keyof PluginPermissions, true> = {

@@ -13,9 +13,10 @@
  * — a message/thread id opens that message's detail in All Mail.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, ScrollView } from 'react-native';
+import { useSceneDimensions } from '../../lib/layout/use-layout';
 
-import { useUIKit, SPACE, Screen, AppHeader, SegmentedControl, Chip, EmptyState } from '../../ui-kit';
+import { useUIKit, SPACE, Screen, AppHeader, SegmentedControl, Chip, EmptyState, IconButton } from '../../ui-kit';
 import { withAlpha } from '../../theme/color-utils';
 import { useRotationWhileFocused } from '../../infini/orientation';
 import {
@@ -40,6 +41,7 @@ import { InsightsView } from './InsightsView';
 import { ComposeSheet } from './ComposeSheet';
 import { AccountsSheet } from './AccountsSheet';
 import { ThreadAgentSheet } from './ThreadAgentSheet';
+import { themedStyles } from '../../theme/themed-styles';
 
 function createReplyState() {
   return {
@@ -56,7 +58,7 @@ function createReplyState() {
 export function InboxScreen({ navigation, route, gateway }) {
   useRotationWhileFocused();
   const { colors } = useUIKit();
-  const { width } = useWindowDimensions();
+  const { width } = useSceneDimensions();
   const wide = width >= 760;
   const sendReq = gateway?.sendReq;
   const connected = gateway?.status === 'connected';
@@ -206,25 +208,27 @@ export function InboxScreen({ navigation, route, gateway }) {
           accessibilityLabel={`Account ${accountLabel(a)}`}
         />
       ))}
-      <Chip label="Manage accounts" icon="add" tone="neutral" onPress={() => setAccountsOpen(true)} accessibilityLabel="Add or manage email accounts" />
+      <Chip label="Add account" icon="add" tone="neutral" onPress={() => setAccountsOpen(true)} accessibilityLabel="Add or manage email accounts" />
     </ScrollView>
   );
 
   const header = (
     <AppHeader
-      eyebrow="Communication"
+      variant="nav"
       title={detailOpen && !wide ? 'Message' : 'Inbox'}
       subtitle={activeAcc ? accountLabel(activeAcc) : accounts.length ? `All accounts · ${accounts.length}` : accountsLoading ? 'Loading accounts…' : undefined}
       leftIcon="chevron-back"
       leftLabel={detailOpen && !wide ? 'Back to messages' : 'Back'}
       onLeftPress={onBack}
-      rightActions={[
-        { key: 'compose', icon: 'create-outline', label: 'Compose email', onPress: () => openCompose(null) },
-        { key: 'accounts', icon: 'people-circle-outline', label: 'Manage email accounts', onPress: () => setAccountsOpen(true) },
-      ]}
+      rightComponent={
+        <View style={{ flexDirection: 'row' }}>
+          <IconButton icon="create-outline" onPress={() => openCompose(null)} accessibilityLabel="Compose email" />
+          <IconButton icon="people-circle-outline" onPress={() => setAccountsOpen(true)} accessibilityLabel="Manage email accounts" />
+        </View>
+      }
     >
       {detailOpen && !wide ? null : (
-        <View style={{ gap: SPACE.sm }}>
+        <View style={{ gap: SPACE.xs, paddingHorizontal: SPACE.lg, paddingBottom: SPACE.sm }}>
           {accountBar}
           <SegmentedControl options={segOptions} value={view} onChange={switchView} />
         </View>
@@ -327,12 +331,12 @@ export function InboxScreen({ navigation, route, gateway }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   accountBar: { gap: SPACE.sm, paddingVertical: SPACE.xs },
   mailWrap: { flex: 1, flexDirection: 'row' },
   detailPane: { flex: 1.2, borderLeftWidth: 1 },
   hidden: { display: 'none' },
   empty: { marginTop: SPACE.xxl },
-});
+}));
 
 export default InboxScreen;

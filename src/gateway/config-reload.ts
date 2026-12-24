@@ -80,6 +80,10 @@ const BASE_RELOAD_RULES_TAIL: ReloadRule[] = [
   // Subscription CLI routing is read from loadConfig() at every model resolution.
   { prefix: "cliRoutingEnabled", kind: "none" },
   { prefix: "cliRouting", kind: "none" },
+  // The onboarding brain choice is read from loadConfig() at every coder /
+  // chat-default resolution (agents/brain-choice.ts); recording it mid-setup
+  // must not restart the gateway.
+  { prefix: "onboarding.brain", kind: "none" },
   // The local runtime manager re-reads its registry on every acquire/RPC.
   { prefix: "localRuntimes", kind: "none" },
   { prefix: "tools", kind: "none" },
@@ -136,7 +140,12 @@ function listReloadRules(): ReloadRule[] {
   if (cachedReloadRules) return cachedReloadRules;
   // Channel docking: plugins contribute hot reload/no-op prefixes here.
   const channelReloadRules: ReloadRule[] = listChannelPlugins().flatMap((plugin) => [
-    ...(plugin.reload?.configPrefixes ?? []).map(
+    // A channel plugin that declares no prefixes still owns channels.<id>:
+    // restart just that channel instead of the whole gateway.
+    ...(plugin.reload?.configPrefixes?.length
+      ? plugin.reload.configPrefixes
+      : [`channels.${plugin.id}`]
+    ).map(
       (prefix): ReloadRule => ({
         prefix,
         kind: "hot",
@@ -150,7 +159,20 @@ function listReloadRules(): ReloadRule[] {
       }),
     ),
   ]);
-  const rules = [...BASE_RELOAD_RULES, ...channelReloadRules, ...BASE_RELOAD_RULES_TAIL];
+  // Settings for a channel whose plugin is installed but turned off: nothing
+  // is running to restart (turning the plugin on is a plugins.* change).
+  const loadedChannelIds = new Set(listChannelPlugins().map((plugin) => String(plugin.id)));
+  const offChannelRules: ReloadRule[] = (registry?.plugins ?? [])
+    .filter((record) => record.status !== "loaded")
+    .flatMap((record) => record.declaredChannels ?? [])
+    .filter((id) => !loadedChannelIds.has(id))
+    .map((id): ReloadRule => ({ prefix: `channels.${id}`, kind: "none" }));
+  const rules = [
+    ...BASE_RELOAD_RULES,
+    ...channelReloadRules,
+    ...offChannelRules,
+    ...BASE_RELOAD_RULES_TAIL,
+  ];
   cachedReloadRules = rules;
   return rules;
 }

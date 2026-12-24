@@ -40,6 +40,7 @@ import { normalizeAgentId } from "../../routing/session-key.js";
 import { getTerminalManager } from "./terminal.js";
 import { startLogin } from "../../agents/coder-install/login.js";
 import {
+  applyBrainChoice,
   applyCliRoutingSet,
   cliRoutingAvailable,
   testCliProvider,
@@ -113,7 +114,9 @@ async function backendView(cfg: InfinibotConfig, id: string, order: string[]) {
     version,
     binPath,
     auth,
-    ready: installed && (auth === "signed-in" || auth === "unknown"),
+    // "api-key": a token/key stored for this CLI (coders.setKey), which the
+    // runner hands the CLI on every routed turn.
+    ready: installed && (auth === "signed-in" || auth === "unknown" || auth === "api-key"),
     localOnly: backend?.localOnly === true,
     model: resolveCliRoutingModel(cfg, id),
     inOrder: order.includes(id),
@@ -291,8 +294,12 @@ export const cliRoutingHandlers: GatewayRequestHandlers = {
   },
 
   /**
-   * { provider } → one tiny test turn through that CLI; on success routing is
-   * switched on with it first in the order. Nothing changes on failure.
+   * { provider, model? } → one tiny test turn through that CLI (with `model`
+   * when given); on success it becomes the brain choice: routing on with it
+   * first (and `model` saved for it), the default coder backend follows it
+   * (unless set in Setup › Coders) and onboarding.brain records it, in ONE
+   * config write. Nothing changes on failure. (A separate cliRouting.set first
+   * would restart a hosted tenant's gateway before the test even ran.)
    */
   "cliRouting.connect": async ({ params, respond }) => {
     const id = String((params as { provider?: unknown })?.provider ?? "")
@@ -310,8 +317,29 @@ export const cliRoutingHandlers: GatewayRequestHandlers = {
       });
       return;
     }
+    const rawModel = (params as { model?: unknown })?.model;
+    const model = typeof rawModel === "string" && rawModel.trim() ? rawModel.trim() : undefined;
+    if (
+      rawModel !== undefined &&
+      (typeof rawModel !== "string" || model === undefined || model.length > 200)
+    ) {
+      respond(false, undefined, {
+        code: "INVALID_REQUEST",
+        message: "model must be a non-empty string",
+      });
+      return;
+    }
     try {
-      const cfg = loadConfig();
+      const loaded = loadConfig();
+      const cfg = model
+        ? {
+            ...loaded,
+            cliRouting: {
+              ...loaded.cliRouting,
+              models: { ...loaded.cliRouting?.models, [id]: model },
+            },
+          }
+        : loaded;
       const test = await testCliProvider(cfg, id);
       if (!test.ok) {
         respond(true, { ok: false, code: test.code, message: test.message, ms: test.ms });
@@ -323,8 +351,10 @@ export const cliRoutingHandlers: GatewayRequestHandlers = {
         parsed.ok && parsed.parsed && typeof parsed.parsed === "object"
           ? (parsed.parsed as InfinibotConfig)
           : ({} as InfinibotConfig);
-      const order = resolveCliRoutingOrder(raw).filter((p) => p !== id);
-      const next = applyCliRoutingSet(raw, { enabled: true, providers: [id, ...order] });
+      // The onboarding brain choice: routing on with this CLI first, the
+      // default coder follows it, and the pick is recorded (brain-choice.ts).
+      const chosen = applyBrainChoice(raw, { kind: "subscription", provider: id });
+      const next = model ? applyCliRoutingSet(chosen, { models: { [id]: model } }) : chosen;
       const validation = validateConfigObjectWithPlugins(next);
       if (!validation.ok) {
         respond(false, undefined, {

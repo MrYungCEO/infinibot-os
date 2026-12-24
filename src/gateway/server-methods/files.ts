@@ -222,13 +222,38 @@ function getStatInfo(fullPath: string) {
 }
 
 /** Build directory tree recursively */
-function buildTree(dirPath: string, currentDepth: number, maxDepth: number, filter?: string): any {
-  if (currentDepth > maxDepth) return null;
+const TREE_SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  "dist",
+  "build",
+  ".cache",
+  "target",
+  "__pycache__",
+  ".venv",
+  "venv",
+]);
+/** Hard cap on visited entries per files.tree call: the walk is synchronous, so an
+ *  unbounded one over a huge directory (e.g. ~/Desktop) stalls the whole gateway
+ *  event loop for a minute and drops every websocket. */
+const TREE_MAX_ENTRIES = 6000;
+
+function buildTree(
+  dirPath: string,
+  currentDepth: number,
+  maxDepth: number,
+  filter?: string,
+  budget: { left: number } = { left: TREE_MAX_ENTRIES },
+): any {
+  if (currentDepth > maxDepth || budget.left <= 0) return null;
   const entries = fs.readdirSync(dirPath, { withFileTypes: true });
   const children: any[] = [];
 
   for (const entry of entries) {
     if (isHiddenEntry(entry.name)) continue;
+    if (budget.left <= 0) break;
+    budget.left--;
     const fullPath = path.join(dirPath, entry.name);
 
     if (filter && !entry.name.toLowerCase().includes(filter.toLowerCase())) {
@@ -236,7 +261,9 @@ function buildTree(dirPath: string, currentDepth: number, maxDepth: number, filt
     }
 
     if (entry.isDirectory()) {
-      const subtree = buildTree(fullPath, currentDepth + 1, maxDepth, filter);
+      const subtree = TREE_SKIP_DIRS.has(entry.name)
+        ? null
+        : buildTree(fullPath, currentDepth + 1, maxDepth, filter, budget);
       children.push({
         name: entry.name,
         path: toRelative(fullPath),

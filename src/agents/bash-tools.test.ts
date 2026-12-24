@@ -56,7 +56,10 @@ describe("exec tool backgrounding", () => {
   });
 
   afterEach(() => {
-    if (!isWin) process.env.SHELL = originalShell;
+    if (!isWin) {
+      if (originalShell === undefined) delete process.env.SHELL;
+      else process.env.SHELL = originalShell;
+    }
   });
 
   it(
@@ -287,7 +290,10 @@ describe("exec PATH handling", () => {
 
   afterEach(() => {
     process.env.PATH = originalPath;
-    if (!isWin) process.env.SHELL = originalShell;
+    if (!isWin) {
+      if (originalShell === undefined) delete process.env.SHELL;
+      else process.env.SHELL = originalShell;
+    }
   });
 
   it("prepends configured path entries", async () => {

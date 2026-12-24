@@ -9,7 +9,20 @@
 
 import { randomBytes } from 'node:crypto';
 
-export const COMMAND_OPS = ['navigate', 'highlight', 'click', 'type', 'scroll', 'select_tab', 'open_modal', 'close_modal', 'read_state', 'clear', 'say'];
+export const COMMAND_OPS = ['navigate', 'list_routes', 'highlight', 'click', 'type', 'scroll', 'select_tab', 'open_modal', 'close_modal', 'read_state', 'clear', 'say'];
+
+// What the agent sees before it asks the tab. The full registry (every page,
+// its params and titles) lives in KinglyVault and
+// comes back from list_routes, so a new KV page needs no InfiniBot release.
+export const KV_ROUTE_FAMILIES = [
+  'dashboard: /home /courses /learning-path /projects /projects/<id> /portfolio /certificates /profile?tab=certificates|portfolio /billing /help-center',
+  'library: /library /library/<itemId> /prompt-library /ai-tools /agent-vault /workflows /agent-workflows/<slug> /n8n-prompt-generator /web-design /ai-stack /starter-pack/<slug>',
+  'infinibot: /ai-chat /skills /skills/<slug> /infinibot /infinibot/manual /infinibot-plugins /infinibot/plugins/<id> /infinibot/downloads /infinibot/purchases /infinibot/connect',
+  'create: /carousels /form-builder /chatbot-builder /agent-builder /linktree /prompt-scorer /website-extractor',
+  'community: /community?channel=<slug> /arcade /leaderboard',
+  'other: / /course/<id> /course/<id>/lesson/<id> /shop /shop/<slug> /trading /trading/hub /affiliates /cli-devices /welcome /terms',
+  'admins only: /admin?section=<view> (users, courses, library, promos, affiliates, ...)',
+].join('; ');
 export const PANEL_KINDS = ['markdown', 'table', 'chart', 'form', 'html', 'image', 'output'];
 const SESSION_MS = 29 * 60_000; // KV's ui.session maxRunMs is 30 min; the tab re-attaches
 const COMMAND_TIMEOUT_MS = 15_000;

@@ -17,16 +17,6 @@ import { describe, expect, it } from "vitest";
 import { coreGatewayHandlers } from "../server-methods.js";
 
 const NEWLY_SERVED = [
-  // Vault
-  "vault.courses.delete",
-  "vault.courses.archive",
-  "vault.courses.enrolled",
-  "vault.moderation.logs",
-  "vault.moderation.clearWarnings",
-  "vault.rules.test",
-  "vault.analytics.export",
-  "vault.setup.status",
-  "vault.setup.complete",
   // Services lifecycle (ServiceManager-backed)
   "services.get",
   "services.start",
@@ -63,15 +53,6 @@ const NEWLY_SERVED = [
  * buttons.
  */
 const RENAME_TARGETS = [
-  "vault.members.warn",
-  "vault.members.kick",
-  "vault.members.ban",
-  "vault.members.unban",
-  "vault.discord.roles.assign",
-  "vault.discord.roles.remove",
-  "vault.discord.send",
-  "vault.config.update",
-  "vault.rules.update",
   "federation.nodes.list",
   "federation.ping",
   "federation.sync",

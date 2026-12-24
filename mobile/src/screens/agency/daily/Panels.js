@@ -6,10 +6,11 @@
  */
 
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text } from 'react-native';
 import { Chip, Button, Divider, useUIKit, SPACE } from '../../../ui-kit';
 import * as M from './daily-model';
 import { Panel, Note, PanelEmpty, PanelAction, KpiTile } from './parts';
+import { themedStyles } from '../../../theme/themed-styles';
 
 function Row({ tag, tagTone, title, meta, children, last }) {
   const { colors, type } = useUIKit();
@@ -323,9 +324,9 @@ export function WorkforcePanel({ state, actions }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   row: { paddingVertical: SPACE.sm, gap: SPACE.xs },
   rowTop: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, marginTop: SPACE.xs },
   tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, justifyContent: 'flex-start' },
-});
+}));

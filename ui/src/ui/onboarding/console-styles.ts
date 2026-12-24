@@ -273,6 +273,8 @@ export function onboardingStyles(): TemplateResult {
       border: 1px dashed var(--sob-line-2);
       background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0.01));
     }
+    .sob-hosted:has(ib-upgrade-gate) { padding: 0; border: 0; background: none; }
+    .sob-hosted ib-upgrade-gate { --gate-pad: 0; }
     .sob-hosted__head {
       display: flex; align-items: center; gap: 10px;
       font-family: var(--sob-mono); font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--sob-gold);

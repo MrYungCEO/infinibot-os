@@ -63,7 +63,11 @@ function normalizeSchemaNode(
     const properties = schema.properties ?? {};
     const normalizedProps: Record<string, JsonSchema> = {};
     for (const [key, value] of Object.entries(properties)) {
-      const res = normalizeSchemaNode(value, [...path, key]);
+      // An untyped leaf ({} — zod transforms/pipes) is a free text value.
+      const leaf = value && typeof value === "object" && isAnySchema(value)
+        ? ({ ...value, type: "string" } as JsonSchema)
+        : value;
+      const res = normalizeSchemaNode(leaf, [...path, key]);
       if (res.schema) normalizedProps[key] = res.schema;
       // Bubble inner unsupported paths up — the renderer marks them at
       // their leaf positions. We do NOT taint the current object: a
@@ -125,11 +129,43 @@ function normalizeSchemaNode(
   };
 }
 
+/**
+ * Flatten object-shaped `allOf` / `anyOf` members into one object schema
+ * (every property optional). zod's intersections (allOf) and "single OR
+ * multi-account" unions (Twitch) both reach the UI like this; one merged form
+ * edits either shape. Returns null when a member isn't object-shaped.
+ */
+function mergeObjectVariants(variants: JsonSchema[]): JsonSchema | null {
+  const properties: Record<string, JsonSchema> = {};
+  let additional: JsonSchema["additionalProperties"] = false;
+  for (const raw of variants) {
+    if (!raw || typeof raw !== "object") return null;
+    let entry: JsonSchema | null = raw;
+    if (raw.allOf || raw.anyOf || raw.oneOf) {
+      entry = mergeObjectVariants((raw.allOf ?? raw.anyOf ?? raw.oneOf) as JsonSchema[]);
+      if (!entry) return null;
+    }
+    const type = schemaType(entry) ?? (entry.properties ? "object" : undefined);
+    if (type !== "object") return null;
+    for (const [key, value] of Object.entries(entry.properties ?? {})) {
+      if (!properties[key]) properties[key] = value;
+    }
+    if (entry.additionalProperties) {
+      additional = entry.additionalProperties;
+    }
+  }
+  return { type: "object", properties, additionalProperties: additional };
+}
+
 function normalizeUnion(
   schema: JsonSchema,
   path: Array<string | number>,
 ): ConfigSchemaAnalysis | null {
-  if (schema.allOf) return null;
+  if (schema.allOf) {
+    const merged = mergeObjectVariants(schema.allOf as JsonSchema[]);
+    if (!merged) return null;
+    return normalizeSchemaNode({ ...merged, title: schema.title, description: schema.description }, path);
+  }
   const union = schema.anyOf ?? schema.oneOf;
   if (!union) return null;
 
@@ -205,6 +241,33 @@ function normalizeUnion(
       res.schema.nullable = nullable || res.schema.nullable;
     }
     return res;
+  }
+
+  // Several object shapes (e.g. single-account vs { accounts }): one merged form.
+  if (remaining.length > 1 && literals.length === 0) {
+    const merged = mergeObjectVariants(remaining);
+    if (merged) {
+      const res = normalizeSchemaNode({ ...merged, title: schema.title, description: schema.description }, path);
+      if (res.schema) res.schema.nullable = nullable || res.schema.nullable;
+      return res;
+    }
+  }
+
+  // String OR free-form object (Google Chat serviceAccount: a JSON string or
+  // the parsed key object): edit it as text — the string form accepts both.
+  const stringVariant = remaining.find((entry) => schemaType(entry) === "string");
+  if (
+    stringVariant &&
+    remaining.length === 2 &&
+    remaining.some(
+      (entry) =>
+        schemaType(entry) === "object" && Object.keys(entry.properties ?? {}).length === 0,
+    )
+  ) {
+    return {
+      schema: { ...stringVariant, title: schema.title, description: schema.description, nullable, "x-json-text": true } as JsonSchema,
+      unsupportedPaths: [],
+    };
   }
 
   const primitiveTypes = ["string", "number", "integer", "boolean"];

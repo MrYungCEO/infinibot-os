@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import type { GatewayRequestHandlers } from "./types.js";
 import { resolveStateDir } from "../../config/paths.js";
-import { getNotionConfig } from "../../databases/notion-config.js";
+import { getNotionApiKeyForImport, getNotionConfig } from "../../databases/notion-config.js";
 import {
   readBusinessAgencyProviderKey,
   readBusinessAgencySetting,
@@ -813,7 +813,7 @@ export const businessIncomeHandlers: GatewayRequestHandlers = {
       // Optional Notion mirror, in the background: a missing income DB or a
       // slow/erroring Notion must never fail or delay logging income.
       if (syncToNotion) {
-        const notionKey = process.env.NOTION_API_KEY;
+        const notionKey = getNotionApiKeyForImport();
         const incomeStreamsDbId = getNotionConfig().incomeStreamsDbId;
         if (notionKey && incomeStreamsDbId) {
           void syncEntryToNotion(entry, notionKey, incomeStreamsDbId).then((notionId) => {

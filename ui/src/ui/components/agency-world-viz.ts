@@ -8,11 +8,13 @@
  * Drop into any view as <agency-world-viz .client=${gatewayClient}>.
  */
 
+import { trackPageTopBar, untrackPageTopBar } from "../lib/page-top-bar";
 import { LitElement, html, css, render as litRender } from "lit";
 import { icons } from "../icons";
 import { customElement, property } from "lit/decorators.js";
 import type { GatewayBrowserClient } from "../gateway";
 import { ActivityMap, type MeshAgent, type MeshNode } from "../views/agent-ops/activity-map";
+import { meshCustomizationStore, type RpcClient } from "../views/agent-ops/mesh-customization-client";
 import { AgencyDataBridge, type WorldEvent } from "../controllers/agency-data-bridge";
 import { getMeshState } from "../controllers/agent-mesh";
 import { WorldMapPinboard } from "../views/agent-ops/world-map-pinboard";
@@ -55,7 +57,16 @@ import {
 } from "../controllers/owner-decisions";
 import { settleResumedOwnerDecisionAgent } from "./agency-world-viz-owner-decision-state";
 import { sendAgentMessage, stopAgent } from "../views/agent-ops/mesh-agent-actions";
+import { openCharacterEditor } from "../views/agent-ops/character-editor-bus";
 import { MeshWorldModel } from "../views/agent-ops/mesh-world-model";
+import {
+  getGpuModeState,
+  isReducedGpu,
+  onGpuModeChange,
+  overrideAutoGpuMode,
+  setGpuModePref,
+} from "../perf/gpu-mode";
+import { gpuLiteHudStyles, gpuLiteMapStyles, renderGpuLiteMap } from "./gpu-lite-map";
 
 /** Structural view of views/agent-ops/review-mesh-mount.ts ReviewMeshHandle (lazy-loaded). */
 interface ReviewMeshHandleLike {
@@ -66,6 +77,15 @@ interface ReviewMeshHandleLike {
   feed: import("../lib/review-mesh/feed").ReviewFeed;
 }
 
+const DEMO_PREFIX = "agent:demo:puppet:";
+/** demo-clean filter: keep node/federation events and anything about a demo agent. */
+function keepForDemo(e: WorldEvent): boolean {
+  const x = e as WorldEvent & { sessionKey?: string; agent?: { sessionKey?: string }; from?: string; to?: string };
+  if (e.kind.startsWith("node.") || e.kind.startsWith("fed.")) return true;
+  const key = x.sessionKey ?? x.agent?.sessionKey ?? x.from ?? "";
+  return key.startsWith(DEMO_PREFIX) || (x.to ?? "").startsWith(DEMO_PREFIX);
+}
+
 @customElement("agency-world-viz")
 export class AgencyWorldViz extends LitElement {
   @property({ type: Object }) client: GatewayBrowserClient | null = null;
@@ -74,6 +94,14 @@ export class AgencyWorldViz extends LitElement {
   /** Suppress the recently-completed pinboard + active-agents breakdown HUD overlays
    * (dashboard band uses the bare world map; agent-ops keeps the overlays). */
   @property({ type: Boolean, attribute: "no-overlays" }) noOverlays = false;
+  /**
+   * Director demo on the real map (mesh-demo-world-sync "sim" mode): only demo
+   * agents (`agent:demo:puppet:*`) reach the map, and the real-run side layers
+   * (coder build cards, review rings, decisions, completed rail, active list)
+   * are hidden, so the frame shows the demo team only. Turning it off rebuilds
+   * the live bridge, so the real state comes back from a fresh snapshot.
+   */
+  @property({ type: Boolean, reflect: true, attribute: "demo-clean" }) demoClean = false;
   /** Mount the visible-review layer (Auditor on the Executive Suite, review
    *  packets, screenshot orbit + panels). Only the /mesh page sets this. */
   @property({ type: Boolean, attribute: "review-layer" }) reviewLayer = false;
@@ -118,6 +146,8 @@ export class AgencyWorldViz extends LitElement {
   /** Plugin District: periodic plugins.list re-sync + host-event listener. */
   private pluginSyncTimer: SchedulerHandle | null = null;
   private pluginRoomsListening = false;
+  /** Infinitrade island (views/infinitrade-mansion): shown while the plugin is enabled. */
+  // Mansion's running-agents layer reads the same live runs the 2D map draws.
   private demoStop: (() => void) | null = null;
 
   // Local mirrors of engine state, kept in sync from batches.
@@ -125,6 +155,11 @@ export class AgencyWorldViz extends LitElement {
   /** Shared world model (same batches + plugin list as the engine) — the 3D
    *  world renders from it, so 2D and 3D cannot drift. */
   readonly world = new MeshWorldModel();
+  /** GPU mode low/none: no PIXI engine — a static SVG map from `world` instead. */
+  private gpuLite = isReducedGpu();
+  private gpuModeOff: (() => void) | null = null;
+  private liteRenderTimer: ReturnType<typeof setTimeout> | null = null;
+  private gpuRemounting = false;
   /** True while another view (the 3D world) is showing: the Pixi engine and
    *  FX loop pause, but batches keep flowing so toggling back is instant. */
   private suspended = false;
@@ -200,7 +235,14 @@ export class AgencyWorldViz extends LitElement {
   private decisionNotice: string | null = null;
   private decisionNoticeTimer: ReturnType<typeof setTimeout> | null = null;
 
-  static styles = css`
+  static styles = [css`
+    :host([demo-clean]) .wmcb-root,
+    :host([demo-clean]) .rm-root,
+    :host([demo-clean]) mesh-completed-rail,
+    :host([demo-clean]) .od-chip,
+    :host([demo-clean]) .wmab-overlay {
+      display: none !important;
+    }
     :host {
       display: block;
       width: 100%;
@@ -1045,13 +1087,21 @@ export class AgencyWorldViz extends LitElement {
     @media (prefers-reduced-motion: reduce) {
       .bx-tooltip, .bx-tt-fill { transition: none; }
     }
-  `;
+  `, gpuLiteMapStyles, gpuLiteHudStyles];
 
   override async connectedCallback(): Promise<void> {
     super.connectedCallback();
+    // GPU mode low/none: skip the PIXI (WebGL) engine and draw the static map.
+    // Decide BEFORE awaiting the render: on a low → full remount (the "Show live
+    // map" button) gpuLite isn't reactive, so the static map would otherwise stay
+    // up and the engine would mount into the hidden host.
+    this.gpuLite = isReducedGpu();
+    this.requestUpdate();
     // Defer engine instantiation until updated() (we need the host div).
     await this.updateComplete;
-    this.mountEngine();
+    this.gpuModeOff ??= onGpuModeChange(() => this.handleGpuModeChange());
+    if (!this.gpuLite) this.mountEngine();
+    else this.requestUpdate();
     void this.startData();
     if (this.reviewLayer && !this.noOverlays) void this.startOwnerDecisionFeed();
     this.startConnWatch();
@@ -1062,7 +1112,16 @@ export class AgencyWorldViz extends LitElement {
 
   override updated(changed: Map<string, unknown>): void {
     super.updated?.(changed as never);
+    if (changed.has("demoClean") && changed.get("demoClean") === true && !this.demoClean && this.bridge && this.client) {
+      // Demo over: re-snapshot the real world (events dropped during the demo).
+      this.unsub?.();
+      this.bridge.destroy();
+      this.bridge = new AgencyDataBridge(this.client);
+      this.unsub = this.bridge.subscribe((events) => this.applyBatch(this.demoClean ? events.filter(keepForDemo) : events));
+    }
     if (changed.has("client")) {
+      // Mesh map customization: load + follow mesh.customization.changed.
+      if (this.client) void meshCustomizationStore.attach(this.client as unknown as RpcClient);
       this.reviewMesh?.setClient(this.client);
       if (this.reviewLayer && !this.noOverlays) void this.startOwnerDecisionFeed();
     }
@@ -1130,8 +1189,47 @@ export class AgencyWorldViz extends LitElement {
     }
   };
 
+  /** Low ⇄ full: tear the engine down / bring it back (full remount, same as a DOM move). */
+  private handleGpuModeChange(): void {
+    const lite = isReducedGpu();
+    if (lite === this.gpuLite) {
+      if (lite) this.requestUpdate(); // reason/label changed
+      return;
+    }
+    if (!this.isConnected || this.gpuRemounting) return;
+    this.gpuRemounting = true;
+    try {
+      this.disconnectedCallback();
+      void this.connectedCallback();
+    } finally {
+      this.gpuRemounting = false;
+    }
+  }
+
+  private scheduleLiteRender(): void {
+    if (this.liteRenderTimer) return;
+    // The static map re-renders at most every 1.5 s — data, not animation.
+    this.liteRenderTimer = setTimeout(() => {
+      this.liteRenderTimer = null;
+      if (this.gpuLite && this.isConnected) this.requestUpdate();
+    }, 1500);
+  }
+
+  private useFullGpu(): void {
+    const s = getGpuModeState();
+    if (s.pref === "auto") overrideAutoGpuMode("full");
+    else setGpuModePref("full");
+  }
+
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    untrackPageTopBar(this);
+    if (!this.gpuRemounting) {
+      this.gpuModeOff?.();
+      this.gpuModeOff = null;
+    }
+    if (this.liteRenderTimer) clearTimeout(this.liteRenderTimer);
+    this.liteRenderTimer = null;
     this.teardownBroadcast();
     this.stopOwnerDecisionFeed();
     this.cameraPublishUnsub?.();
@@ -1541,7 +1639,7 @@ export class AgencyWorldViz extends LitElement {
     }
     if (!this.client) return;
     this.bridge = new AgencyDataBridge(this.client);
-    this.unsub = this.bridge.subscribe((events) => this.applyBatch(events));
+    this.unsub = this.bridge.subscribe((events) => this.applyBatch(this.demoClean ? events.filter(keepForDemo) : events));
     // Plugin District: rooms for every enabled plugin, live on plugin changes.
     void this.refreshPluginRooms();
     if (!this.pluginRoomsListening) {
@@ -1569,10 +1667,13 @@ export class AgencyWorldViz extends LitElement {
 
   /** Push the current plugin list into the engine: room specs + activity index. */
   applyPluginRooms(): void {
-    const engine = this.engine;
-    if (!engine) return;
     const items = pluginListSnapshot();
     this.world.setPluginItems(items as unknown[]);
+    const engine = this.engine;
+    if (!engine) {
+      if (this.gpuLite) this.scheduleLiteRender();
+      return;
+    }
     try {
       engine.setPluginActivityIndex(buildPluginActivityIndex(items as any));
       engine.setPluginRooms(roomSpecsFromPluginList(items as any));
@@ -1632,6 +1733,16 @@ export class AgencyWorldViz extends LitElement {
     return this.engine?.pluginRooms().map((r) => r.id) ?? [];
   }
 
+  /**
+   * Camera follows one agent (Director demo focus), or null = back to the
+   * overview. Same follow-lock the map uses for its own "follow" control.
+   */
+  followAgent(sessionKey: string | null): void {
+    this.followLock = sessionKey && this.eng()?.hasAgent?.(sessionKey) ? sessionKey : null;
+    this.followFlyAt = 0;
+    if (!this.followLock) this.engine?.zoomToFit();
+  }
+
   /** Feed a synthetic WorldEvent batch through the live path (demo / replay harness). */
   injectWorldEvents(events: WorldEvent[]): void {
     this.applyBatch(events);
@@ -1639,7 +1750,15 @@ export class AgencyWorldViz extends LitElement {
 
   /** Apply a coalesced batch of WorldEvents to the engine + local mirrors. */
   private applyBatch(events: WorldEvent[]): void {
-    if (!this.engine || !events.length) return;
+    if (!events.length) return;
+    if (!this.engine) {
+      // No PIXI engine (static low-VRAM map, engine not mounted yet / failed, or
+      // the 2D map hidden behind the Office / 3D view): ALWAYS keep the shared
+      // world model current — the Office, 3D mesh and mansion read it.
+      this.world.apply(events);
+      if (this.gpuLite) this.scheduleLiteRender();
+      return;
+    }
     this.world.apply(events);
     const touchedNodes = new Set<string>();
 
@@ -2068,6 +2187,9 @@ export class AgencyWorldViz extends LitElement {
     host.appendChild(hud);
     this.hudEl = hud;
     this.hudToolbar = toolbar;
+    // Phones: the HUD toolbar row is page chrome under the top bar; toasts on
+    // the mesh are placed below it (ui/lib/page-top-bar.ts, shell-layers.css).
+    trackPageTopBar(this, toolbar);
     this.hudStatsEl = stats;
     this.setHudDetailsCollapsed(this.readHudDetailsCollapsed(), false);
     (this.engine as any)?.setHudMetricsPanelVisible?.(false);
@@ -2645,6 +2767,7 @@ export class AgencyWorldViz extends LitElement {
         <button class="bx-btn bx-tt-action bx-tt-shots" data-icon="camera">Screenshots</button>
         <button class="bx-btn bx-tt-action bx-tt-task-link" data-icon="kanban">Task</button>
         <button class="bx-btn bx-tt-action bx-follow" data-icon="target">Follow</button>
+        <button class="bx-btn bx-tt-action bx-tt-character" data-icon="palette" title="Customize this agent's character">Character</button>
       </div>
       <form class="bx-tt-compose" hidden>
         <input class="bx-tt-compose-input" type="text" placeholder="Message this agent…" aria-label="Message this agent" />
@@ -3063,6 +3186,11 @@ export class AgencyWorldViz extends LitElement {
       if (!confirm(`Stop ${a.label || a.sessionKey}?`)) return;
       this.hoverNote("Stopping…");
       void stopAgent(this.client, a).then((r) => (r.ok ? this.hoverNote("Stop requested") : this.hoverNote(r.error || "Stop failed", "err")));
+    });
+    q<HTMLButtonElement>(".bx-tt-character").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const a = agentOf();
+      if (a) openCharacterEditor(a);
     });
     q<HTMLButtonElement>(".bx-tt-thread").addEventListener("click", (e) => {
       e.stopPropagation();
@@ -3718,6 +3846,7 @@ export class AgencyWorldViz extends LitElement {
     this.hudEl?.remove();
     this.hudEl = null;
     this.hudToolbar = null;
+    untrackPageTopBar(this);
     this.hudStatsEl = null;
     this.hudDetailsToggle = null;
     this.decisionChip = null;
@@ -3748,6 +3877,23 @@ export class AgencyWorldViz extends LitElement {
   };
 
   override render() {
+    if (this.gpuLite) {
+      return html`
+        <div class="host" hidden></div>
+        ${renderGpuLiteMap(this.world.layout(), {
+          gpu: getGpuModeState(),
+          counts: this.world.counts(),
+          compact: this.noOverlays,
+          onUseFull: () => this.useFullGpu(),
+          onAgentClick: (key) => {
+            const open = (window as unknown as { openAgentFocus?: (t: unknown) => void }).openAgentFocus;
+            const agent = this.world.agents.get(key);
+            if (agent && typeof open === "function") open(agent);
+          },
+        })}
+        <slot name="hud-toolbar" class="lite-hud"></slot>
+      `;
+    }
     return html`
       <div class="host"></div>
       ${this.replayClock

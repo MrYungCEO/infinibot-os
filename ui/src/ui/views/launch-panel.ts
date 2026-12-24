@@ -28,7 +28,7 @@ const state = {
   schedules: [] as Schedule[],
   selected: new Set<string>(),
   selectedFlows: new Set<string>(),
-  url: "https://kinglyvault.com",
+  url: "https://infinibotos.com",
   depth: "standard",
   testEmail: "",
   telegram: true,

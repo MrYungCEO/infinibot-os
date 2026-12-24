@@ -5,6 +5,12 @@ import { runCliAgent } from "../../agents/cli-runner.js";
 import { getCliSessionId } from "../../agents/cli-session.js";
 import { runWithModelFallback } from "../../agents/model-fallback.js";
 import { isCliProvider } from "../../agents/model-selection.js";
+import {
+  announceModelSwitch,
+  describeTurnModel,
+  isPinnedCliRun,
+  resolveAutoFallbackPolicy,
+} from "../../agents/model-pin.js";
 import { runEmbeddedPiAgent } from "../../agents/pi-embedded.js";
 import {
   isCompactionFailureError,
@@ -139,6 +145,21 @@ export async function runAgentTurnWithFallback(params: {
       };
       const blockReplyPipeline = params.blockReplyPipeline;
       const onToolResult = params.opts?.onToolResult;
+      const requestedModel = {
+        provider: params.followupRun.run.provider,
+        model: params.followupRun.run.model,
+      };
+      // The user picked this CLI for the thread: only it answers (model-pin.ts).
+      const pinnedCli = isPinnedCliRun({
+        ...requestedModel,
+        entry: params.getActiveSessionEntry(),
+        cfg: params.followupRun.run.config,
+      });
+      const autoPolicy = resolveAutoFallbackPolicy({
+        ...requestedModel,
+        entry: params.getActiveSessionEntry(),
+        cfg: params.followupRun.run.config,
+      });
       const fallbackResult = await runWithModelFallback({
         cfg: params.followupRun.run.config,
         provider: params.followupRun.run.provider,
@@ -150,6 +171,8 @@ export async function runAgentTurnWithFallback(params: {
           params.followupRun.run.config,
           resolveAgentIdFromSessionKey(params.followupRun.run.sessionKey),
         ),
+        ...(pinnedCli ? { strict: true, autoFallbackOnLimit: autoPolicy.allowed } : {}),
+        autoFallback: autoPolicy.allowed,
         onModelHealed: ({ from, to, message }) => {
           emitModelHealedNotice({ runId, sessionKey: params.sessionKey, from, to, message });
         },
@@ -434,6 +457,25 @@ export async function runAgentTurnWithFallback(params: {
       runResult = fallbackResult.result;
       fallbackProvider = fallbackResult.provider;
       fallbackModel = fallbackResult.model;
+      const usedModel = { provider: fallbackResult.provider, model: fallbackResult.model };
+      console.log(
+        describeTurnModel({
+          runId,
+          sessionKey: params.sessionKey,
+          requested: requestedModel,
+          used: usedModel,
+          pinned: pinnedCli,
+        }),
+      );
+      if (!fallbackResult.healedFrom) {
+        announceModelSwitch({
+          runId,
+          sessionKey: params.sessionKey,
+          requested: requestedModel,
+          used: usedModel,
+          attempts: fallbackResult.attempts,
+        });
+      }
 
       // Some embedded runs surface context overflow as an error payload instead of throwing.
       // Treat those as a session-level failure and auto-recover by starting a fresh session.
@@ -569,7 +611,9 @@ export async function runAgentTurnWithFallback(params: {
       }
       const trimmedMessage = message.replace(/\.\s*$/, "");
       const fallbackText = isContextOverflow
-        ? "⚠️ Context overflow — prompt too large for this model. Try a shorter message or a larger-context model."
+        ? failure.errorHint
+          ? `⚠️ ${failure.errorMessage}\n${failure.errorHint}`
+          : "⚠️ Context overflow — prompt too large for this model. Try a shorter message or a larger-context model."
         : isRoleOrderingError
           ? "⚠️ Message ordering conflict - please try again. If this persists, use /new to start a fresh session."
           : failure.errorHint

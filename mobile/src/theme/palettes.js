@@ -44,6 +44,9 @@
 // active palette's defaults, and missing palette defaults from
 // `FALLBACK_TOKENS` below.
 
+import { bestLabelOn } from '../ui-kit/contrast';
+import { PHOTO_TEXT, readableOn } from './appearance/appearance-model.js';
+
 const FALLBACK_TOKENS = {
   primary: '#fbbf24',
   accent: '#a855f7',
@@ -236,18 +239,23 @@ export function rgba(hex, alpha) {
   return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
 }
 
-function lighten(hex, amount) {
+export function lighten(hex, amount) {
   const rgb = hexToRgb(hex);
   if (!rgb) return hex;
   const lift = (c) => clamp(Math.round(c + (255 - c) * amount), 0, 255);
   return `rgb(${lift(rgb.r)}, ${lift(rgb.g)}, ${lift(rgb.b)})`;
 }
 
-function darken(hex, amount) {
+export function darken(hex, amount) {
   const rgb = hexToRgb(hex);
   if (!rgb) return hex;
   const dim = (c) => clamp(Math.round(c * (1 - amount)), 0, 255);
   return `rgb(${dim(rgb.r)}, ${dim(rgb.g)}, ${dim(rgb.b)})`;
+}
+
+function greyOf(hex) {
+  const c = hexToRgb(hex);
+  return c ? (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / 255 : 0.5;
 }
 
 function isHex(value) {
@@ -316,15 +324,19 @@ function shiftHue(hex, degrees) {
 // derives from --g-* variables, so master-side picks reach mobile screens
 // without falling through to undefined.
 
-export function resolveColors(theme) {
+export function resolveColors(theme, look = null) {
   const palette = findPalette(theme?.paletteId);
   const tokens = { ...palette.tokens, ...(theme?.tokens || {}) };
   const resolvedMode = resolveMode(theme?.mode);
 
   const bg = isHex(tokens.bg) ? tokens.bg : palette.tokens.bg ?? FALLBACK_TOKENS.bg;
   const fg = isHex(tokens.fg) ? tokens.fg : palette.tokens.fg ?? FALLBACK_TOKENS.fg;
-  const primary = isHex(tokens.primary) ? tokens.primary : palette.tokens.primary ?? FALLBACK_TOKENS.primary;
-  const accent = isHex(tokens.accent) ? tokens.accent : palette.tokens.accent ?? FALLBACK_TOKENS.accent;
+  // Coloured text on glass, above all over a photo, needs a touch more light (or,
+  // in the light theme, less) to stay readable. The hue is kept.
+  const photo = Boolean(look?.photo);
+  const onGlass = (c) => (look ? readableOn(c, look.glass.colorOn) : c);
+  const primary = onGlass(isHex(tokens.primary) ? tokens.primary : palette.tokens.primary ?? FALLBACK_TOKENS.primary);
+  const accent = onGlass(isHex(tokens.accent) ? tokens.accent : palette.tokens.accent ?? FALLBACK_TOKENS.accent);
   const surfaceTint = isHex(tokens.surfaceTint)
     ? tokens.surfaceTint
     : palette.tokens.surfaceTint ?? FALLBACK_TOKENS.surfaceTint;
@@ -340,9 +352,13 @@ export function resolveColors(theme) {
   // separate from the deeper bg.
   const tintShiftSurface = isLight ? 0.0 : isHud ? 0.32 : 0.4;
   const tintShiftElev = isLight ? 0.06 : isHud ? 0.22 : 0.3;
-  const surface = isLight ? lighten(bg, 0.03) : darken(surfaceTint, tintShiftSurface);
-  const surfaceLight = isLight ? lighten(bg, 0.06) : darken(surfaceTint, tintShiftSurface - 0.18);
-  const elevated = isLight ? lighten(bg, 0.05) : darken(surfaceTint, tintShiftElev);
+  // A light glass tint (white frost) is meant for a see-through pane. Used as a
+  // solid fill it turns dark themes grey, so solid surfaces lift from bg instead.
+  const tintRgb = hexToRgb(surfaceTint);
+  const solidTint = tintRgb && !isLight && 0.3 * tintRgb.r + 0.59 * tintRgb.g + 0.11 * tintRgb.b > 96;
+  const surface = isLight ? lighten(bg, 0.03) : solidTint ? lighten(bg, 0.05) : darken(surfaceTint, tintShiftSurface);
+  const surfaceLight = isLight ? lighten(bg, 0.06) : solidTint ? lighten(bg, 0.1) : darken(surfaceTint, tintShiftSurface - 0.18);
+  const elevated = isLight ? lighten(bg, 0.05) : solidTint ? lighten(bg, 0.08) : darken(surfaceTint, tintShiftElev);
   const hover = isLight ? darken(bg, 0.04) : lighten(surface, 0.05);
   const cardLight = isLight ? lighten(bg, 0.08) : lighten(surface, 0.08);
 
@@ -373,16 +389,21 @@ export function resolveColors(theme) {
   const borderSubtleStrong = rgba(fg, isLight ? 0.12 : 0.12);
 
   const textStrong = isLight ? darken(fg, 0.3) : fg;
-  const textSecondary = rgba(fg, isLight ? 0.65 : 0.7);
-  const textMuted = rgba(fg, isLight ? 0.45 : 0.55);
-  const textTertiary = rgba(fg, isLight ? 0.35 : 0.4);
-  const textDim = rgba(fg, isLight ? 0.55 : 0.5);
+  // Same strengths as the web glass (--glass-fg-2 / -3); firmer over a photo.
+  const textSecondary = rgba(fg, photo ? PHOTO_TEXT.secondary : 0.78);
+  const textMuted = rgba(fg, photo ? PHOTO_TEXT.muted : isLight ? 0.68 : 0.66);
+  const textTertiary = rgba(fg, photo ? PHOTO_TEXT.tertiary : 0.48);
+  const textDim = rgba(fg, photo ? PHOTO_TEXT.dim : isLight ? 0.68 : 0.64);
 
-  const borderAlpha = isHud ? 0.22 : isLight ? 0.18 : 0.14;
-  const borderStrongAlpha = isHud ? 0.45 : isLight ? 0.35 : 0.28;
-  const border = rgba(primary, borderAlpha);
-  const borderStrong = rgba(primary, borderStrongAlpha);
-  const borderLight = rgba(primary, 0.08);
+  // Hairlines are the edge of the glass, so they are light (or ink), never the
+  // brand colour: the web's --glass-stroke. Colour marks focus and selection.
+  const border = isHud ? rgba(primary, 0.22) : rgba(fg, isLight ? 0.1 : 0.12);
+  const borderStrong = isHud ? rgba(primary, 0.45) : rgba(fg, isLight ? 0.18 : 0.2);
+  const borderLight = rgba(fg, isLight ? 0.06 : 0.07);
+
+  // Glass fills (theme/appearance). `card` / `cardBg` / `inputBg` are wells and
+  // panels inside a page: see-through. `surface` and `elevated` stay solid.
+  const glass = look?.glass || null;
 
   // Glass / overlay token forwarding — pass through the raw values, plus
   // resolve sensible defaults from the active palette.
@@ -440,6 +461,10 @@ export function resolveColors(theme) {
     primaryStrong: rgba(primary, 0.35),
     primarySoft: rgba(primary, 0.08),
     primaryMuted: rgba(primary, 0.18),
+    // Brand-colour text on a pill that is itself tinted with the brand colour.
+    primaryOnTint: look ? readableOn(primary, look.glass.colorOn * 0.84 + 0.16 * greyOf(primary)) : primary,
+    // Text and icons on a solid brand-colour button.
+    onPrimary: bestLabelOn([primary], { preferred: '#0a0a0e' }),
 
     // gold aliases (legacy — many screens reference these directly)
     gold: primary,
@@ -467,23 +492,23 @@ export function resolveColors(theme) {
     // any callsite referencing COLORS.purple / .cyan / etc. stays
     // theme-aware (purple stays purple-ish, cyan stays cyan-ish but tinted
     // toward the current accent).
-    purple: shiftHue(primary, 250),
-    indigo: shiftHue(primary, 220),
-    blue: shiftHue(primary, 195),
-    cyan: shiftHue(primary, 160),
-    green: shiftHue(primary, 100),
-    yellow: shiftHue(primary, 45),
-    orange: shiftHue(primary, 25),
-    red: shiftHue(primary, 0),
-    pink: shiftHue(primary, 320),
-    magenta: shiftHue(primary, 290),
+    purple: onGlass(shiftHue(primary, 250)),
+    indigo: onGlass(shiftHue(primary, 220)),
+    blue: onGlass(shiftHue(primary, 195)),
+    cyan: onGlass(shiftHue(primary, 160)),
+    green: onGlass(shiftHue(primary, 100)),
+    yellow: onGlass(shiftHue(primary, 45)),
+    orange: onGlass(shiftHue(primary, 25)),
+    red: onGlass(shiftHue(primary, 0)),
+    pink: onGlass(shiftHue(primary, 320)),
+    magenta: onGlass(shiftHue(primary, 290)),
 
     // card / glass
     card: surface,
     cardLight,
-    cardBg: rgba(surfaceTint, surfaceAlpha + 0.05),
-    cardBorder: rgba(primary, 0.1),
-    panelBorder: rgba(primary, 0.18),
+    cardBg: glass ? glass.still : rgba(surfaceTint, surfaceAlpha + 0.05),
+    cardBorder: border,
+    panelBorder: border,
     panelHeader: rgba(surfaceTint, surfaceAlpha + 0.1),
     glow: rgba(primary, 0.3),
     glowStrong: rgba(primary, 0.5),
@@ -510,19 +535,28 @@ export function resolveColors(theme) {
     assistantBubbleText: fg,
 
     // status
-    error: '#ef4444',
-    success: '#22c55e',
-    warning: '#f59e0b',
-    info: '#3b82f6',
+    error: onGlass(photo ? '#f87171' : '#ef4444'),
+    success: onGlass('#22c55e'),
+    warning: onGlass('#f59e0b'),
+    info: onGlass(photo ? '#60a5fa' : '#3b82f6'),
 
     // borders
     border,
     borderStrong,
     borderLight,
-    inputBg: rgba(surfaceTint, surfaceAlpha + 0.15),
+    inputBg: rgba(isLight ? '#ffffff' : fg, isLight ? 0.5 : 0.06),
 
     // ring / focus
     ring: primary,
+
+    // glass on the page: a panel without its own blur, a row or well inside a
+    // panel, a menu or sheet, and the worst grey that text can sit on.
+    glassPanel: glass ? glass.still : surface,
+    glassThin: glass ? glass.thin : rgba(fg, 0.05),
+    glassThick: glass ? glass.thick : surface,
+    // A sheet or menu that has no blur of its own (drawn over other content).
+    glassSheet: glass ? rgba(glass.solid, 0.96) : surface,
+    glassGrey: glass ? glass.colorOn : null,
 
     // glass tokens (raw — for inline use by GlassCard/Surface)
     surfaceAlpha,

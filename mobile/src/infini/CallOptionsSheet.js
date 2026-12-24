@@ -1,11 +1,12 @@
 /**
  * CallOptionsSheet — long-press the InfiniBot face. Same choices as the web
  * Voice Terminal: target type (gateway agent / CLI agent), agent, session,
- * brain (model / subscription CLI / local, BrainSection), CLI backend + session, voice engine (Local voice, the default / Cloud voice (Robovoice), optional), hands-free,
+ * brain (model / subscription CLI / local, BrainSection), CLI backend + session, where speech runs (local or the user's provider keys), hands-free,
  * and "Hey Infini" (on/off, phrases, sensitivity, test, diagnostics).
  */
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Switch } from '../ui-kit/Switch';
 
 import { BottomSheet, SegmentedControl, useUIKit, SPACE, RADIUS } from '../ui-kit';
 import { withAlpha } from '../theme/color-utils';
@@ -57,7 +58,7 @@ function Section({ label, children }) {
   );
 }
 
-export function CallOptionsSheet({ visible, onClose, options, onOpenCloudConsole, wake }) {
+export function CallOptionsSheet({ visible, onClose, options, wake }) {
   const { colors, type } = useUIKit();
   const { width, height } = useWindowDimensions();
   const o = options;
@@ -154,28 +155,18 @@ export function CallOptionsSheet({ visible, onClose, options, onOpenCloudConsole
         </Section>
       )}
 
-      <Section label="Voice engine">
-        <Option
-          icon={<ChipIcon size={18} color={colors.primary} />}
-          title="Local voice (default)"
-          subtitle="Runs on your own computer — private, no account"
-          selected={o.engine === 'local'}
-          busy={o.busy === 'engine' && o.engine !== 'local'}
-          onPress={() => void o.setEngine('local')}
-          testID="call-engine-local"
-        />
-        <Option
-          icon={<CloudIcon size={18} color={colors.primary} />}
-          title="Cloud voice (Robovoice)"
-          subtitle="Optional and free — opens the Robovoice console for the call"
-          selected={o.engine === 'cloud'}
-          busy={o.busy === 'engine' && o.engine !== 'cloud'}
-          onPress={async () => {
-            await o.setEngine('cloud');
-            onOpenCloudConsole?.();
-          }}
-          testID="call-engine-cloud"
-        />
+      <Section label="Speech">
+        <View style={[styles.option, { borderColor: withAlpha(colors.text, 0.1) }]} testID="call-speech">
+          {o.speech?.where === 'local' ? <ChipIcon size={18} color={colors.primary} /> : <CloudIcon size={18} color={colors.primary} />}
+          <View style={{ flex: 1 }}>
+            <Text style={[type.smallStrong, { color: colors.text }]}>{o.speech?.label || 'Local voice'}</Text>
+            <Text style={[type.caption, { color: colors.textMuted }]}>
+              {o.speech?.ready === false
+                ? "Voice isn't running. Start local voice or add a provider key in Setup › Voice on the web app."
+                : 'Change it in Setup › Voice on the web app: local engines or your own OpenAI, Groq, Deepgram, ElevenLabs or Cartesia key.'}
+            </Text>
+          </View>
+        </View>
       </Section>
 
       <Section label="Listening">

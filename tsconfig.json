@@ -12,7 +12,21 @@
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "noEmitOnError": false,
-    "allowSyntheticDefaultImports": true
+    "allowSyntheticDefaultImports": true,
+    // Type resolution only (emitted JS keeps the bare specifiers): read
+    // @hyperframes/engine's shipped declarations instead of type-checking its
+    // raw .ts sources (its "exports"/"types" point at src/*.ts). 0.6.63's
+    // sources import a file @hyperframes/core@0.6.63 never published, and
+    // compile against a different puppeteer-core typing, which failed `tsc`.
+    "paths": {
+      "@hyperframes/engine": ["./node_modules/@hyperframes/engine/dist/index.d.ts"],
+      "@hyperframes/engine/shader-transitions": [
+        "./node_modules/@hyperframes/engine/dist/utils/shaderTransitions.d.ts"
+      ],
+      "@hyperframes/engine/alpha-blit": [
+        "./node_modules/@hyperframes/engine/dist/utils/alphaBlit.d.ts"
+      ]
+    }
   },
   "include": ["src/**/*"],
   "exclude": [
@@ -20,6 +34,7 @@
     "dist",
     "src/**/*.test.ts",
     "src/**/*.test.tsx",
-    "src/**/test-helpers.ts"
+    "src/**/test-helpers.ts",
+    "src/**/*.fixture.ts"
   ]
 }

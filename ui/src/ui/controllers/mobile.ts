@@ -36,6 +36,15 @@ export interface ExpoState {
   notice?: string | null;
   /** True when expo-cli runs with EXPO_OFFLINE=1 (unsigned manifest). */
   offline?: boolean;
+  /** Metro port of the current server. */
+  port?: number | null;
+  /** Plain-language fix for the current error (Tailscale down, port busy, login…). */
+  hint?: string | null;
+  failureKind?: string | null;
+  /** Start reused a dev server that was already running. */
+  reused?: boolean;
+  /** QR SVG rendered by the gateway. */
+  qrSvg?: string | null;
 }
 
 export interface MobileConfig {
@@ -133,6 +142,8 @@ export interface MobileState {
   expo: ExpoState | null;
   starting: boolean;
   stopping: boolean;
+  /** "Send QR to Telegram" in flight. */
+  sendingQr?: boolean;
   /** Selected mode in the Expo controls. */
   mode: ExpoMode;
   /** Optional LAN/tunnel override the user types. */
@@ -223,7 +234,7 @@ export async function loadMobileConfig(
     };
     state.mobile.config = res.config ?? {};
     state.mobile.suggested = res.suggested ?? null;
-    state.mobile.mode = res.config?.defaultMode ?? "tunnel";
+    state.mobile.mode = res.config?.defaultMode ?? "tailscale";
     state.mobile.gatewayUrlOverride = res.config?.gatewayUrlOverride ?? "";
     state.mobile.appleTeamId = res.config?.appleTeamId ?? "";
     state.mobile.iosDeviceUdid = res.config?.iosDeviceUdid ?? "";
@@ -259,6 +270,9 @@ export async function refreshExpoStatus(
   try {
     const res = (await client.request("mobile.expo.status", {})) as { state: ExpoState };
     state.mobile.expo = res.state;
+    // A server that is still coming up (e.g. after a gateway restart) keeps
+    // the page polling so it flips to ready / error on its own.
+    if (res.state?.status === "starting") ensureExpoPolling(state, client);
     state.requestUpdate?.();
   } catch {
     /* swallow — polling is best-effort */
@@ -303,20 +317,84 @@ export async function startExpo(
     }
     const res = (await client.request("mobile.expo.start", params)) as { state: ExpoState };
     state.mobile.expo = res.state;
-    flash(state, "success", "Expo dev server starting…");
-    // Begin polling until the URL appears or it errors.
-    if (state.mobile.pollHandle == null) {
-      state.mobile.pollHandle = window.setInterval(() => {
-        void refreshExpoStatus(state, client);
-        if (state.mobile.expo?.url || state.mobile.expo?.status === "error" || state.mobile.expo?.status === "stopped") {
-          // Slow down once we have a URL — keep a heartbeat for log updates.
-        }
-      }, 1500) as unknown as number;
-    }
+    flash(
+      state,
+      res.state.status === "error" ? "error" : "success",
+      res.state.status === "ready"
+        ? res.state.reused
+          ? `Reusing the running dev server on port ${res.state.port ?? "?"}`
+          : "Dev server ready"
+        : res.state.status === "error"
+          ? "Expo couldn't start — see below"
+          : "Expo dev server starting…",
+    );
+    ensureExpoPolling(state, client);
   } catch (err) {
     flash(state, "error", err instanceof Error ? err.message : String(err));
   } finally {
     state.mobile.starting = false;
+    state.requestUpdate?.();
+  }
+}
+
+/** Poll status every 1.5 s while starting, every 5 s once settled. */
+function ensureExpoPolling(
+  state: { mobile: MobileState; requestUpdate?: () => void },
+  client: GatewayBrowserClient,
+): void {
+  if (state.mobile.pollHandle != null) return;
+  let lastTick = 0;
+  state.mobile.pollHandle = window.setInterval(() => {
+    const st = state.mobile.expo?.status;
+    const now = Date.now();
+    if (st !== "starting" && now - lastTick < 5000) return;
+    lastTick = now;
+    void refreshExpoStatus(state, client);
+  }, 1500) as unknown as number;
+}
+
+function expoStartParams(state: { mobile: MobileState }): Record<string, unknown> {
+  const params: Record<string, unknown> = { mode: state.mobile.mode };
+  const gw = state.mobile.gatewayUrlOverride.trim() || computeSuggestedGateway(state.mobile);
+  if (gw) params.gatewayUrl = gw;
+  return params;
+}
+
+/** Stop the current dev server and start a fresh one. */
+export async function restartExpo(
+  state: { mobile: MobileState; requestUpdate?: () => void },
+  client: GatewayBrowserClient,
+): Promise<void> {
+  state.mobile.starting = true;
+  state.mobile.error = null;
+  state.requestUpdate?.();
+  try {
+    const res = (await client.request("mobile.expo.restart", expoStartParams(state))) as { state: ExpoState };
+    state.mobile.expo = res.state;
+    flash(state, res.state.status === "error" ? "error" : "success", res.state.status === "error" ? "Restart failed — see below" : "Restarting the dev server…");
+    ensureExpoPolling(state, client);
+  } catch (err) {
+    flash(state, "error", err instanceof Error ? err.message : String(err));
+  } finally {
+    state.mobile.starting = false;
+    state.requestUpdate?.();
+  }
+}
+
+/** Send the QR + exp:// URL to the owner's Telegram. */
+export async function sendExpoQrToTelegram(
+  state: { mobile: MobileState; requestUpdate?: () => void },
+  client: GatewayBrowserClient,
+): Promise<void> {
+  state.mobile.sendingQr = true;
+  state.requestUpdate?.();
+  try {
+    await client.request("mobile.expo.sendQr", {});
+    flash(state, "success", "QR sent to Telegram", 5000);
+  } catch (err) {
+    flash(state, "error", err instanceof Error ? err.message : String(err), 6000);
+  } finally {
+    state.mobile.sendingQr = false;
     state.requestUpdate?.();
   }
 }

@@ -4,11 +4,12 @@
  * multi-select, then commits each as the `products` role for this business.
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { View, Text, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUIKit, SPACE, RADIUS, Field, Button, Chip, Skeleton } from '../../ui-kit';
 import { withAlpha } from '../../theme/color-utils';
 import { extractNotionDbId, notionErrorHint, importLogLines } from './catalog-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 function withTimeout(promise, ms, label) {
   return Promise.race([
@@ -213,7 +214,7 @@ export function NotionImport({ gateway, businessId, onImported, onClose }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   manual: { gap: SPACE.sm, padding: SPACE.md, borderWidth: 1, borderStyle: 'dashed', borderRadius: RADIUS.md },
   err: { flexDirection: 'row', gap: SPACE.sm, alignItems: 'flex-start', padding: SPACE.md, borderWidth: 1, borderRadius: RADIUS.md },
   selRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
@@ -221,4 +222,4 @@ const styles = StyleSheet.create({
   dbRow: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md, paddingHorizontal: SPACE.md, minHeight: 52, borderRadius: RADIUS.sm },
   log: { borderWidth: 1, borderRadius: RADIUS.md, padding: SPACE.md, gap: 2 },
   footer: { flexDirection: 'row', justifyContent: 'flex-end', gap: SPACE.sm, flexWrap: 'wrap' },
-});
+}));

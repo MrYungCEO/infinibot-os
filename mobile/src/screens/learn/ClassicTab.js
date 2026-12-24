@@ -5,7 +5,7 @@
  *   plus the stepper (set current / mark complete / notes / step CTA).
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, Pressable, ScrollView, StyleSheet } from 'react-native';
+import { View, Text, Pressable, ScrollView } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
   useUIKit, SPACE, RADIUS, HIT, Card, Chip, Button, Field, Tabs, SectionTitle, EmptyState, ProgressBar,
@@ -17,6 +17,7 @@ import {
   newTrackTemplate, authorDraftFor, parseAuthorDraft, TIER_TITLE, fmtDate, errorText, isUnknownMethod,
 } from './learn-model';
 import { Md, Flash } from './parts';
+import { themedStyles } from '../../theme/themed-styles';
 
 function ClassicCard({ track, onOpen }) {
   const { colors, type } = useUIKit();
@@ -544,11 +545,11 @@ export function ClassicTab({ gateway, isAdmin, onViewCert, onOpenWeb, onOpenUrl 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   row: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: SPACE.sm },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.sm },
   link: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, minHeight: HIT.min },
   railItem: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingHorizontal: SPACE.sm, minHeight: HIT.min, borderRadius: RADIUS.md, borderWidth: 1 },
   num: { width: 24, height: 24, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-});
+}));

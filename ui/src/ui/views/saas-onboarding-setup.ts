@@ -10,7 +10,10 @@
  *
  * No emoji: tiles carry two-letter text marks.
  */
+import "../components/upsell-visual";
 import "../components/telegram-setup";
+import "../components/network-test";
+import { isNetworkErrorText } from "../components/network-test";
 import { html, nothing, type TemplateResult } from "lit";
 import { channelLockReason, channelUpgradeCta, isChannelExcluded } from "../cloud/plan-channels";
 import { openUpgrade } from "../cloud/upgrade";
@@ -623,7 +626,10 @@ function detail(ctx: SetupCtx, c: ConnectorView | null): TemplateResult {
   return html`<div class="sob-cdetail" data-testid="so-conn-detail">
     ${head}${body}
     ${st.save.error
-      ? html`<div class="sob-alert" role="alert" data-testid="so-conn-error">${icon("alertCircle")}<span>${st.save.error}</span></div>`
+      ? html`<div class="sob-alert" role="alert" data-testid="so-conn-error">${icon("alertCircle")}<span>${st.save.error}</span></div>
+          ${isNetworkErrorText(st.save.error)
+            ? html`<ib-network-test .client=${ctx.client}></ib-network-test>`
+            : nothing}`
       : nothing}
   </div>`;
 }
@@ -633,6 +639,7 @@ function planLockBody(ctx: SetupCtx, c: ConnectorView): TemplateResult {
   const paused = isOn(c);
   const reason = c.laterReason ?? channelLockReason(c.id);
   return html`<div class="sob-planlock" data-testid="so-conn-planlock" data-plan-lock=${c.id}>
+    <ib-upsell-visual class="sob-planlock__shot" key="feature:channels" size="thumb" caption="off" style="flex:none;width:112px"></ib-upsell-visual>
     <span class="sob-planlock__icon">${ctx.lockIcon(false)}</span>
     <span class="sob-planlock__text">
       <span class="sob-planlock__title">${paused ? "Paused on Free" : "Not on the Free plan"}</span>

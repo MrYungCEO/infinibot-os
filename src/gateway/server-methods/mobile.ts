@@ -19,10 +19,17 @@ import {
   detectTailscaleHost,
   getExpoState,
   resolveDefaultProjectDir,
+  restartExpo,
   startExpo,
   stopExpo,
+  syncExpoState,
   type ExpoMode,
+  type StartExpoOptions,
 } from "../../mobile/expo-runner.js";
+import { qrPng } from "../../mobile/expo-server.js";
+import { loadConfig } from "../../config/config.js";
+import { resolveOwnerTelegramChatId } from "../../telegram/owner-chat.js";
+import { sendMediaGroupTelegram } from "../../telegram/send.js";
 import {
   cancelEasBuild,
   listEasBuilds,
@@ -153,6 +160,23 @@ async function inferGatewayUrl(opts: { connect?: { auth?: { password?: string } 
   };
 }
 
+async function expoStartOptions(
+  params: Record<string, unknown>,
+  client: { connect?: { auth?: { password?: string } } } | null | undefined,
+): Promise<StartExpoOptions> {
+  const cfg = readConfig();
+  const mode = (asStr(params.mode) as ExpoMode | undefined) ?? cfg.defaultMode ?? "tailscale";
+  const inferred = await inferGatewayUrl({ connect: client?.connect });
+  return {
+    projectDir: asStr(params.projectDir) ?? cfg.projectDir,
+    mode,
+    port: typeof params.port === "number" ? params.port : 8081,
+    gatewayUrl: asStr(params.gatewayUrl) ?? cfg.gatewayUrlOverride ?? inferred.url,
+    gatewayToken: asStr(params.gatewayToken) ?? inferred.password,
+    expoOffline: cfg.expoOffline ?? "auto",
+  };
+}
+
 // ── Handlers ────────────────────────────────────────────────
 
 export const mobileHandlers: GatewayRequestHandlers = {
@@ -219,20 +243,34 @@ export const mobileHandlers: GatewayRequestHandlers = {
     }
   },
 
-  /** Start the Expo dev server. Returns the current state immediately. */
+  /**
+   * Start the Expo dev server. Reuses a healthy server already serving this
+   * project; otherwise starts one and returns "starting" (poll status).
+   */
   "mobile.expo.start": async ({ respond, params, client }) => {
     try {
-      const cfg = readConfig();
-      const mode = (asStr(params.mode) as ExpoMode | undefined) ?? cfg.defaultMode ?? "tunnel";
-      const inferred = await inferGatewayUrl({ connect: client?.connect });
-      const result = await startExpo({
-        projectDir: asStr(params.projectDir) ?? cfg.projectDir,
-        mode,
-        port: typeof params.port === "number" ? params.port : 8081,
-        gatewayUrl: asStr(params.gatewayUrl) ?? cfg.gatewayUrlOverride ?? inferred.url,
-        gatewayToken: asStr(params.gatewayToken) ?? inferred.password,
-        expoOffline: cfg.expoOffline ?? "auto",
-      });
+      // Remember the mode the owner picked so the page opens on it next time.
+      const picked = asStr(params.mode);
+      if (
+        picked === "tunnel" ||
+        picked === "lan" ||
+        picked === "localhost" ||
+        picked === "tailscale"
+      ) {
+        const cfg = readConfig();
+        if (cfg.defaultMode !== picked) writeConfig({ ...cfg, defaultMode: picked });
+      }
+      const result = await startExpo(await expoStartOptions(params, client));
+      respond(true, { state: result });
+    } catch (e) {
+      respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
+    }
+  },
+
+  /** Stop the server we drive (also a reused one), then start a fresh one. */
+  "mobile.expo.restart": async ({ respond, params, client }) => {
+    try {
+      const result = await restartExpo(await expoStartOptions(params, client));
       respond(true, { state: result });
     } catch (e) {
       respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
@@ -249,10 +287,44 @@ export const mobileHandlers: GatewayRequestHandlers = {
     }
   },
 
-  /** Snapshot of the current Expo runner state — polled by the UI. */
+  /** Current runner state — re-adopts a server that outlived a gateway restart. */
   "mobile.expo.status": async ({ respond }) => {
     try {
-      respond(true, { state: getExpoState() });
+      respond(true, { state: await syncExpoState() });
+    } catch (e) {
+      respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
+    }
+  },
+
+  /** Send the ready server's QR + exp:// URL to the owner's Telegram chat. */
+  "mobile.expo.sendQr": async ({ respond, params }) => {
+    try {
+      const st = getExpoState();
+      if (st.status !== "ready" || !st.url) {
+        respond(false, undefined, {
+          code: "BAD_REQUEST",
+          message: "The dev server isn't ready yet — start it first.",
+        });
+        return;
+      }
+      const cfg = loadConfig() as {
+        channels?: { telegram?: Parameters<typeof resolveOwnerTelegramChatId>[0] };
+      };
+      const chatId = asStr(params.chatId) ?? resolveOwnerTelegramChatId(cfg.channels?.telegram);
+      if (!chatId) {
+        respond(false, undefined, {
+          code: "BAD_REQUEST",
+          message: "No Telegram chat configured (channels.telegram.defaultChatId).",
+        });
+        return;
+      }
+      const caption =
+        `InfiniBot mobile dev server is ready (${st.mode}, port ${st.port ?? "?"}).\n` +
+        `Scan in the InfiniBot dev client / Expo Go, or open:\n${st.url}`;
+      const sent = await sendMediaGroupTelegram(chatId, [
+        { buffer: qrPng(st.url), fileName: "expo-qr.png", caption },
+      ]);
+      respond(true, { ok: true, chatId: sent.chatId, messageIds: sent.messageIds, url: st.url });
     } catch (e) {
       respond(false, undefined, { code: "INTERNAL_ERROR", message: String(e) });
     }

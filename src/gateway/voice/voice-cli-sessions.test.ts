@@ -368,7 +368,8 @@ describe("voice.cliRoute RPCs", () => {
         if (data === "\r") {
           const command = pending;
           pending = "";
-          if (command === "confirm the mock route") {
+          // The route prefixes a "[Voice call persona …]" preamble to the spoken text.
+          if (command.endsWith("confirm the mock route")) {
             setTimeout(
               () =>
                 emit(

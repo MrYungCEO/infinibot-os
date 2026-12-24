@@ -38,6 +38,8 @@ export type GroupDescription = {
   busy: boolean;
   activeTurns: Array<{ runId: string; agentId: string; memberKey: string; workflowRunId?: string }>;
   updatedAt: number;
+  /** Group photo version (groupchat.photo.get); null/absent = member collage. */
+  photo?: number | null;
   /** Shared repo / project / purpose (null when unbound; absent on older gateways). */
   binding?: GroupChatBinding | null;
   /** Live git state of the bound repo. */
@@ -113,25 +115,56 @@ function ledgerOf(meta: GroupMessageMeta | null): Pick<DisplayMessage, "activity
   };
 }
 
+/** Small stable string hash (FNV-1a, base36) for fallback message ids. */
+function hashText(t: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < t.length; i++) {
+    h ^= t.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(36);
+}
+
+/**
+ * Display id of a transcript row: the gateway's groupChat.messageId when set,
+ * else role + agent + timestamp + text, so two different messages in the same
+ * millisecond never collapse into one.
+ */
+export function messageIdOf(m: Record<string, unknown>, text?: string): string {
+  const meta = (m.groupChat ?? null) as GroupMessageMeta | null;
+  if (meta?.messageId) return meta.messageId;
+  const role = String(m.role ?? "");
+  const ts = typeof m.timestamp === "number" ? m.timestamp : 0;
+  const body = text ?? textOf(m).trim();
+  return `${role}:${meta?.agentId ?? ""}:${ts}:${body.length}:${hashText(body)}`;
+}
+
 /** chat.history rows of a group session → attributed display messages. */
 export function toDisplayMessages(raw: unknown[]): DisplayMessage[] {
   const out: DisplayMessage[] = [];
-  raw.forEach((r, i) => {
+  raw.forEach((r) => {
     if (!r || typeof r !== "object") return;
     const m = r as Record<string, unknown>;
     const meta = (m.groupChat ?? null) as GroupMessageMeta | null;
     const role = String(m.role ?? "");
-    const text = textOf(m).trim();
+    const rawText = textOf(m).trim();
     const images = imagesOf(m);
     const panels = Array.isArray(meta?.panels) ? meta.panels : [];
-    if (!text && images.length === 0 && panels.length === 0) return;
+    const ledger = ledgerOf(meta);
+    const hasLedger = Boolean(ledger.activity || ledger.unverified);
+    if (!rawText && images.length === 0 && panels.length === 0 && !hasLedger) return;
     const ts = typeof m.timestamp === "number" ? m.timestamp : 0;
-    const id = meta?.messageId ?? `${i}-${ts}`;
+    const id = messageIdOf(m, rawText);
+    // A pass / tool-only turn has a ledger but no words — say so instead of a blank bubble.
+    const passed = !rawText && images.length === 0 && panels.length === 0 && hasLedger;
+    const who = meta?.agentName || meta?.agentId || "Agent";
+    const text = passed ? `${who} passed` : rawText;
     const base = { images: [] as string[], panels: [] as ChatPanelRef[] };
     if (meta?.kind === "status") {
-      out.push({ ...base, id, kind: "status", text, ts, workflowRunId: meta.workflowRunId, workflowId: meta.workflowId, ...ledgerOf(meta) });
+      out.push({ ...base, id, kind: "status", text, ts, workflowRunId: meta.workflowRunId, workflowId: meta.workflowId, ...ledger });
     } else if (role === "user") {
-      out.push({ ...base, images, id, kind: "user", text, ts, workflowRunId: meta?.workflowRunId, workflowId: meta?.workflowId });
+      if (!rawText && images.length === 0) return;
+      out.push({ ...base, images, id, kind: "user", text: rawText, ts, workflowRunId: meta?.workflowRunId, workflowId: meta?.workflowId });
     } else if (role === "assistant") {
       out.push({
         id,
@@ -143,7 +176,7 @@ export function toDisplayMessages(raw: unknown[]): DisplayMessage[] {
         workflowRunId: meta?.workflowRunId,
         workflowId: meta?.workflowId,
         error: meta?.error,
-        ...ledgerOf(meta),
+        ...ledger,
         images,
         panels,
         model: meta?.model,
@@ -153,11 +186,82 @@ export function toDisplayMessages(raw: unknown[]): DisplayMessage[] {
   return out;
 }
 
-/** Append live messages from `groupchat` events, deduped by id. */
+/** Append live messages from `groupchat` events, deduped by id (also within `incoming`). */
 export function mergeMessages(existing: DisplayMessage[], incoming: DisplayMessage[]): DisplayMessage[] {
   const seen = new Set(existing.map((m) => m.id));
-  const add = incoming.filter((m) => !seen.has(m.id));
+  const add: DisplayMessage[] = [];
+  for (const m of incoming) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    add.push(m);
+  }
   return add.length ? [...existing, ...add] : existing;
+}
+
+/**
+ * Merge a fresh chat.history fetch into what is on screen. Never drops a row
+ * already shown (local rows the server has not returned yet stay); rows the
+ * server returned replace their on-screen copy by id; missed rows are added.
+ * The result is ordered by timestamp (stable, so equal times keep their order).
+ */
+export function mergeHistory(existing: DisplayMessage[], history: DisplayMessage[]): DisplayMessage[] {
+  const fromServer = new Map<string, DisplayMessage>();
+  for (const m of history) if (!fromServer.has(m.id)) fromServer.set(m.id, m);
+  const out: DisplayMessage[] = [];
+  const seen = new Set<string>();
+  for (const m of existing) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push(fromServer.get(m.id) ?? m);
+  }
+  let added = false;
+  for (const m of fromServer.values()) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push(m);
+    added = true;
+  }
+  if (!added && out.length === existing.length && out.every((m, i) => m === existing[i])) return existing;
+  return out
+    .map((m, i) => ({ m, i }))
+    .sort((a, b) => a.m.ts - b.m.ts || a.i - b.i)
+    .map((x) => x.m);
+}
+
+/**
+ * The finished reply of a live turn, if it is in `messages`: an agent row from
+ * that agent stamped at/after the turn started. `knownIds` (ids on screen when
+ * the turn started) also accepts a new row within `skewMs` before the start,
+ * covering client/server clock skew.
+ */
+export function findTurnReply(
+  messages: DisplayMessage[],
+  turn: { agentId: string; startedAt?: number; knownIds?: ReadonlySet<string> },
+  skewMs = 120_000,
+): DisplayMessage | null {
+  const since = turn.startedAt ?? 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.kind !== "agent" || m.agentId !== turn.agentId) continue;
+    if (m.ts >= since) return m;
+    if (turn.knownIds && !turn.knownIds.has(m.id) && m.ts >= since - skewMs) return m;
+  }
+  return null;
+}
+
+/** The visible line that replaces a live bubble whose turn ended with nothing recorded. */
+export function noReplyStatus(turn: { runId: string; agentId: string; workflowRunId?: string }, name: string, ts: number): DisplayMessage {
+  return {
+    id: `noreply:${turn.runId}`,
+    kind: "status",
+    agentId: turn.agentId,
+    agentName: name,
+    text: `${name}: No reply recorded`,
+    ts,
+    workflowRunId: turn.workflowRunId,
+    images: [],
+    panels: [],
+  };
 }
 
 /** Workflow filter: a run id shows only that run; a workflow id shows all its runs. */
@@ -306,7 +410,15 @@ export function initials(name: string): string {
 
 // ── live turns ──────────────────────────────────────────────────────────
 
-export type LiveTurn = { runId: string; agentId: string; memberKey: string; text: string; workflowRunId?: string };
+export type LiveTurn = {
+  runId: string;
+  agentId: string;
+  memberKey: string;
+  text: string;
+  workflowRunId?: string;
+  /** Client time the turn started (reply detection). */
+  startedAt?: number;
+};
 
 /**
  * Apply a `chat` delta/final for a member session to the live-turn map.

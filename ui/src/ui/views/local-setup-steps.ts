@@ -4,7 +4,7 @@
  *
  * Two paths share the first step ("How will this install run?"):
  *   - standalone: this machine is its own InfiniBot. Bring a model key, then
- *     optional channels and voice (Robovoice).
+ *     optional channels and voice.
  *   - satellite: join an existing master. The master supplies the models, so
  *     there are no key steps: find the master, pair with an invite, test the
  *     link, choose what to share.
@@ -33,7 +33,7 @@ export const STANDALONE_STEPS: readonly LocalStep[] = [
   MODE,
   { key: "keys", label: "Model keys", hint: "Bring your own key" },
   { key: "channels", label: "Channels", hint: "Where you chat", optional: true },
-  { key: "voice", label: "Voice", hint: "Robovoice, optional", optional: true },
+  { key: "voice", label: "Voice", hint: "Local or your key, optional", optional: true },
   FINISH,
 ];
 

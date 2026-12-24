@@ -25,7 +25,9 @@ function execDecisionFromRecord(rec: ApprovalRecord): ExecApprovalDecision {
 export function approvalViaFromClient(
   client:
     | {
-        connect?: { client?: { id?: string; displayName?: string; mode?: string } };
+        connect?: {
+          client?: { id?: string; displayName?: string; mode?: string; platform?: string };
+        };
       }
     | null
     | undefined,
@@ -36,6 +38,9 @@ export function approvalViaFromClient(
   if (hay.includes("chat approval")) return "chat";
   if (hay.includes("telegram")) return "telegram";
   if (c?.mode === "cli" || hay.includes("cli")) return "cli";
+  // The Expo app connects as {id:"webchat", mode:"webchat", platform:"mobile"}.
+  const platform = String(c?.platform ?? "").toLowerCase();
+  if (platform === "mobile" || platform === "ios" || platform === "android") return "mobile";
   return "ui";
 }
 

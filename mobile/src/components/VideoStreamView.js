@@ -7,14 +7,13 @@
 import React, { useEffect, useRef, useCallback, useState } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, ActivityIndicator,
-  Platform, Dimensions,
+  Platform,
 } from 'react-native';
 import { Camera, CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
 import { COLORS } from '../constants/theme';
+import { themedStyles } from '../theme/themed-styles';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 export function VideoStreamView({
   gateway,
@@ -364,7 +363,7 @@ function formatBitrate(kbps) {
   return `${kbps} kbps`;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
     backgroundColor: COLORS.background,
@@ -409,7 +408,7 @@ const styles = StyleSheet.create({
   placeholder: {
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(15,15,15,0.9)',
+    backgroundColor: COLORS.glassPanel,
   },
   placeholderText: {
     color: COLORS.textMuted,
@@ -443,7 +442,7 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
   },
   statsText: {
-    color: 'rgba(255,255,255,0.7)',
+    color: COLORS.textSecondary,
     fontSize: 10,
   },
 
@@ -455,7 +454,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.6)',
   },
   pausedText: {
-    color: '#fff',
+    color: COLORS.text,
     fontSize: 16,
     marginTop: 8,
   },
@@ -491,7 +490,7 @@ const styles = StyleSheet.create({
   // Full controls
   fullControls: {
     padding: 16,
-    backgroundColor: 'rgba(15,15,15,0.9)',
+    backgroundColor: COLORS.glassPanel,
     borderTopWidth: 1,
     borderTopColor: COLORS.primaryLight,
   },
@@ -572,7 +571,7 @@ const styles = StyleSheet.create({
     marginTop: 16,
     paddingTop: 16,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.1)',
+    borderTopColor: COLORS.border,
   },
   settingRow: {
     marginBottom: 12,
@@ -589,7 +588,7 @@ const styles = StyleSheet.create({
   settingChip: {
     paddingHorizontal: 14,
     paddingVertical: 6,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: COLORS.glassThin,
     borderRadius: 6,
     borderWidth: 1,
     borderColor: 'transparent',
@@ -606,6 +605,6 @@ const styles = StyleSheet.create({
     color: COLORS.primary,
     fontWeight: '600',
   },
-});
+}));
 
 export default VideoStreamView;

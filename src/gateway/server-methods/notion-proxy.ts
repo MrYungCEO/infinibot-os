@@ -1,11 +1,13 @@
 import type { GatewayRequestHandlers } from "./types.js";
+import { getNotionApiKeyForImport } from "../../databases/notion-config.js";
 
 const NOTION_VERSION = "2022-06-28"; // Valid Notion API version
 const NOTION_BASE = "https://api.notion.com/v1";
 
+/** The one Notion key resolver (resolveNotionApiKey). */
 function getNotionApiKey(): string {
-  const key = process.env.NOTION_API_KEY;
-  if (!key) throw new Error("NOTION_API_KEY not set");
+  const key = getNotionApiKeyForImport();
+  if (!key) throw new Error("Notion isn't connected yet. Connect Notion to use it.");
   return key;
 }
 
@@ -32,18 +34,21 @@ export const notionProxyHandlers: GatewayRequestHandlers = {
         startCursor?: string;
         pageSize?: number;
       };
-      
+
       // Prefer databaseId (standard API), fallback to dataSourceId (beta API)
       const id = databaseId || dataSourceId;
-      const endpoint = databaseId 
+      const endpoint = databaseId
         ? `${NOTION_BASE}/databases/${databaseId}/query`
         : `${NOTION_BASE}/data_sources/${dataSourceId}/query`;
-      
+
       if (!id) {
-        respond(false, undefined, { code: "INVALID_PARAMS", message: "databaseId or dataSourceId is required" });
+        respond(false, undefined, {
+          code: "INVALID_PARAMS",
+          message: "databaseId or dataSourceId is required",
+        });
         return;
       }
-      
+
       const body: Record<string, unknown> = {};
       if (filter) body.filter = filter;
       if (sorts) body.sorts = sorts;
@@ -57,7 +62,10 @@ export const notionProxyHandlers: GatewayRequestHandlers = {
       });
       const data = await res.json();
       if (!res.ok) {
-        respond(false, undefined, { code: "NOTION_ERROR", message: data.message ?? `HTTP ${res.status}` });
+        respond(false, undefined, {
+          code: "NOTION_ERROR",
+          message: data.message ?? `HTTP ${res.status}`,
+        });
         return;
       }
       respond(true, data);
@@ -96,7 +104,10 @@ export const notionProxyHandlers: GatewayRequestHandlers = {
       });
       const data = await res.json();
       if (!res.ok) {
-        respond(false, undefined, { code: "NOTION_ERROR", message: data.message ?? `HTTP ${res.status}` });
+        respond(false, undefined, {
+          code: "NOTION_ERROR",
+          message: data.message ?? `HTTP ${res.status}`,
+        });
         return;
       }
       respond(true, data);
@@ -118,7 +129,10 @@ export const notionProxyHandlers: GatewayRequestHandlers = {
       });
       const data = await res.json();
       if (!res.ok) {
-        respond(false, undefined, { code: "NOTION_ERROR", message: data.message ?? `HTTP ${res.status}` });
+        respond(false, undefined, {
+          code: "NOTION_ERROR",
+          message: data.message ?? `HTTP ${res.status}`,
+        });
         return;
       }
       respond(true, data);
@@ -145,7 +159,10 @@ export const notionProxyHandlers: GatewayRequestHandlers = {
       });
       const data = await res.json();
       if (!res.ok) {
-        respond(false, undefined, { code: "NOTION_ERROR", message: data.message ?? `HTTP ${res.status}` });
+        respond(false, undefined, {
+          code: "NOTION_ERROR",
+          message: data.message ?? `HTTP ${res.status}`,
+        });
         return;
       }
       respond(true, data);
@@ -167,7 +184,10 @@ export const notionProxyHandlers: GatewayRequestHandlers = {
         return;
       }
       if (!children || !Array.isArray(children)) {
-        respond(false, undefined, { code: "INVALID_PARAMS", message: "children array is required" });
+        respond(false, undefined, {
+          code: "INVALID_PARAMS",
+          message: "children array is required",
+        });
         return;
       }
       const res = await fetch(`${NOTION_BASE}/blocks/${blockId}/children`, {
@@ -177,7 +197,10 @@ export const notionProxyHandlers: GatewayRequestHandlers = {
       });
       const data = await res.json();
       if (!res.ok) {
-        respond(false, undefined, { code: "NOTION_ERROR", message: data.message ?? `HTTP ${res.status}` });
+        respond(false, undefined, {
+          code: "NOTION_ERROR",
+          message: data.message ?? `HTTP ${res.status}`,
+        });
         return;
       }
       respond(true, data);
@@ -193,10 +216,15 @@ export const notionProxyHandlers: GatewayRequestHandlers = {
   "notion.pages.create": async ({ params, respond }) => {
     try {
       const { parentPageId, title, children } = params as {
-        parentPageId: string; title: string; children?: object[];
+        parentPageId: string;
+        title: string;
+        children?: object[];
       };
       if (!parentPageId || !title) {
-        respond(false, undefined, { code: "INVALID_PARAMS", message: "parentPageId and title are required" });
+        respond(false, undefined, {
+          code: "INVALID_PARAMS",
+          message: "parentPageId and title are required",
+        });
         return;
       }
       const body: Record<string, unknown> = {
@@ -215,7 +243,10 @@ export const notionProxyHandlers: GatewayRequestHandlers = {
       });
       const data = await res.json();
       if (!res.ok) {
-        respond(false, undefined, { code: "NOTION_ERROR", message: data.message ?? `HTTP ${res.status}` });
+        respond(false, undefined, {
+          code: "NOTION_ERROR",
+          message: data.message ?? `HTTP ${res.status}`,
+        });
         return;
       }
       respond(true, data);
@@ -241,7 +272,10 @@ export const notionProxyHandlers: GatewayRequestHandlers = {
       });
       const data = await res.json();
       if (!res.ok) {
-        respond(false, undefined, { code: "NOTION_ERROR", message: data.message ?? `HTTP ${res.status}` });
+        respond(false, undefined, {
+          code: "NOTION_ERROR",
+          message: data.message ?? `HTTP ${res.status}`,
+        });
         return;
       }
       respond(true, data);
@@ -272,7 +306,10 @@ export const notionProxyHandlers: GatewayRequestHandlers = {
       });
       const data = await res.json();
       if (!res.ok) {
-        respond(false, undefined, { code: "NOTION_ERROR", message: data.message ?? `HTTP ${res.status}` });
+        respond(false, undefined, {
+          code: "NOTION_ERROR",
+          message: data.message ?? `HTTP ${res.status}`,
+        });
         return;
       }
       respond(true, data);
@@ -299,7 +336,10 @@ export const notionProxyHandlers: GatewayRequestHandlers = {
       });
       const data = await res.json();
       if (!res.ok) {
-        respond(false, undefined, { code: "NOTION_ERROR", message: data.message ?? `HTTP ${res.status}` });
+        respond(false, undefined, {
+          code: "NOTION_ERROR",
+          message: data.message ?? `HTTP ${res.status}`,
+        });
         return;
       }
       respond(true, data);
@@ -326,7 +366,10 @@ export const notionProxyHandlers: GatewayRequestHandlers = {
       });
       const data = await res.json();
       if (!res.ok) {
-        respond(false, undefined, { code: "NOTION_ERROR", message: data.message ?? `HTTP ${res.status}` });
+        respond(false, undefined, {
+          code: "NOTION_ERROR",
+          message: data.message ?? `HTTP ${res.status}`,
+        });
         return;
       }
       respond(true, data);

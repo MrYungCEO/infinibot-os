@@ -1,0 +1,181 @@
+{
+ "records": [
+  {
+   "runId": "sample runId 22",
+   "label": "sample label 19",
+   "state": "running",
+   "updatedAt": 1795939130000,
+   "result": null
+  },
+  {
+   "runId": "sample runId 9",
+   "label": "sample label 5",
+   "state": "running",
+   "updatedAt": 1795939122000,
+   "result": null
+  },
+  {
+   "runId": "sample runId 10",
+   "label": "sample label 7",
+   "state": "blocked",
+   "updatedAt": 1795939100000,
+   "result": {
+    "claims": [
+     {
+      "claim": "sample claim 1",
+      "evidence_type": "sample evidence_type 1",
+      "evidence_ref": "sample evidence_ref 1"
+     }
+    ],
+    "checks_run": [
+     {
+      "command": "sample command 1",
+      "exit_code": 1
+     }
+    ],
+    "screenshots": []
+   }
+  },
+  {
+   "runId": "sample runId 15",
+   "label": "sample label 12",
+   "state": "continuing",
+   "updatedAt": 1795939091000,
+   "result": {
+    "claims": [
+     {
+      "claim": "sample claim 2",
+      "evidence_type": "sample evidence_type 1",
+      "evidence_ref": "sample evidence_ref 2"
+     },
+     {
+      "claim": "sample claim 3",
+      "evidence_type": "sample evidence_type 1",
+      "evidence_ref": "sample evidence_ref 3"
+     },
+     {
+      "claim": "sample claim 4",
+      "evidence_type": "sample evidence_type 1",
+      "evidence_ref": "sample evidence_ref 4"
+     }
+    ],
+    "checks_run": [
+     {
+      "command": "sample command 1",
+      "exit_code": 0
+     },
+     {
+      "command": "sample command 1",
+      "exit_code": 0
+     }
+    ],
+    "screenshots": [
+     "sample screenshots 1",
+     "sample screenshots 2"
+    ]
+   }
+  },
+  {
+   "runId": "sample runId 20",
+   "label": "sample label 17",
+   "state": "continuing",
+   "updatedAt": 1795939026000,
+   "result": {
+    "claims": [
+     {
+      "claim": "sample claim 5",
+      "evidence_type": "sample evidence_type 2",
+      "evidence_ref": "sample evidence_ref 5"
+     },
+     {
+      "claim": "sample claim 6",
+      "evidence_type": "sample evidence_type 1",
+      "evidence_ref": "sample evidence_ref 6"
+     },
+     {
+      "claim": "sample claim 7",
+      "evidence_type": "sample evidence_type 1",
+      "evidence_ref": "sample evidence_ref 7"
+     }
+    ],
+    "checks_run": [
+     {
+      "command": "sample command 1",
+      "exit_code": 0
+     },
+     {
+      "command": "sample command 1",
+      "exit_code": 0
+     }
+    ],
+    "screenshots": [
+     "sample screenshots 3",
+     "sample screenshots 4"
+    ]
+   }
+  },
+  {
+   "runId": "sample runId 11",
+   "label": "sample label 8",
+   "state": "continuing",
+   "updatedAt": 1795938855000,
+   "result": null
+  },
+  {
+   "runId": "sample runId 12",
+   "label": "sample label 9",
+   "state": "continuing",
+   "updatedAt": 1795938855000,
+   "result": null
+  },
+  {
+   "runId": "sample runId 13",
+   "label": "sample label 10",
+   "state": "continuing",
+   "updatedAt": 1795938855000,
+   "result": null
+  },
+  {
+   "runId": "sample runId 14",
+   "label": "sample label 11",
+   "state": "continuing",
+   "updatedAt": 1795938855000,
+   "result": null
+  },
+  {
+   "runId": "sample runId 16",
+   "label": "sample label 13",
+   "state": "continuing",
+   "updatedAt": 1795938855000,
+   "result": null
+  },
+  {
+   "runId": "sample runId 17",
+   "label": "sample label 14",
+   "state": "continuing",
+   "updatedAt": 1795938855000,
+   "result": null
+  },
+  {
+   "runId": "sample runId 18",
+   "label": "sample label 15",
+   "state": "continuing",
+   "updatedAt": 1795938855000,
+   "result": null
+  },
+  {
+   "runId": "sample runId 19",
+   "label": "sample label 16",
+   "state": "continuing",
+   "updatedAt": 1795938855000,
+   "result": null
+  },
+  {
+   "runId": "sample runId 21",
+   "label": "sample label 18",
+   "state": "continuing",
+   "updatedAt": 1795938855000,
+   "result": null
+  }
+ ]
+}

@@ -5,7 +5,7 @@
  *     --input ~/Videos/raw.mp4 \
  *     --out   ~/Videos/cut.mp4 \
  *     [--speaches http://localhost:8002] \
- *     [--model deepdml/faster-whisper-large-v3-turbo-ct2] \
+ *     [--model <whisper model; default SPEACHES_STT_MODEL or speaches-stt-model.ts>] \
  *     [--language en] \
  *     [--max-gap 0.45] \
  *     [--no-cut]   # just transcribe + write JSON, skip ffmpeg

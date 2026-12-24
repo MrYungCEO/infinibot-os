@@ -3,7 +3,7 @@
 // zip for the cloud marketplace, and (optionally) publish them.
 //
 //   node scripts/package-first-party-plugins.mjs                 # dry run → dist/plugin-packages/
-//   node scripts/package-first-party-plugins.mjs --out <dir> --only flypic,robovoice
+//   node scripts/package-first-party-plugins.mjs --out <dir> --only flypic,solatrix
 //   node scripts/package-first-party-plugins.mjs --root <checkout>   # pack <checkout>/extensions instead
 //   MARKETPLACE_DATABASE_URL=postgres://… node \
 //     scripts/package-first-party-plugins.mjs --publish [--yes]  # upload + upsert as firstParty
@@ -29,7 +29,9 @@
 // upserts marketplace_plugins / marketplace_versions (publisher "InfiniBot",
 // firstParty, pricing free by default). Pricing, plans, featured and visibility are
 // owned by the admin console and are never overwritten on re-publish. It refuses a
-// non-local database unless --yes is passed.
+// non-local database unless --yes is passed. A version that is already published
+// with DIFFERENT bytes is refused (bump the manifest version) unless
+// --allow-republish is passed: installs only see updates when the version changes.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -168,7 +170,7 @@ export async function packAll(opts = {}) {
 
 // ── publish ─────────────────────────────────────────────────────────────────
 
-async function publish(packed, { yes }) {
+async function publish(packed, { yes, allowRepublish }) {
   const url = process.env.MARKETPLACE_DATABASE_URL;
   if (!url) throw new Error("--publish needs MARKETPLACE_DATABASE_URL (the control-plane Postgres to publish into)");
   const host = new URL(url).hostname;
@@ -186,7 +188,7 @@ async function publish(packed, { yes }) {
     const blobs = postgresBlobStore(sql);
     console.log(`publishing ${packed.length} first-party plugins to ${host}`);
     for (const p of packed) {
-      const r = await publishFirstParty(sql, blobs, p.zip, { changelog: p.changelog });
+      const r = await publishFirstParty(sql, blobs, p.zip, { changelog: p.changelog, allowRepublish });
       console.log(`  ${r.created ? "created" : "updated"}  ${r.id}@${r.version}  ${r.sha256.slice(0, 12)}  ${(r.sizeBytes / 1024).toFixed(0)} KB`);
     }
   } finally {
@@ -200,7 +202,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const args = process.argv.slice(2);
   const flag = (n) => args.includes(n);
   const value = (n) => (args.includes(n) ? args[args.indexOf(n) + 1] : undefined);
-  const known = new Set(["--dry-run", "--publish", "--yes", "--out", "--only", "--quiet", "--root"]);
+  const known = new Set(["--dry-run", "--publish", "--yes", "--out", "--only", "--quiet", "--root", "--allow-republish"]);
   const bad = args.find((a) => a.startsWith("--") && !known.has(a));
   if (bad) {
     console.error(`unknown flag: ${bad}`);
@@ -223,7 +225,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       for (const p of packed) console.log(`${p.file.padEnd(38)} ${String(p.files).padStart(4)} files ${(p.sizeBytes / 1024).toFixed(0).padStart(6)} KB  sha256 ${p.sha256}`);
       console.log(`${packed.length} packages -> ${path.relative(REPO_ROOT, outDir) || outDir}`);
     }
-    if (flag("--publish")) await publish(packed, { yes: flag("--yes") });
+    if (flag("--publish")) await publish(packed, { yes: flag("--yes"), allowRepublish: flag("--allow-republish") });
     else if (!flag("--quiet")) console.log("dry run: nothing uploaded (pass --publish to upsert into the marketplace)");
     process.exit(0);
   } catch (err) {

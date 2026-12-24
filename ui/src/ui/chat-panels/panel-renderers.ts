@@ -10,6 +10,7 @@ import { getGatewayClient } from "../gateway-client";
 import { icons } from "../icons";
 import { money, timeAgo } from "./panel-nav";
 import { renderPluginPanel, type PluginPanelCtx } from "./plugin-panel";
+import "../components/live-browser-panel";
 
 type Rec = Record<string, unknown>;
 
@@ -34,7 +35,11 @@ export interface PanelRenderCtx {
 let vizLoad: Promise<unknown> | null = null;
 /** Lazy: the Pixi mesh is heavy — only load it when a mesh panel goes live. */
 export function ensureWorldViz(): Promise<unknown> {
-  vizLoad ??= import("../components/agency-world-viz");
+  // A failed chunk must not be cached (chunk-recovery.ts): allow a later retry.
+  vizLoad ??= import("../components/agency-world-viz").catch((err) => {
+    vizLoad = null;
+    throw err;
+  });
   return vizLoad;
 }
 
@@ -476,6 +481,7 @@ const RENDERERS: Record<string, (d: Rec, ctx: PanelRenderCtx) => TemplateResult>
   clients: renderClients,
   opportunities: renderOpportunities,
   table: renderTable,
+  browser: renderBrowser,
 };
 
 export const KIND_ICONS: Record<string, TemplateResult> = {
@@ -488,6 +494,7 @@ export const KIND_ICONS: Record<string, TemplateResult> = {
   clients: icons.users,
   opportunities: icons.dollarSign,
   table: icons.rows,
+  browser: icons.globe,
 };
 
 // ── plugin panels (host contract v0 + v1) ────────────────────────────────────
@@ -508,6 +515,22 @@ const isPluginKind = (kind: string) => /^[a-z0-9-]+\.[a-z0-9-]+$/i.test(kind);
 
 export function hasRenderer(kind: string): boolean {
   return kind in RENDERERS || isPluginKind(kind);
+}
+
+/**
+ * Live browser (kind "browser"): the agent's tab, streamed while visible. The
+ * card is watch-first (Take over to type); the modal is the full panel.
+ */
+function renderBrowser(d: Rec, ctx: PanelRenderCtx): TemplateResult {
+  const s = (v: unknown) => (typeof v === "string" && v ? v : null);
+  return html`<live-browser-panel
+    data-testid="chat-browser-panel"
+    .client=${getGatewayClient()}
+    ?compact=${card(ctx)}
+    .targetId=${s(d.targetId)}
+    .profile=${s(d.profile)}
+    .task=${s(d.task) ?? ""}
+  ></live-browser-panel>`;
 }
 
 export function renderPanelBody(kind: string, data: unknown, ctx: PanelRenderCtx): TemplateResult {

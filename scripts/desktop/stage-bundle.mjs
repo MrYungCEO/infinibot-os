@@ -27,6 +27,8 @@ import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
+import { collectExtensionDeps, missingInstalled } from "./extension-deps.mjs";
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, all) => {
@@ -91,6 +93,41 @@ fs.cpSync(fs.realpathSync(path.join(ROOT, "dist")), path.join(OUT, "dist"), {
 });
 log(`copied ${n} package files + dist/`);
 
+// Paid course content never ships in the desktop app (its source is public to
+// every user). The Cloud content API's prebuilt lesson-blocks manifest holds
+// full lesson bodies; the desktop never serves /api/content, and an empty
+// manifest just makes prebuiltBlocks() fall through to the gated KV read.
+for (const rel of ["dist/saas/cloud/content/lesson-blocks-manifest.json"]) {
+  const p = path.join(OUT, rel);
+  if (fs.existsSync(p)) {
+    fs.writeFileSync(p, "{}\n");
+    log(`blanked ${rel} (paid lesson bodies stay server-side)`);
+  }
+}
+
+// Phone web app (Expo web export, `pnpm mobile:web:build` → mobile/dist).
+// The gateway serves it at /mobile-web/ from <exe>/resources/app/mobile-web
+// (src/gateway/mobile-web-static.ts). Without it the phone link answered
+// 503 on every packaged install. Missing bundle = hard error.
+{
+  const mobileDist = path.join(ROOT, "mobile", "dist");
+  if (!fs.existsSync(path.join(mobileDist, "index.html"))) {
+    if (process.env.IB_DESKTOP_ALLOW_NO_MOBILE_WEB === "1") {
+      log("WARN mobile/dist missing: packaged app will answer 503 on /mobile-web/");
+    } else {
+      console.error("[stage] mobile/dist/index.html missing. Run `pnpm mobile:web:build` first (or set IB_DESKTOP_ALLOW_NO_MOBILE_WEB=1).");
+      process.exit(3);
+    }
+  } else {
+    fs.cpSync(fs.realpathSync(mobileDist), path.join(OUT, "mobile-web"), {
+      recursive: true,
+      dereference: true,
+      filter: (src) => !/\.map$/.test(src),
+    });
+    log("copied mobile/dist -> mobile-web/ (phone web app)");
+  }
+}
+
 // Workspace extensions keep a few real deps in their own node_modules (the
 // hoisted pnpm layout). Carry those over, minus workspace back-links.
 for (const ext of fs.readdirSync(path.join(ROOT, "extensions"))) {
@@ -150,6 +187,12 @@ const prod = {
   overrides: { ...(pkg.pnpm?.overrides || {}) },
   infinibotDesktop: { platform, electron: electronVersion, builtFrom: process.env.IB_DESKTOP_GIT_SHA || "" },
 };
+// Bundled first-party extensions' own runtime deps (e.g. Infinitrade → telegram).
+// Without this the root-only install leaves them out.
+const extDeps = collectExtensionDeps(ROOT, undefined, prod.dependencies || {});
+for (const c of extDeps.conflicts) log("extension dep version conflict:", c);
+prod.dependencies = { ...(prod.dependencies || {}), ...extDeps.deps };
+log("extension runtime deps:", JSON.stringify(extDeps.deps));
 // node-llama-cpp pulls >1 GB of llama.cpp binaries; local GGUF inference is
 // not part of the desktop installer (Ollama / providers cover it).
 delete prod.optionalDependencies["node-llama-cpp"];
@@ -163,6 +206,12 @@ const npmArgs = [
 ].filter((a) => !a.endsWith("="));
 log("npm", npmArgs.join(" "));
 run("npm", npmArgs, { cwd: OUT, env: { ...process.env, NODE_ENV: "production" } });
+
+// 3b. every extension dep must now resolve inside the bundle
+{
+  const missing = missingInstalled(OUT, extDeps.byExtension);
+  if (missing.length) throw new Error(`extension runtime deps missing from the bundle: ${missing.join(", ")}`);
+}
 
 // 4. better-sqlite3 for Electron's ABI on the target OS
 const bsq = path.join(OUT, "node_modules", "better-sqlite3");

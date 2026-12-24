@@ -9,7 +9,11 @@
 import type { InfinibotConfig } from "../config/config.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { getCliProviderInfo } from "./cli-routing.js";
-import { isUnsupportedAccountMessage, isUntrustedDirMessage } from "./cli-runner/stream.js";
+import {
+  isCliMemoryLimitError,
+  isUnsupportedAccountMessage,
+  isUntrustedDirMessage,
+} from "./cli-runner/stream.js";
 import { isFailoverError } from "./failover-error.js";
 import { suggestReplacementModel } from "./model-heal.js";
 import { humanizeProviderError, type HumanizedErrorKind } from "./provider-error-messages.js";
@@ -20,6 +24,8 @@ export type AgentTurnFailure = {
   errorCode?:
     | "model_unavailable"
     | "no_credentials"
+    // A Cloud workspace with no AI connected at all (not a wrong key).
+    | "no_brain"
     | "context_overflow"
     | "rate_limit"
     | "billing"
@@ -34,7 +40,9 @@ export type AgentTurnFailure = {
     | "subscription_unsupported"
     | "subscription_plan"
     | "subscription_untrusted"
-    | "subscription_failed";
+    | "subscription_failed"
+    /** Hosted Machine: the run was stopped because it needed more memory than the plan has. */
+    | "memory_limit";
   errorHint?: string;
   /** Subscription CLI routing: the CLI provider that failed last (e.g. "claude-cli"). */
   cliProvider?: string;
@@ -57,6 +65,13 @@ export function describeAgentTurnFailure(
 ): AgentTurnFailure {
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   const errorMessage = raw.replace(/^(?:Failover)?Error:\s*/, "").trim() || "Agent failed";
+  if (isCliMemoryLimitError(err)) {
+    return {
+      errorMessage,
+      errorCode: "memory_limit",
+      errorHint: "Try a smaller task, or upgrade for more memory.",
+    };
+  }
   const unknownModel = UNKNOWN_MODEL_RE.exec(errorMessage);
   if (unknownModel) {
     const ref = unknownModel[1];
@@ -107,11 +122,37 @@ export function describeAgentTurnFailure(
     };
   }
   const errorCode = TURN_FAILURE_CODES[h.kind];
+  if (errorCode === "no_credentials" && workspaceHasNoBrain()) {
+    // Nothing connected yet: "can't find your OpenRouter key" named a provider
+    // the member never chose (the built-in default) and left them stuck.
+    return {
+      errorMessage:
+        "Your assistant doesn't have an AI connected yet, so it can't answer. Connect your Claude or ChatGPT account, or an API key, and send your message again.",
+      errorCode: "no_brain",
+      errorHint: "Open Setup › AI brain to connect one.",
+    };
+  }
   return {
     errorMessage: h.message,
     errorHint: h.resolution,
     ...(errorCode ? { errorCode } : {}),
   };
+}
+
+/**
+ * "Has this workspace no AI connected at all?" Registered by the Cloud setup
+ * module (saas/onboarding.ts) on member Machines; absent elsewhere.
+ */
+let noBrainProbe: (() => boolean) | null = null;
+export function setNoBrainProbe(fn: (() => boolean) | null): void {
+  noBrainProbe = fn;
+}
+function workspaceHasNoBrain(): boolean {
+  try {
+    return noBrainProbe?.() === true;
+  } catch {
+    return false;
+  }
 }
 
 const TURN_FAILURE_CODES: Partial<Record<HumanizedErrorKind, AgentTurnFailure["errorCode"]>> = {

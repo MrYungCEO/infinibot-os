@@ -280,7 +280,7 @@ export function CaptureSheet({ kind, visible, onClose, gateway, queue, projects 
         value={value}
         onChangeText={onChange}
         placeholder={opts.placeholder}
-        placeholderTextColor={withAlpha(colors.text, 0.3)}
+        placeholderTextColor={colors.textMuted}
         multiline={opts.multiline}
         accessibilityLabel={label}
         testID={opts.testID}

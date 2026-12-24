@@ -1,5 +1,5 @@
 /**
- * WorkspacePreview — the live preview canvas of the native Workspace page.
+ * WorkspacePreview — the live preview canvas of the native App Builder page.
  *
  * Web / App mode (web renderPreview):
  *   · dev server ready / manual URL → the proxied page in a WebView (native,
@@ -28,7 +28,8 @@ import { WebView } from 'react-native-webview';
 import { Button, Chip, EmptyState, MONO_FAMILY, RADIUS, SPACE, Skeleton, useUIKit } from '../../ui-kit';
 import { getGatewayAuthHeaders, getGatewayUrl } from '../../utils/storage';
 import { gatewayHttpOrigin } from '../../utils/gatewayHost';
-import { DEVICE_WIDTHS, isHtmlFile, isMarkdownFile, parseSlides, previewTarget, runtimeStatusOf } from './workspace-model';
+import { needsDevServer, previewWidth, isHtmlFile, isMarkdownFile, parseSlides, previewTarget, runtimeStatusOf } from './workspace-model';
+import { themedStyles } from '../../theme/themed-styles';
 
 /** Gateway HTTP origin + auth headers (+ a one-shot session-cookie bootstrap on native). */
 export function useGatewayHttp() {
@@ -39,8 +40,9 @@ export function useGatewayHttp() {
       const [url, headers] = await Promise.all([getGatewayUrl(), getGatewayAuthHeaders()]);
       let origin = gatewayHttpOrigin(url);
       if (!origin && Platform.OS === 'web' && typeof window !== 'undefined') origin = window.location.origin;
-      if (Platform.OS !== 'web' && origin && headers?.Authorization) {
-        // Cookie jar is shared with the WebView, so proxied CSS/JS authenticate.
+      const sameOrigin = Platform.OS !== 'web' || origin === window.location.origin;
+      if (sameOrigin && origin && headers?.Authorization) {
+        // Cookie jar is shared with the WebView (web: the page), so proxied CSS/JS, iframes and images authenticate.
         try {
           await fetch(`${origin}/api/auth/session`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: '{}', credentials: 'include' });
         } catch {
@@ -84,7 +86,7 @@ function ScaledFrame({ width, height, deviceWidth, children }) {
   );
 }
 
-function FramedPage({ source, html, inspector, onSelect, width, height, deviceWidth }) {
+export function FramedPage({ source, html, inspector = false, onSelect, width, height, deviceWidth, title = 'App Builder live preview', pageJs = null, onLoad }) {
   const ref = useRef(null);
   useEffect(() => {
     if (Platform.OS !== 'web') ref.current?.injectJavaScript?.(inspectorToggleJs(inspector));
@@ -94,7 +96,8 @@ function FramedPage({ source, html, inspector, onSelect, width, height, deviceWi
     body = React.createElement('iframe', {
       key: source?.uri || 'srcdoc',
       ...(html != null ? { srcDoc: html, sandbox: 'allow-scripts allow-forms' } : { src: source?.uri }),
-      title: 'Workspace live preview',
+      title,
+      onLoad: (e) => { if (pageJs) { try { e.target.contentWindow.eval(pageJs); } catch { /* other origin */ } } onLoad?.(); },
       style: { border: 0, width: '100%', height: '100%', background: 'white' },
     });
   } else {
@@ -107,8 +110,12 @@ function FramedPage({ source, html, inspector, onSelect, width, height, deviceWi
         thirdPartyCookiesEnabled
         javaScriptEnabled
         domStorageEnabled
-        injectedJavaScriptBeforeContentLoaded={INSPECTOR_BRIDGE}
-        onLoadEnd={() => ref.current?.injectJavaScript?.(inspectorToggleJs(inspector))}
+        allowsInlineMediaPlayback
+        mediaPlaybackRequiresUserAction={false}
+        pullToRefreshEnabled
+        setSupportMultipleWindows={false}
+        injectedJavaScriptBeforeContentLoaded={pageJs ? `${INSPECTOR_BRIDGE}\n${pageJs}` : INSPECTOR_BRIDGE}
+        onLoadEnd={() => { ref.current?.injectJavaScript?.(inspectorToggleJs(inspector)); onLoad?.(); }}
         onMessage={(e) => {
           try {
             const d = JSON.parse(e.nativeEvent.data);
@@ -128,7 +135,7 @@ function FramedPage({ source, html, inspector, onSelect, width, height, deviceWi
   );
 }
 
-function useMarkdownStyles() {
+export function useMarkdownStyles() {
   const { colors, alpha } = useUIKit();
   return useMemo(
     () => ({
@@ -242,7 +249,7 @@ export function WorkspacePreview({ ws, width, height, inspector, onSelectElement
   if (ws.projectMode === 'presentation') return <SlideDeck tab={tab} index={ws.slideIndex} onIndex={ws.setSlideIndex} />;
   if (ws.projectMode === 'pdf') return <PdfPreview tab={tab} onEditSource={onEditSource} />;
 
-  const target = previewTarget({ devUrl: ws.devUrl, server: ws.server, route: ws.previewRoute, workspace: ws.selected, activeTab: tab, nonce: ws.previewNonce });
+  const target = previewTarget({ devUrl: ws.devUrl, server: ws.server, route: ws.previewRoute, workspace: ws.selected, activeTab: tab, nonce: ws.previewNonce, tree: ws.tree, hasDevServer: needsDevServer(ws.detection, ws.runtimeLoading) });
   const status = runtimeStatusOf(ws.server, ws.runtimeLoading);
 
   if (!target) {
@@ -255,7 +262,7 @@ export function WorkspacePreview({ ws, width, height, inspector, onSelectElement
             <Text style={[type.small, { color: colors.textSecondary }]}>
               InfiniBot could not start this project. The latest output is included so the agent can repair it with context.
             </Text>
-            <ScrollView horizontal style={[styles.logBox, { backgroundColor: alpha(colors.background, 0.6), borderColor: colors.borderSubtle }]}>
+            <ScrollView horizontal style={[styles.logBox, { backgroundColor: colors.glassThin, borderColor: colors.borderSubtle }]}>
               <Text style={[styles.log, { color: colors.error }]} selectable>{detail.split('\n').slice(-14).join('\n')}</Text>
             </ScrollView>
             <View style={styles.rowWrap}>
@@ -290,7 +297,7 @@ export function WorkspacePreview({ ws, width, height, inspector, onSelectElement
     );
   }
 
-  const deviceWidth = DEVICE_WIDTHS[ws.previewDevice] || width;
+  const deviceWidth = previewWidth(ws.previewDevice, width);
   const htmlSource = target.html && tab && isHtmlFile(tab.name) ? tab.content : null;
   const absolute = target.kind === 'gateway' ? `${http.origin}${target.url}` : target.url;
   if (htmlSource == null && !http.ready) return <View style={styles.centerPad}><Skeleton width="80%" height={14} /></View>;
@@ -312,7 +319,7 @@ export function WorkspacePreview({ ws, width, height, inspector, onSelectElement
 /** Absolute preview URL for "Open in browser". */
 export function usePreviewUrl(ws) {
   const http = useGatewayHttp();
-  const target = previewTarget({ devUrl: ws.devUrl, server: ws.server, route: ws.previewRoute, workspace: ws.selected, activeTab: ws.activeTab, nonce: 0 });
+  const target = previewTarget({ devUrl: ws.devUrl, server: ws.server, route: ws.previewRoute, workspace: ws.selected, activeTab: ws.activeTab, nonce: 0, tree: ws.tree, hasDevServer: needsDevServer(ws.detection, ws.runtimeLoading) });
   if (!target) return { url: null, origin: http.origin };
   return { url: target.kind === 'gateway' ? `${http.origin}${target.url}` : target.url, path: target.url, origin: http.origin };
 }
@@ -323,7 +330,7 @@ export function openExternal(url) {
   else Linking.openURL(url).catch(() => {});
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   centerPad: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: SPACE.lg },
   errCard: { width: '100%', maxWidth: 560, borderWidth: 1, borderRadius: RADIUS.lg, padding: SPACE.lg, gap: SPACE.md },
   loadCard: { width: '100%', maxWidth: 420, borderWidth: 1, borderRadius: RADIUS.lg, padding: SPACE.xl, gap: SPACE.md, alignItems: 'center' },
@@ -336,4 +343,4 @@ const styles = StyleSheet.create({
   dotHit: { width: 28, height: 44, alignItems: 'center', justifyContent: 'center' },
   dot: { width: 8, height: 8, borderRadius: 4 },
   pdfBar: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, paddingHorizontal: SPACE.md, paddingVertical: SPACE.sm, borderBottomWidth: StyleSheet.hairlineWidth },
-});
+}));
