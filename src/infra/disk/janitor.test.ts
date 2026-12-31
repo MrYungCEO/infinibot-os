@@ -122,21 +122,27 @@ describe("janitor tmp + logs steps", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it("docker step: dry run lists, real run prunes containers older than 48h + dangling images only (no volumes)", async () => {
+  it("docker step: strictly scopes to infinibot.managed=1 containers and never touches user containers, images, or volumes", async () => {
     const calls: string[] = [];
     const exec = (cmd: string, args: string[]) => {
       calls.push(`${cmd} ${args.join(" ")}`);
-      return args[0] === "image" ? "Total reclaimed space: 1.5GB" : "";
+      return args[0] === "container" ? "Total reclaimed space: 1.5GB" : "";
     };
     const stateDir = mkdtempSync(path.join(os.tmpdir(), "janitor-docker-"));
     await runDiskJanitor({ dryRun: true, steps: ["docker"], stateDir, exec });
     expect(calls.some((c) => c.includes("prune"))).toBe(false);
+    expect(calls.some((c) => c.includes("label=infinibot.managed=1"))).toBe(true);
     calls.length = 0;
     const r = await runDiskJanitor({ dryRun: false, steps: ["docker"], stateDir, exec });
-    expect(calls).toContain("docker container prune -f --filter until=48h");
-    expect(calls).toContain("docker image prune -f");
-    expect(calls.join("\n")).not.toMatch(/volume|system prune|-a\b/);
-    expect(r.items.find((i) => i.action === "docker image prune")?.bytes).toBe(1.5e9);
+    expect(calls).toContain(
+      "docker container prune -f --filter label=infinibot.managed=1 --filter until=48h",
+    );
+    expect(calls.join("\n")).not.toMatch(/image prune|volume|system prune|-a\b/);
+    expect(r.items.find((i) => i.action === "docker container prune")?.bytes).toBe(1.5e9);
+    // Default janitor run must NEVER touch docker, pnpm, or npm
+    calls.length = 0;
+    await runDiskJanitor({ dryRun: false, stateDir, exec, repos: [], procs: [] });
+    expect(calls).toEqual([]);
     rmSync(stateDir, { recursive: true, force: true });
   });
 

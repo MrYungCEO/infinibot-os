@@ -7,12 +7,15 @@
  *              (rules in worktree-lifecycle.ts), then `git worktree prune`
  *   tmp        /tmp/ib-* and /tmp/IB-* older than 2 days that no process uses
  *              (scratch git worktrees go through the worktree rules instead)
- *   docker     stopped containers older than 48 h + DANGLING images (never volumes)
- *   pnpm       `pnpm store prune` at most weekly
- *   npm        `npm cache verify`
  *   logs       gzip coder stdout/stderr logs + verification raw logs older than
  *              14 days (RESULT / verdict / review / proof files stay readable),
  *              gzip dated gateway logs older than 2 days, drop .gz > 30 days
+ *
+ * Opt-in steps (NEVER run by default — must be explicitly passed via --steps):
+ *   docker     ONLY InfiniBot-labeled containers (`label=infinibot.managed=1`)
+ *              older than 48h. Never touches user containers, images, or volumes.
+ *   pnpm       `pnpm store prune` at most weekly
+ *   npm        `npm cache verify`
  *
  * `dryRun` touches nothing and reports what would go. Every run appends a
  * summary to <stateDir>/disk-janitor/runs.jsonl and writes the full item list
@@ -72,6 +75,10 @@ const DAY = 24 * HOUR;
 
 export type JanitorStep = "worktrees" | "tmp" | "docker" | "pnpm" | "npm" | "logs";
 export const ALL_STEPS: JanitorStep[] = ["worktrees", "tmp", "docker", "pnpm", "npm", "logs"];
+/** Default automatic steps: strictly InfiniBot-owned paths only. Never touches host Docker, pnpm, or npm. */
+export const SAFE_DEFAULT_STEPS: JanitorStep[] = ["worktrees", "tmp", "logs"];
+/** Ownership label required before stepDocker will ever touch a container. */
+export const INFINIBOT_DOCKER_LABEL = "infinibot.managed=1";
 
 export interface JanitorOptions {
   dryRun: boolean;
@@ -602,6 +609,10 @@ function stepDocker(o: JanitorOptions, ctx: Ctx): void {
     ctx.items.push({ step: "docker", action: "skip", reasons: ["docker not reachable"] });
     return;
   }
+  // SAFETY INVARIANT: Never touch any container without InfiniBot's explicit
+  // ownership label (`infinibot.managed=1`), and NEVER prune images, volumes,
+  // or networks. User containers and project data must never be deleted.
+  const labelFilter = `label=${INFINIBOT_DOCKER_LABEL}`;
   if (o.dryRun) {
     const stopped = exec(
       "docker",
@@ -609,6 +620,8 @@ function stepDocker(o: JanitorOptions, ctx: Ctx): void {
         "ps",
         "-a",
         "-q",
+        "--filter",
+        labelFilter,
         "--filter",
         "status=exited",
         "--filter",
@@ -620,38 +633,30 @@ function stepDocker(o: JanitorOptions, ctx: Ctx): void {
     )
       .split("\n")
       .filter(Boolean).length;
-    const dangling = exec("docker", ["images", "-q", "--filter", "dangling=true"], 30_000)
-      .split("\n")
-      .filter(Boolean).length;
     ctx.items.push({
       step: "docker",
       action: "would-prune",
       reasons: [
-        `${stopped} stopped container(s) (only those older than 48h go)`,
-        `${dangling} dangling image(s)`,
-        "volumes never touched",
+        `${stopped} stopped InfiniBot-managed container(s) (${labelFilter}, older than 48h only)`,
+        "non-InfiniBot containers, images, and volumes are never touched",
       ],
     });
     return;
   }
-  for (const args of [
-    ["container", "prune", "-f", "--filter", "until=48h"],
-    ["image", "prune", "-f"], // dangling only (no -a); volumes are never pruned
-  ]) {
-    try {
-      const out = exec("docker", args, 600_000);
-      ctx.items.push({
-        step: "docker",
-        action: `docker ${args.slice(0, 2).join(" ")}`,
-        bytes: parseReclaimed(out),
-      });
-    } catch (err) {
-      ctx.items.push({
-        step: "docker",
-        action: `docker ${args.slice(0, 2).join(" ")}`,
-        error: (err as Error).message.split("\n")[0],
-      });
-    }
+  const args = ["container", "prune", "-f", "--filter", labelFilter, "--filter", "until=48h"];
+  try {
+    const out = exec("docker", args, 600_000);
+    ctx.items.push({
+      step: "docker",
+      action: "docker container prune",
+      bytes: parseReclaimed(out),
+    });
+  } catch (err) {
+    ctx.items.push({
+      step: "docker",
+      action: "docker container prune",
+      error: (err as Error).message.split("\n")[0],
+    });
   }
 }
 
@@ -908,7 +913,7 @@ export async function runDiskJanitor(opts: JanitorOptions): Promise<JanitorRepor
     protectedPaths: [...(opts.protectedPaths ?? [])],
     state,
   };
-  const steps = opts.steps ?? ALL_STEPS;
+  const steps = opts.steps ?? SAFE_DEFAULT_STEPS;
   const startedAt = new Date(opts.now ?? Date.now()).toISOString();
   const freeBefore = freeBytes(stateDir);
   for (const step of steps) {

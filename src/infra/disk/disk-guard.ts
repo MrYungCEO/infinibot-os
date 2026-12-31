@@ -234,7 +234,8 @@ export function kickJanitor(reason: string, now = Date.now()): boolean {
       }).unref();
     } else {
       const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), "janitor-cli.js");
-      spawn(process.execPath, [cli, "--reason", reason], {
+      // Strictly limit automatic low-disk cleanup to InfiniBot-owned tmp & logs only.
+      spawn(process.execPath, [cli, "--steps", "tmp,logs", "--reason", reason], {
         stdio: "ignore",
         detached: true,
       }).unref();
