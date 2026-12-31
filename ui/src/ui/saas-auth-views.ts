@@ -88,8 +88,8 @@ function screen(kind: string, body: TemplateResult): TemplateResult {
 const foot = () =>
   html`<footer class="sau-foot">
     <span>Private per-member workspace</span><i class="sau-foot__dot" aria-hidden="true"></i>
-    <span title="InfiniBot is licensed under the Functional Source License 1.1, ALv2 Future License. Third-party names and logos are trademarks of their respective owners and do not imply endorsement.">© 2026 Kingly Intelligence Systems, LLC</span><i class="sau-foot__dot" aria-hidden="true"></i>
-    <span>Source-available under FSL-1.1-ALv2</span><i class="sau-foot__dot" aria-hidden="true"></i>
+    <span title="InfiniBot's public core is open source under the Apache License, Version 2.0. Third-party names and logos are trademarks of their respective owners and do not imply endorsement.">© 2026 Kingly Intelligence Systems, LLC</span><i class="sau-foot__dot" aria-hidden="true"></i>
+    <span>Open source under Apache-2.0</span><i class="sau-foot__dot" aria-hidden="true"></i>
     <span>Third-party marks belong to their owners</span><i class="sau-foot__dot" aria-hidden="true"></i>
     <span class="sau-foot__legal" data-testid="saas-auth-legal-links"><a href="/terms" target="_blank" rel="noopener">Terms</a> · <a href="/privacy" target="_blank" rel="noopener">Privacy</a> · <a href="/acceptable-use" target="_blank" rel="noopener">Acceptable use</a> · <a href="/legal" target="_blank" rel="noopener">Legal</a></span>
   </footer>`;

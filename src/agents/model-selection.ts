@@ -9,7 +9,7 @@ import {
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./defaults.js";
 import { getLastOllamaStatus } from "../ollama/ensure-ollama.js";
 import { PREFERRED_OLLAMA_MODELS } from "./ollama-safety-net.js";
-import { localProvidersEnabled } from "../saas/config.js";
+import { localProvidersEnabled } from "../open-core/hosted-compat/config.js";
 import { getCliProviderInfo } from "./cli-routing.js";
 
 export type ModelRef = {

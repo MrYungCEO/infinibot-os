@@ -15,7 +15,7 @@ import {
   type GatewayClientName,
 } from "../utils/message-channel.js";
 import { loadGatewayTlsRuntime } from "../infra/tls/gateway.js";
-import { isSaasMode } from "../saas/config.js";
+import { isSaasMode } from "../open-core/hosted-compat/config.js";
 import { GatewayClient } from "./client.js";
 import { PROTOCOL_VERSION } from "./protocol/index.js";
 

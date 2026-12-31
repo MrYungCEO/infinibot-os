@@ -220,7 +220,7 @@ export async function handleDocumentsHttpRequest(
     return true;
   }
   if (!ticket) {
-    const { isSaasMode } = await import("../saas/config.js");
+    const { isSaasMode } = await import("../open-core/hosted-compat/config.js");
     if (isSaasMode()) {
       json(res, 403, { ok: false, error: "documents ticket required" });
       return true;

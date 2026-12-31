@@ -163,9 +163,9 @@ and in the repository's license notices.
 
 ## License
 
-InfiniBot is licensed under the Functional Source License 1.1 with an
-Apache-2.0 future license (FSL-1.1-ALv2). Each release converts to Apache-2.0
-two years after it is published. See
+InfiniBot's public core is open source under the Apache License, Version 2.0
+(`Apache-2.0`). Private Pro, Agency, and Commercial modules are licensed
+separately. See
 [LICENSE](https://github.com/MrYungCEO/infinibot-os/blob/main/LICENSE) and the
 plain-English [LICENSING.md](https://github.com/MrYungCEO/infinibot-os/blob/main/LICENSING.md).
 Code inherited from the upstream project stays under its MIT license; see

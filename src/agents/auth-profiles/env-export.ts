@@ -12,7 +12,7 @@
  */
 
 import type { AuthProfileStore } from "./types.js";
-import { isSaasTenantScope } from "../../saas/tenant-config.js";
+import { isSaasTenantScope } from "../../open-core/hosted-compat/tenant-config.js";
 
 /**
  * Provider id → env var name. Mirrors the UI's KNOWN_PROVIDERS list

@@ -3,7 +3,7 @@
   "version": "2026.11.3",
   "type": "module",
   "description": "Discord Community Manager: guided setup, per-feature test \u2192 go live, greeting, moderation with approvals, tickets, leads, scheduled posts, 1:1 guides and a /community dashboard",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "infinibot": {
     "extensions": [
       "./index.ts"

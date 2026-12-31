@@ -14,7 +14,7 @@ import {
   resolveAuthStorePathForDisplay,
 } from "./auth-profiles.js";
 import { normalizeProviderId } from "./model-selection.js";
-import { isSaasTenantScope } from "../saas/tenant-config.js";
+import { isSaasTenantScope } from "../open-core/hosted-compat/tenant-config.js";
 import { apiKeySetupHint } from "./provider-error-messages.js";
 
 export { ensureAuthProfileStore, resolveAuthProfileOrder } from "./auth-profiles.js";

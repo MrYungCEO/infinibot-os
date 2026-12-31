@@ -17,7 +17,7 @@
  *
  * Off the fleet nothing here applies.
  */
-import { resolveHostedFeatures } from "../saas/hosted-features.js";
+import { resolveHostedFeatures } from "../open-core/hosted-compat/hosted-features.js";
 import type { ResolvedBrowserConfig } from "./config.js";
 import { DEFAULT_CLAWD_BROWSER_PROFILE_NAME } from "./constants.js";
 

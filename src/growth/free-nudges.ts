@@ -1,6 +1,6 @@
 // Open-source build stub: the real module is part of the hosted product (see LICENSING.md).
 // A self-hosted install has no plans, so nothing is ever nudged.
-import { DEFAULT_NUDGE_CONFIG } from "../saas/plans/free-nudges.js";
+import { DEFAULT_NUDGE_CONFIG } from "../open-core/hosted-compat/plans/free-nudges.js";
 
 export type NudgePrefs = { learningTips?: boolean; cliFirstRunAt?: number };
 export function readNudgePrefs(..._a: unknown[]): NudgePrefs {

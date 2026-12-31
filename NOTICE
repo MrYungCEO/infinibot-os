@@ -1,27 +1,28 @@
 InfiniBot — the AI OS
 Copyright 2026 Kingly Intelligence Systems, LLC
 
-InfiniBot's own code is licensed under the Functional Source License,
-Version 1.1, ALv2 Future License (FSL-1.1-ALv2). See LICENSE and LICENSING.md.
-Each release converts to the Apache License, Version 2.0 on the second
-anniversary of the date it is made available.
+InfiniBot's public open-source core is licensed under the Apache License,
+Version 2.0 (SPDX: Apache-2.0). See LICENSE and LICENSING.md.
 
-Exception: the hosted-cloud fleet control plane (src/fleet/** and
-deploy/fly/orchestrator/**) is proprietary and NOT covered by the FSL; see
-src/fleet/LICENSE. It is not needed to self-host InfiniBot.
+Proprietary modules: the hosted-cloud multi-tenant fleet control plane
+(src/fleet/** and deploy/fly/orchestrator/**) and private Pro/Agency/Commercial
+add-ons are proprietary and NOT covered by the Apache-2.0 license; see
+src/fleet/LICENSE and COMMERCIAL.md. None of those proprietary modules are
+required to build, modify, or self-host the InfiniBot Apache-2.0 core.
 
-"InfiniBot" and "InfiniBot — the AI OS" are trademarks of the Licensor.
-See TRADEMARKS.md. The FSL does not grant trademark rights.
+"InfiniBot" and "InfiniBot — the AI OS" are trademarks of Kingly Intelligence
+Systems, LLC. See TRADEMARKS.md. The Apache-2.0 license does not grant
+trademark rights.
 
 Claude and Anthropic, OpenAI and Codex, Gemini and Google, OpenCode, and other
 third-party names and logos are trademarks of their respective owners. They
 are used only to identify compatibility with those tools, are not covered by
 InfiniBot's license, and their use does not imply any endorsement,
-sponsorship or affiliation. The FSL grants no rights in third-party marks.
-The marks shipped in this repository are listed in TRADEMARKS.md and
-docs/licensing/BRAND-USAGE.md.
+sponsorship or affiliation. The Apache-2.0 license grants no rights in
+third-party marks. The marks shipped in this repository are listed in
+TRADEMARKS.md and docs/licensing/BRAND-USAGE.md.
 
-The third-party notices below are NOT relicensed by the FSL. Code that came
+The third-party notices below are NOT relicensed by Apache-2.0. Code that came
 from an MIT-licensed project stays available under the MIT License, and its
 copyright and permission notice must be kept in all copies.
 
@@ -103,15 +104,29 @@ Other vendored components (license kept next to the files)
                                              Seongwoo Jun (apple-device-
                                              identifiers); see NOTICE.md
 - scripts/vendor/globe.gl.min.js             globe.gl by Vasco Asturiano (MIT)
-- ui/public/hand-control/hand_landmarker.task
-                                             MediaPipe Hand Landmarker model by Google
-                                             (Apache-2.0); the matching runtime is the
-                                             @mediapipe/tasks-vision npm package
-- ui/public/backgrounds/, mobile/assets/backgrounds/
-                                             photos from Unsplash (Unsplash License);
-                                             see ui/public/backgrounds/CREDITS.md
+- extensions/solidcraft/sim/vendor/mujoco/   MuJoCo 4.2.0 (Apache-2.0), Copyright
+                                             DeepMind Technologies Limited
+- extensions/solidcraft/sim/vendor/vhacd/    V-HACD, vhacd-js 0.0.1 (BSD-3-Clause)
 - ui/public/vad/                             onnxruntime-web (MIT, Microsoft)
                                              and Silero VAD (MIT, Silero Team)
+
+================================================================================
+Conditional Runtime Libraries
+================================================================================
+
+The following third-party runtime dependencies carry redistribution conditions
+that remain governed by their respective upstream licenses:
+
+- @img/sharp-libvips-*                       LGPL-3.0-or-later (dynamically
+                                             linked native libvips shared
+                                             library loaded by `sharp`; remains
+                                             separable and user-replaceable)
+- lightningcss                               MPL-2.0 (file-level weak copyleft;
+                                             used unmodified as an upstream
+                                             npm dependency)
+- caniuse-lite                               CC-BY-4.0 (browser support dataset
+                                             attributed to Alexis Deveria /
+                                             Can I Use)
 
 ================================================================================
 Dependencies
@@ -120,10 +135,3 @@ Dependencies
 Packages installed through npm/pnpm, pip, Gradle, CocoaPods, Swift Package
 Manager and similar tools keep their own licenses. They are listed in
 THIRD_PARTY_LICENSES.md.
-
-Interface icons in ui/src/ui/icons.ts and src/projects/thumbnail.ts include icons
-from Lucide (ISC License), Copyright (c) Lucide Contributors, https://lucide.dev.
-
-ui/src/ui/views/office3d/native/font-atlas.ts is a glyph atlas baked from the
-Inter typeface, licensed under the SIL Open Font License 1.1; see
-ui/src/ui/views/office3d/native/INTER-LICENSE.txt.

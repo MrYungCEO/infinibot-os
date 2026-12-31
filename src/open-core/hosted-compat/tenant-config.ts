@@ -1,6 +1,6 @@
 // Open-source build stub: the real module is part of the hosted product (see docs/licensing/PRIVATE-SPLIT.md).
-import type { InfinibotConfig } from "../config/types.js";
-import type { ModelProviderConfig } from "../config/types.models.js";
+import type { InfinibotConfig } from "../../config/types.js";
+import type { ModelProviderConfig } from "../../config/types.models.js";
 
 export interface TenantConfig {
   version: 1;

@@ -25,9 +25,9 @@ import {
 import { resolveAuthStorePath } from "../agents/auth-profiles/paths.js";
 import { loadConfig as loadAppConfig } from "../config/io.js";
 import { resolveSharedDir, resolveStateDir } from "../config/paths.js";
-import { isSaasMode } from "../saas/config.js";
-import { isFleetTenantMachineEnv } from "../saas/fleet-config-guard.js";
-import { isSaasTenantScope } from "../saas/tenant-config.js";
+import { isSaasMode } from "../open-core/hosted-compat/config.js";
+import { isFleetTenantMachineEnv } from "../open-core/hosted-compat/fleet-config-guard.js";
+import { isSaasTenantScope } from "../open-core/hosted-compat/tenant-config.js";
 
 export type NotionSyncMode =
   /** No Notion sync at all. Local SQLite is the only source. */

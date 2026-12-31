@@ -10,7 +10,7 @@
  */
 
 import { isIP } from "node:net";
-import { isFleetTenantMachineEnv } from "../../saas/fleet-config-guard.js";
+import { isFleetTenantMachineEnv } from "../../open-core/hosted-compat/fleet-config-guard.js";
 import { isPrivateAddress } from "../leadgen/http.js";
 import { getEmailAccountsStore } from "../../services/email/accounts-store.js";
 

@@ -34,7 +34,7 @@ import {
   resolveRuntimeSpecs,
   type LocalRuntimeSpec,
 } from "./registry.js";
-import { localProvidersEnabled } from "../saas/config.js";
+import { localProvidersEnabled } from "../open-core/hosted-compat/config.js";
 
 const log = createSubsystemLogger("local-runtimes");
 

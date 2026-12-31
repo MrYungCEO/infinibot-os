@@ -38,31 +38,20 @@ free path used by many well-known OSS Windows apps.
 6. Functionality documented on the download page / store entry.
 7. Binaries built from source in a verifiable way; every release manually approved.
 
-**Eligibility verdict for InfiniBot: ❌ INELIGIBLE as-is.**
-InfiniBot's `LICENSE` is the **Functional Source License 1.1, Apache-2.0 future
-license (FSL-1.1-ALv2)**. It is source-available, not OSI-approved, and InfiniBot
-sells commercial/OEM licenses (see `LICENSING.md`, `COMMERCIAL.md`). That fails
-condition #2 outright. (Each release becomes Apache-2.0 after two years, but the
-current release is what gets signed.) Critically, condition #3 also closes the obvious
-escape hatch: you **cannot** license just the Electron wrapper as MIT while keeping
-the core under the FSL, because the Electron installer *bundles the FSL-licensed InfiniBot
-core* (`extraResources` ships `../dist`, `../node_modules`, etc. into the app). SignPath
-explicitly forbids any non-open-source component authored by the maintainer in the signed
-artifact. The thing being signed is the whole FSL-licensed product.
-
-**The only way to qualify** would be to relicense the *entire distributed binary* (core
-included) under an OSI-approved license with no commercial dual-licensing. That directly
-conflicts with InfiniBot's monetization model (FSL core + hosted InfiniBot Cloud +
-commercial/OEM licenses; see `COMMERCIAL.md`). **Not recommended.** Document the gap,
-move on.
+**Eligibility verdict for InfiniBot Desktop: ⚠️ INELIGIBLE for commercial builds.**
+While InfiniBot's public open-source core (`infinibot-os`) is now OSI-approved
+**Apache-2.0** (see `LICENSE`, `LICENSING.md`), Kingly Intelligence Systems also
+offers commercial editions, proprietary Pro/Agency plugins, and commercial/OEM
+licensing (`COMMERCIAL.md`). SignPath Foundation requires **no commercial
+dual-licensing** and **no proprietary maintainer-authored components** in the
+signed binary. To keep the signing pipeline uniform across open-core and
+commercial desktop releases without legal ambiguity, **Azure Artifact Signing**
+remains the recommended signing path.
 
 - **Pros:** truly $0/yr; well-trodden; good signing UX (GitHub Action + manual approval gate).
-- **Cons:** requires going fully open-source — a business non-starter here.
+- **Cons:** strict non-commercial/no-proprietary-bundle restrictions exclude commercial desktop distributions.
 - **Lead time (if eligible):** application review typically days→2 weeks.
-- **Recommended next step:** None for the FSL-licensed product. (A *separate*, genuinely
-  OSS InfiniBot component — e.g. a standalone open-source CLI or SDK with its own repo and
-  OSI license that ships *no* FSL or proprietary code — could qualify on its own, but that is not
-  the desktop installer.)
+- **Recommended next step:** Use Azure Artifact Signing for production desktop installers. (A purely open-source, Apache-2.0-only build shipping zero proprietary modules could theoretically apply later, but Azure Artifact Signing covers every build cleanly.)
 - **Application URL:** https://signpath.io/foundation/eligibility →
   https://about.signpath.io/product/open-source (apply form). A drafted-but-unsubmitted
   packet lives at `/tmp/signpath-application/` for the record / future OSS-component use.

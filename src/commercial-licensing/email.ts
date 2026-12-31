@@ -18,7 +18,7 @@ export async function sendCommercialLicenseEmail(
       from,
       to: [license.email],
       subject: `Your InfiniBot ${license.tierId} commercial license`,
-      text: `Your InfiniBot commercial license is active.\n\nLicensee: ${license.licensee}\nTier: ${license.tierId}\nExpires: ${license.expiresAt ?? "perpetual"}\n\nActivate:\ninfinibot license activate '${license.token}'\n\nKeep this key private. FSL-1.1-permitted use remains available without it.`,
+      text: `Your InfiniBot commercial license is active.\n\nLicensee: ${license.licensee}\nTier: ${license.tierId}\nExpires: ${license.expiresAt ?? "perpetual"}\n\nActivate:\ninfinibot license activate '${license.token}'\n\nKeep this key private. Apache-2.0 public core use remains available without it.`,
     }),
     signal: AbortSignal.timeout(15_000),
   });

@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type { Sql } from "../saas/neon.js";
+import type { Sql } from "../open-core/hosted-compat/neon.js";
 import {
   COMMERCIAL_LICENSE_GRACE_DAYS,
   commercialTier,

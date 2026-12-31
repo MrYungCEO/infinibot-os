@@ -105,9 +105,9 @@ covers build, test and layout conventions for agents.
 
 ## License, CLA and sign-off
 
-InfiniBot is licensed under the Functional Source License 1.1 with an
-Apache-2.0 future license (`FSL-1.1-ALv2`). See [LICENSE](LICENSE) and the
-plain-English [LICENSING.md](LICENSING.md).
+InfiniBot's public core is open source under the Apache License, Version 2.0
+(`Apache-2.0`). See [LICENSE](LICENSE) and the plain-English
+[LICENSING.md](LICENSING.md).
 
 ### Contributor License Agreement (CLA)
 
@@ -124,10 +124,9 @@ What the CLA means, in plain words:
 - **You keep your copyright.** You give us a license, not ownership.
 - We may ship your contribution in the public core **and** in commercial,
   OEM and hosted editions of InfiniBot. That is how the project is funded.
-- Everything merged into the public core is released under FSL-1.1-ALv2 (or
-  something more permissive) and **becomes Apache-2.0 two years after the
-  release that contains it**. See the pledge in
-  [LICENSING.md](LICENSING.md#our-pledge).
+- Everything merged into the public core is released under the Apache License,
+  Version 2.0 (or an equally permissive OSI open-source license). See
+  [LICENSING.md](LICENSING.md).
 
 If you contribute as part of your job, make sure your employer allows it.
 <!-- OWNER: add a link to a Corporate CLA here if you publish one. -->

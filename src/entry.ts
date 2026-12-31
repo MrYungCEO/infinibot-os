@@ -9,7 +9,7 @@ import { applyCliProfileEnv, parseCliProfileArgs } from "./cli/profile.js";
 // @hyperframes/producer bundles CJS require() calls but declares "type": "module".
 globalThis.require = createRequire(import.meta.url);
 import { backfillStateFromRepo, ensureStateDirEnv, migrateLegacyStateDir } from "./config/paths.js";
-import { applySaasDataRoot, sealPlatformSecrets } from "./saas/config.js";
+import { applySaasDataRoot, sealPlatformSecrets } from "./open-core/hosted-compat/config.js";
 import { isTruthyEnvValue } from "./infra/env.js";
 import { installProcessWarningFilter } from "./infra/warnings.js";
 import { attachChildProcessBridge } from "./process/child-process-bridge.js";

@@ -17,7 +17,7 @@ function printStatus(status: ReturnType<typeof commercialLicenseStatus>, json = 
   if (!status.installed || !status.payload) {
     defaultRuntime.log(`${theme.heading("Commercial license")} ${theme.muted("not activated")}`);
     defaultRuntime.log(
-      theme.muted("FSL-1.1-permitted use remains available; no license is required for that use."),
+      theme.muted("Apache-2.0 public core use remains available; a commercial license is only required for private commercial modules."),
     );
     return;
   }

@@ -79,7 +79,7 @@ import { hotReloadBlocker, hotReloadPlugin } from "../../plugins/hot-reload.js";
 import { loadConfig } from "../../config/config.js";
 import { appendPluginLog } from "../../plugins/plugin-logs.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
-import { cloudPluginDecision, isFleetTenantMachine } from "../../saas/fleet-plugins.js";
+import { cloudPluginDecision, isFleetTenantMachine } from "../../open-core/hosted-compat/fleet-plugins.js";
 import { VERSION } from "../../version.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
 import {

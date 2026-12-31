@@ -3,7 +3,7 @@
 <p align="center">
   <a href="https://cloud.infinibotos.com/pricing"><img src="https://img.shields.io/badge/Start_on-InfiniBot_Cloud-gold?style=for-the-badge" alt="Start on InfiniBot Cloud"></a>
   <a href="https://github.com/MrYungCEO/infinibot-desktop-releases/releases/latest"><img src="https://img.shields.io/github/v/release/MrYungCEO/infinibot-desktop-releases?style=for-the-badge&label=Desktop" alt="Latest InfiniBot Desktop release"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-FSL--1.1--ALv2-blue.svg?style=for-the-badge" alt="License: FSL-1.1-ALv2 (source-available)"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg?style=for-the-badge" alt="License: Apache-2.0 (Open Source Core)"></a>
   <img src="https://img.shields.io/badge/Node-22.12%2B-brightgreen?style=for-the-badge" alt="Requires Node.js 22.12 or newer">
 </p>
 
@@ -63,9 +63,8 @@ job to specialist agents (for example a researcher, a writer and a coder). Typic
 
 ### Plugins
 
-Free plugins are included: Business & Agency, Canvas Library, Content Studio, Discipline and Whiteboard.
-Paid plugins (Infinitrade, Solatrix, OmniClinic, Droid Swarm, InfiniCode, Products, FlyPic) unlock on the Plugins page
-(**Home › Plugins**); Pro plans include every Pro plugin. Current prices: [pricing page](https://cloud.infinibotos.com/pricing).
+Open-core plugins are included under Apache-2.0: Business & Agency, Canvas Library, Content Studio, Discipline, Whiteboard, and RoboVoice Bridge (`extensions/robovoice-bridge`).
+Proprietary Pro, Agency & Commercial plugins (InfiniTrade, Solatrix, OmniClinic, Droid Swarm, InfiCode, Products, FlyPic), Multi-Tenant Fleet, White-Label Builder, and Vertical AI OS kits are available through [InfiniBot Cloud](https://cloud.infinibotos.com/pricing) and [Commercial Licenses](https://cloud.infinibotos.com/licenses/) (see [`COMMERCIAL.md`](./COMMERCIAL.md)).
 
 ---
 
@@ -177,7 +176,7 @@ it or a schedule runs. Each plan has a limit on how many coding agents run at on
   own AI keys or subscription, or use a local model.
 - **Where it runs.** InfiniBot runs on your own computer for free, or on a private cloud machine. The others are hosted
   services.
-- **Source.** InfiniBot's source is available under FSL-1.1-ALv2; Devin, Manus and Lindy are closed source.
+- **Source.** InfiniBot's public core is OSI open source under **Apache-2.0**; Devin, Manus and Lindy are closed source.
 - **Where others go deeper.** Devin has a much bigger brand and goes deeper on fully autonomous software engineering.
 
 Sourced, side-by-side comparisons: <https://cloud.infinibotos.com/compare> (also
@@ -186,10 +185,11 @@ Sourced, side-by-side comparisons: <https://cloud.infinibotos.com/compare> (also
 
 ## Is it open source?
 
-**InfiniBot is source-available, not OSI open source.** The [`LICENSE`](./LICENSE) file is the
-**Functional Source License, Version 1.1, ALv2 Future License (`FSL-1.1-ALv2`)**. You can read, use, modify and self-host
-the code for free, including inside your company. You may not offer it, or a product that competes with it, to others as a
-commercial service. Each release becomes Apache-2.0 two years after it ships. See [License](#license).
+**Yes — InfiniBot Core (`infinibot-os`) is OSI open source under the Apache License, Version 2.0 (`Apache-2.0`).**
+See [`LICENSE`](./LICENSE) and [`LICENSING.md`](./LICENSING.md). You can read, use, modify, self-host, and build commercial
+products on top of the Apache-2.0 core for free. Proprietary Pro/Agency/Commercial modules (Multi-Tenant Fleet, Pro &
+Agency plugins, White-Label Builder, and Vertical AI OS kits) live in private repositories and are licensed separately —
+see [`COMMERCIAL.md`](./COMMERCIAL.md).
 
 ---
 
@@ -323,21 +323,19 @@ The project is a TypeScript monorepo (gateway in `src/`, dashboard UI in
 
 ## License
 
-InfiniBot is source-available under the
-[Functional Source License, Version 1.1, ALv2 Future License](https://fsl.software/)
-(`FSL-1.1-ALv2`); the full text is in [`LICENSE`](./LICENSE). You can use,
-modify and self-host it for free, including inside your company. You may not
-offer it, or a product that competes with it, to others as a commercial
-hosted service. Every release becomes Apache-2.0 two years after it ships.
+InfiniBot's public open-source core (`infinibot-os`) is licensed under the
+[**Apache License, Version 2.0**](https://www.apache.org/licenses/LICENSE-2.0)
+(`Apache-2.0`); the full text is in [`LICENSE`](./LICENSE). You can use,
+modify, self-host, and build on the public core freely in accordance with
+Apache-2.0.
 
 © 2026 Kingly Intelligence Systems, LLC
 
-- Plain-English FAQ: [`LICENSING.md`](./LICENSING.md)
-- **Can I use InfiniBot commercially?** Yes, inside your own business, for free. Selling a hosted, resale, white-label or OEM product built on it needs a commercial license: **[Commercial licenses](https://cloud.infinibotos.com/licenses/)**
-- Commercial, hosted, reseller, white-label and OEM options: [`COMMERCIAL.md`](./COMMERCIAL.md)
-- Commercial agreement and tiers: [`docs/licensing/COMMERCIAL-LICENSE-AGREEMENT.md`](./docs/licensing/COMMERCIAL-LICENSE-AGREEMENT.md) · [`docs/licensing/COMMERCIAL-LICENSE-TIERS.md`](./docs/licensing/COMMERCIAL-LICENSE-TIERS.md)
+- Open-core licensing FAQ: [`LICENSING.md`](./LICENSING.md)
+- **Pro, Agency & Commercial options:** Private Pro/Agency plugins, Multi-Tenant Fleet, White-Label Builder, Vertical AI OS kits, and managed InfiniBot Cloud hosting are available separately: **[Commercial licenses](https://cloud.infinibotos.com/licenses/)** · [`COMMERCIAL.md`](./COMMERCIAL.md)
+- Commercial tiers and schedule: [`docs/licensing/COMMERCIAL-LICENSE-TIERS.md`](./docs/licensing/COMMERCIAL-LICENSE-TIERS.md)
 - Name and logo use: [`TRADEMARKS.md`](./TRADEMARKS.md)
-- Upstream and third-party credits: [`NOTICE`](./NOTICE)
+- Upstream MIT & third-party credits (including conditional runtime libraries): [`NOTICE`](./NOTICE)
 
 Claude, Anthropic, OpenAI, Codex, Gemini, Google, OpenCode, Manus, Devin, Lindy and other
 third-party names and logos are trademarks of their respective owners, used

@@ -24,7 +24,7 @@ import {
   readAccountCache,
   type AccountState,
 } from "../../license/account-entitlements.js";
-import { resolveEntitlements, type Entitlements } from "../../saas/plans/resolve.js";
+import { resolveEntitlements, type Entitlements } from "../../open-core/hosted-compat/plans/resolve.js";
 import { ownerGrantSummary } from "./owner-grant.js";
 import { desktopLicenceState, readEntitlementFile, tokenState, type TokenState } from "./store.js";
 

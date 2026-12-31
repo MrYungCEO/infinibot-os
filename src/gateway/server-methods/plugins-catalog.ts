@@ -95,8 +95,8 @@ import {
   unlinkAccount,
 } from "../../license/account-entitlements.js";
 import { resolveEffectivePlan } from "../../plugins/entitlements/effective-plan.js";
-import { plansView } from "../../saas/cloud/plans-api.js";
-import { isFleetTenantMachine } from "../../saas/fleet-plugins.js";
+import { plansView } from "../../open-core/hosted-compat/cloud/plans-api.js";
+import { isFleetTenantMachine } from "../../open-core/hosted-compat/fleet-plugins.js";
 
 // ── recommendations ─────────────────────────────────────────────────────────
 

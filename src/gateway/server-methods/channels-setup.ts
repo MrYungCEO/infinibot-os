@@ -25,7 +25,7 @@ import { applyLegacyMigrations } from "../../config/legacy.js";
 import { applyMergePatch } from "../../config/merge-patch.js";
 import { scheduleGatewaySigusr1Restart } from "../../infra/restart.js";
 import { proxyMethodsToMaster } from "../../federation/satellite-context.js";
-import { isSaasMode } from "../../saas/config.js";
+import { isSaasMode } from "../../open-core/hosted-compat/config.js";
 import {
   applyChannelDraft,
   buildChannelSetupEntry,

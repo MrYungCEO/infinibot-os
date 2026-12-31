@@ -29,7 +29,7 @@ import {
   setSessionCookie,
   type HttpAuthContext,
 } from "./http-auth.js";
-import { isSaasMode } from "../saas/config.js";
+import { isSaasMode } from "../open-core/hosted-compat/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { getUserStore } from "../users/store.js";
 import {

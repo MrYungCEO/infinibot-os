@@ -128,7 +128,7 @@ export function isDiskFullError(err: unknown): boolean {
 
 function onDiskFull(err: unknown): void {
   console.error("[infinibot] Disk full (non-fatal):", formatUncaughtError(err));
-  void import("../saas/storage/guard.js")
+  void import("../open-core/hosted-compat/storage/guard.js")
     .then((m) => m.storageGuard()?.emergency("ENOSPC"))
     .catch(() => {});
 }

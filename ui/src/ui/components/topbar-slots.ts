@@ -20,17 +20,12 @@ export const TOPBAR_SLOT_RENDERERS: Readonly<Record<string, SlotRenderer>> = {
   // Business & Agency plugin: the active-agency picker (scopes projects,
   // clients, workforce and personas while the plugin is on).
   "agency-selector": (state) => renderAgencySwitcher(state),
-  // Solatrix plugin: active wallet balance chip + wallets/funding popover.
-  // Lazy: the element (and its styles) load only once the plugin is on. It
-  // renders nothing (data-cb-empty) until at least one wallet exists.
   "solatrix-wallet": (state) => {
-    void import("../../../../extensions/solatrix/ui/wallet-chip.js");
+    void import("../lib/proprietary-plugin-stub.js");
     return html`<solatrix-wallet-chip .client=${state.client ?? null} .basePath=${state.basePath ?? ""}></solatrix-wallet-chip>`;
   },
-  // Infinitrade plugin: read-only open P&L + balance chip of the connected
-  // TradeLocker account (hidden until an account is connected).
   "infinitrade-pnl": (state) => {
-    void import("../../../../extensions/infinitrade/ui/topbar-chip.js");
+    void import("../lib/proprietary-plugin-stub.js");
     return html`<infinitrade-pnl-chip .client=${state.client ?? null} .basePath=${state.basePath ?? ""}></infinitrade-pnl-chip>`;
   },
 };

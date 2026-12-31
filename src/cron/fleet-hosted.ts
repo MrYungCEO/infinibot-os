@@ -21,9 +21,9 @@ import type { CronService } from "./service.js";
 import type { CronEvent } from "./service/state.js";
 import { CEO_HOURLY_CRON_NAME } from "../reports/ceo-cron.js";
 import { PROACTIVE_CRON_JOBS } from "../reports/proactive-cron.js";
-import { fleetWorkBegin, fleetWorkEnd } from "../saas/fleet-idle.js";
-import { fleetKeepAwake } from "../saas/fleet-keepawake.js";
-import { resolveHostedFeatures } from "../saas/hosted-features.js";
+import { fleetWorkBegin, fleetWorkEnd } from "../open-core/hosted-compat/fleet-idle.js";
+import { fleetKeepAwake } from "../open-core/hosted-compat/fleet-keepawake.js";
+import { resolveHostedFeatures } from "../open-core/hosted-compat/hosted-features.js";
 
 /** Names of the jobs the platform seeds on a local install (never a tenant's). */
 export function platformSeededJobNames(): Set<string> {

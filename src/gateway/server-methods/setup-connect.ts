@@ -33,7 +33,7 @@ import {
   mcpClientSnippet,
   mcpClientStatus,
 } from "../../mcp/client-setup.js";
-import { isSaasMode } from "../../saas/config.js";
+import { isSaasMode } from "../../open-core/hosted-compat/config.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
 import type { GatewayRequestHandlers } from "./types.js";

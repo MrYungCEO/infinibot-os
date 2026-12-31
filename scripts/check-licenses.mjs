@@ -45,9 +45,11 @@ const resolvedUnknowns = new Map([
   ["@hyperframes/producer@0.6.63", "Apache-2.0"],
   ["@mistralai/mistralai@1.10.0", "Apache-2.0"],
   ["@react-three/rapier@2.2.0", "MIT"],
+  ["eyes@0.1.8", "MIT"],
   ["khroma@2.1.0", "MIT"],
   ["qrcode-terminal@0.11.0", "Apache-2.0"],
   ["requireg@0.2.2", "MIT"],
+  ["text-encoding-utf-8@1.0.2", "Unlicense"],
 ]);
 
 const aliases = new Map([
@@ -100,6 +102,7 @@ function runPnpm() {
     output = execFileSync("pnpm", ["--config.engine-strict=false", "licenses", "list", "--prod", "--json"], {
       cwd: repo,
       encoding: "utf8",
+      env: { ...process.env, npm_config_manage_package_manager_versions: "false" },
       maxBuffer: 200 * 1024 * 1024,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -146,8 +149,26 @@ function checkKnownPythonBlockers() {
     if (/^\s*gallery-dl\b/im.test(text)) {
       failures.push(`gallery-dl: GPL-2.0-only (${relative})`);
     }
-    if (/^\s*livekit-agents\s*>?=/im.test(text)) {
-      failures.push(`livekit-agents is unpinned and currently resolves livekit-local-inference under the restrictive LiveKit Model License (${relative})`);
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.replace(/#.*$/, "").trim();
+      if (!/^livekit-agents\b/i.test(line)) continue;
+      const pinned = /^livekit-agents==([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?:\s*;.*)?$/i.exec(line);
+      if (!pinned) {
+        failures.push(
+          `livekit-agents is unpinned (${line}) and may resolve livekit-local-inference under the restrictive LiveKit Model License (${relative})`,
+        );
+        continue;
+      }
+      const major = Number(pinned[1]);
+      const minor = Number(pinned[2]);
+      const patch = Number(pinned[3] ?? 0);
+      // livekit-agents 1.3.3 (matched to RoboVoice's uv.lock) does not pull livekit-local-inference.
+      const safePin = major === 1 && (minor < 3 || (minor === 3 && patch <= 3));
+      if (!safePin) {
+        failures.push(
+          `livekit-agents==${major}.${minor}.${patch} may pull livekit-local-inference under the restrictive LiveKit Model License; pin to ==1.3.3 (${relative})`,
+        );
+      }
     }
   }
 }

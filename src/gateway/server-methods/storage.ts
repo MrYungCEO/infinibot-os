@@ -11,16 +11,16 @@
  * Off the fleet every method answers {available:false} instead of failing, so the
  * same UI renders on desktop (where the disk is the user's own).
  */
-import { storageClientFromEnv } from "../../saas/storage/client.js";
-import { storageKeyFromEnv } from "../../saas/storage/crypto.js";
+import { storageClientFromEnv } from "../../open-core/hosted-compat/storage/client.js";
+import { storageKeyFromEnv } from "../../open-core/hosted-compat/storage/crypto.js";
 import {
   startStorageGuard,
   statVolume,
   storageGuard,
   storageSettingsUrl,
-} from "../../saas/storage/guard.js";
-import { runTenantJanitor } from "../../saas/storage/janitor.js";
-import { ensureLocal, storageErrorMessage, tierEngine } from "../../saas/storage/tiering.js";
+} from "../../open-core/hosted-compat/storage/guard.js";
+import { runTenantJanitor } from "../../open-core/hosted-compat/storage/janitor.js";
+import { ensureLocal, storageErrorMessage, tierEngine } from "../../open-core/hosted-compat/storage/tiering.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
@@ -129,7 +129,7 @@ export const storageHandlers: GatewayRequestHandlers = {
       return;
     }
     try {
-      const { runBurst } = await import("../../saas/storage/burst.js");
+      const { runBurst } = await import("../../open-core/hosted-compat/storage/burst.js");
       const r = await runBurst(client, key, {
         cwd: p.cwd,
         cmd,

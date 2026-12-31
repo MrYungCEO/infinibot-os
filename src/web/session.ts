@@ -2,11 +2,10 @@ import { randomUUID } from "node:crypto";
 import fsSync from "node:fs";
 import {
   DisconnectReason,
-  fetchLatestBaileysVersion,
-  makeCacheableSignalKeyStore,
-  makeWASocket,
-  useMultiFileAuthState,
-} from "@whiskeysockets/baileys";
+  loadBaileys,
+  type ConnectionState,
+  type WASocket,
+} from "./baileys-compat.js";
 import qrcode from "qrcode-terminal";
 import { danger, success } from "../globals.js";
 import { getChildLogger, toPinoLikeLogger } from "../logging.js";
@@ -125,6 +124,12 @@ export async function createWaSocket(
     randomUUID(),
   );
   maybeRestoreCredsFromBackup(authDir);
+  const {
+    fetchLatestBaileysVersion,
+    makeCacheableSignalKeyStore,
+    makeWASocket,
+    useMultiFileAuthState,
+  } = await loadBaileys();
   const { state, saveCreds } = await useMultiFileAuthState(authDir);
   const { version } = await fetchLatestBaileysVersion();
   const sock = makeWASocket({
@@ -145,70 +150,67 @@ export async function createWaSocket(
     enqueueSaveCreds(authDir, saveCreds, sessionLogger);
   });
   let pairingRequested = false;
-  sock.ev.on(
-    "connection.update",
-    (update: Partial<import("@whiskeysockets/baileys").ConnectionState>) => {
-      try {
-        // Verbose, secret-free trace of EVERY connection.update so a failed
-        // scan can be pinpointed (connection state, status code, isNewLogin).
-        logWaConnectionUpdate(connTag, update);
-        const { connection, lastDisconnect, qr } = update;
-        if (qr) {
-          // Pairing-code mode: intercept the "ready to link" signal and request
-          // an 8-digit code instead of surfacing the QR. Guard so we only ever
-          // request once, and only while the creds are not already registered
-          // (Baileys throws if you request a code on a registered session).
-          if (opts.pairing && !pairingRequested) {
-            const registered = Boolean(
-              (sock as unknown as { authState?: { creds?: { registered?: boolean } } }).authState
-                ?.creds?.registered,
-            );
-            if (!registered) {
-              pairingRequested = true;
-              const digits = opts.pairing.phoneNumber.replace(/[^0-9]/g, "");
-              void (async () => {
-                try {
-                  const code = await (
-                    sock as unknown as {
-                      requestPairingCode: (phone: string) => Promise<string>;
-                    }
-                  ).requestPairingCode(digits);
-                  opts.pairing?.onCode(code);
-                } catch (err) {
-                  sessionLogger.error({ error: String(err) }, "WhatsApp requestPairingCode failed");
-                  opts.pairing?.onError?.(err);
-                }
-              })();
-            }
-          } else {
-            opts.onQr?.(qr);
-            if (printQr) {
-              console.log("Scan this QR in WhatsApp (Linked Devices):");
-              qrcode.generate(qr, { small: true });
-            }
+  sock.ev.on("connection.update", (update: Partial<ConnectionState>) => {
+    try {
+      // Verbose, secret-free trace of EVERY connection.update so a failed
+      // scan can be pinpointed (connection state, status code, isNewLogin).
+      logWaConnectionUpdate(connTag, update);
+      const { connection, lastDisconnect, qr } = update;
+      if (qr) {
+        // Pairing-code mode: intercept the "ready to link" signal and request
+        // an 8-digit code instead of surfacing the QR. Guard so we only ever
+        // request once, and only while the creds are not already registered
+        // (Baileys throws if you request a code on a registered session).
+        if (opts.pairing && !pairingRequested) {
+          const registered = Boolean(
+            (sock as unknown as { authState?: { creds?: { registered?: boolean } } }).authState
+              ?.creds?.registered,
+          );
+          if (!registered) {
+            pairingRequested = true;
+            const digits = opts.pairing.phoneNumber.replace(/[^0-9]/g, "");
+            void (async () => {
+              try {
+                const code = await (
+                  sock as unknown as {
+                    requestPairingCode: (phone: string) => Promise<string>;
+                  }
+                ).requestPairingCode(digits);
+                opts.pairing?.onCode(code);
+              } catch (err) {
+                sessionLogger.error({ error: String(err) }, "WhatsApp requestPairingCode failed");
+                opts.pairing?.onError?.(err);
+              }
+            })();
+          }
+        } else {
+          opts.onQr?.(qr);
+          if (printQr) {
+            console.log("Scan this QR in WhatsApp (Linked Devices):");
+            qrcode.generate(qr, { small: true });
           }
         }
-        if (connection === "close") {
-          const status = getStatusCode(lastDisconnect?.error);
-          if (status === DisconnectReason.loggedOut) {
-            console.error(
-              danger(
-                `WhatsApp session logged out. Run: ${formatCliCommand("infinibot channels login")}`,
-              ),
-            );
-          }
-        }
-        if (connection === "open" && verbose) {
-          console.log(success("WhatsApp Web connected."));
-        }
-      } catch (err) {
-        sessionLogger.error({ error: String(err) }, "connection.update handler error");
       }
-    },
-  );
+      if (connection === "close") {
+        const status = getStatusCode(lastDisconnect?.error);
+        if (status === DisconnectReason.loggedOut) {
+          console.error(
+            danger(
+              `WhatsApp session logged out. Run: ${formatCliCommand("infinibot channels login")}`,
+            ),
+          );
+        }
+      }
+      if (connection === "open" && verbose) {
+        console.log(success("WhatsApp Web connected."));
+      }
+    } catch (err) {
+      sessionLogger.error({ error: String(err) }, "connection.update handler error");
+    }
+  });
 
   // Handle WebSocket-level errors to prevent unhandled exceptions from crashing the process
-  if (sock.ws && typeof (sock.ws as unknown as { on?: unknown }).on === "function") {
+  if (sock.ws && typeof sock.ws.on === "function") {
     sock.ws.on("error", (err: Error) => {
       sessionLogger.error({ error: String(err) }, "WebSocket error");
     });
@@ -217,7 +219,7 @@ export async function createWaSocket(
   return sock;
 }
 
-export async function waitForWaConnection(sock: ReturnType<typeof makeWASocket>) {
+export async function waitForWaConnection(sock: WASocket) {
   return new Promise<void>((resolve, reject) => {
     type OffCapable = {
       off?: (event: string, listener: (...args: unknown[]) => void) => void;
@@ -225,7 +227,7 @@ export async function waitForWaConnection(sock: ReturnType<typeof makeWASocket>)
     const evWithOff = sock.ev as unknown as OffCapable;
 
     const handler = (...args: unknown[]) => {
-      const update = (args[0] ?? {}) as Partial<import("@whiskeysockets/baileys").ConnectionState>;
+      const update = (args[0] ?? {}) as Partial<ConnectionState>;
       if (update.connection === "open") {
         evWithOff.off?.("connection.update", handler);
         resolve();

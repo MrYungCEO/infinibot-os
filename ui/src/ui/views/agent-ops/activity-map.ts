@@ -10,7 +10,7 @@
 
 import * as PIXI from 'pixi.js';
 import { Viewport } from 'pixi-viewport';
-import gsap from 'gsap';
+import tween from '../../lib/tween';
 
 import {
   loadCozyRoomAssets,
@@ -3431,14 +3431,14 @@ class MessageTrail {
     
     // Animate
     this.particles.forEach((p, i) => {
-      gsap.to(p.position, {
+      tween.to(p.position, {
         x: to.x,
         y: to.y,
         duration: 0.5,
         delay: i * 0.04,
         ease: 'none',
       });
-      gsap.to(p, { alpha: 0, duration: 0.15, delay: 0.35 + i * 0.04 });
+      tween.to(p, { alpha: 0, duration: 0.15, delay: 0.35 + i * 0.04 });
     });
   }
 }
@@ -4711,7 +4711,7 @@ export class ActivityMap {
       this.atrium_ringWrap.rotation = 0;
       const surgeScale = 1 + this.atrium_ringSurgePower * 1.5;
       for (const child of this.atrium_ringWrap.children) {
-        const tw = gsap.getTweensOf(child)[0];
+        const tw = tween.getTweensOf(child)[0];
         if (tw) tw.timeScale(surgeScale);
       }
     }
@@ -5334,8 +5334,8 @@ export class ActivityMap {
     // Spawn animation
     nodeArea.container.scale.set(0);
     nodeArea.container.alpha = 0;
-    gsap.to(nodeArea.container.scale, { x: 1, y: 1, duration: 0.5, ease: 'back.out(1.5)' });
-    gsap.to(nodeArea.container, { alpha: 1, duration: 0.35 });
+    tween.to(nodeArea.container.scale, { x: 1, y: 1, duration: 0.5, ease: 'back.out(1.5)' });
+    tween.to(nodeArea.container, { alpha: 1, duration: 0.35 });
 
     if (!this.hasAutoFit) {
       this.hasAutoFit = true;
@@ -5428,7 +5428,7 @@ export class ActivityMap {
     if (bridge) {
       this.bridges.delete(nodeId);
       this.bridgeAnchors.delete(nodeId);
-      gsap.to(bridge, { alpha: 0, duration: 0.35, onComplete: () => bridge.destroy() });
+      tween.to(bridge, { alpha: 0, duration: 0.35, onComplete: () => bridge.destroy() });
     }
     const slot = this.podSlotOf.get(nodeId);
     if (slot !== undefined) {
@@ -5437,7 +5437,7 @@ export class ActivityMap {
     }
     if (this.zoneOwnerNodeId === nodeId) this.zoneOwnerNodeId = null;
 
-    gsap.to(nodeArea.container, {
+    tween.to(nodeArea.container, {
       alpha: 0,
       duration: 0.35,
       onComplete: () => {
@@ -5480,8 +5480,8 @@ export class ActivityMap {
     // Spawn animation
     room.container.scale.set(0);
     room.container.alpha = 0;
-    gsap.to(room.container.scale, { x: 1, y: 1, duration: 0.4, ease: 'back.out(1.5)' });
-    gsap.to(room.container, { alpha: 1, duration: 0.3 });
+    tween.to(room.container.scale, { x: 1, y: 1, duration: 0.4, ease: 'back.out(1.5)' });
+    tween.to(room.container, { alpha: 1, duration: 0.3 });
 
     // Restored finished run (page reload / world rebuild): appear already
     // lying on a Concourse bed rather than walking there.
@@ -5564,7 +5564,7 @@ export class ActivityMap {
 
     room.update(data);
     if (data.status) {
-      gsap.to(room.container.scale, { x: 1.1, y: 1.1, duration: 0.1, yoyo: true, repeat: 1 });
+      tween.to(room.container.scale, { x: 1.1, y: 1.1, duration: 0.1, yoyo: true, repeat: 1 });
       this.refreshAgentQuartersActivity();
       const st = data.status;
       if (isFinishedStatus(st)) {
@@ -5604,12 +5604,12 @@ export class ActivityMap {
     const room = nodeArea?.rooms.get(sessionKey);
     if (room) {
       const c = room.container;
-      gsap.killTweensOf(c);
-      gsap.killTweensOf(c.scale);
+      tween.killTweensOf(c);
+      tween.killTweensOf(c.scale);
       // Tasteful "depart": shrink + rise + fade so the exit reads as leaving,
       // not just blinking out. The cleanup runs when the shrink completes.
-      gsap.to(c, { alpha: 0, y: c.y - 24, duration: 0.5, ease: 'power2.in' });
-      gsap.to(c.scale, {
+      tween.to(c, { alpha: 0, y: c.y - 24, duration: 0.5, ease: 'power2.in' });
+      tween.to(c.scale, {
         x: c.scale.x * 0.35,
         y: c.scale.y * 0.35,
         duration: 0.5,
@@ -6287,11 +6287,11 @@ export class ActivityMap {
     // Tear down nodes + station (kills their tweens, frees display objects)
     this.nodes.forEach(nodeArea => {
       nodeArea.rooms.forEach(room => {
-        gsap.killTweensOf(room.container);
-        gsap.killTweensOf(room.container.scale);
+        tween.killTweensOf(room.container);
+        tween.killTweensOf(room.container.scale);
       });
-      gsap.killTweensOf(nodeArea.container);
-      gsap.killTweensOf(nodeArea.container.scale);
+      tween.killTweensOf(nodeArea.container);
+      tween.killTweensOf(nodeArea.container.scale);
       nodeArea.destroy();
     });
     this.destroyToolBubbles();
@@ -6438,7 +6438,7 @@ export class ActivityMap {
     draw(4, 0.85);
     this.effectsLayer.addChild(g);
     const state = { r: 4, a: 0.85 };
-    gsap.to(state, {
+    tween.to(state, {
       r: 30, a: 0, duration: 0.62, ease: 'power2.out',
       onUpdate: () => { if (!this.destroyed) draw(state.r, state.a); },
       onComplete: () => {
@@ -6507,7 +6507,7 @@ export class ActivityMap {
     this.effectsLayer.addChild(burst);
     const spokes = 8;
     const state = { t: 0 };
-    gsap.to(state, {
+    tween.to(state, {
       t: 1, duration: 0.5, ease: 'power3.out',
       onUpdate: () => {
         if (this.destroyed) return;
@@ -6983,7 +6983,7 @@ export class ActivityMap {
       const targetScale = Math.min(fit.width / (w + 100), fit.height / (h + 80), 1);
       // pixi-viewport's native animate respects its plugin loop, so it
       // can't be stomped by an in-flight wheel/drag smoothing pass the
-      // way raw gsap.to(viewport.scale, ...) silently was.
+      // way raw tween.to(viewport.scale, ...) silently was.
       this.viewport.plugins.remove('animate');
       this.viewport.animate({
         position: {
@@ -7076,7 +7076,7 @@ export class ActivityMap {
     this.completionTimers.forEach(t => clearTimeout(t));
     this.completionTimers.clear();
     // Stop live-FX tweens so their onComplete can't touch a destroyed stage.
-    this.trailDots.forEach(d => gsap.killTweensOf(d.g));
+    this.trailDots.forEach(d => tween.killTweensOf(d.g));
     this.trailDots = [];
     this.trailingAgents.clear();
     this.clearIslandAuras();
@@ -7089,7 +7089,7 @@ export class ActivityMap {
     // Kill any in-flight camera fly-to so the pixi-viewport `animate` plugin
     // can't tick against a destroyed viewport → "reading 'scale' of null".
     try { this.viewport?.plugins?.remove('animate'); } catch { /* best-effort */ }
-    gsap.killTweensOf(this.viewport);
+    tween.killTweensOf(this.viewport);
     // Free only THIS renderer's baked set. Do NOT pass `texture: true` to
     // app.destroy: sprites share module-level textures (agent PNG cache,
     // provider logos) with every other live/future engine, and destroying

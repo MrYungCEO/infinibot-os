@@ -203,7 +203,7 @@ export function renderSolanaChartOverlay(
   const showWatchlist = state.showWatchlist ?? position.width >= 520;
   if (source === "solatrix" && !solatrixChartLoaded) {
     solatrixChartLoaded = true;
-    void import("../../../../extensions/solatrix/ui/chart/solatrix-chart.js");
+    void import("../lib/proprietary-plugin-stub.js");
   }
   // Drag handlers
   const handleDragStart = (e: MouseEvent) => {

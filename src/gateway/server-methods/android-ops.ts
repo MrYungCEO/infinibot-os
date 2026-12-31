@@ -15,7 +15,7 @@
  *    system declined instead of showing a crash.
  */
 
-import { isFleetTenantMachine } from "../../saas/fleet-plugins.js";
+import { isFleetTenantMachine } from "../../open-core/hosted-compat/fleet-plugins.js";
 import { ComplianceViolationError } from "../../android-ops/compliance.js";
 import { getAndroidOpsService, type DeviceAgentControlAction } from "../../android-ops/service.js";
 import { SecretMaterialError } from "../../android-ops/setup.js";

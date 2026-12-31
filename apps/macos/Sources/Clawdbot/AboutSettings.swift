@@ -77,7 +77,7 @@ struct AboutSettings: View {
                 }
             }
 
-            Text("© 2026 InfiniBot — FSL-1.1-ALv2. Includes MIT-licensed code © 2025 Peter Steinberger.")
+            Text("© 2026 InfiniBot — Apache-2.0. Includes MIT-licensed code © 2025 Peter Steinberger.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .padding(.top, 4)

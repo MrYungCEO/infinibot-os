@@ -13,7 +13,7 @@ import { getChildLogger } from "../logging.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
 import type { CronEvent } from "../cron/service/state.js";
-import { resolveHostedFeatures } from "../saas/hosted-features.js";
+import { resolveHostedFeatures } from "../open-core/hosted-compat/hosted-features.js";
 
 export type GatewayCronState = {
   cron: CronService;

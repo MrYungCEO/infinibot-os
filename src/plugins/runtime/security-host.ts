@@ -17,7 +17,7 @@ import {
   type ApprovalRecord,
   type CreateApprovalRequestInput,
 } from "../../autonomy/approval-registry.js";
-import { isSaasMode } from "../../saas/config.js";
+import { isSaasMode } from "../../open-core/hosted-compat/config.js";
 import { gatewayLinkPair } from "../../notifications/public-base.js";
 import {
   tenantKekConfigured,
@@ -108,7 +108,7 @@ export const hostSaas: HostSaas = {
   dedicatedTenantPlan: () => process.env.FLEET_TENANT_PLAN?.trim() || null,
   async verifyStepUp(token, opts) {
     if (!token) return { ok: false, reason: "re-authentication required" };
-    const { verifyClerkToken } = await import("../../saas/clerk.js");
+    const { verifyClerkToken } = await import("../../open-core/hosted-compat/clerk.js");
     const identity = await verifyClerkToken(token);
     if (!identity) return { ok: false, reason: "re-authentication failed" };
     if (

@@ -24,7 +24,7 @@ import { sttVocabularyPrompt } from "../shared/stt/vocabulary.js";
 import { gpuBusyResponse } from "./voice/local-setup/gpu-busy.js";
 import { resolveSttRoute } from "./voice/runtime-status.js";
 import { transcribeBuffer, type SttStartOptions } from "./voice/types.js";
-import { localProvidersEnabled } from "../saas/config.js";
+import { localProvidersEnabled } from "../open-core/hosted-compat/config.js";
 import {
   ServerWhisperBusyError,
   serverWhisperConfig,

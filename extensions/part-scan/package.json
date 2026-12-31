@@ -3,7 +3,7 @@
   "version": "2026.9.28",
   "type": "module",
   "description": "Camera-to-metric textured 3D part scanning for InfiniBot",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "infinibot": {
     "extensions": [
       "./index.ts"

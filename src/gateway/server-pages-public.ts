@@ -16,7 +16,7 @@ import { ingestEventBatch, type TrackEventBatch } from "../landing-pages/analyti
 import { captureSubmission } from "../landing-pages/lead-router.js";
 import { getLandingPagesStore } from "../community/landing-pages.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { isSaasMode } from "../saas/config.js";
+import { isSaasMode } from "../open-core/hosted-compat/config.js";
 import { getFormBindingStore, processSubmission } from "../forms/bindings.js";
 import { feedHubFromLegacyForm } from "../business-hub/legacy-intake.js";
 import { resolveStateDir } from "../config/paths.js";

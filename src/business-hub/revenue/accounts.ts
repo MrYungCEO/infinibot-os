@@ -18,7 +18,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import { isFleetTenantMachineEnv } from "../../saas/fleet-config-guard.js";
+import { isFleetTenantMachineEnv } from "../../open-core/hosted-compat/fleet-config-guard.js";
 import type { HubDb } from "../db.js";
 import { hubId } from "../util.js";
 import { rec, s, type RevenueProvider } from "./types.js";

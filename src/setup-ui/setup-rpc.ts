@@ -17,8 +17,8 @@ import { satelliteTokenFromConfig } from "../federation/security.js";
 import { normalizeShare } from "../federation/share-policy.js";
 import { quickstartHandlers } from "../gateway/server-methods/quickstart.js";
 import type { GatewayRequestHandlers } from "../gateway/server-methods/types.js";
-import { runKeyCheck, validateProviderKey } from "../saas/key-validation.js";
-import { getConnector } from "../saas/onboarding-connect-catalog.js";
+import { runKeyCheck, validateProviderKey } from "../open-core/hosted-compat/key-validation.js";
+import { getConnector } from "../open-core/hosted-compat/onboarding-connect-catalog.js";
 import { invokeOrThrow } from "./invoke.js";
 import { buildProviderPatch, listSetupProviders, setupProviderIds } from "./providers.js";
 import {

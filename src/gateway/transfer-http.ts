@@ -10,7 +10,7 @@
  *                                            (raw body; constant memory)
  */
 
-import { ensureLocal, storageErrorMessage } from "../saas/storage/tiering.js";
+import { ensureLocal, storageErrorMessage } from "../open-core/hosted-compat/storage/tiering.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

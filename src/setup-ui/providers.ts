@@ -10,8 +10,8 @@
  * its first turn) and `agents.defaults.model.primary = "<id>/<model>"`.
  */
 import { OLLAMA_CLOUD_DEFAULT_MODEL_ID } from "../agents/provider-model-defaults.js";
-import { maskKey } from "../saas/key-validation.js";
-import { ONBOARDING_PROVIDERS } from "../saas/onboarding-catalog.js";
+import { maskKey } from "../open-core/hosted-compat/key-validation.js";
+import { ONBOARDING_PROVIDERS } from "../open-core/hosted-compat/onboarding-catalog.js";
 
 type Runtime = { baseUrl: string; api: string; defaultModel: string };
 

@@ -8,7 +8,7 @@
  */
 
 import * as PIXI from 'pixi.js';
-import gsap from 'gsap';
+import tween, { type TweenHandle } from '../../../lib/tween';
 
 import { GALACTIC } from './galactic-theme';
 
@@ -54,8 +54,8 @@ export class ZoneLabel {
   private hovered = false;
   private labelAlpha = GALACTIC_LABEL_IDLE_ALPHA;
   private targetLabelAlpha = GALACTIC_LABEL_IDLE_ALPHA;
-  private breath: gsap.core.Tween | null = null;
-  private dotPulse: gsap.core.Tween | null = null;
+  private breath: TweenHandle | null = null;
+  private dotPulse: TweenHandle | null = null;
 
   /** Resting alpha (core sectors: GALACTIC_LABEL_IDLE_ALPHA; plugin rooms
    *  pass a higher one so their titles stay readable over the busier ring). */
@@ -137,7 +137,7 @@ export class ZoneLabel {
     this.hovered = hovered;
     this.targetLabelAlpha = hovered ? 1 : this.idleAlpha;
     this.applyGlow();
-    gsap.to(this.inner.scale, { x: hovered ? 1.07 : 1, y: hovered ? 1.07 : 1, duration: 0.18, ease: 'power2.out' });
+    tween.to(this.inner.scale, { x: hovered ? 1.07 : 1, y: hovered ? 1.07 : 1, duration: 0.18, ease: 'power2.out' });
   }
 
   updateLabelAlpha(deltaMS: number): void {
@@ -159,10 +159,10 @@ export class ZoneLabel {
     this.dotPulse?.kill();
     this.dotPulse = null;
     if (active) {
-      gsap.to(this.dot, { alpha: 1, duration: 0.25 });
-      this.dotPulse = gsap.to(this.dot.scale, { x: 1.5, y: 1.5, duration: 0.7, yoyo: true, repeat: -1, ease: 'sine.inOut' });
+      tween.to(this.dot, { alpha: 1, duration: 0.25 });
+      this.dotPulse = tween.to(this.dot.scale, { x: 1.5, y: 1.5, duration: 0.7, yoyo: true, repeat: -1, ease: 'sine.inOut' });
     } else {
-      gsap.to(this.dot, { alpha: 0, duration: 0.25 });
+      tween.to(this.dot, { alpha: 0, duration: 0.25 });
       this.dot.scale.set(1);
     }
   }
@@ -172,9 +172,9 @@ export class ZoneLabel {
     this.breath = null;
     if (this.active) {
       this.glow.alpha = Math.max(this.glow.alpha, 0.12);
-      this.breath = gsap.to(this.glow, { alpha: 0.3, duration: 1.2, yoyo: true, repeat: -1, ease: 'sine.inOut' });
+      this.breath = tween.to(this.glow, { alpha: 0.3, duration: 1.2, yoyo: true, repeat: -1, ease: 'sine.inOut' });
     } else {
-      gsap.to(this.glow, { alpha: this.hovered ? 0.22 : 0, duration: 0.2 });
+      tween.to(this.glow, { alpha: this.hovered ? 0.22 : 0, duration: 0.2 });
     }
   }
 
@@ -182,9 +182,9 @@ export class ZoneLabel {
   killTweens(): void {
     this.breath?.kill();
     this.dotPulse?.kill();
-    gsap.killTweensOf(this.glow);
-    gsap.killTweensOf(this.dot);
-    gsap.killTweensOf(this.inner.scale);
+    tween.killTweensOf(this.glow);
+    tween.killTweensOf(this.dot);
+    tween.killTweensOf(this.inner.scale);
   }
 
   destroy(): void {

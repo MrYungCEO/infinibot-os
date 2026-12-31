@@ -24,7 +24,7 @@
  * (classifyHttpRoute → "protected") authenticates them before they run; the
  * control UI's httpOnly session cookie lets <img>/<video>/<iframe> load them.
  */
-import { ensureLocal, isArchivedElsewhere, storageErrorMessage } from "../saas/storage/tiering.js";
+import { ensureLocal, isArchivedElsewhere, storageErrorMessage } from "../open-core/hosted-compat/storage/tiering.js";
 import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";

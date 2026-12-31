@@ -33,7 +33,7 @@
 import { readBrainChoice } from "./brain-choice.js";
 import type { InfinibotConfig } from "../config/config.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { isSaasMode } from "../saas/config.js";
+import { isSaasMode } from "../open-core/hosted-compat/config.js";
 import { resolveBin } from "./coder-backend/bin-detect.js";
 import { CLAUDE_CLI_DEFAULT_MODEL } from "./cli-model-catalog.js";
 import { isLocalModelTurn } from "./local-model-turn.js";

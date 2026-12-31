@@ -14,7 +14,7 @@ import {
   classifyNetworkError,
   describeNetworkError,
   type NetworkErrorKind,
-} from "../infra/network-error.js";
+} from "../../infra/network-error.js";
 
 export function maskKey(key: string): string {
   const k = key.trim();

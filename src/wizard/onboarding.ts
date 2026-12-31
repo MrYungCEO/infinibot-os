@@ -78,7 +78,7 @@ async function requireRiskAcknowledgement(params: {
       "",
       `Must read: ${docsUrl("/gateway/security")}`,
       "",
-      "License: FSL-1.1-ALv2 (https://fsl.software/). Hosted services (InfiniBot Cloud,",
+      "License: Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0). Hosted services (InfiniBot Cloud,",
       "courses, marketplace) are covered by https://cloud.infinibotos.com/terms",
       "and https://cloud.infinibotos.com/privacy.",
     ].join("\n"),

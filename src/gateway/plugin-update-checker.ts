@@ -18,7 +18,7 @@
 import { loadConfig, validateConfigObjectWithPlugins } from "../config/config.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { appendPluginLog } from "../plugins/plugin-logs.js";
-import { isFleetTenantMachine } from "../saas/fleet-plugins.js";
+import { isFleetTenantMachine } from "../open-core/hosted-compat/fleet-plugins.js";
 import { readUpdateState, sweepStaleStaging, writeUpdateState } from "../plugins/packages/store.js";
 import { hotReloadPlugin } from "../plugins/hot-reload.js";
 import { checkPluginUpdates, runAutoUpdates } from "../plugins/packages/updates.js";

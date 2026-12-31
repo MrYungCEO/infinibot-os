@@ -2,7 +2,7 @@ import fs from "node:fs";
 
 import type { InfinibotConfig } from "../config/config.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/session-key.js";
-import { isFleetTenantMachine } from "../saas/fleet-plugins.js";
+import { isFleetTenantMachine } from "../open-core/hosted-compat/fleet-plugins.js";
 
 export type TelegramTokenSource = "env" | "tokenFile" | "config" | "none";
 

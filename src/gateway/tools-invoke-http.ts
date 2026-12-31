@@ -1,4 +1,4 @@
-import { noteFleetActivity } from "../saas/fleet-idle.js";
+import { noteFleetActivity } from "../open-core/hosted-compat/fleet-idle.js";
 import { checkOwnerGate } from "../agents/owner-access.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 

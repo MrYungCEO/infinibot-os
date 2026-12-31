@@ -21,16 +21,6 @@ export const SETTINGS_SECTION_RENDERERS: Readonly<Record<string, SectionRenderer
     void import("../../../../extensions/community-manager/ui/settings-section.js");
     return html`<community-manager-settings .client=${client}></community-manager-settings>`;
   },
-  // Solatrix: agent access mode, trading limits, kill switch, audit log.
-  "solatrix-agent-access": ({ client }) => {
-    void import("../../../../extensions/solatrix/ui/agent-access.js");
-    return html`<solatrix-agent-access .client=${client}></solatrix-agent-access>`;
-  },
-  // Solatrix: copy-trading alert rules, channels, quiet hours, digests.
-  "solatrix-intel-alerts": ({ client }) => {
-    void import("../../../../extensions/solatrix/ui/intel/alerts-settings.js");
-    return html`<solatrix-intel-alerts .client=${client}></solatrix-intel-alerts>`;
-  },
 };
 
 /** Every settings section of `plugin`, or nothing. */

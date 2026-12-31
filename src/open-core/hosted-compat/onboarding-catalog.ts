@@ -13,7 +13,7 @@
  * actually chat with them. Zero imports beyond the registry and no I/O, so it
  * can be bundled into test harnesses.
  */
-import { KNOWN_PROVIDERS, type KnownProvider } from "../agents/known-providers.js";
+import { KNOWN_PROVIDERS, type KnownProvider } from "../../agents/known-providers.js";
 
 /**
  * How a key is checked. Every check must be authenticated — an endpoint that

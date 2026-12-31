@@ -8,7 +8,7 @@
 import { getOllamaMonitor } from "../../ollama-monitor/service.js";
 import { loadConfig } from "../../config/config.js";
 import { getLocalRuntimeManager } from "../../local-runtimes/runtime.js";
-import { localProvidersEnabled } from "../../saas/config.js";
+import { localProvidersEnabled } from "../../open-core/hosted-compat/config.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import type { OllamaSession } from "../../ollama-monitor/types.js";
 import { forwardGatewayCall } from "../../federation/hub-forward.js";

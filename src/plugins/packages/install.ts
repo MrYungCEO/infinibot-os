@@ -27,7 +27,7 @@ import path from "node:path";
 
 import type { InfinibotConfig } from "../../config/config.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
-import { cloudPluginDecision, isFleetTenantMachine } from "../../saas/fleet-plugins.js";
+import { cloudPluginDecision, isFleetTenantMachine } from "../../open-core/hosted-compat/fleet-plugins.js";
 import { VERSION } from "../../version.js";
 import type { PermissionItem } from "../contributions.js";
 import { loadPluginManifest } from "../manifest.js";

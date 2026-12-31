@@ -35,10 +35,10 @@ import {
   resolveLiveGatewayAuth,
 } from "../../auth.js";
 import { loadConfig } from "../../../config/config.js";
-import { isSaasMode } from "../../../saas/config.js";
-import { verifyClerkToken } from "../../../saas/clerk.js";
-import { rememberFleetTenantNamespace, tenantAllowedHere } from "../../../saas/fleet-tenant.js";
-import { resolveTenantForIdentity, type ResolvedTenant } from "../../../saas/tenants.js";
+import { isSaasMode } from "../../../open-core/hosted-compat/config.js";
+import { verifyClerkToken } from "../../../open-core/hosted-compat/clerk.js";
+import { rememberFleetTenantNamespace, tenantAllowedHere } from "../../../open-core/hosted-compat/fleet-tenant.js";
+import { resolveTenantForIdentity, type ResolvedTenant } from "../../../open-core/hosted-compat/tenants.js";
 import { buildDeviceAuthPayload } from "../../device-auth.js";
 import { saasConnectAllowedWithoutClerk } from "../../saas-connect-policy.js";
 import { isLoopbackAddress, isTrustedProxyAddress, resolveGatewayClientIp } from "../../net.js";

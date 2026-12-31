@@ -21,7 +21,7 @@
  * Zero imports beyond the registry and the KeyCheck type, and no I/O, so the
  * visual harness can bundle it.
  */
-import { KNOWN_PROVIDERS } from "../agents/known-providers.js";
+import { KNOWN_PROVIDERS } from "../../agents/known-providers.js";
 import type { KeyCheck } from "./onboarding-catalog.js";
 
 export type ConnectorGroup = "channel" | "integration" | "mcp";

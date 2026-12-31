@@ -13,7 +13,7 @@
 import { paintSectorOverride, sectorOverride } from '../mesh-custom-layers';
 import { trUi } from '../../../i18n/runtime.js';
 import * as PIXI from 'pixi.js';
-import gsap from 'gsap';
+import tween, { type TweenHandle } from '../../../lib/tween';
 
 import { GALACTIC } from './galactic-theme';
 import { TILE_W, TILE_H } from './projection';
@@ -148,7 +148,7 @@ interface ZoneState extends ZoneRuntime {
   active: boolean;
   touchPointers: Set<string>;
   touchOutTimer: ReturnType<typeof setTimeout> | null;
-  breath: gsap.core.Tween | null;
+  breath: TweenHandle | null;
 }
 
 export interface StationComplex {
@@ -204,9 +204,9 @@ function applyZoneVisual(zone: ZoneState): void {
     const lo = zone.hover ? 0.12 : 0.08;
     const hi = zone.hover ? 0.24 : 0.18;
     zone.highlight.alpha = lo;
-    zone.breath = gsap.to(zone.highlight, { alpha: hi, duration: 1.2, yoyo: true, repeat: -1, ease: 'sine.inOut' });
+    zone.breath = tween.to(zone.highlight, { alpha: hi, duration: 1.2, yoyo: true, repeat: -1, ease: 'sine.inOut' });
   } else {
-    gsap.to(zone.highlight, { alpha: zone.hover ? 0.08 : 0, duration: 0.2 });
+    tween.to(zone.highlight, { alpha: zone.hover ? 0.08 : 0, duration: 0.2 });
   }
   zone.label.setActive(zone.active);
 }
@@ -250,7 +250,7 @@ export function buildStationComplex(
 
   const container = new PIXI.Container();
   const labelLayer = new PIXI.Container();
-  const tweens: gsap.core.Tween[] = [];
+  const tweens: TweenHandle[] = [];
 
   // World-space projection of a station grid cell
   const ox = centerX - ((cols - rows) * TILE_W) / 4;
@@ -378,7 +378,7 @@ export function buildStationComplex(
     if (options.onZoneClick) {
       (hit as any).on('pointerdown', () => {
         // Click flash
-        gsap.fromTo(highlight, { alpha: 0.26 }, { alpha: zone.active ? 0.1 : 0, duration: 0.45, ease: 'power2.out' });
+        tween.fromTo(highlight, { alpha: 0.26 }, { alpha: zone.active ? 0.1 : 0, duration: 0.45, ease: 'power2.out' });
         options.onZoneClick!(zone.def);
       });
     }
@@ -454,8 +454,8 @@ export function buildStationComplex(
   ringInner2.lineStyle(0);
   ringWrap.addChild(ringInner2);
   container.addChild(ringWrap);
-  tweens.push(gsap.to(ringInner, { rotation: Math.PI * 2, duration: 28, repeat: -1, ease: 'none' }));
-  tweens.push(gsap.to(ringInner2, { rotation: -Math.PI * 2, duration: 40, repeat: -1, ease: 'none' }));
+  tweens.push(tween.to(ringInner, { rotation: Math.PI * 2, duration: 28, repeat: -1, ease: 'none' }));
+  tweens.push(tween.to(ringInner2, { rotation: -Math.PI * 2, duration: 40, repeat: -1, ease: 'none' }));
 
   // ── Executive Suite: small elevated pad off the NE edge ─────────
   const execCenter = new PIXI.Point(centerX + 640, centerY - 330);
@@ -494,7 +494,7 @@ export function buildStationComplex(
   const hqLabel = new ZoneLabel('INFINIBOT HQ', 'galactic operations', { titleSize: 17 });
   hqLabel.container.position.set(top.x, top.y - 36);
   labelLayer.addChild(hqLabel.container);
-  tweens.push(gsap.to(hqLabel.container, { y: hqLabel.container.y - 6, duration: 2.4, yoyo: true, repeat: -1, ease: 'sine.inOut' }));
+  tweens.push(tween.to(hqLabel.container, { y: hqLabel.container.y - 6, duration: 2.4, yoyo: true, repeat: -1, ease: 'sine.inOut' }));
 
   // ── Agent Quarters office slots (2×2 of 4×4 pads fills the zone) ─
   const aq = SECTORS.find(s => s.id === 'agent-quarters')!;
@@ -571,11 +571,11 @@ export function buildStationComplex(
       hqLabel.updateLabelAlpha(deltaMS);
     },
     destroy(): void {
-      for (const tween of tweens) tween.kill();
+      for (const tw of tweens) tw.kill();
       for (const zone of zones) {
         if (zone.touchOutTimer) clearTimeout(zone.touchOutTimer);
         zone.breath?.kill();
-        gsap.killTweensOf(zone.highlight);
+        tween.killTweensOf(zone.highlight);
         zone.label.killTweens();
       }
       execLabel.killTweens();

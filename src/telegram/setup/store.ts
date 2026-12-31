@@ -10,7 +10,7 @@
 import type { InfinibotConfig } from "../../config/config.js";
 import { loadConfig, writeConfigFile } from "../../config/config.js";
 import { DEFAULT_USER_ID, getCurrentUserId } from "../../config/paths.js";
-import { isSaasMode } from "../../saas/config.js";
+import { isSaasMode } from "../../open-core/hosted-compat/config.js";
 import { resolveTelegramToken } from "../token.js";
 import { ensureAuthProfileStore, saveAuthProfileStore } from "../../agents/auth-profiles.js";
 import { clearAuthProfileEnv } from "../../agents/auth-profiles/env-export.js";

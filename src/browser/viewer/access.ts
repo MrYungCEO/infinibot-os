@@ -7,7 +7,7 @@
  *   - shared multi-tenant SaaS gateway: nobody (that browser is the operator's);
  *   - self-hosted: an operator connection with the admin scope.
  */
-import { FLEET_CONFIG_WRITE_ROLES, isFleetTenantMachineEnv } from "../../saas/fleet-config-guard.js";
+import { FLEET_CONFIG_WRITE_ROLES, isFleetTenantMachineEnv } from "../../open-core/hosted-compat/fleet-config-guard.js";
 
 export type ViewerAccess = { allowed: true } | { allowed: false; reason: string };
 

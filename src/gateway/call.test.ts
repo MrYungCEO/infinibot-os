@@ -27,8 +27,8 @@ vi.mock("../config/config.js", async (importOriginal) => {
 });
 
 let saasMode = false;
-vi.mock("../saas/config.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../saas/config.js")>();
+vi.mock("../open-core/hosted-compat/config.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../open-core/hosted-compat/config.js")>();
   return { ...actual, isSaasMode: () => saasMode };
 });
 

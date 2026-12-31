@@ -13,7 +13,7 @@
  */
 
 import type { InfinibotConfig } from "../config/config.js";
-import { localProvidersEnabled } from "../saas/config.js";
+import { localProvidersEnabled } from "../open-core/hosted-compat/config.js";
 
 export interface OllamaSafetyNetOptions {
   cfg?: InfinibotConfig;

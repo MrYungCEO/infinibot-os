@@ -45,8 +45,8 @@ import {
 import { CdpConnection } from "../../browser/viewer/cdp-connection.js";
 import { normalizeViewerUrl } from "../../browser/viewer/input.js";
 import { BrowserViewer, type ViewerLayout } from "../../browser/viewer/session.js";
-import { isSaasMode } from "../../saas/config.js";
-import { isFleetTenantMachineEnv } from "../../saas/fleet-config-guard.js";
+import { isSaasMode } from "../../open-core/hosted-compat/config.js";
+import { isFleetTenantMachineEnv } from "../../open-core/hosted-compat/fleet-config-guard.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
 import type {
   GatewayClient,

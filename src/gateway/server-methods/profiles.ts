@@ -31,7 +31,7 @@ import {
 } from "../../users/profiles.js";
 import { buildProfileContextBlock } from "../../users/profile-context.js";
 import { getCurrentUserId } from "../../config/paths.js";
-import { isSaasMode } from "../../saas/config.js";
+import { isSaasMode } from "../../open-core/hosted-compat/config.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 
 /**

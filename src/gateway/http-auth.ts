@@ -526,8 +526,8 @@ async function loadSaas(deps?: HttpAuthDeps) {
     return { isSaasMode: deps.isSaasMode, verifyClerkToken: deps.verifyClerkToken };
   }
   const [cfg, fleet] = await Promise.all([
-    import("../saas/config.js"),
-    import("../saas/fleet-tenant.js"),
+    import("../open-core/hosted-compat/config.js"),
+    import("../open-core/hosted-compat/fleet-tenant.js"),
   ]);
   return {
     isSaasMode: deps?.isSaasMode ?? cfg.isSaasMode,

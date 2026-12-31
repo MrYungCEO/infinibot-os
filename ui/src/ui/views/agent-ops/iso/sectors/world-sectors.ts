@@ -33,7 +33,7 @@ import { BUILDINGS, DEFAULT_PALETTE, type BuildingPalette } from "./sector-build
 
 /**
  * Sector grid placement, mirrored from SECTORS in
- * ../sector-layout.ts (kept inline so we don't pull PIXI/gsap into this overlay).
+ * ../sector-layout.ts (kept inline so we don't pull PIXI/tween into this overlay).
  * Coords are tile-space CENTRES on the 24×24 platform.
  */
 const STATION = { cols: 24, rows: 24 };

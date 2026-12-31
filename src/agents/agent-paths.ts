@@ -3,7 +3,7 @@ import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
 import { resolveUserPath } from "../utils.js";
-import { isSaasTenantScope } from "../saas/tenant-config.js";
+import { isSaasTenantScope } from "../open-core/hosted-compat/tenant-config.js";
 
 export function resolveInfiniBotAgentDir(): string {
   // SaaS member: a host-wide agent-dir override would hand every tenant the

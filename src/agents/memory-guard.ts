@@ -701,8 +701,8 @@ export function startMemoryGuard(env: NodeJS.ProcessEnv = process.env): boolean 
   const cgroupDir = env.INFINIBOT_AGENT_CGROUP?.trim() || null;
   if (!cgroupDir && !env.FLEET_TENANT_ID?.trim()) return false;
   const uid = typeof process.getuid === "function" ? process.getuid() : -1;
-  const report = (fn: (r: import("../saas/ops-reporter.js").OpsReporter) => void) => {
-    void import("../saas/ops-reporter.js")
+  const report = (fn: (r: import("../open-core/hosted-compat/ops-reporter.js").OpsReporter) => void) => {
+    void import("../open-core/hosted-compat/ops-reporter.js")
       .then((m) => {
         const r = m.getOpsReporter();
         if (r) fn(r);

@@ -254,6 +254,7 @@ export default defineConfig({
       "src/ui/views/documents/ideas-model.test.ts",
       "src/ui/views/documents/doc-types.test.ts",
       "src/ui/lib/lru-cache.test.ts",
+      "src/ui/lib/tween.test.ts",
       // Visible agent review on the mesh: packet colours, thread store, replay, LOD, gallery.
       "src/ui/lib/review-mesh/*.test.ts",
       "src/ui/views/agent-ops/agent-hover-extras.test.ts",

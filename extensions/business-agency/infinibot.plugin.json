@@ -5,7 +5,7 @@
   "version": "2026.10.7",
   "minHostVersion": "2026.6.30",
   "publisher": "infinibot",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "description": "Run your business and agency from InfiniBot: Business HQ, the Business Hub (lead generation, sales pipeline, contacts, clients, email campaigns, landing-page tracking, list imports and Whop + Stripe revenue in one connected model), Command (CEO, operations, daily board, agencies, topology), Clients with invoicing and payment links, the business register, funnels and forms, business settings, the agency selector and the business agents.",
   "engines": {
     "infinibot-plugin-api": "^2.0.0"

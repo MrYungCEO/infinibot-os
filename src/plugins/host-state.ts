@@ -16,7 +16,7 @@
 
 import type { PluginRecord } from "./registry.js";
 import { getActivePluginRegistry } from "./runtime.js";
-import { cloudBlockedPermissions } from "../saas/fleet-plugins.js";
+import { cloudBlockedPermissions } from "../open-core/hosted-compat/fleet-plugins.js";
 import {
   contributionsBlockedByRevokes,
   gatedPermissionKey,

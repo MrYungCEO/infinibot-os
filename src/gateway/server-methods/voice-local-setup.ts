@@ -14,7 +14,7 @@
  * On InfiniBot Cloud local voice doesn't exist: every method says so plainly.
  */
 
-import { localProvidersEnabled } from "../../saas/config.js";
+import { localProvidersEnabled } from "../../open-core/hosted-compat/config.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { detectHost, realDetectDeps } from "../voice/local-setup/detect.js";
 import {

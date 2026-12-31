@@ -1,6 +1,6 @@
 import { browserViewerConnectionClosed } from "../server-methods/browser-viewer.js";
 import { forgeConnectionClosed } from "../../workspace/forge/live-hub.js";
-import { noteFleetActivity } from "../../saas/fleet-idle.js";
+import { noteFleetActivity } from "../../open-core/hosted-compat/fleet-idle.js";
 import { randomUUID } from "node:crypto";
 
 import type { WebSocket, WebSocketServer } from "ws";

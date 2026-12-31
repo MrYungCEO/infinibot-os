@@ -1,5 +1,5 @@
-import type { proto, WAMessage } from "@whiskeysockets/baileys";
-import { downloadMediaMessage, normalizeMessageContent } from "@whiskeysockets/baileys";
+import type { proto, WAMessage } from "../baileys-compat.js";
+import { loadBaileys, normalizeMessageContent } from "../baileys-compat.js";
 import { logVerbose } from "../../globals.js";
 import type { createWaSocket } from "../session.js";
 
@@ -31,6 +31,7 @@ export async function downloadInboundMedia(
     return undefined;
   }
   try {
+    const { downloadMediaMessage } = await loadBaileys();
     const buffer = (await downloadMediaMessage(
       msg as WAMessage,
       "buffer",

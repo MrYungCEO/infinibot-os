@@ -352,7 +352,7 @@ export async function defaultLiveStateDeps(): Promise<LiveStateDeps> {
   const [{ loadConfig }, { isSaasMode }, { getActivePluginRegistry }, { callGatewayTool }] =
     await Promise.all([
       import("../config/config.js"),
-      import("../saas/config.js"),
+      import("../open-core/hosted-compat/config.js"),
       import("../plugins/runtime.js"),
       import("../agents/tools/gateway.js"),
     ]);

@@ -1,6 +1,6 @@
 # InfiniBot
 
-> InfiniBot is an AI operating system: a team of AI agents that answer customers, write and post content, research, organise notes and tasks, and work with the apps you already use. It runs on your own computer (desktop app for Windows and Linux, or the npm package on macOS, Linux and Windows) or in the browser with InfiniBot Cloud. You don't need an API key: on the desktop app, sign in with the Claude, ChatGPT, Google or Grok plan you already have (through the provider's official CLI), use a free local model (Ollama) or a provider's free tier (Google Gemini, Groq), or bring your own key. InfiniBot never marks up AI usage. Source-available under the Functional Source License (FSL-1.1-ALv2): self-hosting is free, including internal company use; each release becomes Apache-2.0 two years after it ships.
+> InfiniBot is an AI operating system: a team of AI agents that answer customers, write and post content, research, organise notes and tasks, and work with the apps you already use. It runs on your own computer (desktop app for Windows and Linux, or the npm package on macOS, Linux and Windows) or in the browser with InfiniBot Cloud. You don't need an API key: on the desktop app, sign in with the Claude, ChatGPT, Google or Grok plan you already have (through the provider's official CLI), use a free local model (Ollama) or a provider's free tier (Google Gemini, Groq), or bring your own key. InfiniBot never marks up AI usage. Public core is OSI open source under the Apache License, Version 2.0 (Apache-2.0): self-hosting and building on the public core are free; private Pro/Agency/Commercial modules and managed InfiniBot Cloud are licensed separately.
 
 ## Start here
 
@@ -33,7 +33,7 @@
 
 - Self-host: $0. Cloud Free: $0 (30 active minutes a day, no Telegram/Slack). Starter $19/mo (wakes on use, about 150 active hours a month). Pro $49/mo (always on). Business $99/mo. Scale $199/mo. AI is bring-your-own-key or a local model, at flat prices
 - [Plans and pricing](https://infinibotos.com/#pricing)
-- [Commercial licenses](https://cloud.infinibotos.com/licenses/): only needed for a Competing Use under FSL-1.1-ALv2 (selling a hosted, resale, white-label or OEM product built on InfiniBot). Indie Commercial $299/yr, Team / Business $1,499/yr, Agency / Reseller $2,499 per 6 months, Enterprise / OEM $2,499 per 60 days; perpetual Enterprise rights from $49,999 by written quote
+- [Commercial licenses](https://cloud.infinibotos.com/licenses/): cover private Pro/Agency/Commercial modules (Multi-Tenant Fleet, Pro & Agency plugins, White-Label Builder, Vertical AI OS kits) and commercial SLAs — the public core is Apache-2.0 open source. Indie Commercial $299/yr, Team / Business $1,499/yr, Agency / Reseller $2,499 per 6 months, Enterprise / OEM $2,499 per 60 days; perpetual fixed-version commercial module rights from $49,999 by written quote
 
 ## Docs
 

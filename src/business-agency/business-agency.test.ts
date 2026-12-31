@@ -71,7 +71,7 @@ describe("business-agency manifest", () => {
     const res = parseManifestV2(BUSINESS_AGENCY_PLUGIN_ID, raw);
     expect(res.ok, res.ok ? "" : res.error).toBe(true);
     if (!res.ok) return;
-    expect(res.fields.license).toBe("FSL-1.1-ALv2");
+    expect(res.fields.license).toBe("Apache-2.0");
     expect(res.fields.appearance.monogram).toBe("BA");
     expect(res.fields.contributes.agents).toEqual(["agents/roster.json"]);
     const listing = raw.listing as {

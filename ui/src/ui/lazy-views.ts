@@ -124,10 +124,9 @@ export const lazyAgentsManagement = createLazyView(
   "agents",
 );
 export const lazyMcp = createLazyView(() => import("./views/mcp"), "MCP");
-// Products pages live in the first-party manifest-v2 plugin and are compiled
-// as lazy builtin chunks. plugin-host.ts gates both tabs while it is off.
+// Proprietary commercial plugins are not shipped in the Apache-2.0 open-core repository.
 export const lazyProducts = createLazyView(
-  () => import("../../../extensions/products/ui/catalog"),
+  () => import("./lib/proprietary-plugin-stub"),
   "products catalog",
 );
 export const lazyTerminals = createLazyView(() => import("./views/terminals"), "terminals");
@@ -205,7 +204,7 @@ export const lazyCommitments = createLazyView(() => import("./views/commitment")
 export const lazyPeople = createLazyView(() => import("./views/person"), "people");
 export const lazyPeopleNetwork = createLazyView(() => import("./views/people-network"), "my network");
 export const lazyProductPortfolio = createLazyView(
-  () => import("../../../extensions/products/ui/portfolio"),
+  () => import("./lib/proprietary-plugin-stub"),
   "product portfolio",
 );
 export const lazyWorkflows = createLazyView(() => import("./views/workflows"), "workflows");
@@ -251,23 +250,16 @@ export const loadInficode = () => loadOnce("inficode", () => import("./views/inf
 // The Voice page (voice session + settings).
 export const loadVoiceConsole = () =>
   loadOnce("voice-console", () => import("./views/voice-robovoice/voice-console"));
-// OmniClinic pages live in the plugin (extensions/omniclinic/ui) and are
-// compiled into this bundle as their own lazy chunk (manifest builtin pages).
 export const loadOmniclinic = () =>
-  loadOnce("omniclinic", () => import("../../../extensions/omniclinic/ui/index"));
+  loadOnce("omniclinic", () => import("./lib/proprietary-plugin-stub"));
 export const loadPluginEntryPage = () =>
   loadOnce("plugin-entry-page", () => import("./views/plugin-entry-page"));
-// Infinitrade pages live in the plugin (extensions/infinitrade/ui), compiled
-// into this bundle as their own lazy chunks (manifest builtin page).
 export const loadInfinitrade = () =>
-  loadOnce("infinitrade", () => import("../../../extensions/infinitrade/ui/index"));
-// Solatrix Intelligence (bubble map, convergence, alerts) — its own element and chunk.
+  loadOnce("infinitrade", () => import("./lib/proprietary-plugin-stub"));
 export const loadSolatrixIntel = () =>
-  loadOnce("solatrix-intel", () => import("../../../extensions/solatrix/ui/intel/index"));
-// Solatrix's nine routed pages share one plugin-owned custom element and
-// switch their surface from the host-provided `page` property.
+  loadOnce("solatrix-intel", () => import("./lib/proprietary-plugin-stub"));
 export const loadSolatrix = () =>
-  loadOnce("solatrix", () => import("../../../extensions/solatrix/ui/index"));
+  loadOnce("solatrix", () => import("./lib/proprietary-plugin-stub"));
 export const loadPartScan = () =>
   loadOnce("part-scan", () => import("../../../extensions/part-scan/ui/index"));
 export const loadSolidcraft = () =>

@@ -10,7 +10,7 @@ import path from "node:path";
 import { getScopedUserId } from "../config/paths.js";
 import { broadcastDocumentsChanged } from "../notes/notes-events.js";
 import { enqueueUploadedPath, getOcrService } from "../ocr/runtime.js";
-import { isSaasMode as isSaasModeSync } from "../saas/config.js";
+import { isSaasMode as isSaasModeSync } from "../open-core/hosted-compat/config.js";
 import {
   extractText,
   validateUpload,
@@ -307,7 +307,7 @@ export async function uploadFromPath(p: {
   name?: string;
   author?: string;
 }): Promise<DocNode> {
-  const { isSaasMode } = await import("../saas/config.js");
+  const { isSaasMode } = await import("../open-core/hosted-compat/config.js");
   if (isSaasMode() || getScopedUserId()) {
     throw new Error("upload from a local path is not available in hosted mode; use a URL");
   }

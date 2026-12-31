@@ -1,101 +1,91 @@
 # Commercial options
 
-InfiniBot — the AI OS is free to self-host under
-[FSL-1.1-ALv2](LICENSE) (see [`LICENSING.md`](LICENSING.md)). This page covers
-the three ways to pay us: the hosted cloud, a commercial/OEM license, and
-enterprise support for self-hosting.
+InfiniBot's public core (`infinibot-os`) is open source under the
+[**Apache License, Version 2.0**](LICENSE) (see [`LICENSING.md`](LICENSING.md)).
+This page covers the commercial offerings from **Kingly Intelligence Systems, LLC**
+(a Delaware limited liability company): InfiniBot Cloud, Private Pro/Agency/Commercial
+Modules (including Multi-Tenant Fleet, White-Label Builder, and Vertical AI OS kits),
+and Enterprise Support & SLAs.
 
-InfiniBot is published and licensed by **Kingly Intelligence Systems LLC**, a
-Delaware limited liability company. This page is a summary; the terms of each
-deal are in its own agreement.
+This page is a summary; the terms of each plan or commercial agreement control.
 
-## 1. InfiniBot Cloud (hosted)
+## 1. InfiniBot Cloud (managed hosting)
 
-InfiniBot Cloud is InfiniBot run for you: a managed gateway, the control UI,
-voice and channels, with updates, backups and uptime handled by us. It is the
-main way we fund InfiniBot.
+InfiniBot Cloud runs InfiniBot for you: a managed gateway, the Control UI,
+voice and channels, plus automatic updates, backups, and uptime operations.
 
-**Plans are flat monthly prices.** AI is bring-your-own-key (BYOK) or a
-local model, so your AI provider bills you separately (a local model costs
-$0).
+**Plans are flat monthly prices.** AI is bring-your-own-key (BYOK) or a local
+model, so your AI provider bills you separately (a local model costs $0).
 
 | Plan | Price | What you get |
 | --- | --- | --- |
-| Self-host | $0 | Run InfiniBot on your own hardware (desktop app or npm) |
+| Self-host (Apache-2.0 Core) | $0 | Run the open-source core on your own hardware (desktop app, npm, or source) |
 | Free | $0 | Hosted, 30 active minutes a day, no Telegram/Slack |
 | Starter | $19/mo | Wakes on use, about 150 active hours a month (fair use) |
-| Pro | $49/mo | Always on |
-| Business | $99/mo | More headroom for a small fleet: twice the agents and coders of Pro, 4 GB of RAM, 3 seats |
-| Scale | $199/mo | The most agents and coders at once, 8 GB of RAM, 10 seats, priority support |
-
-Some plugins are a separate one-time purchase ($19 to $49) on the Plugins
-page; on the cloud, the CEO plan also unlocks the paid plugins.
+| Pro | $49/mo | Always on + Pro plugins |
+| Business | $99/mo | More headroom for a small team: twice the agents and coders of Pro, 4 GB RAM, 3 seats |
+| Scale | $199/mo | Highest concurrency, 8 GB RAM, 10 seats, priority support |
 
 - Sign up (the Free plan needs no card): <https://cloud.infinibotos.com>
 - Pricing: <https://infinibotos.com/#pricing>
 
-The cloud's hosted-operations code (multi-tenant sign-in, orchestrator,
-metering, billing) is proprietary and is not part of this repository.
+## 2. Private Pro, Agency, White-Label & OEM Modules
 
-## 2. Commercial and OEM license
+While the public InfiniBot core is Apache-2.0 open source, our commercial
+modules, hosted control plane, and vertical packages are maintained in private
+repositories and licensed commercially:
 
-You need a commercial license to make InfiniBot available to others in a
-commercial product or service that is a **Competing Use** under the FSL (see
-[`LICENSING.md`](LICENSING.md) for the exact definition). Typical cases:
+- **Private Pro & Agency plugins:** Proprietary add-ons including InfiniTrade,
+  Solatrix, OmniClinic, FlyPic, InfiCode, Droid Swarm, Products, and Content
+  Studio commercial workflows.
+- **Multi-Tenant Fleet control plane:** Tenant Machine provisioning,
+  wake/suspend/reaper orchestration, metering, usage billing, and owner admin
+  console (`src/fleet/**`, `deploy/fly/orchestrator/**`).
+- **White-Label Builder:** Turnkey rebranding, custom domains, client workspace
+  provisioning, and reseller distribution tooling.
+- **Vertical AI OS kits & OEM distribution:** Industry-specific AI OS packages
+  (clinics, trading desks, agencies, home services, robotics) with commercial
+  redistribution rights and vendor updates.
 
-- **Specialized AI OS products built on InfiniBot.** You build a vertical
-  product (for example an AI OS for clinics, traders, agencies or robotics
-  fleets) on InfiniBot's gateway, agent runtime and control UI, and sell it to
-  customers.
-- **SaaS and managed hosting.** You run InfiniBot, or a product based on it,
-  for your customers as a hosted service.
-- **Embedding / OEM.** You ship InfiniBot inside a commercial product you
-  distribute (desktop, appliance, device or on-prem bundle) and the result
-  competes with InfiniBot.
+A commercial license covers:
 
-A commercial license can include:
-
-- the right to use InfiniBot for the Competing Use described in your
-  agreement;
+- licensed access to the private Pro/Agency/Commercial modules, Multi-Tenant
+  Fleet, White-Label Builder, and Vertical AI OS kits for your tier;
 - **white-label rights** under your own brand (a trademark license for
   "InfiniBot" is separate and optional; see [`TRADEMARKS.md`](TRADEMARKS.md));
-- access to commercial-only modules where they exist;
-- support and update terms.
+- commercial updates, security patches, and priority support / SLA terms.
 
-Standard tiers are Indie ($299/year, one product), Team / Business
-($1,499/year), Agency / Reseller ($2,499 every 180 days, resale and
-white-label), and Enterprise / OEM ($2,499 every 60 days, OEM). Every tier
-renews automatically through Whop until cancelled. Perpetual fixed-version
-licenses start at $49,999 by written quote.
+Standard tiers are **Indie Commercial** ($299/year), **Team / Business**
+($1,499/year), **Agency / Reseller** ($2,499 every 180 days, includes managed
+client hosting & White-Label Builder), and **Enterprise / OEM** ($2,499 every
+60 days, includes Multi-Tenant Fleet, Vertical AI OS kits, OEM distribution, and
+SLA options). Every tier renews automatically through Whop until cancelled.
+Perpetual fixed-version commercial module licenses start at $49,999 by written
+quote.
 
 - [Commercial License Agreement](docs/licensing/COMMERCIAL-LICENSE-AGREEMENT.md)
 - [Tier and Order-Form Schedule](docs/licensing/COMMERCIAL-LICENSE-TIERS.md)
 - Public checkout and status: <https://cloud.infinibotos.com/licenses>
 
-The Commercial License Agreement (v1.0, effective 2026-10-27) supplements the
-FSL; it never narrows rights the FSL already gives you, and it does not change
-any version's Change Date. It is governed by Delaware law.
+Nothing in any commercial agreement narrows the rights you already have to the
+public core under Apache-2.0. Agreements are governed by Delaware law.
 
-## 3. Enterprise self-host support
+## 3. Enterprise self-host support & SLA
 
-For organizations that self-host InfiniBot for internal use (which is free
-under the FSL) but want a vendor behind it:
+For organizations self-hosting InfiniBot (either the Apache-2.0 core or licensed
+private modules) that want a commercial vendor behind it:
 
-- priority support and response-time commitments;
-- deployment reviews, upgrade assistance and security advisories before
-  public disclosure;
-- help with SSO, audit and compliance requirements;
-- custom development and integration work.
-
-<!-- OWNER: define support tiers, SLAs and pricing. -->
+- priority support and guaranteed response-time SLAs;
+- deployment architecture reviews, upgrade assistance, and private security
+  advisories ahead of public disclosure;
+- SSO, audit logging, and compliance assistance;
+- custom plugin development and vertical integration engineering.
 
 ## Contact
 
-- Licensor: Kingly Intelligence Systems LLC (Delaware)
-- Email (licensing and legal notices): **https://infinibotos.com**
+- Licensor: **Kingly Intelligence Systems, LLC** (Delaware)
+- Email (licensing and legal notices): **tharealyoungceo@gmail.com**
 - Web: <https://cloud.infinibotos.com/licenses>
 
-Please tell us what you are building, how it will be delivered to your
-customers (hosted, distributed, embedded) and roughly how many customers or
-deployments you expect. If you aren't sure whether you need a license, ask;
-we'll give you a straight answer.
+Tell us what you are building, which private modules or vertical kits you need,
+and how many teams or client deployments you expect.

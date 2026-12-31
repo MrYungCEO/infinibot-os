@@ -1,4 +1,4 @@
-import { ensureLocal, isArchivedElsewhere } from "../saas/storage/tiering.js";
+import { ensureLocal, isArchivedElsewhere } from "../open-core/hosted-compat/storage/tiering.js";
 import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { InfinibotConfig } from "../config/config.js";
-import { isSaasMode, getClerkConfig } from "../saas/config.js";
+import { isSaasMode, getClerkConfig } from "../open-core/hosted-compat/config.js";
 import { DEFAULT_ASSISTANT_IDENTITY, resolveAssistantIdentity } from "./assistant-identity.js";
 import {
   buildControlUiAvatarUrl,

@@ -1,5 +1,5 @@
-import type { AnyMessageContent, proto, WAMessage } from "@whiskeysockets/baileys";
-import { DisconnectReason, isJidGroup } from "@whiskeysockets/baileys";
+import type { AnyMessageContent, ConnectionState, proto, WAMessage } from "../baileys-compat.js";
+import { DisconnectReason, isJidGroup } from "../baileys-compat.js";
 import { formatLocationText } from "../../channels/location.js";
 import { logVerbose, shouldLogVerbose } from "../../globals.js";
 import { recordChannelActivity } from "../../infra/channel-activity.js";
@@ -313,9 +313,7 @@ export async function monitorWebInbox(options: {
   };
   sock.ev.on("messages.upsert", handleMessagesUpsert);
 
-  const handleConnectionUpdate = (
-    update: Partial<import("@whiskeysockets/baileys").ConnectionState>,
-  ) => {
+  const handleConnectionUpdate = (update: Partial<ConnectionState>) => {
     try {
       if (update.connection === "close") {
         const status = getStatusCode(update.lastDisconnect?.error);

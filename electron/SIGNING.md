@@ -15,7 +15,7 @@ to a paid certificate later. Full options analysis lives in
 
 | Phase | Approach | Cost | Why |
 |-------|----------|------|-----|
-| **Now (interim)** | Ship unsigned + "Unblock" guidance | $0 | No legitimately-free Authenticode path exists for a non-OSI-licensed app. InfiniBot is source-available under FSL-1.1-ALv2 (not an OSI license) and sells commercial licenses, so SignPath Foundation (OSI-only, no commercial dual-licensing) does not apply. |
+| **Now (interim)** | Ship unsigned + "Unblock" guidance | $0 | While InfiniBot's public core is Apache-2.0 open source, commercial desktop builds also support paid Pro/Agency modules and commercial licensing, so SignPath Foundation's non-commercial/no-proprietary-bundle program does not cover commercial releases. |
 | **Target** | **Azure Artifact Signing** (formerly Trusted Signing) | ~$9.99/mo | Cheapest real, Windows-trusted Authenticode signature; HSM-backed (no key to leak); no license requirement; reputation builds across releases. |
 
 > **2026 reality check:** *No* certificate — free, OV, or EV — grants an *instant* clean

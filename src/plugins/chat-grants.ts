@@ -24,7 +24,7 @@
  * change still comes back `pending_approval` no matter which agent asks.
  */
 import { expandToolGroups, normalizeToolName } from "../agents/tool-policy.js";
-import { cloudSelfHostOnlyTool } from "../saas/fleet-plugins.js";
+import { cloudSelfHostOnlyTool } from "../open-core/hosted-compat/fleet-plugins.js";
 import { isPluginToolActive } from "./host-state.js";
 import { getActivePluginRegistry } from "./runtime.js";
 import type { PluginRegistry } from "./registry.js";

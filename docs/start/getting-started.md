@@ -117,7 +117,7 @@ If nothing happens, check that an AI brain is set up (step 2). With a local mode
 
 ### Is it safe?
 
-The installer is unsigned for now, so Windows may show the blue "Windows protected your PC" screen (click **More info**, then **Run anyway**), and you can verify the checksum on the [download page](/download#verify). InfiniBot runs on your computer, and Secure Mode keeps chats on local models only. InfiniBot is source-available under the Functional Source License (FSL).
+The installer is unsigned for now, so Windows may show the blue "Windows protected your PC" screen (click **More info**, then **Run anyway**), and you can verify the checksum on the [download page](/download#verify). InfiniBot runs on your computer, and Secure Mode keeps chats on local models only. InfiniBot's public core is OSI open source under Apache-2.0.
 
 ### Do I need an API key?
 
@@ -137,8 +137,8 @@ Coming soon. For now, use [InfiniBot Cloud](https://cloud.infinibotos.com) in yo
 
 ### Can I use InfiniBot commercially?
 
-Yes. Using, modifying and self-hosting InfiniBot is free under the Functional Source License (FSL-1.1-ALv2), including inside your company and for client work. You only need a [commercial license](https://cloud.infinibotos.com/licenses/) for a Competing Use: making InfiniBot available to others in a commercial product or service that substitutes for it or offers substantially similar functionality, such as selling a hosted, resale, white-label or OEM product built on InfiniBot.
+Yes. Using, modifying, self-hosting, and building commercial products on top of the public InfiniBot core is free under **Apache-2.0** (retain `LICENSE` and `NOTICE` and use your own branding). You only need a [commercial license](https://cloud.infinibotos.com/licenses/) if you want licensed access to private Pro/Agency/Commercial modules (Multi-Tenant Fleet, Pro & Agency plugins, White-Label Builder, Vertical AI OS kits) or commercial support and SLAs.
 
-Commercial licenses: Indie Commercial $299 a year, Team / Business $1,499 a year, Agency / Reseller $2,499 every 6 months, and Enterprise / OEM $2,499 every 60 days. Enterprise perpetual rights for a fixed major version start at $49,999 by written quote. Each release also becomes Apache-2.0 two years after it ships. See [commercial licenses](https://cloud.infinibotos.com/licenses/) for the full terms.
+Commercial tiers: Indie Commercial $299 a year, Team / Business $1,499 a year, Agency / Reseller $2,499 every 6 months, and Enterprise / OEM $2,499 every 60 days. Perpetual rights for a fixed major version of the private commercial modules start at $49,999 by written quote. See [commercial licenses](https://cloud.infinibotos.com/licenses/) for the full terms.
 
 More questions: [FAQ](/docs/faq).

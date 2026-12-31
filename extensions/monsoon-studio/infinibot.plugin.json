@@ -5,7 +5,7 @@
   "version": "2026.10.26",
   "minHostVersion": "2026.6.30",
   "publisher": "infinibot",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "description": "Monsoon Digital Product Studio: design ebooks, guides, reports and microsites in a multi-page editor, and let agents build and render them with 26 studio tools.",
   "listing": {
     "tagline": "Premium documents and ebooks that people and agents build together.",

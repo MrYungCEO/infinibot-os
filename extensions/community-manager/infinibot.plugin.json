@@ -5,7 +5,7 @@
   "version": "2026.11.3",
   "minHostVersion": "2026.6.30",
   "publisher": "infinibot",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "description": "Discord Community Manager for any server, fully yours: start from a template (general, support, creator, trading, gaming) and edit every word, next step, rule, auto-reply, AI persona and permission. Run several servers from one install. Setup: a plain-English setup wizard (create the bot, paste the token, invite, auto-map channels and roles), then choose features — welcome greeting, moderation with approvals, support tickets, verify + questions + lead routing, scheduled posts, risk disclaimer and private 1:1 guide threads. Everything starts in test mode; \"Check my setup\" and \"Send a test\" prove each feature before its own Go live switch. Dashboard with health, undo, pause-all and per-feature settings.",
   "engines": {
     "infinibot-plugin-api": "^2.0.0"

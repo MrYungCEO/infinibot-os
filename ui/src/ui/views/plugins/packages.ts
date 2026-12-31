@@ -14,7 +14,7 @@
  */
 
 import "../../components/upgrade-gate/upgrade-gate";
-import { UPSELL_MANIFEST } from "../../../../../src/saas/plans/upsell-visuals";
+import { UPSELL_MANIFEST } from "../../../../../src/open-core/hosted-compat/plans/upsell-visuals";
 import { upsellAssetBase } from "../../components/upsell-visual";
 
 /** The real-UI still for a Pro plugin card, when the upsell manifest has one. */

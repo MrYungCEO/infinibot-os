@@ -12,7 +12,7 @@ vi.mock("../users/profiles.js", () => ({
   stampProfileCreatedAt: vi.fn(),
 }));
 vi.mock("../users/store.js", () => ({ getUserStore: () => ({ count: () => users.count }) }));
-vi.mock("../saas/config.js", () => ({ isSaasMode: () => false }));
+vi.mock("../open-core/hosted-compat/config.js", () => ({ isSaasMode: () => false }));
 
 import { handleUsersLoginRequest, userAccountsExist } from "./users-login-http.js";
 

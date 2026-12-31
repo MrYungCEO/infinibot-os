@@ -5,7 +5,7 @@
   "version": "2026.9.28",
   "minHostVersion": "2026.6.30",
   "publisher": "infinibot",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "description": "A local Excalidraw whiteboard that people and agents can edit together, with saved boards, templates and a complete canvas toolset.",
   "listing": {
     "tagline": "Sketch, diagram and let your agents draw on the same live canvas.",

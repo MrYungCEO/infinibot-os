@@ -32,7 +32,7 @@ import { exportBundle, type ExportOptions } from "./export.js";
 import { importBundle, type ChannelMode, type ComponentMode, type ImportReport } from "./import.js";
 import { createJob, getJob, progressInto, runJob } from "./jobs.js";
 import { RELAY_CHUNK, relayFetch, relayUrl, type RelayInfo } from "./relay.js";
-import { fleetWorkBegin, fleetWorkEnd, noteFleetActivity } from "../saas/fleet-idle.js";
+import { fleetWorkBegin, fleetWorkEnd, noteFleetActivity } from "../open-core/hosted-compat/fleet-idle.js";
 
 export const INBOX_PREFIX = "/transfer-inbox/";
 export const CODE_PREFIX = "IBT1.";

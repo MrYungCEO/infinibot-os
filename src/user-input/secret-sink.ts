@@ -27,7 +27,7 @@ import { agentSecretRef, getAgentSecret, setAgentSecret } from "../agents/agent-
 import { ensureAuthProfileStore, saveAuthProfileStore } from "../agents/auth-profiles.js";
 import { exportAuthProfilesToEnv } from "../agents/auth-profiles/env-export.js";
 import { resolveStateDir } from "../config/paths.js";
-import { isSaasTenantScope } from "../saas/tenant-config.js";
+import { isSaasTenantScope } from "../open-core/hosted-compat/tenant-config.js";
 import {
   getUserInputRequest,
   isAllowedSecretEnvVar,

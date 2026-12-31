@@ -19,7 +19,7 @@
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
-import { platformSecret } from "../saas/config.js";
+import { platformSecret } from "../open-core/hosted-compat/config.js";
 
 export interface WrappedDataKey {
   v: 1;

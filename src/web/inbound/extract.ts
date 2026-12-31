@@ -1,9 +1,9 @@
-import type { proto } from "@whiskeysockets/baileys";
+import type { proto } from "../baileys-compat.js";
 import {
   extractMessageContent,
   getContentType,
   normalizeMessageContent,
-} from "@whiskeysockets/baileys";
+} from "../baileys-compat.js";
 import { formatLocationText, type NormalizedLocation } from "../../channels/location.js";
 import { logVerbose } from "../../globals.js";
 import { jidToE164 } from "../../utils.js";

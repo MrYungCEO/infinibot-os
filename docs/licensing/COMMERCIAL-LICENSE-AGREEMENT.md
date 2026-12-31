@@ -1,6 +1,6 @@
 # InfiniBot Commercial License Agreement
 
-**Version 1.0 · Effective 2026-10-27**
+**Version 2.0 · Effective 2026-12-31**
 
 This InfiniBot Commercial License Agreement (the "**Agreement**") is between **Kingly Intelligence Systems LLC**, a Delaware limited liability company ("**Licensor**", "**we**", "**us**"), and the person or legal entity that buys, accepts or signs for a commercial license ("**Licensee**", "**you**"). Licensor operates InfiniBot (infinibotos.com and [cloud.infinibotos.com](https://cloud.infinibotos.com)).
 
@@ -12,10 +12,9 @@ This InfiniBot Commercial License Agreement (the "**Agreement**") is between **K
 
 - "**Affiliate**" means an entity that controls, is controlled by, or is under common control with a party, where "control" means owning more than 50% of the voting interests.
 - "**Annual Gross Revenue**" means all revenue of Licensee and its Affiliates, from all sources, recognized during the most recent completed fiscal year or any trailing 12-month period, whichever is greater. Equity financing, loans and grants are not revenue.
-- "**Change Date**" and "**Future License**" have the meanings given in the FSL. For each version of the Software, the Change Date is the second anniversary of the date we make that version available, after which that version is also available under the Apache License, Version 2.0.
-- "**Competing Use**" has the meaning given in the FSL.
+- "**Apache-2.0 Core**" means the public open-source InfiniBot core published at `MrYungCEO/infinibot-os` under the Apache License, Version 2.0 (see the `LICENSE` file in the InfiniBot repository).
+- "**Commercial Modules**" means proprietary private modules, plugins, Multi-Tenant Fleet orchestration, White-Label Builder, Vertical AI OS kits, and commercial add-ons licensed by Licensor under this Agreement.
 - "**Documentation**" means the user and developer documentation we publish for the Software.
-- "**FSL**" means the Functional Source License, Version 1.1, ALv2 Future License, under which the Software is published (see the LICENSE file in the InfiniBot repository).
 - "**License Key**" means the cryptographically signed license certificate we issue to identify your license, tier, quantities and term.
 - "**Licensed Deployment**" means each installation, instance, tenant or hosted environment of the Software, or of a Licensed Product, that you run, distribute or administer under this Agreement.
 - "**Licensed Product**" means your product or service that incorporates, is built on, or is derived from the Software and that you make available to third parties under this Agreement.
@@ -27,13 +26,13 @@ This InfiniBot Commercial License Agreement (the "**Agreement**") is between **K
 - "**Tier**" means the license tier you buy, as described in the Tier Schedule.
 - "**Tier Schedule**" means the InfiniBot Commercial License Tier Schedule published at [cloud.infinibotos.com/licenses/tiers](https://cloud.infinibotos.com/licenses/tiers), in the version in effect when you buy or renew.
 
-## 2. Relationship to the FSL
+## 2. Relationship to the Apache-2.0 Open-Source Core
 
-2.1 **The FSL still applies.** The Software is published under the FSL. Every use the FSL permits (including internal use, non-commercial education and research, and professional services to a licensee who uses the Software for a Permitted Purpose) stays free and is governed by the FSL. You only need this Agreement for rights the FSL does not give you, mainly Competing Uses before the Change Date.
+2.1 **Apache-2.0 Core stays open source.** The public InfiniBot core (`MrYungCEO/infinibot-os`) is licensed under the Apache License, Version 2.0. Every use Apache-2.0 permits (including internal business use, self-hosting, modification, and building commercial products on the public core) stays free and is governed by `LICENSE`. You only need this Agreement for licensed access to Commercial Modules, white-label tooling, Multi-Tenant Fleet, Vertical AI OS kits, or commercial vendor support and SLAs.
 
-2.2 **This Agreement supplements the FSL.** This Agreement gives you additional rights. It does not narrow, revoke or condition any right you have under the FSL or the Future License. When this Agreement ends, you keep every right the FSL and the Future License give you independently.
+2.2 **This Agreement supplements Apache-2.0.** This Agreement grants additional commercial rights to private Commercial Modules and services. It does not narrow, revoke, or condition any right you have under the Apache License, Version 2.0. When this Agreement ends, you keep every right Apache-2.0 gives you independently for the public core.
 
-2.3 **Change Date unaffected.** Nothing in this Agreement changes the Change Date or the Future License. Once a version of the Software becomes available under the Apache License 2.0, your use of that version under the Apache License 2.0 does not require this Agreement. This Agreement continues to cover versions that have not yet reached their Change Date, and any commercial-only modules, trademarks or services that are not part of the Software published under the FSL.
+2.3 **Scope boundary.** Nothing in this Agreement restricts your rights under Apache-2.0 for the public open-source core. This Agreement covers private Commercial Modules, commercial support/SLAs, and any trademark or OEM permissions expressly granted in your Tier or Order Form.
 
 ## 3. License grant
 
@@ -43,7 +42,7 @@ This InfiniBot Commercial License Agreement (the "**Agreement**") is between **K
 
 (b) run the Software and your Licensed Products for your internal business purposes; and
 
-(c) make the Software and your Licensed Products available to third parties for the Competing Uses permitted by your Tier in Section 4,
+(c) deploy, operate, and make the Commercial Modules and your Licensed Products available to third parties within the scope permitted by your Tier in Section 4,
 
 in each case only within the Seat, Organization, revenue and other limits of your Tier.
 
@@ -51,13 +50,13 @@ in each case only within the Seat, Organization, revenue and other limits of you
 
 3.3 **End users and distribution.** You may let your customers and end users use your Licensed Products, and, where your Tier allows distribution, you may distribute the Software in object-code form as part of your Licensed Product under terms at least as protective of Licensor as this Agreement (including Sections 5, 13 and 14). You may not grant any end user the right to distribute the Software separately from your Licensed Product.
 
-3.4 **Reservation of rights.** All rights not expressly granted are reserved. No implied licenses are granted, whether by estoppel or otherwise. No patent license is granted beyond what the FSL provides.
+3.4 **Reservation of rights.** All rights not expressly granted are reserved. No implied licenses are granted, whether by estoppel or otherwise. No patent license is granted beyond what Apache-2.0 provides for the Apache-2.0 Core.
 
 ## 4. Tier scope
 
 4.1 **Tiers.** The current Tier Schedule is part of this Agreement. In summary (the Tier Schedule controls if it differs):
 
-| Tier | Price (USD) | Seats | Organizations | Annual Gross Revenue limit | Permitted Competing Uses |
+| Tier | Price (USD) | Seats | Organizations | Annual Gross Revenue limit | Commercial Module & Distribution Scope |
 |---|---|---|---|---|---|
 | Indie Commercial | $299 every 365 days | 1 | 1 | up to $1,000,000 | Internal use, plus ship **one** Licensed Product (hosted or distributed) under your own name. No resale, white-label or OEM. |
 | Team / Business | $1,499 every 365 days | 20 | 3 | up to $10,000,000 | Internal use, plus hosted, embedded or distributed Licensed Products operated by you for your own customers. No resale, white-label or OEM. |
@@ -96,7 +95,7 @@ in each case only within the Seat, Organization, revenue and other limits of you
 
 6.1 **Our ownership.** We and our licensors own all rights, title and interest in the Software, our trademarks and our services. You get a license, not ownership.
 
-6.2 **Your ownership.** You own your Licensed Products (excluding the Software they incorporate), your data, and the original modifications you write, subject to our rights in the Software and to the FSL. You do not have to give us your modifications. If you choose to contribute code to our public repository, the InfiniBot Contributor License Agreement (CLA.md) applies to that contribution instead of this Agreement.
+6.2 **Your ownership.** You own your Licensed Products (excluding the Commercial Modules and Software they incorporate), your data, and the original modifications you write, subject to our rights in the Commercial Modules and to Apache-2.0 for the public core. You do not have to give us your modifications. If you choose to contribute code to our public repository, the InfiniBot Contributor License Agreement (CLA.md) applies to that contribution instead of this Agreement.
 
 6.3 **Feedback.** If you give us suggestions or feedback, we may use them for any purpose without obligation to you.
 
@@ -106,7 +105,7 @@ The Software includes open-source components licensed under their own terms (for
 
 ## 8. License Keys, verification and records
 
-8.1 **License Keys.** We issue a License Key that states the licensee, Tier, Seats, Organizations, Annual Gross Revenue limit, term, expiry and Licensor. Keep it confidential. A License Key records your grant. It is not a technical lock: no License Key check will disable use the FSL already permits.
+8.1 **License Keys.** We issue a License Key that states the licensee, Tier, Seats, Organizations, Annual Gross Revenue limit, term, expiry and Licensor. Keep it confidential. A License Key records your grant for Commercial Modules. No License Key check will disable use of the public core that Apache-2.0 already permits.
 
 8.2 **Status checks.** A License Key can be verified offline, but offline verification cannot show a later cancellation, refund or revocation. Where reasonably possible, you will check your license status online (for example with `infinibot license status`) before a major new deployment and at least every 30 days.
 
@@ -130,7 +129,7 @@ The Software includes open-source components licensed under their own terms (for
 
 10.3 **Refunds.** **Fees are non-refundable once your License Key has been issued, including for partial billing periods,** except in these cases: (a) a duplicate or clearly mistaken charge, which we will refund; (b) if we do not deliver a License Key within 5 business days after your payment succeeds and you ask for a refund before we deliver it; and (c) where applicable law requires a refund. Request a refund by emailing https://infinibotos.com with your Whop receipt.
 
-10.4 **Effect of refunds and chargebacks.** A refund, chargeback or payment reversal ends the commercial rights bought with that payment, and we may revoke the related License Key. Your FSL rights are not affected.
+10.4 **Effect of refunds and chargebacks.** A refund, chargeback or payment reversal ends the commercial rights bought with that payment, and we may revoke the related License Key. Your Apache-2.0 rights to the public core are not affected.
 
 10.5 **Late payment.** We may suspend your commercial rights if fees are not paid when due, after the grace period in Section 9.4.
 
@@ -140,13 +139,13 @@ The Software includes open-source components licensed under their own terms (for
 
 11.2 **Effect of expiry or termination.** When your Term expires or this Agreement ends:
 
-(a) you must stop starting new Competing Uses, onboarding new customers or Organizations, and distributing new copies under this Agreement;
+(a) you must stop starting new commercial deployments of the Commercial Modules, onboarding new customers or Organizations onto Commercial Modules, and distributing new copies of Commercial Modules under this Agreement;
 
 (b) **wind-down:** if your license expires or you cancel (but not if we terminate under Section 11.1 or after a chargeback), you have **30 days** to move existing customers and Licensed Deployments to a renewed license, a different license, or off the Software, during which you may keep serving those existing customers on the same terms;
 
 (c) after the wind-down period, you must stop all use that requires this Agreement; and
 
-(d) you keep every right that the FSL or the Future License gives you independently, and any end-user licenses you validly granted to customers before termination for copies already distributed continue, subject to their terms.
+(d) you keep every right that Apache-2.0 gives you independently for the public core, and any end-user licenses you validly granted to customers before termination for copies already distributed continue, subject to their terms.
 
 11.3 **Survival.** Sections 1, 2.2, 5, 6, 7, 8.3 (for one year), 10 (for amounts due), 11, 12, 13, 14, 15, 16, 17 and 19 to 22 survive termination or expiry.
 
@@ -222,7 +221,7 @@ This Agreement does not require you to give us personal data about your customer
 
 21.3 **Notices.** We may give you notice by email to the address on your order or account, or by posting on [cloud.infinibotos.com/licenses](https://cloud.infinibotos.com/licenses) for general changes. You must give us legal notices **by email to https://infinibotos.com**, with "Legal Notice" in the subject line. Email notice is effective on the next business day after it is sent, unless the sender receives a delivery-failure message.
 
-21.4 **Entire agreement and order of precedence.** This Agreement, the Tier Schedule and your Order Form are the entire agreement between the parties about the commercial license, and they replace all earlier proposals and understandings on that subject. Terms in your purchase orders or other documents do not apply. If there is a conflict, this order of precedence applies: (1) a separate Order Form signed by both parties, (2) this Agreement, (3) the Tier Schedule, (4) the checkout page or receipt. The FSL governs any use it permits on its own terms.
+21.4 **Entire agreement and order of precedence.** This Agreement, the Tier Schedule and your Order Form are the entire agreement between the parties about the commercial license, and they replace all earlier proposals and understandings on that subject. Terms in your purchase orders or other documents do not apply. If there is a conflict, this order of precedence applies: (1) a separate Order Form signed by both parties, (2) this Agreement, (3) the Tier Schedule, (4) the checkout page or receipt. Apache-2.0 governs the public open-source core on its own terms.
 
 21.5 **Changes to this Agreement.** We may publish new versions of this Agreement. A new version applies to you from your next renewal after it is published, and we will email you at least 30 days before a material change applies to you. If you do not agree, you may cancel before the renewal. The version that applies to your current billing period is identified on your License Key ("agreementVersion").
 
@@ -250,4 +249,5 @@ Web: [cloud.infinibotos.com/licenses](https://cloud.infinibotos.com/licenses)
 
 | Version | Effective | Changes |
 |---|---|---|
+| 2.0 | 2026-12-31 | Aligned with the Apache-2.0 Open Core + Private Commercial Modules model (see Tier Schedule v2.0). |
 | 1.0 | 2026-10-27 | First public version. Names Kingly Intelligence Systems LLC as Licensor; Delaware law and courts with a jury waiver; per-tier scope (one product / own products / resale + white-label / OEM); revenue-limit self-certification with a 30-day upgrade window; light audit right; auto-renewal and cancellation via Whop; conservative refund policy; 30-day wind-down; mutual limited indemnities; AI-output, export and data-protection terms; click-through acceptance and version tracking. Replaces the 2026-10-26 pre-launch draft. |

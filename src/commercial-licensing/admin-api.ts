@@ -1,5 +1,5 @@
-import { requireOwner, type OwnerCheck } from "../fleet/admin/auth.js";
-import { neon, type Sql } from "../saas/neon.js";
+import { requireOwner, type OwnerCheck } from "../open-core/fleet-auth.js";
+import { neon, type Sql } from "../open-core/hosted-compat/neon.js";
 import { sendCommercialLicenseEmail } from "./email.js";
 import { runCommercialLicenseMigrations } from "./schema.js";
 import {

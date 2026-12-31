@@ -24,7 +24,7 @@
 
 import { getCommandLaneConcurrency, setCommandLaneConcurrency } from "../process/command-queue.js";
 import { CommandLane } from "../process/lanes.js";
-import { isSaasMode } from "../saas/config.js";
+import { isSaasMode } from "../open-core/hosted-compat/config.js";
 import { getGatewayBroadcaster } from "./coder-runtime/subagent-broadcast.js";
 import { ensureBuildQueueInstalled } from "./build-queue.js";
 import { nextPlan, resolvePlanLimits, type PlanLimits } from "./plan-limits.js";
@@ -117,7 +117,7 @@ let planCache: { tenantId: string; plan: string; at: number } | null = null;
 export type PlanLookup = (tenantId: string) => Promise<string | null>;
 
 async function neonPlanLookup(tenantId: string): Promise<string | null> {
-  const { neon, neonConfigured } = await import("../saas/neon.js");
+  const { neon, neonConfigured } = await import("../open-core/hosted-compat/neon.js");
   if (!neonConfigured()) return null;
   const rows = await neon()`select plan from tenants where id = ${tenantId} limit 1`;
   const plan = rows[0]?.plan;

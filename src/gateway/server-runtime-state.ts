@@ -52,7 +52,7 @@ import {
 } from "../ollama/ensure-ollama.js";
 import { ensureKokoroRunning, startKokoroHealthPing } from "./kokoro-bootstrap.js";
 import { bootstrapVoiceRuntime } from "./voice/bootstrap.js";
-import { localProvidersEnabled } from "../saas/config.js";
+import { localProvidersEnabled } from "../open-core/hosted-compat/config.js";
 
 export async function createGatewayRuntimeState(params: {
   cfg: import("../config/config.js").InfinibotConfig;

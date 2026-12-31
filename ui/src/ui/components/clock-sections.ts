@@ -30,9 +30,7 @@ export type ClockSectionModule = {
 };
 
 /** First-party clock-section bodies, keyed by manifest `clockSections[].builtin`. */
-export const FIRST_PARTY_CLOCK_SECTIONS: Readonly<Record<string, () => Promise<ClockSectionModule>>> = {
-  "infinitrade-sessions": () => import("../../../../extensions/infinitrade/ui/clock-sessions.js"),
-};
+export const FIRST_PARTY_CLOCK_SECTIONS: Readonly<Record<string, () => Promise<ClockSectionModule>>> = {};
 
 // ── per-user toggle state ────────────────────────────────────────────────
 

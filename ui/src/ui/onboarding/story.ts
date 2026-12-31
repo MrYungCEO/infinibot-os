@@ -14,7 +14,7 @@
  * level), no emoji, and never says "Vault" or "KinglyVault".
  */
 import type { UseCaseId } from "./use-cases";
-import { LADDER_KEYS, PLANS } from "../../../../src/saas/plans/ladder";
+import { LADDER_KEYS, PLANS } from "../../../../src/open-core/hosted-compat/plans/ladder";
 
 // ── Chapters ───────────────────────────────────────────────────────────────
 

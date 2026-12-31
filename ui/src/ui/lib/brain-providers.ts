@@ -14,7 +14,7 @@ import {
   ONBOARDING_PROVIDERS,
   onboardingProviderTitle,
   type ProviderRuntime,
-} from "../../../../src/saas/onboarding-catalog.js";
+} from "../../../../src/open-core/hosted-compat/onboarding-catalog.js";
 
 export interface BrainProvider {
   /** Catalogue id: the auth profile provider, the model-ref prefix and the fetchModels id. */

@@ -16,7 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { STATE_DIR, resolveStateDir } from "../../config/paths.js";
-import { isSaasTenantScope } from "../../saas/tenant-config.js";
+import { isSaasTenantScope } from "../../open-core/hosted-compat/tenant-config.js";
 import type { VoiceSetupConfig } from "../../voice/schema.js";
 import { lookupVoiceKey } from "./voice-keys.js";
 

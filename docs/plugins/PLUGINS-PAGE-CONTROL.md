@@ -10,7 +10,7 @@ kinds are ignored by the strict parser and listed in Setup › Plugins.
 
 ```jsonc
 {
-  "license": "FSL-1.1-ALv2",          // shown in Overview
+  "license": "Apache-2.0",          // shown in Overview
   "homepage": "https://…",
   "appearance": {
     // Colour DEFAULTS must be InfiniBot tokens: token:primary | accent | info |

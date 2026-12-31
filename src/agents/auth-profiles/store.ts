@@ -5,7 +5,7 @@ import { resolveOAuthPath } from "../../config/paths.js";
 import { loadJsonFile, saveJsonFile } from "../../infra/json-file.js";
 import { AUTH_STORE_LOCK_OPTIONS, AUTH_STORE_VERSION, log } from "./constants.js";
 import { syncExternalCliCredentials as syncExternalCliCredentialsRaw } from "./external-cli-sync.js";
-import { isSaasTenantScope } from "../../saas/tenant-config.js";
+import { isSaasTenantScope } from "../../open-core/hosted-compat/tenant-config.js";
 import { ensureAuthStoreFile, resolveAuthStorePath, resolveLegacyAuthStorePath } from "./paths.js";
 import type { AuthProfileCredential, AuthProfileStore, ProfileUsageStats } from "./types.js";
 

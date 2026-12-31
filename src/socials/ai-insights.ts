@@ -6,7 +6,7 @@
 import { getSocialAnalyticsStore, type PostMetric } from "./analytics-store.js";
 import { resolve } from "node:path";
 import { loadConfig } from "../config/config.js";
-import { localProvidersEnabled } from "../saas/config.js";
+import { localProvidersEnabled } from "../open-core/hosted-compat/config.js";
 
 // ═══════════════════════════════════════════════════════════════
 // TYPES

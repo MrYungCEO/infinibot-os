@@ -20,7 +20,7 @@ import { createCartesiaTts } from "./cartesia-tts.js";
 import { createDeepgramTts } from "./deepgram-tts.js";
 import { createNativeStt } from "./native-stt.js";
 import { createNativeTts } from "./native-tts.js";
-import { localProvidersEnabled } from "../../../saas/config.js";
+import { localProvidersEnabled } from "../../../open-core/hosted-compat/config.js";
 
 export class VoiceConfigError extends Error {}
 

@@ -100,7 +100,7 @@ export async function runCli(argv: string[] = process.argv) {
   // gateway never reads. No-op off the fleet.
   if (process.env.FLEET_TENANT_ID?.trim()) {
     try {
-      const { applyFleetTenantNamespace } = await import("../saas/fleet-tenant.js");
+      const { applyFleetTenantNamespace } = await import("../open-core/hosted-compat/fleet-tenant.js");
       applyFleetTenantNamespace();
     } catch {
       // best effort: commands still run against the shared root

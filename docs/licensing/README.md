@@ -1,29 +1,30 @@
-# Licensing: FSL core + proprietary hosted fleet
+# Licensing: Apache-2.0 Open Core + Private Proprietary Modules
 
-InfiniBot's own code is licensed under the **Functional Source License 1.1,
-ALv2 Future License** (`FSL-1.1-ALv2`) — see [`/LICENSE`](../../LICENSE),
-[`/LICENSING.md`](../../LICENSING.md) and [`/NOTICE`](../../NOTICE). Every
-release converts to Apache-2.0 two years after it ships. Anyone can self-host.
+InfiniBot's public core is open source under the **Apache License, Version 2.0**
+(`Apache-2.0`) — see [`/LICENSE`](../../LICENSE), [`/LICENSING.md`](../../LICENSING.md),
+and [`/NOTICE`](../../NOTICE). Anyone can use, modify, self-host, and build on
+the public core under Apache-2.0.
 
-(This file previously described an AGPL-3.0-only open core. That plan was
-superseded by the FSL decision in release/launch-1; the fleet carve-out below
-is unchanged.)
+Copyright holder: **Kingly Intelligence Systems, LLC** (Delaware).
 
-## The one exception: the hosted fleet control plane
+## Open-Core Split
 
-| Path | License |
+| Scope | License |
 | --- | --- |
-| `src/fleet/**` | Proprietary — [`src/fleet/LICENSE`](../../src/fleet/LICENSE) |
-| `deploy/fly/orchestrator/**` | Proprietary — [`src/fleet/LICENSE`](../../src/fleet/LICENSE) |
-| everything else (gateway, UI, gateway container `Dockerfile.fleet-gateway`, `deploy/fly/gateway/**`) | FSL-1.1-ALv2 |
+| Public open-source core (`MrYungCEO/infinibot-os`: gateway, agent runtime, Control UI, CLI, MCP, federation, local voice, core extensions, RoboVoice bridge) | `Apache-2.0` — [`/LICENSE`](../../LICENSE) |
+| Hosted multi-tenant fleet control plane (`src/fleet/**`, `deploy/fly/orchestrator/**`) | Proprietary — [`src/fleet/LICENSE`](../../src/fleet/LICENSE) |
+| Private Pro/Agency/Commercial modules (paid plugins, SaaS billing/entitlements, White-Label Builder, Vertical AI OS kits, private content pipelines) | Proprietary / Commercial — see [`/COMMERCIAL.md`](../../COMMERCIAL.md) and [`PRIVATE-SPLIT.md`](./PRIVATE-SPLIT.md) |
 
-The orchestrator/router, tenant Machine provisioning, wake/suspend/reaper,
-the `fleet_machines` registry, metering/billing and the owner admin console
-are not needed to self-host InfiniBot.
+None of the proprietary fleet or commercial modules are required to build or
+self-host the Apache-2.0 InfiniBot core.
 
-Trademarks: see [`/TRADEMARKS.md`](../../TRADEMARKS.md) and
-[`BRAND-USAGE.md`](./BRAND-USAGE.md). Third-party names/logos are used only to
-identify compatibility.
+## Third-Party Notices & Trademarks
 
-Open item: the copyright holder / legal entity name is still a placeholder
-(`NOTICE`, `src/fleet/LICENSE`) — owner to confirm.
+- Upstream Clawdbot/Moltbot (MIT) and Excalidraw (MIT) notices are preserved in
+  [`/NOTICE`](../../NOTICE).
+- Conditional runtime libraries (`@img/sharp-libvips` LGPL-3.0-or-later,
+  `lightningcss` MPL-2.0, `caniuse-lite` CC-BY-4.0) are documented in
+  [`/NOTICE`](../../NOTICE).
+- Trademarks: see [`/TRADEMARKS.md`](../../TRADEMARKS.md) and
+  [`BRAND-USAGE.md`](./BRAND-USAGE.md). Third-party names/logos are used only to
+  identify compatibility.

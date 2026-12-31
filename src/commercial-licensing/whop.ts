@@ -1,4 +1,4 @@
-import type { Sql } from "../saas/neon.js";
+import type { Sql } from "../open-core/hosted-compat/neon.js";
 import { COMMERCIAL_LICENSE_AGREEMENT_URL, COMMERCIAL_LICENSE_VERSION } from "./catalog.js";
 import { listCommercialTiers, saveTierWhopIds, type LicenseTierRow } from "./store.js";
 

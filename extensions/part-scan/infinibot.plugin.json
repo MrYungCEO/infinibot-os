@@ -6,7 +6,7 @@
   "version": "2026.9.28",
   "minHostVersion": "2026.6.30",
   "publisher": "infinibot",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "description": "Capture a part from a camera, reconstruct a metric color-textured 3D model, and inspect or export it in a native 3D viewer.",
   "engines": {
     "infinibot-plugin-api": "^2.0.0"

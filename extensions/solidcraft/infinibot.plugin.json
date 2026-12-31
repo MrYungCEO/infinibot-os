@@ -6,7 +6,7 @@
   "version": "2026.12.6",
   "minHostVersion": "2026.6.30",
   "publisher": "infinibot",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "description": "Agentic parametric 3D CAD: agents build parts with SolidCraft over MCP, you watch them build live in a holographic 3D viewer, and versions land on your projects.",
   "engines": {
     "infinibot-plugin-api": "^2.0.0"

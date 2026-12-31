@@ -55,7 +55,7 @@ describe("content-studio manifest", () => {
     const res = parseManifestV2(CONTENT_STUDIO_PLUGIN_ID, raw);
     expect(res.ok, res.ok ? "" : res.error).toBe(true);
     if (!res.ok) return;
-    expect(res.fields.license).toBe("FSL-1.1-ALv2");
+    expect(res.fields.license).toBe("Apache-2.0");
     expect(res.fields.appearance.monogram).toBe("CS");
     expect((raw.contributes as { tools: { name: string }[] }).tools.map((t) => t.name)).toContain(
       "content_pipeline",

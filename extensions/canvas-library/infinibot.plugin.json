@@ -5,7 +5,7 @@
   "version": "2026.9.28",
   "minHostVersion": "2026.6.30",
   "publisher": "infinibot",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "description": "HoloCanvas library: browse, preview, share and narrate saved infinite-canvas walkthroughs, and build new ones from reports or markdown. The canvas runtime (overlays, share links, work-review canvases) stays in core and works without this plugin.",
   "engines": {
     "infinibot-plugin-api": "^2.0.0"

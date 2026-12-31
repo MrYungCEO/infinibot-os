@@ -40,7 +40,7 @@ import {
   type ApprovalRecord,
 } from "../../autonomy/approval-registry.js";
 import { resolveGatewayPort, resolveSharedDir } from "../../config/paths.js";
-import { isSaasMode } from "../../saas/config.js";
+import { isSaasMode } from "../../open-core/hosted-compat/config.js";
 import { COMPONENTS, PRESETS } from "../../transfer/components.js";
 import { decodeCode } from "../../transfer/direct.js";
 import { agentSecretRef, getAgentSecret, isAgentSecretRef } from "../agent-secret-store.js";

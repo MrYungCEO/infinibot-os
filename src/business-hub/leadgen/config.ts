@@ -6,7 +6,7 @@
 
 import { getMeta, setMeta, type HubDb } from "../db.js";
 import { decryptSecret, encryptSecret } from "../../services/email/secret-crypto.js";
-import { isFleetTenantMachineEnv } from "../../saas/fleet-config-guard.js";
+import { isFleetTenantMachineEnv } from "../../open-core/hosted-compat/fleet-config-guard.js";
 import { assertPublicUrl } from "./http.js";
 import { getProvider, LEAD_PROVIDERS } from "./providers.js";
 import type {

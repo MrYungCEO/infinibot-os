@@ -5,7 +5,7 @@
   "version": "2026.10.6",
   "minHostVersion": "2026.6.30",
   "publisher": "infinibot",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "description": "Social content workspace: a drag-and-drop production pipeline (customizable stages, WIP limits) where every content item opens a rich markdown page with images, video and audio; free-form Ideas pages you can promote onto the board; content pages per channel with child databases, insights and Instagram/ManyChat connections; a video posting queue per page that posts through your own logged-in Instagram/TikTok accounts on Droid Swarm phones (schedule windows, daily caps, caption templates, approval mode, dry run); Content Intelligence (reel library, viral-format scoring, transcripts, trends); script generation with viral examples; the CMO and content agents.",
   "engines": {
     "infinibot-plugin-api": "^2.0.0"

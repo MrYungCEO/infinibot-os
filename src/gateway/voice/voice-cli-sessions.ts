@@ -24,7 +24,7 @@
 
 import fs from "node:fs";
 
-import { isFleetTenantMachineEnv } from "../../saas/fleet-config-guard.js";
+import { isFleetTenantMachineEnv } from "../../open-core/hosted-compat/fleet-config-guard.js";
 import { detectStartupPrompt, stripAnsi } from "./voice-cli-output.js";
 import type { VoiceCliTarget } from "./voice-cli-route.js";
 import { openCliTranscript, type CliTranscriptSource } from "./voice-cli-transcript.js";

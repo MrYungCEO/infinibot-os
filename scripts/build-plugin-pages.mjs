@@ -213,7 +213,7 @@ const FOOTER = `<footer class="footer">
     </div>
     <div class="footer__bottom">
       <nav class="footer__legal" aria-label="Legal" style="display:flex;flex-wrap:wrap;gap:6px 16px;width:100%;margin-bottom:6px"><a href="https://cloud.infinibotos.com/terms">Terms of Service</a><a href="https://cloud.infinibotos.com/privacy">Privacy Policy</a><a href="https://cloud.infinibotos.com/acceptable-use">Acceptable Use</a><a href="https://cloud.infinibotos.com/ai-terms">AI &amp; Agent Terms</a><a href="https://cloud.infinibotos.com/cookies">Cookies</a><a href="https://cloud.infinibotos.com/refunds">Refunds</a><a href="https://cloud.infinibotos.com/legal">Legal center</a></nav>
-      <span>© 2026 Kingly Intelligence Systems, LLC. InfiniBot is source-available under FSL-1.1-ALv2; each release becomes Apache-2.0 two years after it ships. Building a hosted, resale, white-label or OEM product on it? See <a href="https://cloud.infinibotos.com/licenses/">commercial licenses</a>.</span>
+      <span>© 2026 Kingly Intelligence Systems, LLC. InfiniBot's public core is open source under Apache-2.0. Looking for private Pro/Agency/Commercial modules, White-Label Builder, or Multi-Tenant Fleet? See <a href="https://cloud.infinibotos.com/licenses/">commercial licenses</a>.</span>
       <span>Trading plugins show analysis, not financial advice. OmniClinic supports research, not diagnosis.</span>
     </div>
   </div>

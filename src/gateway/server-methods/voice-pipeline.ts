@@ -27,7 +27,7 @@
  * cloud keys and the pipeline choice work everywhere.
  */
 
-import { localProvidersEnabled } from "../../saas/config.js";
+import { localProvidersEnabled } from "../../open-core/hosted-compat/config.js";
 import { probeChatterbox, resolveChatterboxFromConfig } from "../../tts/chatterbox.js";
 import {
   getNativeTtsEngine,

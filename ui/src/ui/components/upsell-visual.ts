@@ -9,7 +9,7 @@
 import { LitElement, html, unsafeCSS, type PropertyValues } from "lit";
 import { property } from "lit/decorators.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
-import { UPSELL_VISUAL_CSS, upsellVisualHtml, wireUpsellLoops, type UpsellFrame } from "../../../../src/saas/plans/upsell-visuals";
+import { UPSELL_VISUAL_CSS, upsellVisualHtml, wireUpsellLoops, type UpsellFrame } from "../../../../src/open-core/hosted-compat/plans/upsell-visuals";
 
 /** Where ui/public/upsell is served for this build (control UI base path aware). */
 export function upsellAssetBase(): string {

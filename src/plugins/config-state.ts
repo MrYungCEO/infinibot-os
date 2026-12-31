@@ -1,5 +1,5 @@
 import type { InfinibotConfig } from "../config/config.js";
-import { cloudPluginDecision } from "../saas/fleet-plugins.js";
+import { cloudPluginDecision } from "../open-core/hosted-compat/fleet-plugins.js";
 import { pluginAccessDecision } from "./entitlements/access.js";
 import { defaultSlotIdForKey } from "./slots.js";
 import type { PluginRecord } from "./registry.js";
@@ -31,8 +31,14 @@ const PACKAGE_SOURCES: ReadonlySet<string> = new Set(["zip", "url", "registry"])
  *  - kinglyvault-relay: KinglyVault Connect. No network traffic until paired;
  *    on by default so onboarding / Plugins / Settings can link KinglyVault in
  *    one click and the UI never calls a missing kvconnect.* method.
+ *  - robovoice-bridge: Thin cross-app link bridge for RoboVoice Desktop/Edge.
+ *    Idle with zero network traffic until RoboVoice Desktop invokes the
+ *    robovoice.link.* / robovoice.test RPCs.
  */
-export const BUNDLED_ENABLED_BY_DEFAULT = new Set<string>(["kinglyvault-relay"]);
+export const BUNDLED_ENABLED_BY_DEFAULT = new Set<string>([
+  "kinglyvault-relay",
+  "robovoice-bridge",
+]);
 
 const normalizeList = (value: unknown): string[] => {
   if (!Array.isArray(value)) return [];

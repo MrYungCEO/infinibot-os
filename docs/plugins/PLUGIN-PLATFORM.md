@@ -342,7 +342,7 @@ spike proves both load side by side). Implemented subset is marked ✅.
   "version": "2026.9.28",                     // plugin's own version (semver or calver)
   "publisher": "infinibot",                   // ✅ registry publisher handle (= SaaS account/org)
   "description": "…",
-  "license": "FSL-1.1-ALv2",                  // publisher's license (SPDX), checked at submission
+  "license": "Apache-2.0",                  // publisher's license (SPDX), checked at submission
   "engines": { "infinibot-plugin-api": "^2.0.0" },   // ✅ semver range vs PLUGIN_API_VERSION
   "runtime": "in-process",                    // "in-process" | "sandboxed" (default for UGC)
   "rpcNamespace": "infinicode",               // optional; defaults to id

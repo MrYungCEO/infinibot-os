@@ -12,7 +12,7 @@ import {
 import { resolveUserPath } from "../utils.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "./workspace.js";
 import { resolveCliRoutingDecision } from "./cli-routing.js";
-import { isSaasTenantScope, resolveTenantWorkspaceRoot } from "../saas/tenant-config.js";
+import { isSaasTenantScope, resolveTenantWorkspaceRoot } from "../open-core/hosted-compat/tenant-config.js";
 
 export { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 

@@ -128,7 +128,7 @@ import { createKnowledgeGraphTool } from "./tools/knowledge-graph-tool.js";
 import { createAutonomousTaskTool } from "./tools/autonomous-task-tool.js";
 import { createAndroidOpsTool } from "./tools/android-ops-tool.js";
 import { createLaunchPanelTool } from "./tools/launch-panel-tool.js";
-import { isSaasMode } from "../saas/config.js";
+import { isSaasMode } from "../open-core/hosted-compat/config.js";
 
 export function createInfiniBotTools(options?: {
   sandboxBrowserBridgeUrl?: string;

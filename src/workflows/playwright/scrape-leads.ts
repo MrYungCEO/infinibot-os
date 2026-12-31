@@ -17,7 +17,7 @@ import {
   findChromeExecutableMac,
   findChromeExecutableWindows,
 } from "../../browser/chrome.executables.js";
-import { resolveHostedFeatures } from "../../saas/hosted-features.js";
+import { resolveHostedFeatures } from "../../open-core/hosted-compat/hosted-features.js";
 
 // ── Public types ─────────────────────────────────────────────────────────────
 

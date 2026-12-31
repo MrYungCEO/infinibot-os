@@ -18,9 +18,9 @@
  */
 
 import type { InfinibotConfig } from "../../config/config.js";
-import { platformSecret } from "../../saas/config.js";
-import { isFleetTenantMachine } from "../../saas/fleet-plugins.js";
-import { fleetTenantAuthHeader } from "../../saas/fleet-registry-auth.js";
+import { platformSecret } from "../../open-core/hosted-compat/config.js";
+import { isFleetTenantMachine } from "../../open-core/hosted-compat/fleet-plugins.js";
+import { fleetTenantAuthHeader } from "../../open-core/hosted-compat/fleet-registry-auth.js";
 import { entitlementFromState, readEntitlementFile, tokenState } from "../entitlements/store.js";
 import { VERSION } from "../../version.js";
 import {

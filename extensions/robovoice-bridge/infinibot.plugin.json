@@ -1,0 +1,16 @@
+{
+  "id": "robovoice-bridge",
+  "name": "RoboVoice Bridge",
+  "version": "1.0.0",
+  "description": "Thin gateway bridge exposing robovoice.link.status, robovoice.link.start, robovoice.unlink, and robovoice.test RPCs for RoboVoice Desktop and Edge linking.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "apiBase": {
+        "type": "string",
+        "description": "Default RoboVoice API base URL (defaults to https://robovoice.io)."
+      }
+    }
+  }
+}

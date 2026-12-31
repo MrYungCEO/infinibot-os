@@ -348,7 +348,7 @@ export async function startBusinessHubService(): Promise<void> {
       if (!autopilotHasDueWork(db)) return;
       // A wake-mode cloud Machine must not idle-sleep mid-run; an empty tick
       // records nothing, so the scheduler alone never keeps it awake.
-      const { fleetWorkBegin, fleetWorkEnd } = await import("../saas/fleet-idle.js");
+      const { fleetWorkBegin, fleetWorkEnd } = await import("../open-core/hosted-compat/fleet-idle.js");
       fleetWorkBegin("business-hub:autopilot", "autopilot");
       try {
         await autopilotSchedulerTick(db);

@@ -5,7 +5,7 @@ import {
   readTailscaleStatusJson,
 } from "../infra/tailscale.js";
 import { runExec } from "../process/exec.js";
-import { isFleetTenantMachine } from "../saas/fleet-plugins.js";
+import { isFleetTenantMachine } from "../open-core/hosted-compat/fleet-plugins.js";
 import type {
   AgencyJoinUrlOptions,
   TailscaleCollaborationDependencies,

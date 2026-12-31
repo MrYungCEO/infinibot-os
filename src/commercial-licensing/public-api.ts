@@ -1,4 +1,4 @@
-import { neon, type Sql } from "../saas/neon.js";
+import { neon, type Sql } from "../open-core/hosted-compat/neon.js";
 import { runCommercialLicenseMigrations } from "./schema.js";
 import {
   createPendingLicense,

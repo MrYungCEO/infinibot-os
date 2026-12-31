@@ -13,7 +13,7 @@ import { join, dirname } from "node:path";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveReelPipelineSettings } from "../../content-studio/config.js";
 import { resolveStateDir } from "../../config/paths.js";
-import { isFleetTenantMachine } from "../../saas/fleet-plugins.js";
+import { isFleetTenantMachine } from "../../open-core/hosted-compat/fleet-plugins.js";
 import { getContentIntelStore } from "./store.js";
 import { checkVideoExists } from "./importer.js";
 import type { ContentIntelConfig } from "./types.js";

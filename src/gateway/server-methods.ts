@@ -12,7 +12,7 @@ import { agentsKnowledgeHandlers } from "./server-methods/agents-knowledge.js";
 import { transferHandlers } from "./server-methods/transfer.js";
 import { saasHandlers } from "./server-methods/saas.js";
 import { storageHandlers } from "./server-methods/storage.js";
-import { noteFleetRpc } from "../saas/fleet-idle.js";
+import { noteFleetRpc } from "../open-core/hosted-compat/fleet-idle.js";
 import { browserHandlers } from "./server-methods/browser.js";
 import { loopsHandlers } from "./server-methods/loops.js";
 import { channelsHandlers } from "./server-methods/channels.js";

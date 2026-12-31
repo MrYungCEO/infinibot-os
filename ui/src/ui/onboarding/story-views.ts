@@ -5,7 +5,7 @@
  * tokens; every step carries a visual (inline SVG, a course cover, a plugin
  * logo); no emoji; plain words.
  */
-import { planVisualKey } from "../../../../src/saas/plans/upsell-visuals";
+import { planVisualKey } from "../../../../src/open-core/hosted-compat/plans/upsell-visuals";
 import "../components/upsell-visual";
 import { html, nothing, svg, type TemplateResult } from "lit";
 import { icon, type IconName } from "../icons";

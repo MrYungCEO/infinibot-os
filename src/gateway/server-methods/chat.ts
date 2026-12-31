@@ -2,7 +2,7 @@ import {
   ensureLocal,
   isArchivedElsewhere,
   storageErrorMessage,
-} from "../../saas/storage/tiering.js";
+} from "../../open-core/hosted-compat/storage/tiering.js";
 import { randomUUID } from "node:crypto";
 import { uiClientActivity } from "../ui-guide.js";
 import { renderScreenLine, wrapScreenContext } from "../../ui-actions/prompt.js";

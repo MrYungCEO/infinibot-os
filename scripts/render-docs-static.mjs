@@ -381,7 +381,7 @@ ${sidebarHtml(currentUrl)}
 <!--email_off-->
 ${body}
 <!--/email_off-->
-<div class="foot">InfiniBot · <a href="/docs/">Docs home</a> · <a href="/docs/start/getting-started/">Getting started</a> · <a href="/download">Download</a> · <a href="https://cloud.infinibotos.com/licenses/">Licensing</a> · <a href="/">Back to site</a><br>© 2026 Kingly Intelligence Systems, LLC. InfiniBot is source-available under FSL-1.1-ALv2; each release becomes Apache-2.0 two years after it ships.</div>
+<div class="foot">InfiniBot · <a href="/docs/">Docs home</a> · <a href="/docs/start/getting-started/">Getting started</a> · <a href="/download">Download</a> · <a href="https://cloud.infinibotos.com/licenses/">Licensing</a> · <a href="/">Back to site</a><br>© 2026 Kingly Intelligence Systems, LLC. InfiniBot's public core is open source under Apache-2.0.</div>
 </main>
 </div>
 </body>

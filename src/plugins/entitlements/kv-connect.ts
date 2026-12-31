@@ -20,7 +20,7 @@
  */
 import { randomBytes } from "node:crypto";
 import os from "node:os";
-import { isFleetTenantMachine } from "../../saas/fleet-plugins.js";
+import { isFleetTenantMachine } from "../../open-core/hosted-compat/fleet-plugins.js";
 import {
   entitlementsApiUrl,
   importEntitlementToken,

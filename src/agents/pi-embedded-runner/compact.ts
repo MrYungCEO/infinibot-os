@@ -1,4 +1,4 @@
-import { ensureLocal } from "../../saas/storage/tiering.js";
+import { ensureLocal } from "../../open-core/hosted-compat/storage/tiering.js";
 import fs from "node:fs/promises";
 import { checkSecureModelAsync } from "../../secure-mode/policy.js";
 import { isSecureSessionKey } from "../../secure-mode/session-key.js";

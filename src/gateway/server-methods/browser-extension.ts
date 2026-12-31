@@ -4,7 +4,7 @@ import {
   getBrowserExtensionGovernance,
 } from "../../browser/extension-governance.js";
 import { browserViewerAccess } from "../../browser/viewer/access.js";
-import { isSaasMode } from "../../saas/config.js";
+import { isSaasMode } from "../../open-core/hosted-compat/config.js";
 import { ErrorCodes, errorShape } from "../protocol/index.js";
 import type { GatewayClient, GatewayRequestHandlers, RespondFn } from "./types.js";
 

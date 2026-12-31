@@ -43,14 +43,14 @@ import {
   redactConfigForTenant,
   REDACTED as TENANT_REDACTED,
   updateTenantConfig,
-} from "../saas/tenant-config.js";
+} from "../open-core/hosted-compat/tenant-config.js";
 import {
   fleetConfigWriteDecision,
   isFleetTenantMachineEnv,
   isPlatformManagedEnvKey,
   sanitizeFleetTenantConfigWrite,
   tenantOverlaySyncFor,
-} from "../saas/fleet-config-guard.js";
+} from "../open-core/hosted-compat/fleet-config-guard.js";
 import type { InfinibotConfig, ConfigFileSnapshot, LegacyConfigIssue } from "./types.js";
 import { validateConfigObjectWithPlugins } from "./validation.js";
 import { compareInfiniBotVersions } from "./version.js";

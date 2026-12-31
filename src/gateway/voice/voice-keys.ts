@@ -17,7 +17,7 @@ import {
   type AuthProfileStore,
 } from "../../agents/auth-profiles.js";
 import { exportAuthProfilesToEnv } from "../../agents/auth-profiles/env-export.js";
-import { isSaasTenantScope } from "../../saas/tenant-config.js";
+import { isSaasTenantScope } from "../../open-core/hosted-compat/tenant-config.js";
 
 /** Cloud voice providers that can be used with a key. */
 export const VOICE_KEY_PROVIDERS = [

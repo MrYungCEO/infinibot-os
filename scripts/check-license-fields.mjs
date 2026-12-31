@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Checks that InfiniBot's own manifests and LICENSE agree on FSL-1.1-ALv2.
+// Checks that InfiniBot's own manifests and LICENSE agree on Apache-2.0.
 // Third-party packages vendored in the tree are listed in THIRD_PARTY_ALLOW.
 // Example plugins meant to be copied into other people's projects carry their
 // own permissive LICENSE file and are listed in EXAMPLE_ALLOW with the license
@@ -9,7 +9,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const EXPECTED = "FSL-1.1-ALv2";
+const EXPECTED = "Apache-2.0";
 const THIRD_PARTY_ALLOW = new Set(["skills/moltbook/package.json"]);
 const EXAMPLE_ALLOW = new Map([["examples/plugin-hello/package.json", "MIT"]]);
 const TEST_DIR = /(^|\/)(test|tests|__tests__|fixtures)\//;
@@ -17,8 +17,12 @@ const TEST_DIR = /(^|\/)(test|tests|__tests__|fixtures)\//;
 const problems = [];
 
 const license = readFileSync("LICENSE", "utf8");
-if (!license.startsWith("# Functional Source License, Version 1.1, ALv2 Future License")) {
-  problems.push("LICENSE is not the FSL-1.1-ALv2 text");
+if (
+  !license.includes("Apache License") ||
+  !license.includes("Version 2.0, January 2004") ||
+  !license.includes("http://www.apache.org/licenses/")
+) {
+  problems.push("LICENSE is not the standard Apache License, Version 2.0 text");
 }
 const notice = readFileSync("NOTICE", "utf8");
 if (!notice.includes("Copyright (c) 2025 Peter Steinberger")) {

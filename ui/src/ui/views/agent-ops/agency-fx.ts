@@ -15,7 +15,7 @@
  */
 
 import * as PIXI from "pixi.js";
-import gsap from "gsap";
+import tween from "../../lib/tween";
 
 // ════════════════════════════════════════════════════════════════
 // SHARED CONSTANTS (mirrors agency-world.ts theme)
@@ -901,10 +901,10 @@ export function cameraShake(
   const ox = viewport.x;
   const oy = viewport.y;
   const amt = Math.max(1, intensity);
-  gsap.killTweensOf(viewport);
+  tween.killTweensOf(viewport);
   // Decaying random-offset shake built from a small timeline of jitters,
   // always returning to origin. Uses only default-registered eases.
-  const tl = gsap.timeline();
+  const tl = tween.timeline();
   tl.timeScale(timeScale);
   const steps = 6;
   for (let i = 0; i < steps; i++) {

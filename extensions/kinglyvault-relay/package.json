@@ -2,7 +2,7 @@
   "name": "@infinibot/kinglyvault-relay",
   "version": "2026.11.30",
   "type": "module",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "description": "InfiniBot Learn Relay: outbound relay between this InfiniBot and InfiniBot Learn",
   "bin": { "infinibot-kv-connect": "./relay-client.mjs" },
   "infinibot": {

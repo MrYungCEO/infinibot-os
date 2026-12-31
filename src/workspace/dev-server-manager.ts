@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { resolveStateDir } from "../config/paths.js";
-import { isSaasMode } from "../saas/config.js";
+import { isSaasMode } from "../open-core/hosted-compat/config.js";
 import { resolveTmuxSocketName } from "../terminal/tmux-socket.js";
 import { detectWorkspace, planWorkspaceCommand } from "./detector.js";
 import { detectPortConflict, findFreePort } from "./ports.js";

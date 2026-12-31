@@ -48,7 +48,7 @@ import {
   cloudSelfHostOnlyMethod,
   cloudSelfHostOnlyTool,
   selfHostOnlyMessage,
-} from "../saas/fleet-plugins.js";
+} from "../open-core/hosted-compat/fleet-plugins.js";
 import { ErrorCodes, errorShape } from "../gateway/protocol/schema/error-codes.js";
 import type { MediaGenerationProvider } from "../media-generation/types.js";
 

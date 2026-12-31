@@ -1,4 +1,4 @@
-import type { Sql } from "../saas/neon.js";
+import type { Sql } from "../open-core/hosted-compat/neon.js";
 
 export const COMMERCIAL_LICENSE_MIGRATIONS = [
   {

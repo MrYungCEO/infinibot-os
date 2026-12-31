@@ -1,4 +1,4 @@
-import { ensureLocal } from "../../../saas/storage/tiering.js";
+import { ensureLocal } from "../../../open-core/hosted-compat/storage/tiering.js";
 import { onAgentEvent } from "../../../infra/agent-events.js";
 import fs from "node:fs/promises";
 import { isOwnerAccessSession } from "../../owner-access.js";

@@ -18,8 +18,8 @@
  * instead, so this gate stands aside there — but never inside the Electron
  * runtime of InfiniBot Desktop, which is never a fleet tenant.
  */
-import { firstPartyPriceSeed } from "../../saas/cloud/marketplace/first-party-pricing.js";
-import { isFleetTenantMachine } from "../../saas/fleet-plugins.js";
+import { firstPartyPriceSeed } from "../../open-core/hosted-compat/cloud/marketplace/first-party-pricing.js";
+import { isFleetTenantMachine } from "../../open-core/hosted-compat/fleet-plugins.js";
 import { entitlementFor, type EntitlementLookup } from "./store.js";
 
 export type PluginAccessPolicy = {

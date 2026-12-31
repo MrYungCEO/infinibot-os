@@ -1,7 +1,7 @@
 import { getLocalRuntimeManager, startLocalRuntimeManager } from "../local-runtimes/runtime.js";
 import { setAgentMailBroadcaster } from "./agent-mail-broadcast.js";
 import { startGpuActivityWatcher } from "../local-runtimes/gpu-activity.js";
-import { localProvidersEnabled as gpuWatchLocalEnabled } from "../saas/config.js";
+import { localProvidersEnabled as gpuWatchLocalEnabled } from "../open-core/hosted-compat/config.js";
 import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../agents/agent-scope.js";
 import { initSubagentRegistry } from "../agents/subagent-registry.js";
 import { registerSkillsChangeListener } from "../agents/skills/refresh.js";
@@ -28,7 +28,7 @@ import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
 import { applyCoreSurfacePluginMigrations } from "../plugins/core-surface-migrations.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveSharedDir, resolveStateDirWithLegacyEnv } from "../config/paths.js";
-import { fleetTenantStateDirs } from "../saas/fleet-tenant.js";
+import { fleetTenantStateDirs } from "../open-core/hosted-compat/fleet-tenant.js";
 import { clearAgentRunContext, onAgentEvent } from "../infra/agent-events.js";
 import { onHeartbeatEvent } from "../infra/heartbeat-events.js";
 import { startHeartbeatRunner } from "../infra/heartbeat-runner.js";
@@ -60,7 +60,7 @@ import { createExecApprovalHandlers } from "./server-methods/exec-approval.js";
 import { createExecApprovalForwarder } from "../infra/exec-approval-forwarder.js";
 import type { startBrowserControlServerIfEnabled } from "./server-browser.js";
 import { createChannelManager } from "./server-channels.js";
-import { fleetHostedChannelPlugins } from "../saas/fleet-channels.js";
+import { fleetHostedChannelPlugins } from "../open-core/hosted-compat/fleet-channels.js";
 import { createAgentEventHandler } from "./server-chat.js";
 import { createGatewayCloseHandler } from "./server-close.js";
 import { buildGatewayCronService } from "./server-cron.js";
@@ -220,7 +220,7 @@ export async function startGatewayServer(
   // services / timers / Bearer HTTP routes use the same data dir as its RPCs.
   if (process.env.FLEET_TENANT_ID?.trim()) {
     try {
-      const { applyFleetTenantNamespace } = await import("../saas/fleet-tenant.js");
+      const { applyFleetTenantNamespace } = await import("../open-core/hosted-compat/fleet-tenant.js");
       const ns = applyFleetTenantNamespace();
       log.info?.(`gateway: fleet tenant namespace ${ns ? "pinned" : "not known yet"}`);
     } catch (err) {
@@ -514,10 +514,10 @@ export async function startGatewayServer(
     .then((m) => m.startEventLoopLagMonitor())
     .catch(() => {});
   // Hosted tenants: tiered storage + quota + "never full" guard (no-op off the fleet).
-  void import("../saas/storage/guard.js").then((m) => m.startStorageGuard()).catch(() => {});
+  void import("../open-core/hosted-compat/storage/guard.js").then((m) => m.startStorageGuard()).catch(() => {});
   // Hosted tenants: failed runs, provider / key errors, tool + MCP failures and crashes
   // → the orchestrator's reliability monitor (no content). No-op off the fleet.
-  void import("../saas/ops-reporter.js").then((m) => m.startOpsReporter()).catch(() => {});
+  void import("../open-core/hosted-compat/ops-reporter.js").then((m) => m.startOpsReporter()).catch(() => {});
   // Small cloud machines: keep agent children (CLIs, MCP servers) ahead of the
   // gateway for the OOM killer. Only when the entrypoint set INFINIBOT_OOM_CHILD_ADJ.
   void import("../agents/oom-priority.js").then((m) => m.startOomPrioritySweeper()).catch(() => {});
@@ -922,11 +922,11 @@ export async function startGatewayServer(
       // LLMs and would keep a wake-mode Machine from ever sleeping).
       if (process.env.FLEET_TENANT_ID?.trim()) {
         try {
-          const { startFleetKeepAwake } = await import("../saas/fleet-keepawake.js");
+          const { startFleetKeepAwake } = await import("../open-core/hosted-compat/fleet-keepawake.js");
           fleetKeepAwakeStop = startFleetKeepAwake(process.env, (m) => logCron.info(m));
           // Activity-based idle sleep (wake-mode plans): an open tab alone no
           // longer keeps the Machine awake (src/saas/fleet-idle.ts).
-          const { startFleetIdle } = await import("../saas/fleet-idle.js");
+          const { startFleetIdle } = await import("../open-core/hosted-compat/fleet-idle.js");
           fleetIdleStop = startFleetIdle(
             {
               broadcast: (event, payload) => broadcast(event, payload, { dropIfSlow: true }),

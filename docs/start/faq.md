@@ -19,7 +19,7 @@ New to InfiniBot? The [6-minute setup guide](/docs/start/getting-started/#setup-
 
 ### Is it safe?
 
-The installer is unsigned for now, so Windows may show a blue "Windows protected your PC" screen: click **More info**, then **Run anyway**. You can verify the file's checksum on the [download page](/download#verify). InfiniBot runs on your computer, and Secure Mode keeps chats on local models only. InfiniBot is source-available under the Functional Source License (FSL).
+The installer is unsigned for now, so Windows may show a blue "Windows protected your PC" screen: click **More info**, then **Run anyway**. You can verify the file's checksum on the [download page](/download#verify). InfiniBot runs on your computer, and Secure Mode keeps chats on local models only. InfiniBot's public core is OSI open source under Apache-2.0.
 
 ### Why does Windows say "Windows protected your PC"?
 
@@ -59,13 +59,13 @@ Yes, optionally. Multi-user workspaces are off by default. When the owner turns 
 
 ### What licence is InfiniBot under?
 
-The Functional Source License, FSL-1.1-ALv2. Self-hosting is free, including inside your company. Offering a competing commercial product or service needs a [commercial license](https://cloud.infinibotos.com/licenses/). Each release becomes Apache-2.0 two years after it ships.
+InfiniBot follows an **open-core** model. The public core (`infinibot-os`) is OSI open source under the **Apache License, Version 2.0 (`Apache-2.0`)** — free to use, modify, self-host, and build on. Private Pro, Agency, and Commercial modules (Multi-Tenant Fleet, Pro & Agency plugins, White-Label Builder, Vertical AI OS kits) are licensed separately under a [commercial license](https://cloud.infinibotos.com/licenses/).
 
 ### Can I use InfiniBot commercially?
 
-Yes. Using, modifying and self-hosting InfiniBot is free under the Functional Source License (FSL-1.1-ALv2), including inside your company and for client work. You only need a [commercial license](https://cloud.infinibotos.com/licenses/) for a Competing Use: making InfiniBot available to others in a commercial product or service that substitutes for it or offers substantially similar functionality, such as selling a hosted, resale, white-label or OEM product built on InfiniBot.
+Yes. Using, modifying, self-hosting, and building commercial products on top of the public InfiniBot core is free under **Apache-2.0** (retain `LICENSE` and `NOTICE` and use your own branding). You only need a [commercial license](https://cloud.infinibotos.com/licenses/) if you want licensed access to private Pro/Agency/Commercial modules (Multi-Tenant Fleet, Pro & Agency plugins, White-Label Builder, Vertical AI OS kits) or commercial support and SLAs.
 
-Commercial licenses: Indie Commercial $299 a year, Team / Business $1,499 a year, Agency / Reseller $2,499 every 6 months, and Enterprise / OEM $2,499 every 60 days. Enterprise perpetual rights for a fixed major version start at $49,999 by written quote. Each release also becomes Apache-2.0 two years after it ships. See [commercial licenses](https://cloud.infinibotos.com/licenses/) for the full terms.
+Commercial tiers: Indie Commercial $299 a year, Team / Business $1,499 a year, Agency / Reseller $2,499 every 6 months, and Enterprise / OEM $2,499 every 60 days. Perpetual rights for a fixed major version of the private commercial modules start at $49,999 by written quote. See [commercial licenses](https://cloud.infinibotos.com/licenses/) for the full terms.
 
 ### Does the desktop app update itself?
 

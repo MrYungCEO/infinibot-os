@@ -3,7 +3,7 @@
   "version": "2026.11.30",
   "type": "module",
   "description": "InfiniBot Nextcloud Talk channel plugin",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "infinibot": {
     "extensions": [
       "./index.ts"

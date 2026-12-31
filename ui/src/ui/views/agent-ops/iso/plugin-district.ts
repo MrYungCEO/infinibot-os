@@ -18,7 +18,7 @@
  */
 
 import * as PIXI from 'pixi.js';
-import gsap from 'gsap';
+import tween, { type TweenHandle } from '../../../lib/tween';
 
 import { GALACTIC } from './galactic-theme';
 import { TILE_W, TILE_H } from './projection';
@@ -59,17 +59,17 @@ export interface DistrictRoom {
   highlight: PIXI.Graphics;
   hover: boolean;
   active: boolean;
-  breath: gsap.core.Tween | null;
+  breath: TweenHandle | null;
   /** Prop world positions, for the desk-side spark FX. */
   propPoints: PIXI.Point[];
-  /** Everything gsap may be tweening for this room (killed on dissolve/destroy). */
+  /** Everything the tween helper may be animating for this room (killed on dissolve/destroy). */
   tweenTargets: object[];
   /** Zoom-fade wrapper around the monogram sign (alpha = zoom fade). */
   signWrap: PIXI.Container;
   /** The monogram sign itself (build-in alpha + bob tween live here). */
   sign: PIXI.Container;
   signCorner: 'east' | 'west' | null;
-  signBob: gsap.core.Tween | null;
+  signBob: TweenHandle | null;
 }
 
 /** What the engine tells the district about each agent in a plugin room. */
@@ -483,7 +483,7 @@ export class PluginDistrict {
     const room = this.roomAtScreen(p.x, p.y);
     if (!room || room.spec.id !== down.roomId) return;
     if (this.domBlockClick && this.domToWorld && this.domBlockClick(this.domToWorld(p.x, p.y))) return;
-    gsap.fromTo(room.highlight, { alpha: 0.3 }, { alpha: room.active ? 0.12 : 0, duration: 0.45, ease: 'power2.out' });
+    tween.fromTo(room.highlight, { alpha: 0.3 }, { alpha: room.active ? 0.12 : 0, duration: 0.45, ease: 'power2.out' });
     this.options.onRoomClick(room.spec);
   };
 
@@ -602,16 +602,16 @@ export class PluginDistrict {
     if (animate && !this.options.reducedMotion) {
       container.alpha = 0;
       container.y = center.y + 36;
-      gsap.to(container, { alpha: 1, y: center.y, duration: BUILD_MS, ease: 'back.out(1.4)' });
+      tween.to(container, { alpha: 1, y: center.y, duration: BUILD_MS, ease: 'back.out(1.4)' });
       sprites.forEach((s, i) => {
         const sy = s.scale.y;
         s.scale.set(s.scale.x, 0.01);
-        gsap.to(s.scale, { y: sy, duration: 0.42, delay: 0.25 + i * 0.05, ease: 'back.out(2)' });
+        tween.to(s.scale, { y: sy, duration: 0.42, delay: 0.25 + i * 0.05, ease: 'back.out(2)' });
       });
       sign.alpha = 0;
-      gsap.to(sign, { alpha: 1, duration: 0.5, delay: 0.5 });
+      tween.to(sign, { alpha: 1, duration: 0.5, delay: 0.5 });
       label.container.alpha = 0;
-      gsap.to(label.container, { alpha: 1, duration: 0.5, delay: 0.4 });
+      tween.to(label.container, { alpha: 1, duration: 0.5, delay: 0.4 });
     }
   }
 
@@ -626,18 +626,18 @@ export class PluginDistrict {
     // Kill every tween that could still be driving this room (build-in rise,
     // prop pops, sign bob, glow) BEFORE destroying anything: a tween that
     // outlives its Pixi target throws "reading 'position' of null" each frame.
-    for (const t of room.tweenTargets) gsap.killTweensOf(t);
+    for (const t of room.tweenTargets) tween.killTweensOf(t);
     room.label.killTweens();
     const finish = () => {
-      for (const t of room.tweenTargets) gsap.killTweensOf(t);
+      for (const t of room.tweenTargets) tween.killTweensOf(t);
       if (room.label.container.parent) room.label.container.parent.removeChild(room.label.container);
       room.label.container.destroy({ children: true });
       if (room.container.parent) room.container.parent.removeChild(room.container);
       room.container.destroy({ children: true });
     };
     if (animate && !this.options.reducedMotion && !this.destroyed) {
-      gsap.to(room.label.container, { alpha: 0, duration: 0.3 });
-      gsap.to(room.container, { alpha: 0, y: room.container.y + 30, duration: DISSOLVE_MS, ease: 'power2.in', onComplete: finish });
+      tween.to(room.label.container, { alpha: 0, duration: 0.3 });
+      tween.to(room.container, { alpha: 0, y: room.container.y + 30, duration: DISSOLVE_MS, ease: 'power2.in', onComplete: finish });
     } else {
       finish();
     }
@@ -657,9 +657,9 @@ export class PluginDistrict {
       const lo = room.hover ? 0.14 : 0.09;
       const hi = room.hover ? 0.26 : 0.2;
       room.highlight.alpha = lo;
-      room.breath = gsap.to(room.highlight, { alpha: hi, duration: 1.2, yoyo: true, repeat: -1, ease: 'sine.inOut' });
+      room.breath = tween.to(room.highlight, { alpha: hi, duration: 1.2, yoyo: true, repeat: -1, ease: 'sine.inOut' });
     } else {
-      gsap.to(room.highlight, { alpha: room.hover ? 0.1 : 0, duration: 0.2 });
+      tween.to(room.highlight, { alpha: room.hover ? 0.1 : 0, duration: 0.2 });
     }
     room.label.setActive(room.active);
   }
@@ -722,12 +722,12 @@ export class PluginDistrict {
     const x = pick.at.x - center.x;
     const y = pick.at.y - center.y - SIGN_LIFT - 10;
     room.signBob?.kill();
-    gsap.killTweensOf(room.sign, 'x,y'); // keep the build-in alpha fade alive
+    tween.killTweensOf(room.sign, 'x,y'); // keep the build-in alpha fade alive
     const startBob = () => {
-      room.signBob = gsap.to(room.sign, { y: y - 4, duration: 2.2 + hashSeed(spec.id), yoyo: true, repeat: -1, ease: 'sine.inOut' });
+      room.signBob = tween.to(room.sign, { y: y - 4, duration: 2.2 + hashSeed(spec.id), yoyo: true, repeat: -1, ease: 'sine.inOut' });
     };
     if (animate && !this.options.reducedMotion && !this.destroyed) {
-      gsap.to(room.sign, { x, y, duration: 0.6, ease: 'power2.inOut', onComplete: startBob });
+      tween.to(room.sign, { x, y, duration: 0.6, ease: 'power2.inOut', onComplete: startBob });
     } else {
       room.sign.position.set(x, y);
       startBob();

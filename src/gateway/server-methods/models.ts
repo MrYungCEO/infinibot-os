@@ -5,7 +5,7 @@ import {
   validateModelsListParams,
 } from "../protocol/index.js";
 import type { GatewayRequestHandlers } from "./types.js";
-import { localProvidersEnabled } from "../../saas/config.js";
+import { localProvidersEnabled } from "../../open-core/hosted-compat/config.js";
 import { isLocalProviderId } from "../../agents/local-provider-id.js";
 import { type AuthProfileStore, ensureAuthProfileStore } from "../../agents/auth-profiles.js";
 import { hasAuthForProvider } from "../../agents/model-auth.js";

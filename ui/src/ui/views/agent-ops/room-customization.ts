@@ -11,7 +11,6 @@ import { customElement, property, state, query } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
 import { styleMap } from 'lit/directives/style-map.js';
 import * as PIXI from 'pixi.js';
-import gsap from 'gsap';
 import { rafLoop, type SchedulerHandle } from '../../perf/visibility-scheduler';
 import { icons } from '../../icons';
 

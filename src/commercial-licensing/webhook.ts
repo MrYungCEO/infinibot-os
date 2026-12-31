@@ -1,5 +1,5 @@
-import type { Sql } from "../saas/neon.js";
-import { parseWhopEvent, verifyWhopSignature } from "../saas/cloud/whop.js";
+import type { Sql } from "../open-core/hosted-compat/neon.js";
+import { parseWhopEvent, verifyWhopSignature } from "../open-core/hosted-compat/cloud/whop.js";
 import { sendCommercialLicenseEmail } from "./email.js";
 import {
   findLicenseForWhop,

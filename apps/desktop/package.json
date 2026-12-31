@@ -2,7 +2,7 @@
   "name": "@infinibot/desktop",
   "version": "2026.12.19",
   "description": "InfiniBot Desktop — Electron sidecar wrapper for the InfiniBot gateway",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "private": true,
   "main": "dist-electron/main.js",
   "scripts": {

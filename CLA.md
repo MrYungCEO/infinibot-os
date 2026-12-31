@@ -21,9 +21,8 @@ the Apache CCLA). -->
 - You grant a patent license for your contribution.
 - You confirm that you have the right to contribute it.
 - Everything you contribute to the public core is published under
-  FSL-1.1-ALv2 (or a more permissive license) and **converts to Apache-2.0 two
-  years after the release that contains it**, as the FSL guarantees. See the
-  pledge in [`LICENSING.md`](LICENSING.md#our-pledge).
+  **Apache-2.0** (or an equally permissive OSI open-source license). See
+  [`LICENSE`](LICENSE) and [`LICENSING.md`](LICENSING.md).
 
 To sign, comment on your pull request with the sentence the CLA bot asks for.
 You only need to sign once.
@@ -79,8 +78,8 @@ sublicense, and distribute Your Contributions and such derivative works.
 
 Without limiting the foregoing, this license includes the right for Us to
 distribute Your Contributions, and derivative works of them, under the
-license of the public Project (currently the Functional Source License,
-Version 1.1, ALv2 Future License) and under any other license terms,
+license of the public Project (currently the Apache License, Version 2.0)
+and under any other license terms,
 including proprietary terms, in commercial editions, OEM and white-label
 editions, and hosted services offered by Us or by Our licensees.
 
@@ -104,10 +103,8 @@ litigation is filed.
 ### 4. Our commitment
 
 We agree that each Contribution We include in a release of the public
-Project will be made available in that release under the Functional Source
-License, Version 1.1, ALv2 Future License, or under a license that is more
-permissive, so that it becomes available under the Apache License, Version
-2.0 no later than the second anniversary of that release.
+Project will be made available in that release under the Apache License,
+Version 2.0, or under a license that is at least as permissive.
 
 <!-- OWNER: confirm this commitment. It is what makes the CLA acceptable to
 most contributors; removing it is possible but will reduce contributions. -->

@@ -74,7 +74,7 @@ import {
   cloudPluginDecision,
   cloudPluginEnableRefusal,
   isFleetTenantMachine,
-} from "../../saas/fleet-plugins.js";
+} from "../../open-core/hosted-compat/fleet-plugins.js";
 import { CONFIG_DIR } from "../../utils.js";
 import { removePackageVersions } from "../../plugins/packages/install.js";
 import {

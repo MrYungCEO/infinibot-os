@@ -114,7 +114,7 @@ export default defineConfig(({ command }) => {
             if (/[\\/]node_modules[\\/](onnxruntime-web|@ricky0123[\\/]vad-web)[\\/]/.test(id)) return "onnx-vendor";
 
             // Animation libs
-            if (/[\\/]node_modules[\\/](framer-motion|gsap|@motionone)[\\/]/.test(id)) return "motion-vendor";
+            if (/[\\/]node_modules[\\/](framer-motion|@motionone)[\\/]/.test(id)) return "motion-vendor";
 
             // React + Chakra/Emotion must share a chunk to avoid duplicate React
             if (/[\\/]node_modules[\\/](react|react-dom|scheduler|@chakra-ui|@emotion)[\\/]/.test(id)) return "react-vendor";

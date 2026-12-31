@@ -4,7 +4,7 @@
   "type": "module",
   "private": true,
   "description": "MCP server giving InfiniBot agents full control of the Excalidraw canvas (rectangles, ellipses, arrows, text, freedraw, frames, images, group/arrange/view).",
-  "license": "FSL-1.1-ALv2",
+  "license": "Apache-2.0",
   "infinibot": {
     "extensions": [
       "./index.ts"

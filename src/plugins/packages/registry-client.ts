@@ -18,7 +18,7 @@ import { isAllowedPackageUrl, PACKAGE_ID_RE, PACKAGE_LIMITS } from "./format.js"
 import { isValidSemver } from "./semver.js";
 import { normalizeSha256, PackageError } from "./zip-read.js";
 import { toText } from "../../utils/to-text.js";
-import { FLEET_TENANT_HEADER } from "../../saas/fleet-registry-auth.js";
+import { FLEET_TENANT_HEADER } from "../../open-core/hosted-compat/fleet-registry-auth.js";
 
 /** Production site origin (site/lib/layout.mjs SITE.origin). */
 export const DEFAULT_PLUGIN_REGISTRY_URL = "https://cloud.infinibotos.com";

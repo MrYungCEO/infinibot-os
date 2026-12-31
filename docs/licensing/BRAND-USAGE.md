@@ -31,7 +31,7 @@ not legal advice. Have counsel check the REMOVE/ADJUST calls before launch.
 
 ## Summary
 
-- InfiniBot's license (FSL-1.1-ALv2, later Apache-2.0) covers InfiniBot's own
+- InfiniBot's open-source license (`Apache-2.0`) covers InfiniBot's public core
   code only. It gives **no rights in third-party names or logos**. See
   [`TRADEMARKS.md`](../../TRADEMARKS.md#third-party-trademarks) and
   [`NOTICE`](../../NOTICE).

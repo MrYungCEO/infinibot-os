@@ -25,7 +25,7 @@ import { whisperBinaryPath, whisperModelPath } from "./native/paths.js";
 import { ensureVoiceStackHealthy } from "./docker-manager.js";
 import { ensureNativeVoiceEngine, setupUsesDocker } from "./local-setup/wire.js";
 import { resolveVoiceUrlsForNode } from "../server-voice-urls.js";
-import { localProvidersEnabled } from "../../saas/config.js";
+import { localProvidersEnabled } from "../../open-core/hosted-compat/config.js";
 
 export interface BootstrapLog {
   info: (msg: string) => void;

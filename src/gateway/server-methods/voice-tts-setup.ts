@@ -15,7 +15,7 @@
  */
 import { Readable } from "node:stream";
 
-import { localProvidersEnabled } from "../../saas/config.js";
+import { localProvidersEnabled } from "../../open-core/hosted-compat/config.js";
 import {
   DEFAULT_CLOUD_CONFIG,
   loadVoiceConfig,

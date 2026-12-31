@@ -21,7 +21,7 @@ import { applyVllmLoadSettings } from "../../local-runtimes/vllm-unit.js";
 import { applyUnitEnvSettings } from "../../local-models-hub/unit-settings.js";
 import { getGpuActivity } from "../../local-runtimes/gpu-activity.js";
 import { clearGpu, snapshotGpu } from "../../local-runtimes/gpu-clear.js";
-import { localProvidersEnabled } from "../../saas/config.js";
+import { localProvidersEnabled } from "../../open-core/hosted-compat/config.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 
 type Respond = GatewayRequestHandlerOptions["respond"];

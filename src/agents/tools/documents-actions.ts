@@ -435,7 +435,7 @@ export async function runDocumentAction(
       return importJobResult(await jobs.wait(job.id, AGENT_IMPORT_WAIT_MS));
     }
     case "import_notion_zip": {
-      const { isSaasMode } = await import("../../saas/config.js");
+      const { isSaasMode } = await import("../../open-core/hosted-compat/config.js");
       if (isSaasMode()) throw new Error("import from a local path is not available in hosted mode");
       const file = need(params, "path");
       const data = fs.readFileSync(file);
@@ -447,7 +447,7 @@ export async function runDocumentAction(
     case "import_obsidian": {
       // Vault from a local folder (path) or a public https git URL (url);
       // hosted plans upload a ZIP in the Documents import dialog instead.
-      const { isSaasMode } = await import("../../saas/config.js");
+      const { isSaasMode } = await import("../../open-core/hosted-compat/config.js");
       if (isSaasMode()) {
         throw new Error(
           "Hosted plans import Obsidian vaults as a ZIP from the Documents import dialog",

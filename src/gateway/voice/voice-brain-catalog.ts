@@ -102,7 +102,7 @@ async function apiProviders(cfg: InfinibotConfig, agentId: string, fresh: boolea
     { fetchModelsFor },
     { curateModels, pickDefaultModel },
   ] = await Promise.all([
-    import("../../saas/onboarding-catalog.js"),
+    import("../../open-core/hosted-compat/onboarding-catalog.js"),
     import("../../agents/model-auth.js"),
     import("../../agents/agent-scope.js"),
     import("../server-methods/quickstart-providers.js"),

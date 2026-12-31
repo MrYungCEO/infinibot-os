@@ -1162,8 +1162,8 @@ export function renderLocalSetup(props: LocalSetupProps): TemplateResult {
       sub: html`${sat
         ? "Join the InfiniBot you already run. No model keys needed on this machine."
         : "Five short steps. Only one model key is required."}
-        <span class="lsw-legal" data-testid="ls-legal">InfiniBot is licensed under
-          <a href="https://fsl.software/" target="_blank" rel="noopener">FSL-1.1-ALv2</a>. Hosted features (InfiniBot Cloud, courses, marketplace) are covered by the
+        <span class="lsw-legal" data-testid="ls-legal">InfiniBot's public core is licensed under
+          <a href="https://www.apache.org/licenses/LICENSE-2.0" target="_blank" rel="noopener">Apache-2.0</a>. Hosted features (InfiniBot Cloud, courses, marketplace) are covered by the
           <a href="https://cloud.infinibotos.com/terms" target="_blank" rel="noopener">Terms of Service</a> and
           <a href="https://cloud.infinibotos.com/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</span>`,
     },

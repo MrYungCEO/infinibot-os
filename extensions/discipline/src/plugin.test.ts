@@ -99,7 +99,7 @@ describe("discipline manifest", () => {
     const res = parseManifestV2("discipline", manifest);
     expect(res.ok, res.ok ? "" : res.error).toBe(true);
     if (!res.ok) return;
-    expect(res.fields.license).toBe("FSL-1.1-ALv2");
+    expect(res.fields.license).toBe("Apache-2.0");
     expect(res.fields.contributes.pages.map((p) => p.tab)).toEqual(["discipline", "focus"]);
     for (const img of [
       manifest.listing.cover,

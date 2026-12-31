@@ -3,7 +3,7 @@
  *
  * A light, dependency-free mirror of the 10 fixed sectors defined in the
  * isometric map (`views/agent-ops/iso/sector-layout.ts`). We deliberately do
- * NOT import that module: it pulls in pixi.js + gsap, which have no place in
+ * NOT import that module: it pulls in pixi.js, which have no place in
  * this plain-DOM/monospace twin. The ids/names/systems are copied verbatim so
  * the two surfaces read as the same station.
  */

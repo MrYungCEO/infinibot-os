@@ -77,7 +77,7 @@ describe("canvas-library manifest", () => {
     const res = parseManifestV2("canvas-library", manifest);
     expect(res.ok, res.ok ? "" : res.error).toBe(true);
     if (!res.ok) return;
-    expect(res.fields.license).toBe("FSL-1.1-ALv2");
+    expect(res.fields.license).toBe("Apache-2.0");
     expect(res.fields.appearance?.monogram).toBe("HC");
     expect(res.fields.contributes.pages).toEqual([
       expect.objectContaining({ tab: "canvas", route: "/canvas", builtin: "canvas-library" }),

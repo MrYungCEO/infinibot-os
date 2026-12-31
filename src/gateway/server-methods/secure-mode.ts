@@ -31,7 +31,7 @@ import {
   SECURE_TOOL_ALLOWLIST,
 } from "../../secure-mode/policy.js";
 import { getSecureModeRuntime, SecureModeLockedError } from "../../secure-mode/runtime.js";
-import { localProvidersEnabled } from "../../saas/config.js";
+import { localProvidersEnabled } from "../../open-core/hosted-compat/config.js";
 import { newSecureSessionKey } from "../../secure-mode/session-key.js";
 import {
   getResearchApprovals,

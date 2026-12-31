@@ -13,7 +13,7 @@
 
 import * as PIXI from "pixi.js";
 import { Viewport } from "pixi-viewport";
-import gsap from "gsap";
+import tween from "../../lib/tween";
 import type { MeshNode, MeshAgent, MeshMessage } from "./activity-map";
 import { buildSpriteAtlas, type SpriteAtlas } from "./agency-sprite-atlas";
 import {
@@ -2418,8 +2418,8 @@ export class AgencyWorld {
     // Reveal world with fade-in after initialisation
     setTimeout(() => {
       if (this._destroyed) return;
-      gsap.to(this.viewport, { alpha: 1, duration: 0.6, ease: "power2.out" });
-      gsap.to(loadG, {
+      tween.to(this.viewport, { alpha: 1, duration: 0.6, ease: "power2.out" });
+      tween.to(loadG, {
         alpha: 0,
         duration: 0.4,
         delay: 0.2,
@@ -3220,7 +3220,7 @@ export class AgencyWorld {
       this.opts.onNodeClick?.(node);
     });
 
-    gsap.from(b.container, { alpha: 0, y: b.container.y + 30, duration: 0.45, ease: "back.out(1.4)" });
+    tween.from(b.container, { alpha: 0, y: b.container.y + 30, duration: 0.45, ease: "back.out(1.4)" });
     if (!this.autoFit) {
       this.autoFit = true;
       setTimeout(() => this.zoomToFit(), 500);
@@ -3236,7 +3236,7 @@ export class AgencyWorld {
   removeNode(nodeId: string): void {
     const b = this.buildings.get(nodeId);
     if (!b) return;
-    gsap.to(b.container, {
+    tween.to(b.container, {
       alpha: 0,
       duration: 0.3,
       onComplete: () => {
@@ -3356,7 +3356,7 @@ export class AgencyWorld {
       const entry = char.building.zoneOf("entry");
       const ex = entry.worldOf(entry.seats[0] || null);
       char.target = ex;
-      gsap.to(char.container, {
+      tween.to(char.container, {
         alpha: 0,
         delay: 0.4,
         duration: 0.35,
@@ -3426,7 +3426,7 @@ export class AgencyWorld {
   }
 
   zoomIn(): void {
-    gsap.to(this.viewport.scale, {
+    tween.to(this.viewport.scale, {
       x: Math.min(this.viewport.scale.x * 1.25, 2.5),
       y: Math.min(this.viewport.scale.y * 1.25, 2.5),
       duration: 0.25,
@@ -3434,7 +3434,7 @@ export class AgencyWorld {
   }
 
   zoomOut(): void {
-    gsap.to(this.viewport.scale, {
+    tween.to(this.viewport.scale, {
       x: Math.max(this.viewport.scale.x / 1.25, 0.25),
       y: Math.max(this.viewport.scale.y / 1.25, 0.25),
       duration: 0.25,
@@ -3464,7 +3464,7 @@ export class AgencyWorld {
       1.4,
     );
     this.viewport.moveCenter(minX + w / 2, minY + h / 2);
-    gsap.to(this.viewport.scale, { x: target, y: target, duration: 0.35 });
+    tween.to(this.viewport.scale, { x: target, y: target, duration: 0.35 });
   }
 
   clear(): void {
@@ -3539,7 +3539,7 @@ export class AgencyWorld {
   setNodeFilter(id: string | null): void {
     this.nodeFilter = id;
     this.buildings.forEach((b) => {
-      gsap.to(b.container, {
+      tween.to(b.container, {
         alpha: id && b.data.id !== id ? 0.35 : 1,
         duration: 0.3,
       });
@@ -3573,7 +3573,7 @@ export class AgencyWorld {
     flash.endFill();
     flash.alpha = 0;
     this.uiLayer.addChild(flash);
-    const tl = gsap.timeline({
+    const tl = tween.timeline({
       onComplete: () => {
         if (flash.parent) flash.parent.removeChild(flash);
         flash.destroy();
