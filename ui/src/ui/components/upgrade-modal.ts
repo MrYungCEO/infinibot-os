@@ -1,4 +1,5 @@
-// Open-source build stub: the real module is part of the hosted product (see docs/licensing/PRIVATE-SPLIT.md).
+// Open-source build: points upgrades to the unified Suite pricing page.
+import { SUITE_PRICING_URL, openUpgrade } from "../cloud/upgrade";
 import type { Plan } from "../lib/license";
 
 export interface UpgradeModalOptions {
@@ -6,7 +7,10 @@ export interface UpgradeModalOptions {
 }
 
 export function openUpgradeModal(
-  _plan: Plan,
-  _highlightFeature?: string | null,
+  plan: Plan,
+  highlightFeature?: string | null,
   _opts?: UpgradeModalOptions,
-): void {}
+): void {
+  const target = String(plan) === "agency" ? "agency" : "pro";
+  void openUpgrade(target, { source: highlightFeature ?? SUITE_PRICING_URL });
+}

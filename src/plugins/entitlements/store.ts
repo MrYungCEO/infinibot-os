@@ -30,6 +30,7 @@ import { KINGLYVAULT_PLAN_LICENSE_PUBLIC_KEY, KINGLYVAULT_PUBLIC_KEY } from "./k
 import { ownerGrantEntitlement, ownerGrantStamp, ownerGrantSummary } from "./owner-grant.js";
 import { coerceString } from "../../shared/text/coerce.js";
 import { accountAllowsPlugin } from "../../license/account-entitlements.js";
+import { suiteLicenseCacheStamp } from "../../licensing/suite-license.js";
 
 export const ENTITLEMENT_AUDIENCE = "infinibot-plugins";
 /** Audience of a KinglyVault PLAN licence (license-jwt), not a plugin token. */
@@ -645,9 +646,10 @@ export function entitlementCacheStamp(
 ): string {
   const file = readEntitlementFile(env);
   const owner = ownerGrantStamp(now, env);
-  if (!file.token) return `none:${owner}`;
+  const suite = suiteLicenseCacheStamp({ env, now });
+  if (!file.token) return `none:${owner}:${suite}`;
   const digest = createHash("sha256").update(file.token).digest("hex").slice(0, 16);
-  return `${digest}:${tokenState(file.token, now).state}:${owner}`;
+  return `${digest}:${tokenState(file.token, now).state}:${owner}:${suite}`;
 }
 
 /** True when the cached token is due a refresh. */

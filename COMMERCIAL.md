@@ -19,12 +19,11 @@ model, so your AI provider bills you separately (a local model costs $0).
 
 | Plan | Price | What you get |
 | --- | --- | --- |
-| Self-host (Apache-2.0 Core) | $0 | Run the open-source core on your own hardware (desktop app, npm, or source) |
-| Free | $0 | Hosted, 30 active minutes a day, no Telegram/Slack |
-| Starter | $19/mo | Wakes on use, about 150 active hours a month (fair use) |
-| Pro | $49/mo | Always on + Pro plugins |
-| Business | $99/mo | More headroom for a small team: twice the agents and coders of Pro, 4 GB RAM, 3 seats |
-| Scale | $199/mo | Highest concurrency, 8 GB RAM, 10 seats, priority support |
+| Self-host (Apache-2.0 Core) | $0 | Run the open-source core on your own hardware (desktop app, npm, or source) + free Starter Pack lessons |
+| Free | $0 | Hosted preview + free Starter Pack lessons |
+| Learn + Cloud | $19/mo | Every InfiniBot Learn course (AI Agents, FlyPic, RoboVoice & Trading), 7-Day Launch Challenge + wake-on-use InfiniBot Cloud machine (~150 active hrs/mo fair use) |
+| Suite Pro | $49/mo | Everything in Learn + always-on 24/7 Cloud + all Pro plugins (including 100% BYOK **RoboVoice Pro** multi-location & multi-agent voice plugin, FlyPic Pro & Content Studio Pro) |
+| Agency / Scale | $199/mo | Everything in Pro + 5+ isolated client workspaces, white-label, custom domains & priority support |
 
 - Sign up (the Free plan needs no card): <https://cloud.infinibotos.com>
 - Pricing: <https://infinibotos.com/#pricing>

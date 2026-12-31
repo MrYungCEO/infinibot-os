@@ -97,6 +97,37 @@ export const PURCHASE_STYLES = css`
   .pu-upsell h1 { position: relative; margin: 6px 0 6px; font-size: 26px; color: var(--pp-fg); }
   .pu-upsell-sub { position: relative; margin: 0 0 18px; color: var(--pp-muted); font-size: 14px; }
 
+  .su-banner {
+    padding: 12px 14px; border-radius: 12px; margin: 10px 0 14px;
+    border: 1px solid color-mix(in srgb, var(--pp-accent) 45%, transparent);
+    background: radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--pp-accent) 18%, transparent), transparent 65%), var(--pp-card);
+  }
+  .su-banner strong { display: block; font-size: 13.5px; color: var(--pp-fg); }
+  .su-banner p { margin: 4px 0 0; font-size: 12.5px; color: var(--pp-muted); line-height: 1.45; }
+  .su-plans { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0 0 14px; }
+  .su-plan {
+    padding: 10px 12px; border-radius: 10px; border: 1px solid var(--pp-line); background: var(--pp-card);
+  }
+  .su-plan.is-pro { border-color: color-mix(in srgb, var(--pp-accent) 50%, var(--pp-line)); }
+  .su-plan-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; font-weight: 600; color: var(--pp-fg); }
+  .su-plan-price { color: var(--pp-accent); font-weight: 700; }
+  .su-plan-sub { margin: 4px 0 0; font-size: 11.5px; color: var(--pp-muted); line-height: 1.4; }
+  .su-checkout-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+  .su-divider {
+    display: flex; align-items: center; gap: 10px; margin: 14px 0 12px;
+    font-size: 11.5px; color: var(--pp-muted); text-transform: uppercase; letter-spacing: 0.05em;
+  }
+  .su-divider::before, .su-divider::after { content: ""; flex: 1; height: 1px; background: var(--pp-line); }
+  .su-key-label { display: block; font-size: 12.5px; font-weight: 600; color: var(--pp-fg); margin-bottom: 6px; }
+  .su-key-input {
+    width: 100%; box-sizing: border-box; min-height: 76px; padding: 8px 10px; border-radius: 10px;
+    border: 1px solid var(--pp-line-strong); background: rgba(0, 0, 0, 0.25); color: var(--pp-fg);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; resize: vertical;
+  }
+  .su-feedback { margin: 8px 0 0; font-size: 12.5px; line-height: 1.4; }
+  .su-feedback.is-err { color: var(--pp-danger, #f87171); }
+  .su-feedback.is-ok { color: var(--pp-accent, #fbbf24); }
+
   @media (max-width: 720px) {
     .pu-callout, .pu-account { grid-template-columns: auto minmax(0, 1fr); }
     .pu-callout-actions, .pu-account-actions { grid-column: 1 / -1; justify-content: flex-start; align-items: stretch; flex-direction: row; flex-wrap: wrap; }

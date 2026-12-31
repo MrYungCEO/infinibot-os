@@ -18,6 +18,12 @@
  * instead, so this gate stands aside there — but never inside the Electron
  * runtime of InfiniBot Desktop, which is never a fleet tenant.
  */
+import {
+  SUITE_PLANS,
+  hasSuiteEntitlement,
+  isSuiteProPlugin,
+  verifySuiteLicense,
+} from "../../licensing/suite-license.js";
 import { firstPartyPriceSeed } from "../../open-core/hosted-compat/cloud/marketplace/first-party-pricing.js";
 import { isFleetTenantMachine } from "../../open-core/hosted-compat/fleet-plugins.js";
 import { entitlementFor, type EntitlementLookup } from "./store.js";
@@ -28,8 +34,16 @@ export type PluginAccessPolicy = {
 };
 
 export function firstPartyAccessPolicy(id: string): PluginAccessPolicy {
-  const seed = firstPartyPriceSeed(id);
   const policy: PluginAccessPolicy = {};
+  if (isSuiteProPlugin(id)) {
+    policy.purchase = {
+      priceCents: SUITE_PLANS.pro.priceMonthlyUsd * 100,
+      currency: "USD",
+      interval: "once",
+    };
+    return policy;
+  }
+  const seed = firstPartyPriceSeed(id);
   if (seed.model === "paid" && seed.priceCents > 0) {
     policy.purchase = { priceCents: seed.priceCents, currency: "USD", interval: "once" };
   }
@@ -135,6 +149,19 @@ export function pluginAccessDecision(
   if (!requires.purchase || cloudPlanGoverns(env)) {
     return { status: "free", loadable: true, requires, price };
   }
+  // Unified Suite License (offline Ed25519 JWT) unlocks all 6 Suite Pro plugins.
+  if (isSuiteProPlugin(id) && hasSuiteEntitlement("infinibot", "pro", { env, now: opts.now })) {
+    const suite = verifySuiteLicense({ env, now: opts.now });
+    const tier = suite.payload?.tier ?? "pro";
+    return {
+      status: "unlocked",
+      loadable: true,
+      requires,
+      price,
+      source: `plan:${tier}`,
+      until: suite.payload?.exp ? new Date(suite.payload.exp * 1000).toISOString() : null,
+    };
+  }
   // A plan-wide "*" entitlement covers our paid plugins only, never third-party ones.
   const wildcard = Boolean(firstPartyAccessPolicy(id).purchase);
   const ent = (opts.lookup ?? entitlementFor)(id, opts.now, { wildcard });
@@ -176,9 +203,9 @@ export function pluginAccessDecision(
     loadable: false,
     requires,
     price,
-    // One ladder: first-party Pro plugins are included with Pro (no one-time sale).
+    // One ladder: first-party Pro plugins are included with Suite Pro (no one-time sale).
     reason: firstPartyAccessPolicy(id).purchase
-      ? "Included with Pro. Upgrade to Pro (or sign in with your Pro account) to turn it on."
+      ? "Suite Pro ($49/mo) · Unlocks InfiniBot + RoboVoice + FlyPic. Upgrade or activate your Suite License Key to turn it on."
       : `Paid plugin${price ? ` (${price.label})` : ""}. Buy it or restore a purchase to turn it on.`,
     ...(firstPartyAccessPolicy(id).purchase ? { requiredPlan: "pro" as const } : {}),
   };

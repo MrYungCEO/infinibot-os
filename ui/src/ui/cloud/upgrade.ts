@@ -1,11 +1,15 @@
 /**
  * Open the upgrade checkout (the existing Whop flow: POST /api/whop-checkout →
- * hosted checkout URL). Shared by the daily-limit upsells/gate and the plan
- * locks (Telegram / Slack on Free). Call it straight from a click handler: the
- * new tab is opened synchronously so popup blockers let it through, then
- * pointed at Whop once the URL is minted.
+ * hosted checkout URL). Shared by the daily-limit upsells/gate, locked Pro
+ * plugin preview cards, and the plan locks (Telegram / Slack on Free). Call it
+ * straight from a click handler: the new tab is opened synchronously so popup
+ * blockers let it through, then pointed at Whop once the URL is minted.
  *
- * Outside the hosted cloud (or signed out) it falls back to the pricing page.
+ * Outside the hosted cloud (or signed out) it falls back to the unified Suite
+ * pricing page at https://cloud.infinibotos.com/pricing.
+ *
+ * One Unified License = InfiniBot + RoboVoice + FlyPic
+ * (Free $0 · Suite Pro $49/mo · Agency $199/mo).
  */
 import { getClerkToken } from "../saas-clerk";
 import { safeCheckoutUrl } from "./checkout-resume";
@@ -16,8 +20,36 @@ export type UpgradeResult = { ok: true } | { ok: false; error: string };
 
 export const CHECKOUT_FAILED = "Checkout didn't open. Try again, or use the pricing page.";
 
+export const SUITE_PRICING_URL = "https://cloud.infinibotos.com/pricing";
+export const SUITE_UNIFIED_LICENSE_COPY = "One Unified License = InfiniBot + RoboVoice + FlyPic";
+export const SUITE_PRO_BANNER = "Suite Pro ($49/mo) · Unlocks InfiniBot + RoboVoice + FlyPic";
+
+export const SUITE_PLAN_TIERS = {
+  free: {
+    id: "free",
+    name: "Free",
+    priceLabel: "$0",
+    tagline: "Open-core InfiniBot, channels, memory, and local bridges.",
+  },
+  pro: {
+    id: "pro",
+    name: "Suite Pro",
+    priceLabel: "$49/mo",
+    tagline: "One Unified License = InfiniBot + RoboVoice + FlyPic. Unlocks all 6 Pro plugins.",
+  },
+  agency: {
+    id: "agency",
+    name: "Agency",
+    priceLabel: "$199/mo",
+    tagline: "One Unified License = InfiniBot + RoboVoice + FlyPic for teams & agencies.",
+  },
+} as const;
+
 function pricingUrl(): string {
-  return new URL("/pricing", window.location.origin).toString();
+  if (isCloudBuild()) {
+    return new URL("/pricing", window.location.origin).toString();
+  }
+  return SUITE_PRICING_URL;
 }
 
 export async function openUpgrade(plan = "pro", opts: { source?: string } = {}): Promise<UpgradeResult> {

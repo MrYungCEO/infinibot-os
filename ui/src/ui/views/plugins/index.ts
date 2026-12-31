@@ -110,7 +110,13 @@ import {
 import { kinglyVaultUrls } from "../../marketplace/kinglyvault.js";
 import { isCloudBuild } from "../../cloud/cloud-env.js";
 import { PLAN_CHANNELS_EVENT, channelUpgradeCta, channelsExcluded } from "../../cloud/plan-channels.js";
-import { openUpgrade } from "../../cloud/upgrade.js";
+import {
+  SUITE_PLAN_TIERS,
+  SUITE_PRICING_URL,
+  SUITE_PRO_BANNER,
+  SUITE_UNIFIED_LICENSE_COPY,
+  openUpgrade,
+} from "../../cloud/upgrade.js";
 import { getClerkToken } from "../../saas-clerk.js";
 import { marketplaceApiBase } from "../../marketplace/marketplace-api.js";
 import { PluginPurchases } from "./purchases.js";
@@ -121,6 +127,7 @@ import { PURCHASE_STYLES } from "./purchase-styles.js";
 type Note = { text: string; kind?: "ok" | "warn" | "err" };
 type Modal =
   | { kind: "enable"; plugin: PluginSummary; enabled: boolean }
+  | { kind: "suite-upgrade"; plugin: PluginSummary }
   | { kind: "config"; values: Record<string, unknown> }
   | { kind: "permission"; perm: PermissionState; granted: boolean }
   | { kind: "reload" }
@@ -250,6 +257,10 @@ export class PluginsView extends LitElement {
   @state() private landingPluginId: string | null = null;
   @state() private pending = new Map<string, boolean>();
   @state() private modal: Modal | null = null;
+  @state() private suiteLicenseDraft = "";
+  @state() private suiteLicenseBusy = false;
+  @state() private suiteLicenseError: string | null = null;
+  @state() private suiteLicenseSuccess: string | null = null;
   @state() private lightbox: Lightbox | null = null;
   @state() private runningSubagents: number | null = null;
   @state() private uninstallKeepData = true;
@@ -290,7 +301,46 @@ export class PluginsView extends LitElement {
       void this.select(id);
     },
     client: () => this.gwClient(),
+    openUpgradeModal: (id) => {
+      const plugin = this.plugins.find((p) => p.id === id);
+      if (plugin) this.openSuiteUpgradeModal(plugin);
+    },
   });
+
+  private openSuiteUpgradeModal(plugin: PluginSummary): void {
+    this.suiteLicenseDraft = "";
+    this.suiteLicenseBusy = false;
+    this.suiteLicenseError = null;
+    this.suiteLicenseSuccess = null;
+    this.openModal({ kind: "suite-upgrade", plugin });
+  }
+
+  private async activateSuiteLicenseKey(): Promise<void> {
+    const token = this.suiteLicenseDraft.trim();
+    if (!token) {
+      this.suiteLicenseError = "Paste your Suite License Key (Ed25519 JWT) first.";
+      return;
+    }
+    this.suiteLicenseBusy = true;
+    this.suiteLicenseError = null;
+    this.suiteLicenseSuccess = null;
+    try {
+      const res = await this.rpc<{ valid?: boolean; payload?: { tier?: string }; path?: string }>(
+        "license.suite.activate",
+        { token },
+      );
+      const tier = res?.payload?.tier === "agency" ? "Agency" : "Suite Pro";
+      this.suiteLicenseSuccess = `${tier} license activated (${res?.path ?? "~/.infinibot/license.jwt"}). Unlocking Pro plugins…`;
+      this.suiteLicenseDraft = "";
+      await this.refresh();
+      await this.pu.load();
+      if (this.selectedId) await this.loadDetail();
+    } catch (err) {
+      this.suiteLicenseError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.suiteLicenseBusy = false;
+    }
+  }
 
   private pendingTimer: ReturnType<typeof setInterval> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -2183,6 +2233,62 @@ export class PluginsView extends LitElement {
     const m = this.modal;
     if (!m) return nothing;
     const close = () => (this.modal = null);
+    if (m.kind === "suite-upgrade") {
+      return html`<div class="pp-modal-bg" @click=${(e: Event) => e.target === e.currentTarget && close()}>
+        <div class="pp-modal" role="dialog" aria-modal="true" aria-label=${`Unlock ${m.plugin.name}`} data-modal="suite-upgrade" tabindex="-1">
+          <h3>Unlock ${m.plugin.name}</h3>
+          <div class="su-banner">
+            <strong>${SUITE_PRO_BANNER}</strong>
+            <p>${SUITE_UNIFIED_LICENSE_COPY}</p>
+          </div>
+          <div class="su-plans">
+            <div class="su-plan is-pro">
+              <div class="su-plan-head"><span>${SUITE_PLAN_TIERS.pro.name}</span><span class="su-plan-price">${SUITE_PLAN_TIERS.pro.priceLabel}</span></div>
+              <p class="su-plan-sub">${SUITE_PLAN_TIERS.pro.tagline}</p>
+            </div>
+            <div class="su-plan">
+              <div class="su-plan-head"><span>${SUITE_PLAN_TIERS.agency.name}</span><span class="su-plan-price">${SUITE_PLAN_TIERS.agency.priceLabel}</span></div>
+              <p class="su-plan-sub">${SUITE_PLAN_TIERS.agency.tagline}</p>
+            </div>
+          </div>
+          <div class="su-checkout-row">
+            <a
+              class="pp-btn primary"
+              href=${SUITE_PRICING_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-suite-checkout
+            >Get Suite Pro ($49/mo) →</a>
+            <span class="pp-help" style="margin:0">Whop checkout · Instant unified key</span>
+          </div>
+          <div class="su-divider">Already have a Suite License Key?</div>
+          <label class="su-key-label" for="su-license-input">Paste your Suite License Key (saves to <span class="pp-code">~/.infinibot/license.jwt</span>)</label>
+          <textarea
+            id="su-license-input"
+            class="su-key-input"
+            placeholder="eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9...."
+            .value=${this.suiteLicenseDraft}
+            ?disabled=${this.suiteLicenseBusy}
+            @input=${(e: Event) => {
+              this.suiteLicenseDraft = (e.target as HTMLTextAreaElement).value;
+              this.suiteLicenseError = null;
+            }}
+          ></textarea>
+          ${this.suiteLicenseError ? html`<p class="su-feedback is-err" role="alert">${this.suiteLicenseError}</p>` : nothing}
+          ${this.suiteLicenseSuccess ? html`<p class="su-feedback is-ok" role="status">${this.suiteLicenseSuccess}</p>` : nothing}
+          <div class="pp-actions" style="justify-content:flex-end;margin-top:14px">
+            <button class="pp-btn" @click=${close}>Close</button>
+            <button
+              class="pp-btn primary"
+              data-modal-confirm
+              data-suite-activate
+              ?disabled=${this.suiteLicenseBusy}
+              @click=${() => void this.activateSuiteLicenseKey()}
+            >${this.suiteLicenseBusy ? "Activating…" : "Activate License Key"}</button>
+          </div>
+        </div>
+      </div>`;
+    }
     let title = "";
     let body: TemplateResult = html``;
     let confirmLabel = "Confirm";

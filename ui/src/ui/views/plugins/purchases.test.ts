@@ -86,4 +86,37 @@ describe("price tag: exactly one of Free / Included / Owned / Buy", () => {
     const cloudLocked = { ...locked, cloud: { loadable: false, status: "locked" } } as unknown as PluginSummary;
     expect(priceTag(cloudLocked)).toBeNull();
   });
+
+  it("all 6 Suite Pro plugins show locked preview cards until unlocked by Suite Pro", () => {
+    const suiteProIds = [
+      "business-agency",
+      "content-studio",
+      "community-manager",
+      "canvas-library",
+      "discipline",
+      "solidcraft",
+    ];
+    for (const id of suiteProIds) {
+      const gated = {
+        ...locked,
+        id,
+        name: id,
+        access: {
+          status: "locked-purchase" as const,
+          loadable: false,
+          reason: "Suite Pro ($49/mo) · Unlocks InfiniBot + RoboVoice + FlyPic.",
+          requires: { purchase: true },
+          price: { priceCents: 4900, currency: "USD" as const, label: "$49" },
+        },
+      } as PluginSummary;
+      expect(accessBlock(gated)).toMatchObject({ kind: "paid", label: "Locked" });
+      expect(primaryAction(gated)).toEqual({ kind: "buy", label: "Upgrade to Pro" });
+      expect(priceTag(gated)).toMatchObject({ kind: "buy", label: "Pro" });
+
+      const proUnlocked = unlocked("plan:pro");
+      expect(accessBlock(proUnlocked)).toBeNull();
+      expect(primaryAction(proUnlocked).kind).toBe("enable");
+      expect(priceTag(proUnlocked)).toMatchObject({ kind: "included" });
+    }
+  });
 });

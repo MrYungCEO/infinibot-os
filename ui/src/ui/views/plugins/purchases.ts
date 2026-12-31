@@ -29,6 +29,7 @@ type Host = {
   plugins: () => PluginSummary[];
   open: (id: string) => void;
   client: () => GatewayBrowserClient | null;
+  openUpgradeModal?: (pluginId: string) => void;
 };
 
 /** What a card says about price: exactly one of Free / Included / Owned / Buy. */
@@ -71,6 +72,8 @@ const SOURCE_LABEL: Record<string, string> = {
   sandbox: "Test purchase",
   admin: "Included (admin)",
   "admin:owner": "Owner licence",
+  "plan:pro": "Included in your Suite Pro plan",
+  "plan:agency": "Included in your Agency plan",
   "plan:ceo": "Included in your Pro plan",
   "plan:vip": "Included with your plan",
   "plan:gold": "Included in your Pro plan",
@@ -161,11 +164,15 @@ export class PluginPurchases {
     return Boolean(this.summary?.linked);
   }
 
-  /** Every gated plugin unlocks with the plan: ONE tap to the Pro checkout, then wait for it. */
+  /** Every gated plugin unlocks with Suite Pro ($49/mo · InfiniBot + RoboVoice + FlyPic). */
   buy(id: string): void {
+    if (this.host.openUpgradeModal) {
+      this.host.openUpgradeModal(id);
+      return;
+    }
     startUpgrade("pro", `plugins:${id}`);
     const name = this.host.plugins().find((p) => p.id === id)?.name ?? id;
-    this.note = { kind: "info", text: `Finish upgrading to Pro in the checkout that opened. ${name} and every other Pro plugin unlock here by themselves.` };
+    this.note = { kind: "info", text: `Finish upgrading to Suite Pro ($49/mo · InfiniBot + RoboVoice + FlyPic) in the checkout that opened. ${name} and every other Pro plugin unlock here once activated.` };
     this.watch(id);
     this.host.update();
   }
@@ -287,13 +294,13 @@ export class PluginPurchases {
     return html`<div class="pu-callout k-paid" data-access-callout="paid">
       <ib-upsell-visual class="pu-callout-shot" key=${`plugin:${p.id}`} size="thumb" caption="off" style="flex:none;width:132px"></ib-upsell-visual>
       <div class="pu-callout-main">
-        <strong>${a.status === "expired" ? "Your plan needs a re-check" : "Pro plugin"}</strong>
+        <strong>${a.status === "expired" ? "Your Suite License expired" : "Suite Pro ($49/mo) · Unlocks InfiniBot + RoboVoice + FlyPic"}</strong>
         <p>${a.status === "expired"
-          ? "Your saved plan is out of date on this InfiniBot. Re-check it on the Purchases tab, or upgrade to Pro."
-          : "Every Pro plugin is included in Pro. Upgrade once and it unlocks here by itself."}</p>
+          ? "Your saved Suite License is out of date. Renew at cloud.infinibotos.com/pricing or paste a new Suite License Key."
+          : "One Unified License = InfiniBot + RoboVoice + FlyPic. Upgrade to Suite Pro ($49/mo) or Agency ($199/mo), or paste your Suite License Key to unlock all 6 Pro plugins."}</p>
       </div>
       <div class="pu-callout-actions">
-        <button class="pm-action primary" data-buy=${p.id} data-upgrade-pro=${p.id} @click=${() => this.buy(p.id)}>Upgrade to Pro</button>
+        <button class="pm-action primary" data-buy=${p.id} data-upgrade-pro=${p.id} @click=${() => this.buy(p.id)}>Upgrade / Activate Key</button>
       </div>
     </div>`;
   }
@@ -342,7 +349,7 @@ export class PluginPurchases {
             </div>`;
           })}
         </div>
-        <p class="pu-fine">Pro includes every Pro plugin. Plan members turn them on right here.</p>
+        <p class="pu-fine">One Unified License = InfiniBot + RoboVoice + FlyPic. Suite Pro ($49/mo) and Agency ($199/mo) unlock every Pro plugin.</p>
       </section>`;
   }
 }

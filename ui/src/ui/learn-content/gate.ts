@@ -1,6 +1,7 @@
-// Open-source build stub: the real module is part of the hosted product (see LICENSING.md).
-/** Paid plugins are not in this build; send the user to the product page. */
+import { SUITE_PRICING_URL } from "../cloud/upgrade.js";
+
+/** Open the unified Suite Pro checkout / pricing page (InfiniBot + RoboVoice + FlyPic). */
 export function startUpgrade(_plan: string, _from: string): boolean {
-  window.open("https://infinibotos.com/pricing", "_blank", "noopener");
+  window.open(SUITE_PRICING_URL, "_blank", "noopener,noreferrer");
   return true;
 }

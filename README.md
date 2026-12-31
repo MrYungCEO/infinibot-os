@@ -26,7 +26,7 @@
   <a href="#-desktop-app--developer-setup"><strong>Desktop App</strong></a> ·
   <a href="#-what-infinibot-does"><strong>Features</strong></a> ·
   <a href="#-kingly-open-source-ai-suite"><strong>Suite Ecosystem</strong></a> ·
-  <a href="#-open-core-vs-pro--agency"><strong>Open Core vs Pro</strong></a> ·
+  <a href="#-open-core-vs-learn-pro--agency"><strong>Pricing &amp; Learn</strong></a> ·
   <a href="https://infinibotos.com/docs/"><strong>Docs</strong></a> ·
   <a href="https://cloud.infinibotos.com/learn"><strong>Learn</strong></a>
 </p>
@@ -175,17 +175,18 @@ Detailed comparisons: **[vs Devin](https://cloud.infinibotos.com/compare/vs-devi
 
 ---
 
-## 💎 Open Core vs. Pro & Agency
+## 💎 Open Core vs. Learn, Pro & Agency
 
-| Capability | **Open Core (`Apache-2.0` · Free)** | **Suite Pro (`$49/mo`)** | **Agency & Commercial (`$199/mo+`)** |
-| --- | :---: | :---: | :---: |
-| Desktop App, CLI, Local Models &amp; BYOK | ✅ | ✅ | ✅ |
-| Multi-Agent, Coding CLIs, Browser, Kanban, Knowledge Graph | ✅ | ✅ | ✅ |
-| Local Voice, Secure Mode, Plugin SDK, MCP &amp; RoboVoice Bridge | ✅ | ✅ | ✅ |
-| Always-On Private Cloud Machine &amp; InfiniBot Learn | — | ✅ | ✅ |
-| Pro Plugins (Content Studio Pro, FlyPic &amp; RoboVoice Pro Suites) | — | ✅ | ✅ |
-| Isolated Client Workspaces, Team RBAC, CRM &amp; White-Label Builder | — | — | ✅ |
-| Multi-Tenant Fleet, Vertical AI OS Kits &amp; Commercial SLAs | — | — | ✅ ([Commercial Tiers](./docs/licensing/COMMERCIAL-LICENSE-TIERS.md)) |
+| Capability | **Open Core (`Apache-2.0` · Free)** | **Learn + Cloud (`$19/mo`)** | **Suite Pro (`$49/mo`)** | **Agency (`$199/mo+`)** |
+| --- | :---: | :---: | :---: | :---: |
+| Desktop App, CLI, Local Models &amp; BYOK (`$0` markup) | ✅ | ✅ | ✅ | ✅ |
+| Multi-Agent, Coding CLIs, Browser, Kanban, MCP &amp; RoboVoice Bridge | ✅ | ✅ | ✅ | ✅ |
+| **InfiniBot Learn** (All AI, FlyPic, RoboVoice &amp; Trading Courses + 7-Day Challenge) | Starter Pack | ✅ | ✅ | ✅ |
+| Personal InfiniBot Cloud Machine | — | Wake-on-use | Always-On 24/7 | Always-On 24/7 |
+| **Pro Plugins** (Content Studio Pro, FlyPic Pro, **RoboVoice Pro 100% BYOK Multi-Location &amp; Multi-Agent Plugin**) | — | — | ✅ | ✅ |
+| 5+ Isolated Client Workspaces, White-Label, Custom Domain &amp; Commercial SLAs | — | — | — | ✅ ([Tiers](./docs/licensing/COMMERCIAL-LICENSE-TIERS.md)) |
+
+> **Start learning &amp; launch in the cloud for `$19/mo`:** **[InfiniBot Learn + Cloud](https://cloud.infinibotos.com/learn)** — every course, runnable workflow &amp; wake-on-use cloud machine included.
 
 ---
 
