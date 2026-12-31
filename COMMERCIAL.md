@@ -84,7 +84,7 @@ private modules) that want a commercial vendor behind it:
 ## Contact
 
 - Licensor: **Kingly Intelligence Systems, LLC** (Delaware)
-- Email (licensing and legal notices): **tharealyoungceo@gmail.com**
+- Email (licensing and legal notices): **legal@infinibotos.com**
 - Web: <https://cloud.infinibotos.com/licenses>
 
 Tell us what you are building, which private modules or vertical kits you need,

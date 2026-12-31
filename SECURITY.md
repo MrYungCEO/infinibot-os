@@ -13,10 +13,10 @@ Report privately through **GitHub private vulnerability reporting**:
 
 1. Go to the repository's **Security** tab.
 2. Click **Report a vulnerability**.
-<!-- OWNER: confirm the repo URL, and enable "Private vulnerability reporting" under Settings → Code security. -->
+
 Direct link: <https://github.com/MrYungCEO/infinibot-os/security/advisories/new>
 
-If you can't use GitHub, email <!-- OWNER: set security contact -->`SECURITY_CONTACT_EMAIL`.
+If you can't use GitHub, email **security@infinibotos.com**.
 
 Please include:
 
@@ -27,7 +27,6 @@ Please include:
 
 ### What to expect
 
-<!-- OWNER: adjust these targets to what you can actually commit to. -->
 - We aim to acknowledge reports within **3 business days**.
 - We'll keep you updated while we investigate and fix the issue.
 - We'll coordinate a disclosure date with you and credit you in the advisory

@@ -1,23 +1,21 @@
-# Trademark policy
+# Trademark Policy
 
-This policy covers the name **InfiniBot**, the tagline mark
-**InfiniBot — the AI OS**, and the InfiniBot logos and icons (together, "the
-Marks"). It is separate from the software license. The
-[FSL](LICENSE) lets you use and modify the code, but it gives you **no rights
-to the Marks**, except to display the license details and to identify us as
-the origin of the software.
-
-<!-- OWNER: have a lawyer review this policy before launch. -->
+This policy covers the names **InfiniBot**, **FlyPic**, **RoboVoice**,
+**KinglyVault**, the tagline mark **InfiniBot — the AI OS**, and the
+associated logos and icons (together, "the Marks"). It is separate from the
+software license. The [Apache License, Version 2.0](LICENSE) lets you use,
+modify, and redistribute the code, but under Section 6 it gives you **no rights
+to the Marks**, except as required for reasonable and customary use in
+describing the origin of the Software and reproducing the content of
+[`NOTICE`](NOTICE).
 
 ## Ownership and registration
 
-The Marks are owned by Kingly Intelligence Systems LLC, a Delaware limited liability company.
+The Marks are owned by **Kingly Intelligence Systems LLC**, a Delaware limited
+liability company.
 
-Registration is **pending**. <!-- OWNER: run a clearance search, then file
-"InfiniBot" (word mark) and the logo, and consider "InfiniBot — the AI OS",
-in the US (USPTO) and EU (EUIPO) in classes 9 and 42. Update this section
-with filing or registration numbers. --> Until registration, we claim the
-Marks as unregistered trademarks and use the ™ symbol.
+Until registration completes, we claim the Marks as trademarks and service
+marks of Kingly Intelligence Systems LLC (™).
 
 ## Why this policy exists
 
@@ -90,8 +88,8 @@ are used only to identify compatibility with those tools, are not covered by
 InfiniBot's license, and their use does not imply any endorsement,
 sponsorship or affiliation.
 
-The [FSL](LICENSE) (and the Apache License 2.0 it converts to) covers
-InfiniBot's own code only. **It grants no rights of any kind in third-party
+The [Apache License, Version 2.0](LICENSE) covers InfiniBot's own open-source
+code only. **It grants no rights of any kind in third-party
 names, logos or marks**, even where their image files ship in this
 repository. If you redistribute InfiniBot or build on it, you are responsible
 for following each owner's brand guidelines. Some icon path data comes from

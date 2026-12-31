@@ -20,14 +20,14 @@
 
 ## Billing
 
-- Every tier is a recurring subscription through Whop and **renews automatically** at the end of each period until you cancel in Whop or by email to tharealyoungceo@gmail.com. Cancelling stops the next renewal; your license runs to the end of the paid period.
+- Every tier is a recurring subscription through Whop and **renews automatically** at the end of each period until you cancel in Whop or by email to **legal@infinibotos.com**. Cancelling stops the next renewal; your license runs to the end of the paid period.
 - Agency and Enterprise bill every 180 and 60 days because our payment processor caps a single recurring card charge below $2,500 for this account. The annual economics shown above are approximate.
 - If a renewal payment fails, the license key stays valid for a 14-day grace period. After expiry or cancellation you have a 30-day wind-down period for existing customers (see Section 11 of the Agreement).
 - Fees are non-refundable once your license key is issued, except for duplicate or mistaken charges, non-delivery of the key within 5 business days, or where law requires (Section 10 of the Agreement).
 
 ## Custom terms & SLAs
 
-Custom seat/org limits, a perpetual license for a fixed major version of the private commercial modules (by written quote, starting at $49,999; updates and support separate), procurement terms, source escrow, dedicated SLAs, or custom indemnity/liability terms are available through a separate Order Form signed by both parties. Email tharealyoungceo@gmail.com.
+Custom seat/org limits, a perpetual license for a fixed major version of the private commercial modules (by written quote, starting at $49,999; updates and support separate), procurement terms, source escrow, dedicated SLAs, or custom indemnity/liability terms are available through a separate Order Form signed by both parties. Email **legal@infinibotos.com**.
 
 If an Order Form signed by both parties differs from this schedule, the Order Form controls.
 

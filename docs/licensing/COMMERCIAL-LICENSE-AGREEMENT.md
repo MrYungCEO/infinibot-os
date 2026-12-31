@@ -117,7 +117,7 @@ The Software includes open-source components licensed under their own terms (for
 
 9.2 **Automatic renewal.** **Your subscription renews automatically at the end of each billing period for another period of the same length, and Whop charges the payment method you used at the then-current price for your Tier, until you cancel.** We will give you at least 30 days' notice by email before any price increase takes effect at a renewal. Each successful renewal extends your Term and we issue an updated License Key.
 
-9.3 **How to cancel.** You can cancel at any time in your Whop account (Whop › Memberships) or by emailing https://infinibotos.com. Cancellation stops future renewals. Your license continues until the end of the billing period you have already paid for.
+9.3 **How to cancel.** You can cancel at any time in your Whop account (Whop › Memberships) or by emailing **legal@infinibotos.com** (or via [infinibotos.com](https://infinibotos.com)). Cancellation stops future renewals. Your license continues until the end of the billing period you have already paid for.
 
 9.4 **Renewal grace.** If a renewal payment fails, your License Key stays valid for a **14-day** grace period while payment is retried. If payment still fails, your license expires at the end of the grace period.
 
@@ -127,7 +127,7 @@ The Software includes open-source components licensed under their own terms (for
 
 10.2 **Taxes.** Fees do not include taxes. You are responsible for sales, use, VAT, GST and similar taxes on your purchase (other than taxes on our net income), whether Whop collects them at checkout or not.
 
-10.3 **Refunds.** **Fees are non-refundable once your License Key has been issued, including for partial billing periods,** except in these cases: (a) a duplicate or clearly mistaken charge, which we will refund; (b) if we do not deliver a License Key within 5 business days after your payment succeeds and you ask for a refund before we deliver it; and (c) where applicable law requires a refund. Request a refund by emailing https://infinibotos.com with your Whop receipt.
+10.3 **Refunds.** **Fees are non-refundable once your License Key has been issued, including for partial billing periods,** except in these cases: (a) a duplicate or clearly mistaken charge, which we will refund; (b) if we do not deliver a License Key within 5 business days after your payment succeeds and you ask for a refund before we deliver it; and (c) where applicable law requires a refund. Request a refund by emailing **legal@infinibotos.com** with your Whop receipt.
 
 10.4 **Effect of refunds and chargebacks.** A refund, chargeback or payment reversal ends the commercial rights bought with that payment, and we may revoke the related License Key. Your Apache-2.0 rights to the public core are not affected.
 
@@ -219,7 +219,7 @@ This Agreement does not require you to give us personal data about your customer
 
 21.2 **Force majeure.** Neither party is liable for a delay or failure to perform (other than payment obligations) caused by events beyond its reasonable control, such as natural disasters, war, terrorism, labor disputes, government action, epidemics, and failures of the internet, hosting, payment or utility providers.
 
-21.3 **Notices.** We may give you notice by email to the address on your order or account, or by posting on [cloud.infinibotos.com/licenses](https://cloud.infinibotos.com/licenses) for general changes. You must give us legal notices **by email to https://infinibotos.com**, with "Legal Notice" in the subject line. Email notice is effective on the next business day after it is sent, unless the sender receives a delivery-failure message.
+21.3 **Notices.** We may give you notice by email to the address on your order or account, or by posting on [cloud.infinibotos.com/licenses](https://cloud.infinibotos.com/licenses) for general changes. You must give us legal notices **by email to legal@infinibotos.com**, with "Legal Notice" in the subject line. Email notice is effective on the next business day after it is sent, unless the sender receives a delivery-failure message.
 
 21.4 **Entire agreement and order of precedence.** This Agreement, the Tier Schedule and your Order Form are the entire agreement between the parties about the commercial license, and they replace all earlier proposals and understandings on that subject. Terms in your purchase orders or other documents do not apply. If there is a conflict, this order of precedence applies: (1) a separate Order Form signed by both parties, (2) this Agreement, (3) the Tier Schedule, (4) the checkout page or receipt. Apache-2.0 governs the public open-source core on its own terms.
 
@@ -239,9 +239,9 @@ This Agreement does not require you to give us personal data about your customer
 
 ## 22. Contact
 
-**Kingly Intelligence Systems LLC** (a Delaware limited liability company), operator of InfiniBot and KinglyVault.
-Legal notices and licensing questions: **https://infinibotos.com** (notices by email to this address).
-Web: [cloud.infinibotos.com/licenses](https://cloud.infinibotos.com/licenses)
+**Kingly Intelligence Systems LLC** (a Delaware limited liability company), operator of InfiniBot, FlyPic, RoboVoice, and KinglyVault.
+Legal notices and licensing questions: **legal@infinibotos.com** (notices by email to this address).
+Web: [cloud.infinibotos.com/licenses](https://cloud.infinibotos.com/licenses) | [infinibotos.com](https://infinibotos.com)
 
 ---
 

@@ -6,12 +6,6 @@ This agreement is based on the Apache Software Foundation Individual
 Contributor License Agreement (ICLA). It lets you keep the copyright in your
 contributions while giving us the rights we need to ship them.
 
-<!-- OWNER: have a lawyer review this agreement before enabling the CLA
-workflow, and confirm the legal entity name used below (Kingly Intelligence
-Systems, LLC). If contributors will
-contribute on behalf of an employer, also publish a Corporate CLA (based on
-the Apache CCLA). -->
-
 ## Plain-English summary (not part of the agreement)
 
 - **You keep your copyright.** You are not assigning it to anyone.
@@ -105,9 +99,6 @@ litigation is filed.
 We agree that each Contribution We include in a release of the public
 Project will be made available in that release under the Apache License,
 Version 2.0, or under a license that is at least as permissive.
-
-<!-- OWNER: confirm this commitment. It is what makes the CLA acceptable to
-most contributors; removing it is possible but will reduce contributions. -->
 
 ### 5. Your representations
 

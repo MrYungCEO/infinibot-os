@@ -2,9 +2,7 @@
 
 Status: review of the repository at branch `oss/fsl-license`, 2026-09-27.
 Brand guidelines were read on **2026-09-27**. This is an engineering review,
-not legal advice. Have counsel check the REMOVE/ADJUST calls before launch.
-
-<!-- OWNER: have a lawyer review this document before launch. -->
+not legal advice.
 
 > **Update (release/launch-1):** `feat/brand-neutral-logos` has since carried
 > out most of the plan in section 4. P1–P7 are gone: the mesh map, coder

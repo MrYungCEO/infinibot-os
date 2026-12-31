@@ -86,4 +86,4 @@ See [`COMMERCIAL.md`](COMMERCIAL.md) and
 
 - Licensor: **Kingly Intelligence Systems, LLC** (Delaware)
 - Commercial tiers & checkout: <https://cloud.infinibotos.com/licenses/>
-- Email: **tharealyoungceo@gmail.com**
+- Email: **legal@infinibotos.com**
